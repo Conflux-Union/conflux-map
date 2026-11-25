@@ -79,6 +79,13 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
     private boolean hardCapLogged;
     /** Decides which protocol call runs the frame's one roll and relight (see {@link TileFrameGate}). */
     private final TileFrameGate frameGate = new TileFrameGate();
+    /**
+     * Test-support hold on the upload sweep: while set, {@link #uploadAndEvict} drains nothing,
+     * so freshly composed tiles stay queued in their services and no texture becomes resident;
+     * already-resident textures are untouched, since neither the drain nor the eviction runs.
+     * Off by default; only the exposure gametest sets it.
+     */
+    private volatile boolean uploadsHeldForTest;
 
     /**
      * A cached tile texture plus the lightmap state its pixels currently embody: {@code appliedDaylight}
@@ -159,6 +166,9 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
 
     /** The per-call work: drain freshly composed tiles into the GPU, then evict over the cap. */
     private void uploadAndEvict() {
+        if (uploadsHeldForTest) {
+            return;
+        }
         final List<TileUpdate> updates = tiles.drainUploads(UPLOADS_PER_FRAME);
         for (final TileUpdate update : updates) {
             upload(update);
@@ -489,5 +499,41 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
     /** Test-support only: snapshot of the keys with a resident GPU texture (monitor-guarded). */
     public synchronized Set<TileKey> residentTexturesForTest() {
         return new HashSet<>(textures.keySet());
+    }
+
+    /**
+     * Test-support only: sets {@link #uploadsHeldForTest}; the exposure gametest holds it
+     * across its jump window and releases it there.
+     */
+    public void holdUploadsForTest(final boolean held) {
+        uploadsHeldForTest = held;
+    }
+
+    /**
+     * Test-support only: drops every texture above LOD 0 on both planes. The exposure gametest
+     * calls this before holding its jump window, so the hold is the only thing between the
+     * composed coarser tiles and residency; {@link #forgetTile} makes their services recompose
+     * them from scratch when next requested.
+     */
+    public void releaseAboveLod0ForTest() {
+        assert RenderSystem.isOnRenderThread() : "TileTextureManager.releaseAboveLod0ForTest() must run on the render thread";
+        final Iterator<Map.Entry<TileKey, TileTexture>> it = textures.iterator();
+        int released = 0;
+        while (it.hasNext()) {
+            final Map.Entry<TileKey, TileTexture> entry = it.next();
+            if (entry.getKey().lod() > 0) {
+                entry.getValue().texture.close();
+                tiles.forgetTile(entry.getKey());
+                it.remove();
+                released++;
+            }
+        }
+        if (released > 0) {
+            ConfluxMapMod.LOGGER.info(
+                "TileTextureManager: released {} coarser-than-LOD0 tile textures", released
+            );
+        }
+        drawnThisFrame.clear();
+        drawnLastFrame.clear();
     }
 }

@@ -136,8 +136,8 @@ public final class FramePlanner {
 
     /**
      * The stand-in ops covering {@code slot}: one op stretching the matching descendant rectangle
-     * of the ancestor stand-in, or one op per resident {@code LOD-1} child drawn into its quarter
-     * (north-west, north-east, south-west, south-east), or nothing.
+     * of the ancestor stand-in, or the slot stitched from its descendants level by level (one op
+     * per resident block, drawn north-west to south-east), or nothing.
      */
     private List<DrawOp> standInOps(
         final TileKey slot,
@@ -152,22 +152,39 @@ public final class FramePlanner {
         if (slot.lod() == 0) {
             return List.of();
         }
-        final List<DrawOp> ops = new ArrayList<>(4);
-        final int halfBlocks = TileMath.blocksPerTile(slot.lod()) >> 1;
+        final List<DrawOp> ops = new ArrayList<>();
+        stitchDescendants(slot, plane, textures, ops);
+        return ops;
+    }
+
+    /**
+     * Stitches {@code block} from the level below it: a resident block draws its own texture into
+     * its rectangle and is not subdivided, a missing block above LOD 0 is itself stitched from its
+     * children, and a block with nothing resident below it stays uncovered.
+     */
+    private void stitchDescendants(
+        final TileKey block,
+        final Plane plane,
+        final TextureLookup textures,
+        final List<DrawOp> ops
+    ) {
+        final int childLod = block.lod() - 1;
+        final int childBlocks = TileMath.blocksPerTile(childLod);
         for (int quadrantZ = 0; quadrantZ <= 1; quadrantZ++) {
             for (int quadrantX = 0; quadrantX <= 1; quadrantX++) {
                 final TileKey child = new TileKey(
-                    slot.world(), slot.dimension(), slot.layerId(), slot.lod() - 1,
-                    TileMath.childTile(slot.tileX(), quadrantX),
-                    TileMath.childTile(slot.tileZ(), quadrantZ));
-                if (!textures.resident(child)) {
-                    continue;
+                    block.world(), block.dimension(), block.layerId(), childLod,
+                    TileMath.childTile(block.tileX(), quadrantX),
+                    TileMath.childTile(block.tileZ(), quadrantZ));
+                if (textures.resident(child)) {
+                    ops.add(new DrawOp(plane, child, 0f, 0f, 1f, 1f,
+                        (long) child.tileX() * childBlocks, (long) child.tileZ() * childBlocks,
+                        childBlocks));
+                } else if (childLod > 0) {
+                    stitchDescendants(child, plane, textures, ops);
                 }
-                ops.add(new DrawOp(plane, child, 0f, 0f, 1f, 1f,
-                    (long) child.tileX() * halfBlocks, (long) child.tileZ() * halfBlocks, halfBlocks));
             }
         }
-        return ops;
     }
 
     /**

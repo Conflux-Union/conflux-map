@@ -384,6 +384,7 @@ tasks.named('processGametestResources') {
         : ['cn.net.rms.confluxmap.gametest.ClientConnectionGameTest', 'cn.net.rms.confluxmap.gametest.HudAvoidanceClientGameTest', 'cn.net.rms.confluxmap.gametest.PredictionE2EClientGameTest', 'cn.net.rms.confluxmap.gametest.SurfaceCarpetClientGameTest', 'cn.net.rms.confluxmap.gametest.XaeroAuthoritativeParityClientGameTest']
     if (mcVersion >= 12104 && !project.hasProperty('waypointSmoke')) {
         clientTests.add('cn.net.rms.confluxmap.gametest.TileTextureEvictionGuardGameTest')
+        clientTests.add('cn.net.rms.confluxmap.gametest.TileExposureGameTest')
         clientTests.add('cn.net.rms.confluxmap.gametest.LodZoomRoundTripGameTest')
     }
     inputs.property 'clientTestEntrypoints', clientTests

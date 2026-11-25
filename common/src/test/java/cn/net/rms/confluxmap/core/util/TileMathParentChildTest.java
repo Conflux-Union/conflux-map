@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
  * quadrant a child occupies in its parent, and the child coordinates of each parent quadrant.
  * Negative tiles must round toward negative infinity, not toward zero.
  */
-class TileMathLodFallbackTest {
+class TileMathParentChildTest {
 
     @Test
     void parentOfPositiveTileIsFloorHalved() {

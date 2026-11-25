@@ -244,6 +244,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private final FramePlanner framePlanner = new FramePlanner();
     /** Plans the split-screen embedded backdrop, whose temporary viewport never publishes a demand. */
     private final FramePlanner backdropPlanner = new FramePlanner();
+    /**
+     * The plan the most recent {@code drawTiles} pass drew from, read-only for the exposure
+     * gametest. Written on the render thread after every {@link FramePlanner#plan} call; the
+     * gametest drives only the non-split fullscreen path, so this single field covers both
+     * planners.
+     */
+    private volatile FramePlanner.FramePlan lastPlanForTest;
     private final SplitMapBlur embeddedBlur = new SplitMapBlur();
     final DaylightModel daylightModel;
     final PredictionState predictionState;
@@ -2368,6 +2375,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         scale = config.clampFullscreenMapScale(blocksPerPixel);
     }
 
+    /** Test hook: the plan the most recent {@code drawTiles} pass drew from; do not mutate it. */
+    public FramePlanner.FramePlan lastPlanForTest() {
+        return lastPlanForTest;
+    }
+
     FullscreenMapBrowseService.Target viewTarget() {
         final SessionGuard.Session session = viewSession();
         return new FullscreenMapBrowseService.Target(session.world(), session.dimension());
@@ -2558,6 +2570,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final FramePlanner.FramePlan plan = planner.plan(
             realSlots, predictedSlots, drawTextures, predictionTiles::compositionCurrent
         );
+        lastPlanForTest = plan;
         // A resident-but-incomplete tile is already queued for an incremental recomposition by its
         // missing region's arrival, so only an absent tile may trigger a full recompose request.
         for (final TileKey key : plan.requests()) {
