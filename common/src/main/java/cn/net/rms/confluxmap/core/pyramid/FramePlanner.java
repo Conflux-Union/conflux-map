@@ -31,12 +31,17 @@ public final class FramePlanner {
         int sizeBlocks
     ) {}
 
-    /** Ops in list order; {@code requests} holds the slots that still need their exact tile. */
+    /**
+     * Ops in list order; {@code requests} holds the slots that still need their exact tile;
+     * {@code misses} holds the requested slots that have nothing resident to draw — the source
+     * of URGENT demand.
+     */
     public record FramePlan(
         List<DrawOp> below,
         List<DrawOp> real,
         List<DrawOp> above,
-        List<TileKey> requests
+        List<TileKey> requests,
+        List<TileKey> misses
     ) {}
 
     public interface TextureLookup {
@@ -66,23 +71,26 @@ public final class FramePlanner {
         final List<DrawOp> real = new ArrayList<>();
         final List<DrawOp> above = new ArrayList<>();
         final List<TileKey> requests = new ArrayList<>();
+        final List<TileKey> misses = new ArrayList<>();
 
         realLod = beginPlane(realSlots, realLod, realStandIns);
         for (final TileKey slot : realSlots) {
-            planRealSlot(slot, textures, real, requests);
+            planRealSlot(slot, textures, real, misses, requests);
         }
         predictedLod = beginPlane(predictedSlots, predictedLod, predictedStandIns);
         for (final TileKey slot : predictedSlots) {
-            planPredictedSlot(slot, textures, freshness, below, above, requests);
+            planPredictedSlot(slot, textures, freshness, below, above, misses, requests);
         }
         return new FramePlan(
-            List.copyOf(below), List.copyOf(real), List.copyOf(above), List.copyOf(requests));
+            List.copyOf(below), List.copyOf(real), List.copyOf(above), List.copyOf(requests),
+            List.copyOf(misses));
     }
 
     private void planRealSlot(
         final TileKey slot,
         final TextureLookup textures,
         final List<DrawOp> real,
+        final List<TileKey> misses,
         final List<TileKey> requests
     ) {
         if (textures.complete(slot)) {
@@ -90,7 +98,11 @@ public final class FramePlanner {
             real.add(exactOp(slot, Plane.REAL));
             return;
         }
-        real.addAll(standInOps(slot, Plane.REAL, textures, realStandIns));
+        final List<DrawOp> standIns = standInOps(slot, Plane.REAL, textures, realStandIns);
+        real.addAll(standIns);
+        if (standIns.isEmpty()) {
+            misses.add(slot);
+        }
         if (textures.resident(slot)) {
             real.add(exactOp(slot, Plane.REAL));
         }
@@ -103,6 +115,7 @@ public final class FramePlanner {
         final Freshness freshness,
         final List<DrawOp> below,
         final List<DrawOp> above,
+        final List<TileKey> misses,
         final List<TileKey> requests
     ) {
         if (textures.complete(slot)) {
@@ -115,7 +128,11 @@ public final class FramePlanner {
             }
             return;
         }
-        below.addAll(standInOps(slot, Plane.PREDICTED, textures, predictedStandIns));
+        final List<DrawOp> standIns = standInOps(slot, Plane.PREDICTED, textures, predictedStandIns);
+        below.addAll(standIns);
+        if (standIns.isEmpty()) {
+            misses.add(slot);
+        }
         if (textures.resident(slot)) {
             below.add(exactOp(slot, Plane.PREDICTED));
         }

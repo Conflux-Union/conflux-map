@@ -402,7 +402,24 @@ class FramePlannerTest {
         assertTrue(plan.below().isEmpty());
         assertTrue(plan.real().isEmpty());
         assertTrue(plan.above().isEmpty());
+        assertEquals(List.of(slot), plan.misses());
         assertEquals(List.of(slot), plan.requests());
+    }
+
+    @Test
+    void missesListMatchesEmptyChainsOnly() {
+        final TileKey missed = real(1, 2, 2);
+        final TileKey covered = real(1, 6, 6);
+        final Lookup lookup = new Lookup();
+        lookup.resident.add(real(2, 3, 3));
+
+        final FramePlanner.FramePlan plan =
+            new FramePlanner().plan(List.of(missed, covered), List.of(), lookup, new Fresh());
+
+        assertEquals(List.of(missed), plan.misses());
+        assertEquals(List.of(missed, covered), plan.requests());
+        assertEquals(1, plan.real().size());
+        assertEquals(real(2, 3, 3), plan.real().get(0).source());
     }
 
     @Test

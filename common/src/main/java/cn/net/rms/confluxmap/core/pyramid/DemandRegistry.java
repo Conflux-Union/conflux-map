@@ -1,0 +1,49 @@
+package cn.net.rms.confluxmap.core.pyramid;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import cn.net.rms.confluxmap.core.model.TileKey;
+
+/**
+ * §3.2 multi-consumer demand: every rendering surface is a consumer with its own rect, and a
+ * node's demand is the union over all of them - a minimap keeps publishing through a fullscreen
+ * fade-out without the two fighting over one field. The registry grants the geometric levels
+ * only; the URGENT level arrives through {@code FramePlan.misses} (the true-miss channel) and
+ * is unioned into {@link TileNode#demand} by the pyramid.
+ */
+public final class DemandRegistry {
+    public static final int URGENT = 1;
+    public static final int VIEWPORT = 2;
+    public static final int RING = 4;
+
+    private final Map<String, ViewportRect> demands = new HashMap<>();
+
+    /** Re-publishes one consumer's viewport; called every frame, unchanged rect or not. */
+    public void setDemand(final String consumerId, final ViewportRect rect) {
+        synchronized (this) {
+            demands.put(consumerId, rect);
+        }
+    }
+
+    public void clearDemand(final String consumerId) {
+        synchronized (this) {
+            demands.remove(consumerId);
+        }
+    }
+
+    /** Union bitmask over consumers, 0 when no consumer wants the tile. */
+    public int demandLevel(final TileKey key) {
+        synchronized (this) {
+            int level = 0;
+            for (final ViewportRect rect : demands.values()) {
+                if (rect.contains(key)) {
+                    level |= VIEWPORT;
+                } else if (rect.containsPadded(key)) {
+                    level |= RING;
+                }
+            }
+            return level;
+        }
+    }
+}

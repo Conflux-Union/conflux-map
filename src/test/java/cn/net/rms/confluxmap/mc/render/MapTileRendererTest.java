@@ -37,7 +37,7 @@ class MapTileRendererTest {
         final FramePlanner.DrawOp r2 = op(FramePlanner.Plane.REAL, real("r2", 2));
         final FramePlanner.DrawOp a1 = op(FramePlanner.Plane.PREDICTED, pred("a1", 3));
         final FramePlanner.FramePlan plan = new FramePlanner.FramePlan(
-            List.of(p1, p2), List.of(r1, r2), List.of(a1), List.of());
+            List.of(p1, p2), List.of(r1, r2), List.of(a1), List.of(), List.of());
 
         MapTileRenderer.draw(plan, this::bind, () -> events.add("reapply"), this::draw);
 
@@ -61,7 +61,7 @@ class MapTileRendererTest {
         misses.add(p2.source());
         misses.add(r2.source());
         final FramePlanner.FramePlan plan = new FramePlanner.FramePlan(
-            List.of(p1, p2), List.of(r1, r2), List.of(), List.of());
+            List.of(p1, p2), List.of(r1, r2), List.of(), List.of(), List.of());
 
         MapTileRenderer.draw(plan, this::bind, () -> events.add("reapply"), this::draw);
 
@@ -80,7 +80,7 @@ class MapTileRendererTest {
         final FramePlanner.DrawOp r1 = op(FramePlanner.Plane.REAL, real("r1", 1));
         final FramePlanner.DrawOp r2 = op(FramePlanner.Plane.REAL, real("r2", 2));
         final FramePlanner.FramePlan plan = new FramePlanner.FramePlan(
-            List.of(), List.of(r1, r2), List.of(), List.of());
+            List.of(), List.of(r1, r2), List.of(), List.of(), List.of());
 
         MapTileRenderer.draw(plan, this::bind, () -> events.add("reapply"), this::draw);
 
@@ -90,7 +90,7 @@ class MapTileRendererTest {
     @Test
     void emptyPlanTouchesNothing() {
         final FramePlanner.FramePlan plan = new FramePlanner.FramePlan(
-            List.of(), List.of(), List.of(), List.of());
+            List.of(), List.of(), List.of(), List.of(), List.of());
 
         MapTileRenderer.draw(plan, this::bind, () -> events.add("reapply"), this::draw);
 

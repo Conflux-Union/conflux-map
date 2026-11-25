@@ -15,10 +15,10 @@ import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.net.CorrectionProfile;
-import cn.net.rms.confluxmap.core.net.PatchCodec;
 import cn.net.rms.confluxmap.core.predict.CorrectionTile;
-import cn.net.rms.confluxmap.core.predict.MapSourceSelector;
 import cn.net.rms.confluxmap.core.predict.PredictedTileKeys;
+import cn.net.rms.confluxmap.core.pyramid.RealCoverageMask;
+import cn.net.rms.confluxmap.core.pyramid.UploadMailbox;
 import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
@@ -31,7 +31,6 @@ import cn.net.rms.confluxmap.core.util.TileMath;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,9 +40,10 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
- * Owns the dirty-tile composition queue and the bounded render-thread upload
- * queue. Composition itself runs on {@link MapExecutors#workers()}; only
- * {@link #drainUploads(int)} is meant to be called from the render thread.
+ * Owns the dirty-tile composition queue and submits its results to the shared bounded
+ * render-thread upload queue, {@link UploadMailbox}. Composition itself runs on {@link
+ * MapExecutors#workers()}; only {@link #drainUploads(int)} is meant to be called from the
+ * render thread.
  *
  * <p>{@link TileKey#layerId()} carries which {@link MapLayer} a tile belongs to ({@link
  * MapLayer#parse} recovers it); every layer shares this one composition path. Fine-region
@@ -51,7 +51,6 @@ import java.util.function.Predicate;
  * row-major submission priority while using the full worker pool.
  */
 public final class TileService {
-    private static final int UPLOAD_QUEUE_CAPACITY = 64;
     private static final int VIEWPORT_REGION_LOAD_ATTEMPTS = 128;
     private static final ThreadLocal<ComposeScratch> COMPOSE_SCRATCH =
         ThreadLocal.withInitial(ComposeScratch::new);
@@ -80,8 +79,8 @@ public final class TileService {
      */
     private final Set<TileKey> staleTiles = new HashSet<>();
 
-    /** Guarded by {@code this}: bounded upload queue with partial updates merged per key. */
-    private final LinkedHashMap<TileKey, TileUpdate> uploads = new LinkedHashMap<>();
+    /** Bounded upload queue with partial updates merged per key; an eviction recomposes the key. */
+    private final UploadMailbox uploads = new UploadMailbox(this::recomposeEvicted);
 
     /** Latest fullscreen viewport. Visible requests use deterministic top-left row-major order. */
     private ViewportRect viewport;
@@ -102,7 +101,8 @@ public final class TileService {
     private volatile RegionCacheService regionCache;
     private volatile Consumer<TileKey> realCoverageListener = ignored -> { };
     private volatile Consumer<TileKey> predictedUploadReloader = ignored -> { };
-    private volatile ChunkViewport localAuthorityViewport;
+    /** The predicted-pixel alpha mask and the local-authority viewport it reads. */
+    private final RealCoverageMask realCoverageMask;
 
     public TileService(
         final MapWorldService mapWorlds,
@@ -115,6 +115,7 @@ public final class TileService {
         this.config = config;
         this.daylightModel = daylightModel;
         this.maxConcurrentCompositions = Math.max(1, executors.workerCount());
+        this.realCoverageMask = new RealCoverageMask(mapWorlds::current);
     }
 
     public void bindRegionCache(final RegionCacheService regionCache) {
@@ -127,8 +128,8 @@ public final class TileService {
     }
 
     /**
-     * Registers the composer to ask for a predicted tile again after {@link #pushUpload} had to
-     * evict its pending upload. This class can only recompose the tiles it owns; a {@code "!pred"}
+     * Registers the composer to ask for a predicted tile again after an upload had to be evicted
+     * for capacity. This class can only recompose the tiles it owns; a {@code "!pred"}
      * key belongs to the prediction plane, and dropping its update without telling anyone would
      * strand whatever pixels that tile last managed to upload.
      */
@@ -138,7 +139,7 @@ public final class TileService {
 
     /** Publishes the server send-distance snapshot used for local source authority. */
     public void setLocalAuthorityViewport(final ChunkViewport viewport) {
-        localAuthorityViewport = viewport;
+        realCoverageMask.setLocalAuthorityViewport(viewport);
     }
 
     /** Main thread, from the session tracker: forget every queued/in-flight tile and pending upload. */
@@ -152,7 +153,7 @@ public final class TileService {
             viewport = null;
             viewportRegionLoadCursor = 0L;
         }
-        localAuthorityViewport = null;
+        realCoverageMask.clearLocalAuthorityViewport();
     }
 
     /** Where the viewer currently is, for dirty-tile composition priority. */
@@ -360,34 +361,19 @@ public final class TileService {
     public record RegionUnit(int x, int z) {
     }
 
-    /**
-     * Clears predicted pixels whose exact block footprint belongs to a real cached/live chunk.
-     * Every supported LOD remains chunk-aligned: LOD0 has 16 pixels per chunk and LOD4 has one.
-     */
+    /** Delegates to {@link RealCoverageMask}; the masking contract lives there. */
     public void maskKnownRealPixels(final TileKey realKey, final int[] predictedPixels) {
-        maskPredictedPixels(
-            realKey, predictedPixels, null, CorrectionProfile.LEGACY_V1
-        );
+        realCoverageMask.maskKnownRealPixels(realKey, predictedPixels);
     }
 
-    /**
-     * Keeps prediction below available real sources while allowing newer synchronized chunks
-     * through. The revision plane is chunk-granular: one cell per correction chunk at the
-     * tile's LOD, because a chunk's pixels share a single source revision.
-     */
+    /** Delegates to {@link RealCoverageMask}; the masking contract lives there. */
     public void maskPredictedPixels(
         final TileKey realKey,
         final int[] predictedPixels,
         final CorrectionTile corrections,
         final CorrectionProfile profile
     ) {
-        maskPredictedPixels(
-            realKey,
-            predictedPixels,
-            corrections == null ? null : corrections.copyEvaluated(),
-            corrections == null ? null : corrections.copyChunkSourceRevisions(),
-            profile
-        );
+        realCoverageMask.maskPredictedPixels(realKey, predictedPixels, corrections, profile);
     }
 
     public void maskPredictedPixels(
@@ -397,78 +383,9 @@ public final class TileService {
         final long[] syncChunkSourceRevisions,
         final CorrectionProfile profile
     ) {
-        if (predictedPixels.length != RegionColumns.SIZE * RegionColumns.SIZE) {
-            throw new IllegalArgumentException("predictedPixels must contain one 256x256 tile");
-        }
-        if (syncEvaluated != null && syncEvaluated.length != PatchCodec.MASK_BYTES) {
-            throw new IllegalArgumentException("sync evaluated mask has the wrong length");
-        }
-        final int chunksPerTile = 16 << realKey.lod();
-        if (syncChunkSourceRevisions != null
-            && syncChunkSourceRevisions.length != chunksPerTile * chunksPerTile) {
-            throw new IllegalArgumentException("sync chunk source revisions have the wrong length");
-        }
-        final MapWorld world = mapWorlds.current();
-        if (world == null
-            || !realKey.world().equals(world.session().world())
-            || !realKey.dimension().equals(world.session().dimension())) {
-            return;
-        }
-        final MapLayer layer = MapLayer.parse(BiomeTileKeys.realLayerId(realKey.layerId()));
-        final ColumnStore store = world.store(layer);
-        final int pixelsPerChunk = 16 >> realKey.lod();
-        final int baseChunkX = realKey.tileX() * chunksPerTile;
-        final int baseChunkZ = realKey.tileZ() * chunksPerTile;
-        // Tile boundaries also align to the store's 16x16-chunk regions. A missing region has
-        // no local pixels to mask, so high LODs need one map lookup per region rather than one
-        // per world chunk (256 rather than 65,536 for an uncaptured LOD4 tile).
-        for (int regionDz = 0; regionDz < chunksPerTile; regionDz += RegionColumns.CHUNKS) {
-            for (int regionDx = 0; regionDx < chunksPerTile; regionDx += RegionColumns.CHUNKS) {
-                final RegionColumns region = store.region(
-                    (baseChunkX + regionDx) >> 4, (baseChunkZ + regionDz) >> 4
-                );
-                if (region == null) {
-                    continue;
-                }
-                for (int localZ = 0; localZ < RegionColumns.CHUNKS; localZ++) {
-                    final int chunkDz = regionDz + localZ;
-                    for (int localX = 0; localX < RegionColumns.CHUNKS; localX++) {
-                        final boolean localPresent = region.chunkSource(localX, localZ).isExplored();
-                        if (!localPresent) {
-                            continue;
-                        }
-                        final int chunkDx = regionDx + localX;
-                        final int chunkX = baseChunkX + chunkDx;
-                        final int chunkZ = baseChunkZ + chunkDz;
-                        final ChunkViewport localViewport = localAuthorityViewport;
-                        final boolean locallyAuthoritative = localViewport != null
-                            && localViewport.contains(chunkX, chunkZ);
-                        final long localRevision = region.chunkSourceRevision(localX, localZ);
-                        final long syncChunkRevision = syncChunkSourceRevisions == null
-                            ? MapSourceSelector.UNKNOWN_REVISION
-                            : syncChunkSourceRevisions[chunkDz * chunksPerTile + chunkDx];
-                        final int pixelX = chunkDx * pixelsPerChunk;
-                        final int pixelZ = chunkDz * pixelsPerChunk;
-                        for (int dz = 0; dz < pixelsPerChunk; dz++) {
-                            final int row = (pixelZ + dz) * RegionColumns.SIZE;
-                            for (int dx = 0; dx < pixelsPerChunk; dx++) {
-                                final int pixel = row + pixelX + dx;
-                                final boolean syncPresent = syncEvaluated != null
-                                    && (syncEvaluated[pixel >>> 3] & (1 << (pixel & 7))) != 0;
-                                final long syncRevision = syncPresent
-                                    ? syncChunkRevision
-                                    : MapSourceSelector.UNKNOWN_REVISION;
-                                if (locallyAuthoritative || !MapSourceSelector.syncWins(
-                                    localPresent, localRevision, syncPresent, syncRevision, profile
-                                )) {
-                                    predictedPixels[pixel] = Argb.TRANSPARENT;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        realCoverageMask.maskPredictedPixels(
+            realKey, predictedPixels, syncEvaluated, syncChunkSourceRevisions, profile
+        );
     }
 
     private void markChunkConsumers(
@@ -590,6 +507,7 @@ public final class TileService {
     /** Drops composed results whose capture-time baked data has been replaced underneath them. */
     public synchronized void invalidateCompositions() {
         compositionGeneration++;
+        uploads.setGeneration(compositionGeneration);
         dirty.clear();
         staleTiles.clear();
         uploads.clear();
@@ -785,7 +703,7 @@ public final class TileService {
                 // Every in-flight composition ends in one queued upload. Starting more than the
                 // queue can still take would push finished tiles back out of it; leaving them in
                 // the dirty map instead costs latency, not pixels. drainUploads() pumps again.
-                if (uploads.size() + inFlight.size() >= UPLOAD_QUEUE_CAPACITY) {
+                if (uploads.pending() + inFlight.size() >= UploadMailbox.CAPACITY) {
                     return;
                 }
                 next = nearestDirty();
@@ -855,21 +773,21 @@ public final class TileService {
     }
 
     /**
-     * Publishes the upload and clears the in-flight marker inside one critical section. With the
-     * steps split, {@link #pump()}'s backpressure and {@link #isIdleForTest()} could observe a
-     * drainable update that still counts as a running composition.
+     * Publishes the upload, then clears the in-flight marker. The queue and the marker live in
+     * different monitors ({@link UploadMailbox}'s and this service's), so between the two steps
+     * {@link #pump()}'s backpressure and {@link #isIdleForTest()} can observe a drainable update
+     * that still counts as a running composition. The window is pessimistic: the capacity check
+     * double-counts the tile, which can hold work back but never overshoot the queue, and the
+     * enqueue always precedes the marker removal.
      */
     private void publishComposed(
         final TileKey key, final TileUpdate update, final long generation
     ) {
-        final List<TileKey> evicted;
-        synchronized (this) {
-            evicted = update == null ? List.of() : enqueueUploadLocked(update, generation);
-            inFlight.remove(key);
+        if (update != null) {
+            uploads.submit(update, generation);
         }
-        // Outside the monitor: recomposing goes back through markDirty() and pump().
-        for (final TileKey evictedKey : evicted) {
-            recomposeEvicted(evictedKey);
+        synchronized (this) {
+            inFlight.remove(key);
         }
     }
 
@@ -1543,57 +1461,7 @@ public final class TileService {
         }
     }
 
-    /**
-     * Queues a finished composition for the render thread, evicting the oldest pending upload
-     * while the queue is over capacity.
-     *
-     * <p>An evicted update is handed back to whoever can compose it again instead of being
-     * forgotten. Composition already took its tile out of {@link #dirty} and its pixels live
-     * nowhere else, while {@code TileTextureManager} only re-requests a tile whose texture is
-     * missing entirely - so a tile that is already on screen would otherwise keep showing the
-     * composition it happened to be uploaded with, missing every chunk captured since, until
-     * something unrelated evicted its texture.
-     */
-    private void pushUpload(final TileUpdate update) {
-        pushUpload(update, null);
-    }
-
-    private void pushUpload(final TileUpdate update, final Long expectedGeneration) {
-        final List<TileKey> evicted;
-        synchronized (this) {
-            evicted = enqueueUploadLocked(update, expectedGeneration);
-        }
-        // Outside the monitor: recomposing goes back through markDirty() and pump().
-        for (final TileKey key : evicted) {
-            recomposeEvicted(key);
-        }
-    }
-
-    /** Caller must hold the monitor. Returns tiles evicted by queue capacity for recompose. */
-    private List<TileKey> enqueueUploadLocked(
-        final TileUpdate update, final Long expectedGeneration
-    ) {
-        if (expectedGeneration != null
-            && expectedGeneration.longValue() != compositionGeneration) {
-            return List.of();
-        }
-        final TileUpdate pending = uploads.remove(update.key());
-        uploads.put(
-            update.key(),
-            pending == null ? update : TileUpdate.merge(pending, update)
-        );
-        if (uploads.size() <= UPLOAD_QUEUE_CAPACITY) {
-            return List.of();
-        }
-        final List<TileKey> evicted = new ArrayList<>();
-        while (uploads.size() > UPLOAD_QUEUE_CAPACITY) {
-            final TileKey oldest = uploads.keySet().iterator().next();
-            uploads.remove(oldest);
-            evicted.add(oldest);
-        }
-        return evicted;
-    }
-
+    /** The mailbox's eviction callback: hand the dropped key back to whoever can compose it again. */
     private void recomposeEvicted(final TileKey key) {
         if (PredictedTileKeys.isPredicted(key)) {
             predictedUploadReloader.accept(key);
@@ -1625,23 +1493,19 @@ public final class TileService {
      * same bounded, key-deduped upload queue instead of maintaining a second one.
      */
     public void submitUpload(final TileUpdate update) {
-        pushUpload(update);
+        uploads.submit(update);
     }
 
     /** Drops queued uploads matching a cache-plane predicate before that plane is rebuilt. */
     public synchronized void discardUploads(final Predicate<TileKey> predicate) {
-        uploads.keySet().removeIf(predicate);
+        uploads.discard(predicate);
     }
 
     /** Render thread: pop up to {@code max} freshly-composed tiles to upload to the GPU. */
     public List<TileUpdate> drainUploads(final int max) {
-        final List<TileUpdate> result = new ArrayList<>(Math.min(max, UPLOAD_QUEUE_CAPACITY));
+        final List<TileUpdate> result;
         synchronized (this) {
-            final var it = uploads.entrySet().iterator();
-            while (it.hasNext() && result.size() < max) {
-                result.add(it.next().getValue());
-                it.remove();
-            }
+            result = uploads.drain(max);
         }
         if (!result.isEmpty()) {
             // The room this just freed is what the composition backpressure in pump() waits for.
