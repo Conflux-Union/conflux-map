@@ -1,0 +1,227 @@
+package cn.net.rms.confluxmap.core.pyramid;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.util.TileMath;
+
+/**
+ * Pure planner turning the tile slots of one render surface's viewport into an ordered draw
+ * plan. One {@link #plan} call is one frame; the instance is stateful across calls so the
+ * previous frame's stand-in choice per slot position sticks until the exact tile arrives, an
+ * eviction forces the next ancestor, or the viewport LOD changes.
+ */
+public final class FramePlanner {
+
+    public enum Plane { REAL, PREDICTED }
+
+    /** Draws the {@code [u0, v0, u1, v1]} rectangle of {@code source}'s texture onto the world rectangle. */
+    public record DrawOp(
+        Plane plane,
+        TileKey source,
+        float u0,
+        float v0,
+        float u1,
+        float v1,
+        long blockX,
+        long blockZ,
+        int sizeBlocks
+    ) {}
+
+    /** Ops in list order; {@code requests} holds the slots that still need their exact tile. */
+    public record FramePlan(
+        List<DrawOp> below,
+        List<DrawOp> real,
+        List<DrawOp> above,
+        List<TileKey> requests
+    ) {}
+
+    public interface TextureLookup {
+        boolean resident(TileKey key);
+
+        /** Resident and fully composed: every region the tile covers made it into the texture. */
+        boolean complete(TileKey key);
+    }
+
+    public interface Freshness {
+        boolean current(TileKey key);
+    }
+
+    /** Previous frame's ancestor stand-in per slot position, one map per plane. */
+    private final Map<TileKey, TileKey> realStandIns = new HashMap<>();
+    private final Map<TileKey, TileKey> predictedStandIns = new HashMap<>();
+    private int realLod = -1;
+    private int predictedLod = -1;
+
+    public FramePlan plan(
+        final List<TileKey> realSlots,
+        final List<TileKey> predictedSlots,
+        final TextureLookup textures,
+        final Freshness freshness
+    ) {
+        final List<DrawOp> below = new ArrayList<>();
+        final List<DrawOp> real = new ArrayList<>();
+        final List<DrawOp> above = new ArrayList<>();
+        final List<TileKey> requests = new ArrayList<>();
+
+        realLod = beginPlane(realSlots, realLod, realStandIns);
+        for (final TileKey slot : realSlots) {
+            planRealSlot(slot, textures, real, requests);
+        }
+        predictedLod = beginPlane(predictedSlots, predictedLod, predictedStandIns);
+        for (final TileKey slot : predictedSlots) {
+            planPredictedSlot(slot, textures, freshness, below, above, requests);
+        }
+        return new FramePlan(
+            List.copyOf(below), List.copyOf(real), List.copyOf(above), List.copyOf(requests));
+    }
+
+    private void planRealSlot(
+        final TileKey slot,
+        final TextureLookup textures,
+        final List<DrawOp> real,
+        final List<TileKey> requests
+    ) {
+        if (textures.complete(slot)) {
+            realStandIns.remove(slot);
+            real.add(exactOp(slot, Plane.REAL));
+            return;
+        }
+        real.addAll(standInOps(slot, Plane.REAL, textures, realStandIns));
+        if (textures.resident(slot)) {
+            real.add(exactOp(slot, Plane.REAL));
+        }
+        requests.add(slot);
+    }
+
+    private void planPredictedSlot(
+        final TileKey slot,
+        final TextureLookup textures,
+        final Freshness freshness,
+        final List<DrawOp> below,
+        final List<DrawOp> above,
+        final List<TileKey> requests
+    ) {
+        if (textures.complete(slot)) {
+            predictedStandIns.remove(slot);
+            final DrawOp exact = exactOp(slot, Plane.PREDICTED);
+            if (freshness.current(slot)) {
+                above.add(exact);
+            } else {
+                below.add(exact);
+            }
+            return;
+        }
+        below.addAll(standInOps(slot, Plane.PREDICTED, textures, predictedStandIns));
+        if (textures.resident(slot)) {
+            below.add(exactOp(slot, Plane.PREDICTED));
+        }
+        requests.add(slot);
+    }
+
+    private static int beginPlane(
+        final List<TileKey> slots,
+        final int previousLod,
+        final Map<TileKey, TileKey> standIns
+    ) {
+        final int lod = slots.isEmpty() ? -1 : slots.get(0).lod();
+        if (lod != previousLod) {
+            standIns.clear();
+        }
+        return lod;
+    }
+
+    /**
+     * The stand-in ops covering {@code slot}: one op stretching the matching descendant rectangle
+     * of the ancestor stand-in, or one op per resident {@code LOD-1} child drawn into its quarter
+     * (north-west, north-east, south-west, south-east), or nothing.
+     */
+    private List<DrawOp> standInOps(
+        final TileKey slot,
+        final Plane plane,
+        final TextureLookup textures,
+        final Map<TileKey, TileKey> standIns
+    ) {
+        final TileKey ancestor = resolveAncestorStandIn(slot, textures, standIns);
+        if (ancestor != null) {
+            return List.of(ancestorOp(slot, plane, ancestor));
+        }
+        if (slot.lod() == 0) {
+            return List.of();
+        }
+        final List<DrawOp> ops = new ArrayList<>(4);
+        final int halfBlocks = TileMath.blocksPerTile(slot.lod()) >> 1;
+        for (int quadrantZ = 0; quadrantZ <= 1; quadrantZ++) {
+            for (int quadrantX = 0; quadrantX <= 1; quadrantX++) {
+                final TileKey child = new TileKey(
+                    slot.world(), slot.dimension(), slot.layerId(), slot.lod() - 1,
+                    TileMath.childTile(slot.tileX(), quadrantX),
+                    TileMath.childTile(slot.tileZ(), quadrantZ));
+                if (!textures.resident(child)) {
+                    continue;
+                }
+                ops.add(new DrawOp(plane, child, 0f, 0f, 1f, 1f,
+                    (long) child.tileX() * halfBlocks, (long) child.tileZ() * halfBlocks, halfBlocks));
+            }
+        }
+        return ops;
+    }
+
+    /**
+     * The ancestor stand-in for {@code slot}: the previous frame's choice while it is still
+     * resident, else the first resident tile on the ancestor chain up to
+     * {@code TileMath.MAX_LOD}, else null.
+     */
+    private TileKey resolveAncestorStandIn(
+        final TileKey slot,
+        final TextureLookup textures,
+        final Map<TileKey, TileKey> standIns
+    ) {
+        final TileKey sticky = standIns.get(slot);
+        if (sticky != null) {
+            if (textures.resident(sticky)) {
+                return sticky;
+            }
+            standIns.remove(slot);
+        }
+        int ancestorLod = slot.lod();
+        int ancestorX = slot.tileX();
+        int ancestorZ = slot.tileZ();
+        while (ancestorLod < TileMath.MAX_LOD) {
+            ancestorLod++;
+            ancestorX = TileMath.parentTile(ancestorX);
+            ancestorZ = TileMath.parentTile(ancestorZ);
+            final TileKey candidate = new TileKey(
+                slot.world(), slot.dimension(), slot.layerId(), ancestorLod, ancestorX, ancestorZ);
+            if (textures.resident(candidate)) {
+                standIns.put(slot, candidate);
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static DrawOp ancestorOp(final TileKey slot, final Plane plane, final TileKey ancestor) {
+        final int levels = ancestor.lod() - slot.lod();
+        final float[] uv = new float[4];
+        TileMath.descendantUv(
+            levels,
+            slot.tileX() - (ancestor.tileX() << levels),
+            slot.tileZ() - (ancestor.tileZ() << levels),
+            uv);
+        return new DrawOp(plane, ancestor, uv[0], uv[1], uv[2], uv[3],
+            (long) slot.tileX() * TileMath.blocksPerTile(slot.lod()),
+            (long) slot.tileZ() * TileMath.blocksPerTile(slot.lod()),
+            TileMath.blocksPerTile(slot.lod()));
+    }
+
+    private static DrawOp exactOp(final TileKey slot, final Plane plane) {
+        return new DrawOp(plane, slot, 0f, 0f, 1f, 1f,
+            (long) slot.tileX() * TileMath.blocksPerTile(slot.lod()),
+            (long) slot.tileZ() * TileMath.blocksPerTile(slot.lod()),
+            TileMath.blocksPerTile(slot.lod()));
+    }
+}

@@ -1,17 +1,15 @@
 package cn.net.rms.confluxmap.core.util;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.junit.jupiter.api.Test;
 
 /**
- * Cross-LOD fallback mapping: parent coordinates and quadrant UVs used to stretch a coarser tile
- * over a missing finer one, and the four child coordinates used to stitch finer tiles into a
- * missing coarser one. Negative tiles must round toward negative infinity, not toward zero.
+ * Cross-LOD tile coordinate mapping used by ancestor stand-ins: the parent coordinate, the
+ * quadrant a child occupies in its parent, and the child coordinates of each parent quadrant.
+ * Negative tiles must round toward negative infinity, not toward zero.
  */
 class TileMathLodFallbackTest {
-    private static final float[] EXPECTED_UV = new float[4];
 
     @Test
     void parentOfPositiveTileIsFloorHalved() {
@@ -48,19 +46,6 @@ class TileMathLodFallbackTest {
     }
 
     @Test
-    void parentUvCoversTheMatchingHalfOnEachAxis() {
-        assertUv(0, 0, 0.0f, 0.0f, 0.5f, 0.5f);
-        assertUv(1, 0, 0.5f, 0.0f, 1.0f, 0.5f);
-        assertUv(0, 1, 0.0f, 0.5f, 0.5f, 1.0f);
-        assertUv(1, 1, 0.5f, 0.5f, 1.0f, 1.0f);
-        // Same quadrants expressed from the negative side of the number line.
-        assertUv(-2, -2, 0.0f, 0.0f, 0.5f, 0.5f);
-        assertUv(-1, -2, 0.5f, 0.0f, 1.0f, 0.5f);
-        assertUv(-2, -1, 0.0f, 0.5f, 0.5f, 1.0f);
-        assertUv(-1, -1, 0.5f, 0.5f, 1.0f, 1.0f);
-    }
-
-    @Test
     void childTilesReconstructAllFourQuadrants() {
         assertEquals(4, TileMath.childTile(2, 0));
         assertEquals(5, TileMath.childTile(2, 1));
@@ -81,22 +66,5 @@ class TileMathLodFallbackTest {
                 assertEquals(quadrant, TileMath.quadrantInParent(child));
             }
         }
-    }
-
-    private static void assertUv(
-        final int tileX,
-        final int tileZ,
-        final float u0,
-        final float v0,
-        final float u1,
-        final float v1
-    ) {
-        final float[] uv = new float[4];
-        TileMath.parentUv(tileX, tileZ, uv);
-        EXPECTED_UV[0] = u0;
-        EXPECTED_UV[1] = v0;
-        EXPECTED_UV[2] = u1;
-        EXPECTED_UV[3] = v1;
-        assertArrayEquals(EXPECTED_UV, uv);
     }
 }

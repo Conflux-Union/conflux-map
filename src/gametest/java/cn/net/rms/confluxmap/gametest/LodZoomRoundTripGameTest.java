@@ -35,12 +35,11 @@ package cn.net.rms.confluxmap.gametest;
  * {@code -Dconfluxmap.e2e.backend=cpu|gpu} pins the prediction backend for baseline runs;
  * unset keeps the configured value. These counts are not evidence of visible background
  * exposure: the metric never consults {@code PredictionTileService#compositionCurrent},
- * so it does not see {@code TileTextureManager#bindFallbackIfFresh} refusing a stale
- * predicted stand-in, and it is looser than the screen, counting any resident ancestor
- * or descendant at any level as coverage where the screen draws only the one-level
- * parent or the one-level children. A zero is not evidence of safety either: a resident
- * key binds directly, so a stale-but-resident texture is drawn although the fallback
- * gate would refuse it, which the count does not see.
+ * so it does not see a stale predicted stand-in being planned below the real plane,
+ * and it is looser than the screen, counting any resident ancestor or descendant at
+ * any level as coverage where the screen draws only the one-level parent or the
+ * one-level children. A zero is not evidence of safety either: a resident key draws
+ * on some plane regardless of staleness, which the count does not see.
  */
 //#if MC>=12104
 //$$ @SuppressWarnings("UnstableApiUsage")

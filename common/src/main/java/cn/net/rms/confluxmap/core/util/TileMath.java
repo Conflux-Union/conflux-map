@@ -107,21 +107,27 @@ public final class TileMath {
     }
 
     /**
-     * UV rectangle of {@code childTile} inside its parent tile, written into {@code uvOut} as
-     * {@code [u0, v0, u1, v1]}. Each axis covers exactly half the parent, so a missing finer tile
-     * can be covered by stretching the matching quadrant of the coarser texture.
+     * UV rectangle of a descendant tile inside this tile's texture, written into {@code uvOut} as
+     * {@code [u0, v0, u1, v1]}. {@code levels} is the LOD difference, so one axis of this tile
+     * holds {@code 2^levels} descendant tiles and {@code (relativeTileX, relativeTileZ)} is the
+     * descendant's tile coordinate relative to this tile's north-west corner, in
+     * {@code [0, 2^levels)}. The rectangle is inset by half a texel: sampling is nearest with
+     * clamp, and an untouched sub-rectangle border would read the neighbouring quadrant's texel.
      */
-    public static void parentUv(
-        final int childTileX,
-        final int childTileZ,
+    public static void descendantUv(
+        final int levels,
+        final int relativeTileX,
+        final int relativeTileZ,
         final float[] uvOut
     ) {
-        final float u0 = (childTileX & 1) * 0.5f;
-        final float v0 = (childTileZ & 1) * 0.5f;
+        final float scale = 1.0f / (1 << levels);
+        final float inset = 0.5f / TILE_SIZE;
+        final float u0 = relativeTileX * scale + inset;
+        final float v0 = relativeTileZ * scale + inset;
         uvOut[0] = u0;
         uvOut[1] = v0;
-        uvOut[2] = u0 + 0.5f;
-        uvOut[3] = v0 + 0.5f;
+        uvOut[2] = u0 + scale - 2f * inset;
+        uvOut[3] = v0 + scale - 2f * inset;
     }
 
     /** Whether two aligned LOD tiles overlap when expressed in LOD-0 tile coordinates. */

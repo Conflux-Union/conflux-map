@@ -1100,9 +1100,9 @@ public final class PredictionTileService {
      * Whether the composition last uploaded for {@code key} still matches the state it was
      * composed under. A predicted tile's pixels are transparent exactly where real data won at
      * compose time; once real coverage (or the view mode) changes under it, that mask overstates
-     * prediction until a recompose lands - and only the current viewport's LOD recomposes. A
-     * cross-LOD consumer drawing a stale tile would paint fabricated terrain over newer real
-     * tiles, so {@code TileTextureManager}'s fallback probes consult this before binding.
+     * prediction until a recompose lands - and only the current viewport's LOD recomposes. The
+     * frame planner consults this to order the planes: a current tile draws above the real one,
+     * a stale one below it, so real data always wins where it exists.
      */
     public boolean compositionCurrent(final TileKey key) {
         synchronized (this) {

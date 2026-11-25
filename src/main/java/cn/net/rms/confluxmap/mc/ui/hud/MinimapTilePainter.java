@@ -5,13 +5,18 @@ import cn.net.rms.confluxmap.bridge.PlayerView;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.pyramid.FramePlanner;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.core.util.ChunkViewport;
 import cn.net.rms.confluxmap.core.util.TileMath;
+import cn.net.rms.confluxmap.mc.render.MapTileRenderer;
+import cn.net.rms.confluxmap.mc.render.TextureBinds;
 import cn.net.rms.confluxmap.mc.render.TileTextureManager;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.world.LayerSelector;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 import net.minecraft.client.util.math.MatrixStack;
 
@@ -26,6 +31,8 @@ final class MinimapTilePainter {
     private final GameBridge gameBridge;
     private final LayerSelector layerSelector;
     private final Consumer<ChunkViewport> captureViewportPublisher;
+    /** The minimap is its own render surface, so its stand-in memory stays separate from the screens'. */
+    private final FramePlanner planner = new FramePlanner();
 
     MinimapTilePainter(
         final TileService tiles,
@@ -44,11 +51,10 @@ final class MinimapTilePainter {
     /**
      * The HUD callback fires once per rendered frame regardless of whether a
      * {@link net.minecraft.client.gui.screen.Screen} is open (the HUD layer draws
-     * before the screen layer, it just ends up covered). That makes this the single
-     * per-frame call site for {@link TileTextureManager#beginFrame()} -
-     * {@link cn.net.rms.confluxmap.mc.ui.screen.FullscreenMapScreen} relies on it
-     * having already run this frame and never calls it itself, so it's never
-     * invoked twice in one frame.
+     * before the screen layer, it just ends up covered). That makes this the <b>owner</b>
+     * call of {@link TileTextureManager#beginFrame()}'s per-frame protocol; a screen open
+     * this frame joins it through {@link TileTextureManager#joinFrame()} instead of rolling
+     * the frame a second time - see that method for the exact contract.
      */
     void beginFrame() {
         textures.beginFrame();
@@ -108,23 +114,39 @@ final class MinimapTilePainter {
         final String layerId = layer.cacheId();
         tiles.setViewport(layer, 0, firstTileX, lastTileX, firstTileZ, lastTileZ);
 
+        final List<TileKey> realSlots = new ArrayList<>();
         for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {
             for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
-                final TileKey key = new TileKey(
+                realSlots.add(new TileKey(
                     gameBridge.session().world(), gameBridge.session().dimension(),
                     layerId, 0, tileX, tileZ
-                );
-                if (!textures.bind(key)) {
-                    continue;
-                }
-                final float screenX = (float) ((key.originBlockX() - player.x()) * pxPerBlock);
-                final float screenY = (float) ((key.originBlockZ() - player.z()) * pxPerBlock);
-                final float quadSize = TileMath.TILE_SIZE * pxPerBlock;
-                GuiDraw.drawTexturedQuad(
-                    matrices, screenX, screenY, quadSize, quadSize, 0f, 0f, 1f, 1f, tint
-                );
+                ));
             }
         }
+        final FramePlanner.FramePlan plan = planner.plan(
+            realSlots,
+            List.of(),
+            textures,
+            // No predicted plane on the minimap, so the planner never consults freshness.
+            key -> true
+        );
+        // A resident-but-incomplete tile is already queued for an incremental recomposition by its
+        // missing region's arrival, so only an absent tile may trigger a full recompose request.
+        for (final TileKey key : plan.requests()) {
+            if (!textures.resident(key)) {
+                textures.request(key);
+            }
+        }
+
+        MapTileRenderer.draw(plan, textures::bind, TextureBinds::beginTexturedQuads, op -> {
+            final float screenX = (float) ((op.blockX() - player.x()) * pxPerBlock);
+            final float screenY = (float) ((op.blockZ() - player.z()) * pxPerBlock);
+            final float quadSize = op.sizeBlocks() * pxPerBlock;
+            GuiDraw.drawTexturedQuad(
+                matrices, screenX, screenY, quadSize, quadSize,
+                op.u0(), op.v0(), op.u1(), op.v1(), tint
+            );
+        });
     }
 
     static ChunkViewport captureViewport(

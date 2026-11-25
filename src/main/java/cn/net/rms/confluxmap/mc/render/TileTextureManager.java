@@ -9,17 +9,17 @@ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.predict.PredictedTileKeys;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
+import cn.net.rms.confluxmap.core.pyramid.FramePlanner;
+import cn.net.rms.confluxmap.core.tile.RegionCoverageMask;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import cn.net.rms.confluxmap.core.util.Argb;
-import cn.net.rms.confluxmap.core.util.TileMath;
 //#if MC<12105
 import com.mojang.blaze3d.platform.GlStateManager;
 //#endif
 import com.mojang.blaze3d.systems.RenderSystem;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -40,8 +40,11 @@ import net.minecraft.client.texture.NativeImageBackedTexture;
  * would keep the lightmap state baked at its last compose forever. {@link #relightStale} closes that
  * gap: it rewrites such textures in place with {@link ShadingPipeline#relightRatios}, on the
  * same quantized-bucket cadence the recompose path uses, a bounded number of tiles per frame.
+ *
+ * <p>Implements {@link FramePlanner.TextureLookup} so a render surface can hand the manager
+ * itself to {@link FramePlanner#plan}.
  */
-public final class TileTextureManager {
+public final class TileTextureManager implements FramePlanner.TextureLookup {
     // Real and predicted tiles share one upload queue; a slow predicted underlay leaves the real
     // tile's transparent (unexplored) pixels showing the screen background, so drain generously.
     private static final int UPLOADS_PER_FRAME = 8;
@@ -59,8 +62,12 @@ public final class TileTextureManager {
     private final TileService tiles;
     private final PredictionTileService predictionTiles;
     private final DaylightModel daylightModel;
-    /** Access-order so the least-recently-bound tile is always first (LRU eviction). */
-    private final LinkedHashMap<TileKey, TileTexture> textures = new LinkedHashMap<>(64, 0.75f, true);
+    /**
+     * Access-order LRU (least-recently-bound first) with a plain index beside it, so read-only
+     * queries resolve entries without aging them; {@link AccessOrderLru#get} is the binding
+     * path and is the only way a texture moves to the fresh end.
+     */
+    private final AccessOrderLru<TileTexture> textures = new AccessOrderLru<>();
     /**
      * Keys bound by a draw this frame and last frame, across every bind path (fullscreen real,
      * predicted, minimap, fallbacks): eviction skips them, so the cap limits tiles nothing is
@@ -70,6 +77,8 @@ public final class TileTextureManager {
     private final Set<TileKey> drawnLastFrame = new HashSet<>();
     /** Set once per hard-cap excursion so the warning can't spam every frame. */
     private boolean hardCapLogged;
+    /** Decides which protocol call runs the frame's one roll and relight (see {@link TileFrameGate}). */
+    private final TileFrameGate frameGate = new TileFrameGate();
 
     /**
      * A cached tile texture plus the lightmap state its pixels currently embody: {@code appliedDaylight}
@@ -78,13 +87,16 @@ public final class TileTextureManager {
      */
     private static final class TileTexture {
         final NativeImageBackedTexture texture;
+        /** Which of the tile's regions have been composed into {@link #texture} so far. */
+        final RegionCoverageMask coverage;
         float appliedDaylight = Float.NaN;
         float appliedGamma = Float.NaN;
         byte[] lightLevels;
         MapColorStyle lightStyle = MapColorStyle.CONFLUX;
 
-        TileTexture(final NativeImageBackedTexture texture) {
+        TileTexture(final NativeImageBackedTexture texture, final int lod) {
             this.texture = texture;
+            this.coverage = new RegionCoverageMask(lod);
         }
     }
 
@@ -100,20 +112,58 @@ public final class TileTextureManager {
         this.daylightModel = daylightModel;
     }
 
-    /** Render thread: drains a handful of freshly-composed tiles and uploads them to the GPU. */
+    /**
+     * Render thread: drains a handful of freshly-composed tiles and uploads them to the GPU.
+     *
+     * <p>Owner entry of the per-frame protocol (see {@link #joinFrame()} and
+     * {@link TileFrameGate}): each frame opens with exactly one owner call, before any joiner
+     * call reaches this manager (the HUD layer draws before any screen; while browsing, this
+     * screen's {@code renderContents} opens the browser manager's frame the same way). The
+     * owner rolls the drawn-set guard forward, uploads, evicts and relights, so a frame whose
+     * joiners never arrive still does the full frame work.
+     */
     public void beginFrame() {
         assert RenderSystem.isOnRenderThread() : "TileTextureManager.beginFrame() must run on the render thread";
+        frameGate.beginFrame();
         // Roll the draw sets forward: whether beginFrame lands before or after this frame's
         // binds, eviction guards everything either frame drew.
+        rollDrawSets();
+        uploadAndEvict();
+        relightStale();
+    }
+
+    /**
+     * Render thread: the joiner entry, for a render surface that is not the frame owner (see
+     * {@link #beginFrame}). It only uploads and evicts, leaving the frame's single roll and
+     * relight to the owner call that opened the frame; a surface may call this more than once
+     * per frame (the split-map screens join twice: the embedded map render plus the blurred
+     * backdrop), and none of those repeats rolls or relights. When no owner opened the frame
+     * (the HUD callback never fired), the first joiner takes the frame work over instead, so
+     * a screen's frame never depends on the HUD having rendered.
+     */
+    public void joinFrame() {
+        assert RenderSystem.isOnRenderThread() : "TileTextureManager.joinFrame() must run on the render thread";
+        if (frameGate.joinFrame()) {
+            rollDrawSets();
+            relightStale();
+        }
+        uploadAndEvict();
+    }
+
+    /** One roll of the drawn-set eviction guard. */
+    private void rollDrawSets() {
         drawnLastFrame.clear();
         drawnLastFrame.addAll(drawnThisFrame);
         drawnThisFrame.clear();
+    }
+
+    /** The per-call work: drain freshly composed tiles into the GPU, then evict over the cap. */
+    private void uploadAndEvict() {
         final List<TileUpdate> updates = tiles.drainUploads(UPLOADS_PER_FRAME);
         for (final TileUpdate update : updates) {
             upload(update);
         }
         evictOverLimit();
-        relightStale();
     }
 
     private void upload(final TileUpdate update) {
@@ -126,9 +176,9 @@ public final class TileTextureManager {
         final boolean fresh = entry == null;
         if (fresh) {
             //#if MC>=12105
-            //$$ entry = new TileTexture(new NativeImageBackedTexture("Conflux Map tile", TILE_SIZE, TILE_SIZE, false));
+            //$$ entry = new TileTexture(new NativeImageBackedTexture("Conflux Map tile", TILE_SIZE, TILE_SIZE, false), update.key().lod());
             //#else
-            entry = new TileTexture(new NativeImageBackedTexture(TILE_SIZE, TILE_SIZE, false));
+            entry = new TileTexture(new NativeImageBackedTexture(TILE_SIZE, TILE_SIZE, false), update.key().lod());
             //#endif
             textures.put(update.key(), entry);
             // Guard the fresh texture against same-frame eviction; tiles nothing draws lose
@@ -180,6 +230,7 @@ public final class TileTextureManager {
         }
         final int[] pixels = update.argbPixels();
         for (final TileUpdate.Rect rect : update.changed()) {
+            entry.coverage.cover(rect);
             for (int y = rect.y(); y < rect.y() + rect.height(); y++) {
                 final int row = y * TILE_SIZE;
                 final int source = update.sourceIndexAt(rect.x(), y);
@@ -215,11 +266,12 @@ public final class TileTextureManager {
         final float target = lighting.daylight();
         final float targetGamma = lighting.gamma();
         int budget = RELIGHTS_PER_FRAME;
-        for (final Map.Entry<TileKey, TileTexture> mapEntry : textures.entrySet()) {
+        final Iterator<Map.Entry<TileKey, TileTexture>> it = textures.iterator();
+        while (it.hasNext()) {
             if (budget == 0) {
                 return;
             }
-            final TileTexture entry = mapEntry.getValue();
+            final TileTexture entry = it.next().getValue();
             if (entry.lightLevels == null || DaylightModel.sameBucket(
                 entry.appliedDaylight, entry.appliedGamma, target, targetGamma
             )) {
@@ -301,7 +353,7 @@ public final class TileTextureManager {
         if (over <= 0) {
             return;
         }
-        Iterator<Map.Entry<TileKey, TileTexture>> it = textures.entrySet().iterator();
+        Iterator<Map.Entry<TileKey, TileTexture>> it = textures.iterator();
         while (over > 0 && it.hasNext()) {
             final Map.Entry<TileKey, TileTexture> oldest = it.next();
             if (drawnThisFrame.contains(oldest.getKey()) || drawnLastFrame.contains(oldest.getKey())) {
@@ -324,7 +376,7 @@ public final class TileTextureManager {
                 );
             }
             over = textures.size() - HARD_CACHE_LIMIT;
-            it = textures.entrySet().iterator();
+            it = textures.iterator();
             while (over > 0 && it.hasNext()) {
                 final Map.Entry<TileKey, TileTexture> oldest = it.next();
                 it.remove();
@@ -336,74 +388,50 @@ public final class TileTextureManager {
     }
 
     /**
-     * Binds the tile's texture for drawing; returns false (and requests it) if not yet cached.
-     * A {@link PredictedTileKeys#isPredicted predicted} key is routed to {@link
-     * PredictionTileService} instead of {@link TileService} - {@code TileService.requestTile}
-     * would throw on a {@code "!pred"} layer id, since {@code MapLayer.parse} doesn't know it.
+     * Binds the tile's texture for drawing; returns false (and requests it through
+     * {@link #request}) if not yet cached.
      */
     public boolean bind(final TileKey key) {
         if (!bindIfResident(key)) {
-            if (PredictedTileKeys.isPredicted(key)) {
-                predictionTiles.requestTile(key);
-            } else {
-                tiles.requestTile(key);
-            }
+            request(key);
             return false;
         }
         return true;
     }
 
     /**
-     * Binds the parent tile one LOD coarser than {@code key} when it is resident, filling
-     * {@code uvOut} with the {@code [u0, v0, u1, v1]} quadrant of that parent covering {@code key}.
-     * Read-only on a miss: a missing parent is not requested, because the caller only wants it as a
-     * stand-in while {@code key} itself loads. Returns false (leaving {@code uvOut} untouched) when
-     * no coarser tile exists - at {@link TileMath#MAX_LOD}, before that parent has uploaded, or
-     * when a predicted parent's composition has gone stale (see {@link #bindFallbackChild}).
+     * Requests the exact tile behind a missing or incomplete slot - the miss branch of
+     * {@link #bind}. A {@link PredictedTileKeys#isPredicted predicted} key is routed to {@link
+     * PredictionTileService} instead of {@link TileService} - {@code TileService.requestTile}
+     * would throw on a {@code "!pred"} layer id, since {@code MapLayer.parse} doesn't know it.
      */
-    public boolean bindFallbackParent(final TileKey key, final float[] uvOut) {
-        if (key.lod() >= TileMath.MAX_LOD) {
-            return false;
+    public void request(final TileKey key) {
+        if (PredictedTileKeys.isPredicted(key)) {
+            predictionTiles.requestTile(key);
+        } else {
+            tiles.requestTile(key);
         }
-        final TileKey parent = new TileKey(
-            key.world(), key.dimension(), key.layerId(),
-            key.lod() + 1,
-            TileMath.parentTile(key.tileX()),
-            TileMath.parentTile(key.tileZ())
-        );
-        if (!bindFallbackIfFresh(parent)) {
-            return false;
-        }
-        TileMath.parentUv(key.tileX(), key.tileZ(), uvOut);
-        return true;
+    }
+
+    /** Read-only: whether {@code key} has a GPU texture, without touching the LRU order. */
+    public boolean resident(final TileKey key) {
+        return textures.containsKey(key);
     }
 
     /**
-     * Binds a resident finer tile for the children fallback, read-only like the parent probe.
-     * A predicted tile additionally passes {@link PredictionTileService#compositionCurrent}:
-     * only the viewport's own LOD recomposes, so a tile left stale behind a zoom still claims
-     * terrain the real layer has since filled in, and drawing it across LODs would paint
-     * fabricated terrain over resident real tiles. A refused stand-in leaves the gap showing
-     * the background until the tile's LOD is viewed again.
+     * Read-only: resident and fully composed - every region the tile covers made it into the
+     * texture - so the planner can draw it without a stand-in. Predicted tiles complete
+     * naturally because their updates are always full-tile.
      */
-    public boolean bindFallbackChild(final TileKey key) {
-        return bindFallbackIfFresh(key);
-    }
-
-    /** Residency plus the predicted-composition validity every cross-LOD probe is gated on. */
-    private boolean bindFallbackIfFresh(final TileKey key) {
-        if (PredictedTileKeys.isPredicted(key) && !predictionTiles.compositionCurrent(key)) {
-            return false;
-        }
-        return bindIfResident(key);
+    public boolean complete(final TileKey key) {
+        final TileTexture entry = textures.peek(key);
+        return entry != null && entry.coverage.isComplete();
     }
 
     /**
      * Binds a tile that is already resident, without requesting it when absent. Unlike
-     * {@link #bind}, a miss is silent and leaves the manager untouched, so a fallback probe can
-     * never pull a tile into the upload queue just to cover a gap. A hit still counts as a use,
-     * so a fallback texture that keeps covering the screen stays at the fresh end of the LRU
-     * exactly like a directly drawn one.
+     * {@link #bind}, a miss is silent and leaves the manager untouched; a hit still counts as
+     * a use, so the tile moves to the fresh end of the LRU exactly like a directly drawn one.
      */
     private boolean bindIfResident(final TileKey key) {
         final TileTexture entry = textures.get(key);
@@ -424,9 +452,12 @@ public final class TileTextureManager {
     /** Render thread, session end: drop every cached tile texture. */
     public void releaseAll() {
         assert RenderSystem.isOnRenderThread() : "TileTextureManager.releaseAll() must run on the render thread";
-        for (final Map.Entry<TileKey, TileTexture> entry : textures.entrySet()) {
+        final Iterator<Map.Entry<TileKey, TileTexture>> it = textures.iterator();
+        while (it.hasNext()) {
+            final Map.Entry<TileKey, TileTexture> entry = it.next();
             entry.getValue().texture.close();
             tiles.forgetTile(entry.getKey());
+            it.remove();
         }
         textures.clear();
         drawnThisFrame.clear();
@@ -438,7 +469,7 @@ public final class TileTextureManager {
     /** Render thread: drop only predicted textures, leaving captured map tiles intact. */
     public void releasePredicted() {
         assert RenderSystem.isOnRenderThread() : "TileTextureManager.releasePredicted() must run on the render thread";
-        final Iterator<Map.Entry<TileKey, TileTexture>> it = textures.entrySet().iterator();
+        final Iterator<Map.Entry<TileKey, TileTexture>> it = textures.iterator();
         int released = 0;
         while (it.hasNext()) {
             final Map.Entry<TileKey, TileTexture> entry = it.next();
