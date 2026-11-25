@@ -61,6 +61,16 @@ final class RecordingWaveSampler implements BaselineSampler, WaveComposer.BatchD
         return sparsePoints;
     }
 
+    /** Total sampler entries recorded across the per-tile, sparse, and batch dispatch shapes. */
+    long recordedCalls() {
+        return perTileCalls.size() + sparseCalls.size() + batchCalls.size();
+    }
+
+    /** Sampler entries recorded after a {@link #recordedCalls} snapshot, for phase-scoped pins. */
+    long sampledSince(final long mark) {
+        return recordedCalls() - mark;
+    }
+
     private static long pack(final int blockX, final int blockZ) {
         return ((long) blockX << 32) | (blockZ & 0xFFFFFFFFL);
     }

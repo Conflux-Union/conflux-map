@@ -22,6 +22,12 @@ on:
       - '.gitignore'
       - '.gitattributes'
       - '.github/CODEOWNERS'
+  workflow_dispatch:
+    inputs:
+      tile_acceptance:
+        description: Run the opt-in tile-acceptance client gametest on 1.21.4
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -462,6 +468,62 @@ jobs:
             versions/*/build/gametest-results.xml
             versions/*/build/gametest/logs/
             versions/*/build/gametest/crash-reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Stop Gradle daemon
+        if: always()
+        run: ./gradlew --stop
+  TileAcceptance-Gametest:
+    # Opt-in lane: runs the gated tile-acceptance gametest with -PtileAcceptance on.
+    # Fires only on a manual workflow_dispatch with the tile_acceptance input; the PR
+    # lanes never pass the property, so they never run this suite.
+    if: github.event_name == 'workflow_dispatch' && inputs.tile_acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: true
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v5
+      - name: Setup JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: '22'
+          distribution: 'temurin'
+      - name: Cache Gradle packages
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-unified-
+            ${{ runner.os }}-gradle-
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+      - name: Install software Vulkan and OpenCL drivers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers pocl-opencl-icd
+      - name: Run tile-acceptance client gametest
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          xvfb-run -a -s '-screen 0 1280x720x24' \
+            ./gradlew :1.21.4:runClientGameTest -PtileAcceptance \
+            --no-daemon --no-parallel --console=plain
+      - name: Upload tile-acceptance gametest logs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: tile-acceptance-gametest-logs-${{ github.sha }}
+          path: |
+            versions/*/build/client-gametest/logs/
+            versions/*/build/client-gametest/crash-reports/
           if-no-files-found: warn
           retention-days: 7
       - name: Stop Gradle daemon
