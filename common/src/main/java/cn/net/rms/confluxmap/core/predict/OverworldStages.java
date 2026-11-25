@@ -8,7 +8,7 @@ package cn.net.rms.confluxmap.core.predict;
  * through the package-private query planners ({@link #planLatticeQuery}, {@link
  * #planAnchorBiomeQuery}).
  */
-final class OverworldStages {
+public final class OverworldStages {
     private OverworldStages() {
     }
 
@@ -111,7 +111,7 @@ final class OverworldStages {
         COMPOSE
     }
 
-    static final int OVERWORLD_STAGE_COUNT = OverworldStage.values().length;
+    public static final int OVERWORLD_STAGE_COUNT = OverworldStage.values().length;
 
     /**
      * Per-tile mutable state carried across the overworld stages; one instance per sampling

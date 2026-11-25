@@ -1,0 +1,1905 @@
+package cn.net.rms.confluxmap.core.pyramid;
+
+import cn.net.rms.confluxmap.core.color.DaylightModel;
+import cn.net.rms.confluxmap.core.color.MapColorStyle;
+import cn.net.rms.confluxmap.core.color.XaeroMapStyle;
+import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.model.DimensionId;
+import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.SurfaceKind;
+import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.net.ChunkPatchCodec;
+import cn.net.rms.confluxmap.core.net.CorrectionProfile;
+import cn.net.rms.confluxmap.core.net.MapSyncCompatibility;
+import cn.net.rms.confluxmap.core.net.PatchCodec;
+import cn.net.rms.confluxmap.core.net.Proto;
+import cn.net.rms.confluxmap.core.predict.BaselineDeriver;
+import cn.net.rms.confluxmap.core.predict.BaselineGrid;
+import cn.net.rms.confluxmap.core.predict.BaselineSampler;
+import cn.net.rms.confluxmap.core.predict.CanopyStylizer;
+import cn.net.rms.confluxmap.core.predict.CorrectionStore;
+import cn.net.rms.confluxmap.core.predict.CorrectionTile;
+import cn.net.rms.confluxmap.core.predict.CountingSampler;
+import cn.net.rms.confluxmap.core.predict.DerivedGrid;
+import cn.net.rms.confluxmap.core.predict.FlatBaseline;
+import cn.net.rms.confluxmap.core.predict.LodSampling;
+import cn.net.rms.confluxmap.core.predict.NativeBaselineSampler;
+import cn.net.rms.confluxmap.core.predict.OverworldStages;
+import cn.net.rms.confluxmap.core.predict.PackedSurfacePlane;
+import cn.net.rms.confluxmap.core.predict.PredictedBiomeComposer;
+import cn.net.rms.confluxmap.core.predict.PredictedTileComposer;
+import cn.net.rms.confluxmap.core.predict.PredictedTileKeys;
+import cn.net.rms.confluxmap.core.predict.PredictionBaselineCache;
+import cn.net.rms.confluxmap.core.predict.PredictionDimensions;
+import cn.net.rms.confluxmap.core.predict.PredictionMipCache;
+import cn.net.rms.confluxmap.core.predict.PredictionState;
+import cn.net.rms.confluxmap.core.predict.PredictionTileService;
+import cn.net.rms.confluxmap.core.predict.PredictionTileShading;
+import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
+import cn.net.rms.confluxmap.core.predict.QuadrantLayout;
+import cn.net.rms.confluxmap.core.predict.SyncedMaterialPalette;
+import cn.net.rms.confluxmap.core.predict.WaveComposer;
+import cn.net.rms.confluxmap.core.predict.WorldPreset;
+import cn.net.rms.confluxmap.core.task.MapExecutors;
+import cn.net.rms.confluxmap.core.task.SessionGuard;
+import cn.net.rms.confluxmap.core.tile.BiomeTileKeys;
+import cn.net.rms.confluxmap.core.tile.TileService;
+import cn.net.rms.confluxmap.core.tile.TileUpdate;
+import cn.net.rms.confluxmap.core.util.ChunkRegionSlice;
+import cn.net.rms.confluxmap.core.util.TileMath;
+import cn.net.rms.confluxmap.nativepredict.GpuBackend;
+import cn.net.rms.confluxmap.nativepredict.PredictorVersion;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+/**
+ * The predicted plane's {@link TileSource} (plan §3.8): it owns the compose machinery -
+ * composeTile/precheckTile/shade, cubiomes sampling, staged wave membership, lower-LOD
+ * reduce, correction ingest, and the cursor metadata plane - while the scheduling state
+ * (dirty queue, waves, viewport pruning, dispatch tiers) stays in
+ * {@code PredictionTileService}, which forwards its compose requests here.
+ *
+ * <p>Lock order: {@code PredictionTileService}'s monitor first, this instance's second - this
+ * class never calls back into the host while holding its own monitor. Correction ingest hands
+ * work back to the scheduler through {@link Host} strictly outside its critical sections.
+ */
+public final class PredictedTileSource implements TileSource {
+    /**
+     * Construction default only - the client applies the MapQuality tier at startup, so this
+     * survives for tests: 64 entries' worth of bytes on each plane (16,989,184 B sample /
+     * 21,703,168 B derived), enough for one ordinary fullscreen viewport plus its next mip.
+     */
+    private static final long REUSABLE_SAMPLE_BUDGET_BYTES =
+        64L * PredictionBaselineCache.SAMPLE_ENTRY_BYTES;
+    private static final long REUSABLE_DERIVED_BUDGET_BYTES =
+        64L * PredictionMipCache.DERIVED_ENTRY_BYTES;
+
+    /** Wave members' sampler factory signature, mirroring {@link NativeBaselineSampler}'s constructor. */
+    public interface WaveSamplerFactory {
+        BaselineSampler create(int mcVersion, long seed, int nativeDim, int flags);
+    }
+
+    /**
+     * The scheduling host this source composes for: the dirty-tile enqueue paths correction
+     * ingest and reduce need, plus the reload generation the baseline cache key carries.
+     */
+    public interface Host {
+        void markDirty(TileKey key, long token);
+
+        void markBiomeDirtyIfRequested(TileKey key, long token);
+
+        long reloadGeneration();
+    }
+
+    /** One finished composition's generation cost: identity, sampled workload, backend, stage split, wall time. */
+    public record Composition(
+        TileUpdate update,
+        TileMetadata metadata,
+        PredictionMipCache.Tile tile,
+        long sampledPoints,
+        long stageGpuDelta,
+        long[] stageNanos,
+        long[] overworldStageNanos
+    ) {
+    }
+
+    public record TileMetadata(byte[] biomes, short[] surfaces) {
+        /**
+         * Int-domain surface height, or {@link BaselineGrid#NO_SURFACE}. Keeping this as the only
+         * read seam means callers never compare against the packed short sentinel.
+         */
+        public int surfaceYAt(final int pixel) {
+            final short packed = surfaces[pixel];
+            return packed == BaselineGrid.NO_SURFACE_SHORT ? BaselineGrid.NO_SURFACE : packed;
+        }
+    }
+
+    /**
+     * The compose context the facade stages on a {@link TileNode#pendingWork} so the generic
+     * {@link #compose(TileNode)} entry carries the same inputs the explicit
+     * {@link #composeTile(TileKey, long, PredictionViewMode, int)} shape does.
+     */
+    public record ComposeRequest(
+        long token,
+        PredictionViewMode requestedMode,
+        int currentNetherY
+    ) {
+    }
+
+    private final SessionGuard sessionGuard;
+    private final PredictionState state;
+    private final MapExecutors executors;
+    private final TileService uploads;
+    private final LongSupplier millisClock;
+    private final RealCoverageMask pixelMask;
+    private final Host host;
+    private final Supplier<WaveSamplerFactory> waveSamplerFactory;
+    private final Supplier<IntSupplier> servingEngineOverride;
+
+    private volatile CorrectionStore correctionStore;
+    private volatile DaylightModel daylightModel;
+    private volatile PredictionViewMode viewMode = PredictionViewMode.EVERYWHERE;
+    private volatile BooleanSupplier serverPolicyAllowsPrediction = () -> true;
+    private volatile MapColorStyle mapColorStyle = MapColorStyle.CONFLUX;
+    private volatile ConfluxConfig.VoidColumnColor voidColumnColor = ConfluxConfig.VoidColumnColor.OFF;
+    private final SyncedMaterialPalette syncedMaterials = new SyncedMaterialPalette();
+
+    /** Guarded by {@code this}: output-pixel metadata retained for fullscreen cursor/actions. */
+    private final Map<TileKey, TileMetadata> metadataTiles = new HashMap<>();
+    /** Tracked textures that were last composed under an older view mode. */
+    private final Set<TileKey> staleViewModeTiles = new HashSet<>();
+    /** Tracked textures whose local real-map coverage changed while they were off-screen. */
+    private final Set<TileKey> staleRealCoverageTiles = new HashSet<>();
+    /**
+     * Tiles this session composed but could not planar-cache (a synced flat baseline declared
+     * biome ids outside a byte). They can never enter the mip cache, so request dedup that
+     * consults the cache must consult this set instead or it re-enqueues them every frame.
+     */
+    private final Set<TileKey> nonCacheableTiles = new HashSet<>();
+    /** Recent CPU results used to build a coarser tile without resampling. */
+    private final PredictionMipCache mipCache = new PredictionMipCache(REUSABLE_DERIVED_BUDGET_BYTES);
+    /**
+     * Directly sampled baseline planes, keyed independently of corrections, styling, and view
+     * mode. Sits behind the mip cache: a mip hit serves finished planes, a baseline hit serves
+     * the sampled inputs for a fresh shade instead of paying the sampler again.
+     */
+    private final PredictionBaselineCache baselineCache =
+        new PredictionBaselineCache(REUSABLE_SAMPLE_BUDGET_BYTES);
+    /** Parent tiles waiting for one bounded disk-backed lower-LOD reduction. */
+    private final LinkedHashMap<TileKey, Long> lowerCoverageQueue = new LinkedHashMap<>();
+    private final Set<TileKey> lowerCoverageInFlight = new HashSet<>();
+    private final Set<TileKey> missingLowerCoverage = new HashSet<>();
+    private long lowerCoverageGeneration;
+    /** Live Nether current-layer biome plane height, with the generation that invalidates it. */
+    private volatile int netherBiomeY = PredictionDimensions.NETHER_ROOF_Y;
+    /** Guarded by {@code this}: rejects current-layer compositions started at an older pivot Y. */
+    private long netherBiomeGeneration;
+
+    /**
+     * The shared dependencies live with the facade (one session, one state, one upload queue);
+     * {@code pixelMask} is the facade's upload service's mask instance, so the local-authority
+     * viewport the capture side publishes governs these compositions too.
+     */
+    public PredictedTileSource(
+        final SessionGuard sessionGuard,
+        final PredictionState state,
+        final MapExecutors executors,
+        final TileService uploads,
+        final LongSupplier millisClock,
+        final RealCoverageMask pixelMask,
+        final Host host,
+        final Supplier<WaveSamplerFactory> waveSamplerFactory,
+        final Supplier<IntSupplier> servingEngineOverride
+    ) {
+        this.sessionGuard = sessionGuard;
+        this.state = state;
+        this.executors = executors;
+        this.uploads = uploads;
+        this.millisClock = millisClock;
+        this.pixelMask = pixelMask;
+        this.host = host;
+        this.waveSamplerFactory = waveSamplerFactory;
+        this.servingEngineOverride = servingEngineOverride;
+    }
+
+    /**
+     * Whether the composition last uploaded for {@code key} still matches the state it was
+     * composed under. A predicted tile's pixels are transparent exactly where real data won at
+     * compose time; once real coverage (or the view mode) changes under it, that mask overstates
+     * prediction until a recompose lands - and only the current viewport's LOD recomposes. The
+     * frame planner consults this to order the planes: a current tile draws above the real one,
+     * a stale one below it, so real data always wins where it exists.
+     */
+    public boolean compositionCurrent(final TileKey key) {
+        synchronized (this) {
+            return !staleRealCoverageTiles.contains(key) && !staleViewModeTiles.contains(key);
+        }
+    }
+
+    @Override
+    public boolean isCurrent(final TileNode node) {
+        return compositionCurrent(node.key);
+    }
+
+    @Override
+    public boolean serves(final TileKey key) {
+        return PredictedTileKeys.isPredicted(key)
+            && PredictionDimensions.layer(key.dimension()) != null
+            && state.predictable(key.dimension());
+    }
+
+    @Override
+    public TileUpdate compose(final TileNode node) {
+        if (!(node.pendingWork instanceof ComposeRequest request)) {
+            return null;
+        }
+        final Composition composition = composeTile(
+            node.key, request.token(), request.requestedMode(), request.currentNetherY()
+        );
+        return composition == null ? null : composition.update();
+    }
+
+    /**
+     * Deviation 3: a mip/baseline hit needs only shade and mask. The decision runs the same
+     * precheck the compose itself will run, so a hit admitted through the cheap channel is the
+     * same hit the composition would land; without a staged {@link ComposeRequest} the answer is
+     * conservatively false. Consulted by the scheduler's cheap channel once the plane is wired
+     * onto it (Task 2.9); the facade's legacy dispatch does not read it.
+     */
+    @Override
+    public boolean cheapFor(final TileNode node) {
+        if (!(node.pendingWork instanceof ComposeRequest request)) {
+            return false;
+        }
+        final CompositionPlan plan = precheckTile(
+            node.key, request.token(), request.requestedMode(), request.currentNetherY()
+        );
+        return plan != null && (plan.cached() != null || plan.servedGrid() != null);
+    }
+
+    /**
+     * The admission order is the pyramid-side PredictedAdmission, wired when the demand cutover
+     * moves prediction scheduling onto the pyramid (Task 2.9); until then the facade's legacy
+     * dispatch keeps its own tier order and nothing reads this.
+     */
+    @Override
+    public AdmissionPolicy admission() {
+        return null;
+    }
+
+
+    public PredictionViewMode viewMode() {
+        return viewMode;
+    }
+
+    /**
+     * Writes the mode and marks every requested tile stale in one critical section; returns
+     * false when the mode did not change, in which case the caller does nothing.
+     */
+    public boolean beginViewModeChange(
+        final PredictionViewMode nextMode,
+        final Set<TileKey> requestedTiles
+    ) {
+        synchronized (this) {
+            if (nextMode == viewMode) {
+                return false;
+            }
+            viewMode = nextMode;
+            staleViewModeTiles.addAll(requestedTiles);
+            return true;
+        }
+    }
+
+    /** Caller snapshots under its own monitor; the list is a copy, safe to iterate unlocked. */
+    public List<TileKey> viewModeStaleSnapshot() {
+        synchronized (this) {
+            return new ArrayList<>(staleViewModeTiles);
+        }
+    }
+
+    /** As {@link #viewModeStaleSnapshot()} for the real-coverage staleness set. */
+    public List<TileKey> realCoverageStaleSnapshot() {
+        synchronized (this) {
+            return new ArrayList<>(staleRealCoverageTiles);
+        }
+    }
+
+    /** Marks one tracked tile stale because the real coverage under it changed. */
+    public void markRealCoverageStale(final TileKey key) {
+        synchronized (this) {
+            staleRealCoverageTiles.add(key);
+        }
+    }
+
+    /**
+     * Server feature gate for the prediction underlay. When the companion forbids prediction,
+     * every composition and cache read resolves to {@link PredictionViewMode#VISITED_ONLY}, which
+     * emits no predicted pixels: the underlay vanishes while the locally captured REAL layer and
+     * the upload queue keep working. The supplier stays {@code () -> true} on the common side;
+     * only the client wires the companion policy in.
+     */
+    public void setServerPolicyAllowsPrediction(final BooleanSupplier allowed) {
+        serverPolicyAllowsPrediction = allowed == null ? () -> true : allowed;
+    }
+
+    public void setMapColorStyle(final MapColorStyle style) {
+        mapColorStyle = style == null ? MapColorStyle.CONFLUX : style;
+    }
+
+    public void setVoidColumnColor(final ConfluxConfig.VoidColumnColor color) {
+        voidColumnColor = color == null ? ConfluxConfig.VoidColumnColor.OFF : color;
+    }
+
+    public void bindDaylightModel(final DaylightModel model) {
+        this.daylightModel = model;
+    }
+
+    public SyncedMaterialPalette syncedMaterials() {
+        return syncedMaterials;
+    }
+
+    public void bindCorrectionStore(final CorrectionStore store) {
+        this.correctionStore = store;
+    }
+
+    /** The effective view mode: the composing mode, clamped by the companion policy gate. */
+    public PredictionViewMode effectiveViewMode() {
+        return serverPolicyAllowsPrediction.getAsBoolean()
+            ? viewMode
+            : PredictionViewMode.VISITED_ONLY;
+    }
+
+    /**
+     * Applies a MapQuality tier: the tier's tile count stays the input and translates 1:1 into
+     * per-entry byte budgets sized on the measured per-entry cost - the sample worst case and
+     * the uncorrected derived entry, separate per plane (Decision 1 + 2, Deviation 7). The
+     * legacy 256-entry sample clamp is gone, so the 512/1024 tiers pass through unscaled.
+     */
+    public void setCacheLimit(final int limit) {
+        mipCache.setBudget((long) limit * PredictionMipCache.DERIVED_ENTRY_BYTES);
+        baselineCache.setBudget((long) limit * PredictionBaselineCache.SAMPLE_ENTRY_BYTES);
+    }
+
+    /** Test-support only: the derived plane's byte budget. */
+    public long cacheBudgetForTest() {
+        return mipCache.budgetForTest();
+    }
+
+    /** Test-support only: how many baseline plane sets the reuse cache currently holds. */
+    public int baselineCacheSizeForTest() {
+        return baselineCache.size();
+    }
+
+
+    /** The metadata slot one tile published, or null before it composed. */
+    public TileMetadata metadata(final TileKey key) {
+        synchronized (this) {
+            return metadataTiles.get(key);
+        }
+    }
+
+    public void pruneMetadata(final Predicate<TileKey> retain) {
+        synchronized (this) {
+            metadataTiles.keySet().removeIf(key -> !retain.test(key));
+        }
+    }
+
+    public void clearMetadata() {
+        synchronized (this) {
+            metadataTiles.clear();
+        }
+    }
+
+    /** Whether the planar caches have anything for one tile: an exact mip entry or a known non-cacheable result. */
+    public boolean planarCacheCovers(final TileKey key) {
+        synchronized (this) {
+            return mipCache.exact(key) != null || nonCacheableTiles.contains(key);
+        }
+    }
+
+    /** Whether the mip plane holds a lower-coverage record for one tile (the reload resweep gate). */
+    public boolean hasLowerCoverageEntry(final TileKey key) {
+        synchronized (this) {
+            return mipCache.lowerCoverageValidatedAt(key) != PredictionMipCache.MISSING;
+        }
+    }
+
+    /** The persisted correction tile for one position, or null when no store is bound. */
+    public CorrectionTile storedCorrections(
+        final DimensionId dimension, final int lod, final int tileX, final int tileZ
+    ) {
+        final CorrectionStore store = state.manualSeed() ? null : correctionStore;
+        return store == null ? null : store.get(dimension, lod, tileX, tileZ);
+    }
+
+    /** Received server terrain only. The seed baseline has no evaluated coverage bits. */
+    public byte[] synchronizedCoverage(final TileKey key) {
+        final CorrectionStore corrections = correctionStore;
+        if (corrections == null || state.manualSeed()) {
+            return null;
+        }
+        return corrections.loadedCoverage(key.world(), key.dimension(), key.lod(), key.tileX(), key.tileZ());
+    }
+
+    /**
+     * Drops the composed state a session end (or a manual reload) must not leak: stale marks,
+     * the metadata plane, both caches, and the reduce queues. In-flight reductions release their
+     * own queue slots on the way out; the reload generation itself belongs to the host.
+     */
+    public void clearCachedState() {
+        synchronized (this) {
+            staleViewModeTiles.clear();
+            nonCacheableTiles.clear();
+            staleRealCoverageTiles.clear();
+            metadataTiles.clear();
+            mipCache.clear();
+            baselineCache.clear();
+            lowerCoverageQueue.clear();
+            missingLowerCoverage.clear();
+        }
+    }
+
+    /** Commits one finished composition's cache-side products (the host submits the upload). */
+    public void commitComposition(final TileKey key, final Composition composition) {
+        synchronized (this) {
+            metadataTiles.put(metadataKey(key), composition.metadata());
+            // A null tile means "not planar-cacheable" (see planarTile): it still
+            // composed and uploads, it just never enters the mip cache. Recording the
+            // key lets per-frame request dedup skip it without a cache to consult.
+            if (composition.tile() != null) {
+                mipCache.put(key, composition.tile());
+            } else {
+                nonCacheableTiles.add(key);
+            }
+            staleViewModeTiles.remove(key);
+            staleRealCoverageTiles.remove(key);
+        }
+    }
+
+    /** Removes one tile's planar-cache entry (the mip plane). */
+    public void invalidateCachedTile(final TileKey key) {
+        mipCache.remove(key);
+    }
+
+    /** Removes one tile's planar-cache entry and every ancestor's up the LOD chain. */
+    public void invalidateCachedTileAndAncestors(final TileKey key) {
+        mipCache.remove(key);
+        TileKey ancestor = key;
+        while (ancestor.lod() < TileMath.MAX_LOD) {
+            ancestor = new TileKey(
+                ancestor.world(), ancestor.dimension(), ancestor.layerId(), ancestor.lod() + 1,
+                Math.floorDiv(ancestor.tileX(), 2), Math.floorDiv(ancestor.tileZ(), 2)
+            );
+            mipCache.remove(ancestor);
+        }
+    }
+
+
+    /** The debounced pivot Y the live Nether current-layer biome plane composes at. */
+    public int netherBiomeY() {
+        return netherBiomeY;
+    }
+
+    /** The generation that rejects current-layer compositions started at an older pivot Y. */
+    public long netherBiomeGeneration() {
+        synchronized (this) {
+            return netherBiomeGeneration;
+        }
+    }
+
+    /**
+     * Applies a new pivot Y: writes it and bumps the invalidation generation in one critical
+     * section. Returns false when the pivot did not change, in which case the caller does nothing.
+     */
+    public boolean updateNetherBiomeY(final int blockY) {
+        synchronized (this) {
+            if (netherBiomeY == blockY) {
+                return false;
+            }
+            netherBiomeY = blockY;
+            netherBiomeGeneration++;
+            return true;
+        }
+    }
+
+
+    public Composition composeTile(final TileKey key, final long token) {
+        return composeTile(key, token, effectiveViewMode(), netherBiomeY);
+    }
+
+    public Composition composeTile(
+        final TileKey key,
+        final long token,
+        final PredictionViewMode requestedMode,
+        final int currentNetherY
+    ) {
+        final CompositionPlan plan = precheckTile(key, token, requestedMode, currentNetherY);
+        if (plan == null) {
+            return null;
+        }
+        if (plan.cached() != null) {
+            return plan.cached();
+        }
+        if (plan.servedGrid() != null) {
+            return composeSampledTile(
+                plan, plan.servedGrid(), plan.servedDerived(), plan.servedQuadrantMask(),
+                0L, 0L, null, null
+            );
+        }
+        final BaselineGrid grid;
+        final DerivedGrid derived;
+        final QuadrantLayout quadrants = state.quadrantLayout(key.dimension());
+        final QuadrantLayout.Mask quadrantMask;
+        final boolean timing = PredictionTileService.debugTimingEnabled();
+        CountingSampler counting = null;
+        long[] overworldStageSink = null;
+        long stageGpuDelta = 0L;
+        if (plan.lowerNetherBiome()) {
+            final BaselineSampler injected = testInjectedSampler(plan);
+            final NativeBaselineSampler nativeSampler = injected == null
+                ? new NativeBaselineSampler(
+                    state.mcVersion(), plan.seed(), plan.nativeDim(),
+                    state.cubiomesFlags(key.dimension())
+                )
+                : null;
+            final BaselineSampler sampler;
+            if (injected != null) {
+                sampler = injected;
+            } else if (timing) {
+                counting = new CountingSampler(nativeSampler);
+                sampler = counting;
+            } else {
+                sampler = nativeSampler;
+            }
+            final long stagesBefore = timing && nativeSampler != null ? nativeSampler.gpuStageStats() : 0L;
+            grid = LodSampling.sampleNetherBiomesAtY(
+                sampler, plan.lod(), plan.tileOriginX(), plan.tileOriginZ(), plan.netherY()
+            );
+            if (timing && nativeSampler != null) {
+                stageGpuDelta = nativeSampler.gpuStageStats() - stagesBefore;
+            }
+            if (grid == null) {
+                return null;
+            }
+            // Only flat quadrants carry a configured uniform biome; cleared quadrants keep the
+            // real sampled biomes quadra-gen preserved.
+            if (quadrants != null) {
+                quadrants.applyBiomes(grid);
+            }
+            derived = BaselineDeriver.derive(grid);
+            quadrantMask = null;
+        } else {
+            final FlatBaseline flat = state.flatBaseline(key.dimension());
+            if (isSuperflat(key.dimension())) {
+                // Superflat: every column is the same known surface - no seed, no native sampling.
+                grid = flat.toBaselineGrid();
+                derived = flat.toDerivedGrid();
+                quadrantMask = flatQuadrantMask(key.dimension());
+            } else {
+                final BaselineSampler injected = testInjectedSampler(plan);
+                final NativeBaselineSampler nativeSampler = injected == null
+                    ? new NativeBaselineSampler(
+                        state.mcVersion(), plan.seed(), plan.nativeDim(),
+                        state.cubiomesFlags(key.dimension())
+                    )
+                    : null;
+                final BaselineSampler sampler;
+                if (injected != null) {
+                    sampler = injected;
+                } else if (timing) {
+                    counting = new CountingSampler(nativeSampler);
+                    sampler = counting;
+                } else {
+                    sampler = nativeSampler;
+                }
+                final boolean overworldBiomeView = BiomeTileKeys.isBiome(key)
+                    && key.dimension().equals(DimensionId.OVERWORLD);
+                final long stagesBefore = timing && nativeSampler != null
+                    ? nativeSampler.gpuStageStats() : 0L;
+                if (overworldBiomeView) {
+                    // The biome-identity view never reads terrain: biomes come from the
+                    // terrain-free sampler path, and the canopy (a terrain-map color pass) is
+                    // dead work for the flat-color composer.
+                    grid = LodSampling.sampleOverworldBiomes(
+                        sampler, plan.lod(), plan.tileOriginX(), plan.tileOriginZ()
+                    );
+                    if (timing && nativeSampler != null) {
+                        stageGpuDelta = nativeSampler.gpuStageStats() - stagesBefore;
+                    }
+                    if (grid == null) {
+                        return null;
+                    }
+                    if (quadrants != null) {
+                        quadrants.applyBiomes(grid);
+                    }
+                    derived = BaselineDeriver.derive(grid);
+                    quadrantMask = null;
+                } else {
+                    final long[] overworldStageNanos = timing
+                        ? new long[OverworldStages.OVERWORLD_STAGE_COUNT] : null;
+                    grid = key.dimension().equals(DimensionId.NETHER)
+                        ? LodSampling.sampleNetherRoof(
+                            sampler, plan.lod(), plan.tileOriginX(), plan.tileOriginZ()
+                        )
+                        : LodSampling.sample(
+                            sampler, plan.end(), plan.lod(),
+                            plan.tileOriginX(), plan.tileOriginZ(), overworldStageNanos
+                        );
+                    if (timing && nativeSampler != null) {
+                        stageGpuDelta = nativeSampler.gpuStageStats() - stagesBefore;
+                    }
+                    if (grid == null) {
+                        return null;
+                    }
+                    final OverworldSampled sampled = finishOverworldSample(plan, grid);
+                    derived = sampled.derived();
+                    quadrantMask = sampled.quadrantMask();
+                    overworldStageSink = overworldStageNanos;
+                }
+            }
+        }
+        return composeSampledTile(
+            plan, grid, derived, quadrantMask,
+            counting == null ? 0L : counting.points(), stageGpuDelta,
+            counting == null ? null : counting.stageNanos(), overworldStageSink
+        );
+    }
+
+    /**
+     * One wave member's composition: the shared precheck (a cache-served member bypasses the
+     * stages but still attends every barrier), the staged sampling, then the same overworld
+     * post-sampling steps and tail as the single-shot path.
+     */
+    public Composition composeStagedMember(
+        final WaveComposer wave,
+        final int index,
+        final TileKey key,
+        final long token,
+        final PredictionViewMode requestedMode,
+        final int currentNetherY
+    ) {
+        final CompositionPlan plan = precheckTile(key, token, requestedMode, currentNetherY);
+        if (plan == null || plan.cached() != null) {
+            wave.bypassMember(index);
+            wave.runMember(index);
+            return plan == null ? null : plan.cached();
+        }
+        if (plan.servedGrid() != null) {
+            // Same bypass protocol as a mip-served member: decided before the stages, but it
+            // still attends every barrier and releases its reservation through runMember.
+            wave.bypassMember(index);
+            wave.runMember(index);
+            return composeSampledTile(
+                plan, plan.servedGrid(), plan.servedDerived(), plan.servedQuadrantMask(),
+                0L, 0L, null, null
+            );
+        }
+        if (!wave.runMember(index)) {
+            return null;
+        }
+        final OverworldSampled sampled = finishOverworldSample(plan, wave.grid(index));
+        // Wave members account per-tile sampling plus their batch shares; stageGpuDelta stays 0 -
+        // the GPU stage counters are per-context and the batch lands on the leader's context.
+        return composeSampledTile(
+            plan, wave.grid(index), sampled.derived(), sampled.quadrantMask(),
+            wave.sampledPoints(index), 0L, wave.stageNanos(index),
+            wave.overworldStageNanos(index)
+        );
+    }
+
+    /** Post-sampling overworld terrain steps shared by the single-shot path and wave members. */
+    private OverworldSampled finishOverworldSample(final CompositionPlan plan, final BaselineGrid grid) {
+        final DerivedGrid derived = BaselineDeriver.derive(grid);
+        if (!BiomeTileKeys.isBiome(plan.key())) {
+            CanopyStylizer.apply(
+                derived, grid, plan.seed(), plan.lod(), plan.tileOriginX(), plan.tileOriginZ()
+            );
+        }
+        final QuadrantLayout quadrants = state.quadrantLayout(plan.key().dimension());
+        // Quadrant layouts (quadra-gen) overwrite their columns after derivation and canopy, so
+        // synthetic trees cannot survive in a cleared or flat quadrant. The companion's
+        // PatchBuilder masks its residual baseline with the same code.
+        return new OverworldSampled(derived, quadrants == null ? null : quadrants.apply(grid, derived));
+    }
+
+    /** The fresh-sampled tail both composition shapes share: shade, sync planes, masking, upload. */
+    private Composition composeSampledTile(
+        final CompositionPlan plan,
+        final BaselineGrid grid,
+        final DerivedGrid derived,
+        final QuadrantLayout.Mask quadrantMask,
+        final long sampledPoints,
+        final long stageGpuDelta,
+        final long[] stageNanos,
+        final long[] overworldStageNanos
+    ) {
+        final TileKey key = plan.key();
+        final CorrectionTile directCorrections = plan.directCorrections();
+        final int[] pixels = shade(
+            key, derived, grid, directCorrections, plan.compositionMode(), quadrantMask
+        );
+        final byte[] syncEvaluated = directCorrections == null
+            ? new byte[PatchCodec.MASK_BYTES] : directCorrections.copyEvaluated();
+        // No server differential means no column can be an evaluated sync pixel, so the
+        // chunk-granular revision plane is left unallocated instead of being filled with
+        // Long.MIN_VALUE.
+        final long[] syncChunkSourceRevisions = directCorrections == null
+            ? null : directCorrections.copyChunkSourceRevisions();
+        final byte[] blockLight = directCorrections == null
+            ? new byte[PatchCodec.PIXELS] : directCorrections.copyBlockLight();
+        pixelMask.maskPredictedPixels(
+            realKey(key), pixels, syncEvaluated, syncChunkSourceRevisions,
+            directCorrections == null
+                ? CorrectionProfile.LEGACY_V1 : directCorrections.correctionProfile()
+        );
+        final PredictionTileShading.AppliedLighting appliedLighting =
+            PredictionTileShading.applyLayerLighting(
+                key, pixels, blockLight, plan.style(), daylightModel
+            );
+        final PredictionMipCache.Tile planar = planarTile(
+            key, grid, derived, blockLight, syncEvaluated, syncChunkSourceRevisions,
+            plan.directHasServerState(), plan.directValidatedAt(),
+            directCorrections == null
+                ? CorrectionProfile.LEGACY_V1 : directCorrections.correctionProfile()
+        );
+        publishBaseline(plan, grid, planar);
+        return new Composition(
+            PredictionTileShading.tileUpdate(
+                key, pixels, blockLight, appliedLighting.daylight(), appliedLighting.gamma(),
+                plan.style()
+            ),
+            new TileMetadata(
+                biomeIds(grid, directCorrections, grid),
+                surfaceYs(derived, directCorrections, derived)
+            ),
+            planar,
+            sampledPoints,
+            stageGpuDelta,
+            stageNanos,
+            overworldStageNanos
+        );
+    }
+
+    /**
+     * Publishes the directly sampled planes behind this composition. Only a baseline-eligible
+     * miss publishes: a hit already owns its entry, supersampled grids cannot round-trip their
+     * sub-samples, and a tile whose identity (token, generation, serving engine) changed between
+     * lookup and publication belongs to a state this cache no longer serves - a late composition
+     * must never refill a reloaded session's entries.
+     */
+    private void publishBaseline(
+        final CompositionPlan plan, final BaselineGrid grid, final PredictionMipCache.Tile planar
+    ) {
+        final PredictionBaselineCache.Key key = plan.baselineKey();
+        if (key == null || planar == null || plan.servedBaseline() != null || grid.supersampled()) {
+            return;
+        }
+        final int baselineNetherY = plan.lowerNetherBiome() ? plan.netherY() : 0;
+        if (!key.equals(baselineCacheKey(
+            plan.key(), plan.token(), baselineNetherY, servingEngineSnapshot()
+        ))) {
+            return;
+        }
+        baselineCache.put(key, planar);
+    }
+
+    /** The composition's sampler: the test-injected fake (same seam as the wave factory) wins. */
+    private BaselineSampler testInjectedSampler(final CompositionPlan plan) {
+        final WaveSamplerFactory factory = waveSamplerFactory.get();
+        return factory == null
+            ? null
+            : factory.create(
+                state.mcVersion(), plan.seed(), plan.nativeDim(),
+                state.cubiomesFlags(plan.key().dimension())
+            );
+    }
+
+    /**
+     * The effective backend identity this session's planes are being produced under: the engine
+     * mode alone cannot separate results (GPU auto silently serves the exact CPU reference when
+     * no OpenCL device survives), so the probed device and the engine's death latch decide. A
+     * dead engine keeps its mode and device name while serving the CPU loops, so without the
+     * latch check a GPU-death fallback would keep reading and writing the GPU identity. Mixed
+     * or unknown states read as {@link PredictionBaselineCache#ENGINE_NONE}, which still keys
+     * entries consistently - only identity *changes* between lookup and publication reject an
+     * entry.
+     */
+    private int servingEngineSnapshot() {
+        final IntSupplier override = servingEngineOverride.get();
+        if (override != null) {
+            return override.getAsInt();
+        }
+        return servingEngine(GpuBackend.stats());
+    }
+
+    /**
+     * Pure mapping from one stats snapshot to the baseline-cache engine identity: OFF and a
+     * dead or device-less engine all serve the CPU reference, everything else with a probed
+     * device is the GPU.
+     */
+    public static int servingEngine(final GpuBackend.GpuStats stats) {
+        if (stats == null) {
+            return PredictionBaselineCache.ENGINE_NONE;
+        }
+        if (GpuBackend.modeOff(stats.engineMode()) || stats.engineDead()) {
+            return PredictionBaselineCache.ENGINE_CPU;
+        }
+        final String device = stats.device();
+        return device == null || device.isEmpty()
+            ? PredictionBaselineCache.ENGINE_CPU
+            : PredictionBaselineCache.ENGINE_GPU;
+    }
+
+    private PredictionBaselineCache.Key baselineCacheKey(
+        final TileKey key, final long token, final int netherY, final int servingEngine
+    ) {
+        final PredictionState state = this.state;
+        return new PredictionBaselineCache.Key(
+            key, token, host.reloadGeneration(), state.seed(), state.mcVersion(),
+            state.preset(key.dimension()), state.flatBaseline(key.dimension()),
+            state.quadrantLayout(key.dimension()), netherY, servingEngine
+        );
+    }
+
+    /**
+     * The pre-sampling section of every composition: session/layer gates plus the two cache
+     * planes. Returns null when the tile must not compose at all, a plan whose {@link
+     * CompositionPlan#cached()} composition is already complete on a cache hit, and otherwise
+     * the plan the sampling branches and the fresh tail consume.
+     */
+    private CompositionPlan precheckTile(
+        final TileKey key,
+        final long token,
+        final PredictionViewMode requestedMode,
+        final int currentNetherY
+    ) {
+        final SessionGuard.Session session = sessionGuard.current();
+        if (!sessionGuard.isCurrent(token) || !session.active()
+            || !key.world().equals(session.world()) || !key.dimension().equals(session.dimension())
+            || !state.predictable(key.dimension())) {
+            return null;
+        }
+        final int nativeDim = PredictionDimensions.nativeDim(key.dimension());
+        if (nativeDim == Integer.MIN_VALUE) {
+            return null;
+        }
+        final MapLayer expectedLayer = PredictionDimensions.layer(key.dimension());
+        final MapLayer requestedLayer;
+        try {
+            requestedLayer = MapLayer.parse(BiomeTileKeys.baseLayerId(key));
+        } catch (final IllegalArgumentException e) {
+            return null;
+        }
+        final boolean lowerNetherBiome = BiomeTileKeys.isBiome(key)
+            && isLowerNetherLayer(key.dimension(), requestedLayer);
+        if (!requestedLayer.equals(expectedLayer) && !lowerNetherBiome) {
+            return null;
+        }
+        final int netherY = requestedLayer.type() == MapLayer.Type.NETHER_SLICE
+            ? requestedLayer.param()
+            : currentNetherY;
+
+        final int lod = key.lod();
+        final int tileOriginX = key.originBlockX();
+        final int tileOriginZ = key.originBlockZ();
+        // Clamped here so every entry path (setViewMode, snapshotTile, background composition)
+        // lands on the same shading mode.
+        final PredictionViewMode compositionMode = serverPolicyAllowsPrediction.getAsBoolean()
+            ? requestedMode == null ? PredictionViewMode.EVERYWHERE : requestedMode
+            : PredictionViewMode.VISITED_ONLY;
+
+        // Two cache planes are checked in cost order: this tile's own last composition (identical
+        // pixels, nothing to aggregate) and then the four children aggregated to this LOD. Both
+        // let the tile skip native sampling, canopy styling and colouring entirely, which is what
+        // keeps a re-requested (re-evicted texture, view-mode re-entry, LOD return) tile cheap.
+        final PredictionMipCache.Tile exact = mipCache.exact(key);
+        final PredictionMipCache.Tile lower = exact != null
+            ? null : mipCache.lowerTile(key);
+        final CorrectionStore store = lowerNetherBiome || state.manualSeed()
+            ? null : correctionStore;
+        final CorrectionTile storedCorrections = store == null
+            ? null
+            : store.get(key.dimension(), lod, key.tileX(), key.tileZ());
+        final CorrectionTile directCorrections = supportsCorrectionBaseline(
+            storedCorrections, PredictorVersion.full()
+        ) ? storedCorrections : null;
+        final boolean directHasServerState = directCorrections != null
+            && directCorrections.hasCommittedState();
+        final long directValidatedAt = directCorrections == null
+            ? 0L
+            : directCorrections.reusableValidatedAtMillis();
+        final long nowMillis = millisClock.getAsLong();
+        final MapColorStyle style = mapColorStyle;
+        final PredictionMipCache.Tile reusable = reusableCacheTile(
+            exact, lower, nowMillis, directHasServerState, directValidatedAt
+        );
+        if (reusable != null) {
+            // The cached tile carries derived planes, not pixels: rebuild the grids it encodes
+            // and re-run the fresh path's own composer seam (shade), so the hit is bit-identical
+            // to a fresh composition and tracks the live styling instead of the composing-time
+            // one.
+            final DerivedGrid cachedDerived = new DerivedGrid();
+            final BaselineGrid cachedGrid = new BaselineGrid(lod, tileOriginX, tileOriginZ);
+            reconstructGrids(reusable, cachedGrid, cachedDerived);
+            final QuadrantLayout.Mask quadrantMask =
+                reapplyCachedLayering(key, cachedGrid, cachedDerived);
+            final int[] pixels = shade(
+                key, cachedDerived, cachedGrid, directCorrections, compositionMode, quadrantMask
+            );
+            // Live corrections win; the cached planes are the no-corrections fallback - the same
+            // expressions the fresh path derives these planes with.
+            final byte[] syncEvaluated = directCorrections == null
+                ? reusable.syncEvaluated() : directCorrections.copyEvaluated();
+            final long[] syncChunkSourceRevisions = directCorrections == null
+                ? reusable.syncChunkSourceRevisions() : directCorrections.copyChunkSourceRevisions();
+            final byte[] blockLight = directCorrections == null
+                ? reusable.blockLight() : directCorrections.copyBlockLight();
+            pixelMask.maskPredictedPixels(
+                realKey(key), pixels, syncEvaluated, syncChunkSourceRevisions,
+                directCorrections == null
+                    ? reusable.correctionProfile() : directCorrections.correctionProfile()
+            );
+            final PredictionTileShading.AppliedLighting appliedLighting =
+                PredictionTileShading.applyLayerLighting(
+                    key, pixels, blockLight, style, daylightModel
+                );
+            return new CompositionPlan(
+                key, token, compositionMode, style, lowerNetherBiome, netherY, lod, tileOriginX,
+                tileOriginZ, state.seed(), nativeDim, directCorrections, directHasServerState,
+                directValidatedAt,
+                new Composition(
+                    PredictionTileShading.tileUpdate(
+                        key, pixels, blockLight, appliedLighting.daylight(), appliedLighting.gamma(),
+                        style
+                    ),
+                    new TileMetadata(
+                        biomeIds(cachedGrid, directCorrections, cachedGrid),
+                        surfaceYs(cachedDerived, directCorrections, cachedDerived)
+                    ),
+                    reusable,
+                    0L,
+                    0L,
+                    null,
+                    null
+                ),
+                null, null, null, null, null
+            );
+        }
+        // Third cache plane, behind the mip tiles: directly sampled baselines. Independent of
+        // corrections and styling, so it serves exactly where the mip planes cannot - an
+        // expired correction window or a mip eviction would otherwise re-pay the sampler for
+        // inputs nothing but the sampler can produce. Superflat grids carry their own fixed
+        // texture origin and never sample, so they neither read nor publish entries.
+        final int baselineNetherY = lowerNetherBiome ? netherY : 0;
+        final PredictionBaselineCache.Key baselineKey = isSuperflat(key.dimension())
+            ? null
+            : baselineCacheKey(key, token, baselineNetherY, servingEngineSnapshot());
+        final PredictionBaselineCache.Planes baseline = baselineKey == null
+            ? null
+            : baselineCache.get(baselineKey);
+        final BaselineGrid servedGrid;
+        final DerivedGrid servedDerived;
+        final QuadrantLayout.Mask servedQuadrantMask;
+        if (baseline != null) {
+            servedGrid = new BaselineGrid(lod, tileOriginX, tileOriginZ);
+            servedDerived = new DerivedGrid();
+            baseline.reconstruct(servedGrid, servedDerived);
+            servedQuadrantMask = reapplyCachedLayering(key, servedGrid, servedDerived);
+        } else {
+            servedGrid = null;
+            servedDerived = null;
+            servedQuadrantMask = null;
+        }
+        return new CompositionPlan(
+            key, token, compositionMode, style, lowerNetherBiome, netherY, lod, tileOriginX,
+            tileOriginZ, state.seed(), nativeDim, directCorrections, directHasServerState,
+            directValidatedAt, null, servedGrid, servedDerived, servedQuadrantMask,
+            baseline, baselineKey
+        );
+    }
+
+    /**
+     * The single composer invocation both composition paths run: the fresh path right after
+     * sampling and canopy, the cache-hit path after rebuilding the grids from a cached tile's
+     * planes. Sharing this seam is what makes a cache hit bit-identical to a fresh composition by
+     * construction rather than by luck; styling inputs (palette, map-color style, ambient tint)
+     * are read live here, so a re-shade tracks the current settings instead of stale ones.
+     */
+    private int[] shade(
+        final TileKey key,
+        final DerivedGrid derived,
+        final BaselineGrid grid,
+        final CorrectionTile directCorrections,
+        final PredictionViewMode compositionMode,
+        final QuadrantLayout.Mask quadrantMask
+    ) {
+        if (BiomeTileKeys.isBiome(key)) {
+            return PredictedBiomeComposer.compose(
+                derived, grid, directCorrections, compositionMode, key.lod(), derived, grid,
+                voidColumnColor.argb()
+            );
+        }
+        final MapColorStyle style = mapColorStyle;
+        final int baselineMapColorId = baselineMapColorId(key);
+        return PredictedTileComposer.compose(
+            derived, grid, state.palette(), directCorrections, compositionMode, key.lod(),
+            baselineMapColorId, derived, grid, baselineMapColorId,
+            !key.dimension().equals(DimensionId.NETHER),
+            PredictionTileShading.ambientLightTint(key, style),
+            syncedMaterials, style, XaeroMapStyle.shadowFor(key.dimension()),
+            quadrantMask == null ? null : quadrantMask.mapColorOverrides(),
+            quadrantMask == null ? null : quadrantMask.topMaterials(),
+            voidColumnColor.argb()
+        );
+    }
+
+    /**
+     * The compose-wide vanilla map colour non-corrected baseline pixels paint: a superflat's
+     * actual top block, the fixed Nether roof plane, or the biome palette. Purely a function of
+     * the tile's identity and live state, so both composition paths derive the same value.
+     */
+    private int baselineMapColorId(final TileKey key) {
+        if (isSuperflat(key.dimension())) {
+            return state.flatBaseline(key.dimension()).mapColorId();
+        }
+        // Terrain mode owns the roof material, while the separate biome composer owns
+        // biome identity. Treat the fixed Nether plane like a uniform bedrock superflat.
+        return key.dimension().equals(DimensionId.NETHER)
+            ? PredictionDimensions.NETHER_ROOF_MAP_COLOR_ID
+            : Proto.MAP_COLOR_NONE;
+    }
+
+    /** Whether the dimension composes from a uniform flat baseline instead of sampled terrain. */
+    public boolean isSuperflat(final DimensionId dimension) {
+        return state.preset(dimension) == WorldPreset.FLAT && state.flatBaseline(dimension) != null;
+    }
+
+    /** A whole-dimension flat surface declares the same top material in every quadrant. */
+    private QuadrantLayout.Mask flatQuadrantMask(final DimensionId dimension) {
+        final String topMaterialId = state.flatBaseline(dimension).topMaterialId();
+        return topMaterialId.isEmpty() ? null
+            : new QuadrantLayout.Mask(null, uniformFlatMaterials(topMaterialId));
+    }
+
+    private static String[] uniformFlatMaterials(final String topMaterialId) {
+        return new String[] {topMaterialId, topMaterialId, topMaterialId, topMaterialId};
+    }
+
+    private boolean lowerNetherBiomeView(final TileKey key) {
+        if (!BiomeTileKeys.isBiome(key)) {
+            return false;
+        }
+        try {
+            return isLowerNetherLayer(
+                key.dimension(), MapLayer.parse(BiomeTileKeys.baseLayerId(key))
+            );
+        } catch (final IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Re-applies the quadrant/flat layering a fresh composition applied before its planes were
+     * snapshotted, so the composer arguments (the {@link QuadrantLayout.Mask} in particular)
+     * come out identical on a cache hit. Every apply overwrites its columns with constants, so
+     * re-running it on reconstructed grids is idempotent.
+     */
+    private QuadrantLayout.Mask reapplyCachedLayering(
+        final TileKey key,
+        final BaselineGrid grid,
+        final DerivedGrid derived
+    ) {
+        final QuadrantLayout quadrants = state.quadrantLayout(key.dimension());
+        if (lowerNetherBiomeView(key)) {
+            if (quadrants != null) {
+                quadrants.applyBiomes(grid);
+            }
+            return null;
+        }
+        if (isSuperflat(key.dimension())) {
+            return flatQuadrantMask(key.dimension());
+        }
+        if (BiomeTileKeys.isBiome(key)) {
+            if (quadrants != null) {
+                quadrants.applyBiomes(grid);
+            }
+            return null;
+        }
+        return quadrants == null ? null : quadrants.apply(grid, derived);
+    }
+
+    /**
+     * Rebuilds the sampled grids a cached tile's planes encode: the packed plane unpacks to the
+     * full margin-inclusive derived arrays (void cells back to {@link BaselineGrid#NO_SURFACE})
+     * and the biome plane fills the inner cells; margin biome cells stay zero because the
+     * composer and the metadata helpers only ever read inner indices. Public so the plane parity
+     * test round-trips through the exact seam the hit path uses.
+     */
+    public static void reconstructGrids(
+        final PredictionMipCache.Tile tile,
+        final BaselineGrid grid,
+        final DerivedGrid derived
+    ) {
+        reconstructGrids(tile.packedSurfaceKind(), tile.fluidDepth(), tile.biomes(), grid, derived);
+    }
+
+    private static void reconstructGrids(
+        final short[] surfaceKind, final byte[] fluidDepth, final byte[] biomes,
+        final BaselineGrid grid, final DerivedGrid derived
+    ) {
+        PackedSurfacePlane.unpackPlane(surfaceKind, derived.surfaceY, derived.kind);
+        for (int i = 0; i < PackedSurfacePlane.CELLS; i++) {
+            derived.fluidDepth[i] = fluidDepth[i] & 0xFF;
+        }
+        for (int z = 0; z < BaselineGrid.PIXELS; z++) {
+            for (int x = 0; x < BaselineGrid.PIXELS; x++) {
+                grid.biomeId[BaselineGrid.index(x, z)] = biomes[z * BaselineGrid.PIXELS + x] & 0xFF;
+            }
+        }
+    }
+
+    /**
+     * Compacts the freshly derived planes into a cache tile, or returns null when the tile
+     * cannot round-trip: the biome plane is byte-wide, and a server-synced flat baseline can
+     * declare biome ids beyond it. A null result still composes and uploads; the tile just never
+     * enters the mip cache.
+     */
+    private static PredictionMipCache.Tile planarTile(
+        final TileKey key,
+        final BaselineGrid grid,
+        final DerivedGrid derived,
+        final byte[] blockLight,
+        final byte[] syncEvaluated,
+        final long[] syncChunkSourceRevisions,
+        final boolean directHasServerState,
+        final long directValidatedAt,
+        final CorrectionProfile correctionProfile
+    ) {
+        final short[] packedSurfaceKind = PackedSurfacePlane.packPlane(derived.surfaceY, derived.kind);
+        // Fluid depths are already 0-255, so the narrowing byte is the plane's own storage form.
+        final byte[] fluidDepth = new byte[PackedSurfacePlane.CELLS];
+        for (int i = 0; i < PackedSurfacePlane.CELLS; i++) {
+            fluidDepth[i] = (byte) derived.fluidDepth[i];
+        }
+        final byte[] biomes = new byte[BaselineGrid.PIXELS * BaselineGrid.PIXELS];
+        for (int pixel = 0; pixel < biomes.length; pixel++) {
+            final int biomeId = grid.biomeId[BaselineGrid.index(pixel & 255, pixel >>> 8)];
+            if (biomeId < 0 || biomeId > 0xFF) {
+                return null;
+            }
+            biomes[pixel] = (byte) biomeId;
+        }
+        return new PredictionMipCache.Tile(
+            key.lod(),
+            packedSurfaceKind,
+            fluidDepth,
+            biomes,
+            blockLight,
+            syncEvaluated,
+            syncChunkSourceRevisions,
+            directHasServerState,
+            directValidatedAt,
+            directHasServerState ? directValidatedAt : 0L,
+            correctionProfile
+        );
+    }
+
+    /**
+     * Picks the cheapest cache source that is still allowed to stand in for a fresh composition,
+     * preferring the tile's own previous result over an aggregated parent. A hit must be inside the
+     * correction reuse window and must not be older than the committed server state already waiting
+     * for this tile - otherwise the cached (possibly predicted-only) pixels would outrank newer
+     * authoritative data on screen.
+     */
+    private static PredictionMipCache.Tile reusableCacheTile(
+        final PredictionMipCache.Tile exact,
+        final PredictionMipCache.Tile lower,
+        final long nowMillis,
+        final boolean directHasServerState,
+        final long directValidatedAt
+    ) {
+        if (isReusable(exact, nowMillis, directHasServerState, directValidatedAt)) {
+            return exact;
+        }
+        return isReusable(lower, nowMillis, directHasServerState, directValidatedAt) ? lower : null;
+    }
+
+    private static boolean isReusable(
+        final PredictionMipCache.Tile tile,
+        final long nowMillis,
+        final boolean directHasServerState,
+        final long directValidatedAt
+    ) {
+        return tile != null
+            && tile.isVisuallyReusableAt(nowMillis, PredictionTileService.CORRECTION_REUSE_TTL_MS)
+            && (!directHasServerState
+                || directValidatedAt == 0L
+                || tile.freshnessValidatedAtMillis() >= directValidatedAt);
+    }
+
+    private static TileKey realKey(final TileKey predictedKey) {
+        return new TileKey(
+            predictedKey.world(), predictedKey.dimension(),
+            PredictedTileKeys.realLayerId(predictedKey.layerId()),
+            predictedKey.lod(), predictedKey.tileX(), predictedKey.tileZ()
+        );
+    }
+
+    public static boolean supportsCorrectionBaseline(
+        final CorrectionTile corrections,
+        final String currentBaselineProfile
+    ) {
+        return corrections == null
+            || corrections.patchMode() == Proto.PATCH_MODE_ABSOLUTE
+            || corrections.baselineProfile().equals(currentBaselineProfile);
+    }
+
+
+    /** Applies a server patch and queues the affected predicted tile for recomposition. */
+    public boolean applyCorrection(
+        final CorrectionStore.Key key, final long revision, final byte[] presence,
+        final PatchCodec.Patch patch
+    ) {
+        return applyCorrection(key, revision, presence, patch, System.currentTimeMillis());
+    }
+
+    public boolean applyRegionCorrection(
+        final String dimension,
+        final int lod,
+        final ChunkRegionSlice slice,
+        final ChunkPatchCodec.Patch patch,
+        final long validatedAtMillis
+    ) {
+        return applyRegionCorrection(
+            dimension, lod, slice, patch,
+            Proto.PATCH_MODE_RESIDUAL,
+            MapSyncCompatibility.STABLE_PREDICTOR,
+            validatedAtMillis
+        );
+    }
+
+    public boolean applyRegionCorrection(
+        final String dimension,
+        final int lod,
+        final ChunkRegionSlice slice,
+        final ChunkPatchCodec.Patch patch,
+        final int patchMode,
+        final String baselineProfile,
+        final long validatedAtMillis
+    ) {
+        return applyRegionCorrection(
+            dimension, lod, slice, patch, patchMode, baselineProfile, validatedAtMillis,
+            CorrectionProfile.SOURCE_LIGHT_V2
+        );
+    }
+
+    public boolean applyRegionCorrection(
+        final String dimension,
+        final int lod,
+        final ChunkRegionSlice slice,
+        final ChunkPatchCodec.Patch patch,
+        final int patchMode,
+        final String baselineProfile,
+        final long validatedAtMillis,
+        final CorrectionProfile correctionProfile
+    ) {
+        final CorrectionStore store = state.manualSeed() ? null : correctionStore;
+        if (store == null || !store.applyRegionSlice(
+            dimension, lod, slice, patch, patchMode, baselineProfile, validatedAtMillis,
+            correctionProfile
+        )) {
+            return false;
+        }
+        markCorrectionDirty(regionKey(dimension, lod, slice));
+        return true;
+    }
+
+    public boolean validateRegionCorrection(
+        final String dimension,
+        final int lod,
+        final ChunkRegionSlice slice,
+        final long revision,
+        final long validatedAtMillis
+    ) {
+        return validateRegionCorrection(
+            dimension, lod, slice, revision, validatedAtMillis,
+            CorrectionProfile.SOURCE_LIGHT_V2
+        );
+    }
+
+    public boolean validateRegionCorrection(
+        final String dimension,
+        final int lod,
+        final ChunkRegionSlice slice,
+        final long revision,
+        final long validatedAtMillis,
+        final CorrectionProfile correctionProfile
+    ) {
+        final CorrectionStore store = state.manualSeed() ? null : correctionStore;
+        if (store == null || !store.validateRegionSlice(
+            dimension, lod, slice, revision, validatedAtMillis, correctionProfile
+        )) {
+            return false;
+        }
+        markCorrectionDirty(regionKey(dimension, lod, slice));
+        return true;
+    }
+
+    public boolean invalidateRegionCorrection(
+        final String dimension, final int lod, final ChunkRegionSlice slice
+    ) {
+        final CorrectionStore store = state.manualSeed() ? null : correctionStore;
+        if (store == null || !store.invalidateRegionSlice(dimension, lod, slice)) {
+            return false;
+        }
+        final CorrectionStore.Key key = regionKey(dimension, lod, slice);
+        final SessionGuard.Session session = sessionGuard.current();
+        final TileKey tile = correctionTile(session, key);
+        if (tile == null) {
+            return true;
+        }
+        synchronized (this) {
+            lowerCoverageGeneration++;
+            missingLowerCoverage.clear();
+            mipCache.removeCoverage(tile);
+        }
+        return true;
+    }
+
+    public boolean applyCorrection(
+        final CorrectionStore.Key key,
+        final long revision,
+        final byte[] presence,
+        final PatchCodec.Patch patch,
+        final long validatedAtMillis
+    ) {
+        return applyCorrection(
+            key, revision, presence, patch,
+            Proto.PATCH_MODE_RESIDUAL,
+            MapSyncCompatibility.STABLE_PREDICTOR,
+            validatedAtMillis
+        );
+    }
+
+    public boolean applyCorrection(
+        final CorrectionStore.Key key,
+        final long revision,
+        final byte[] presence,
+        final PatchCodec.Patch patch,
+        final int patchMode,
+        final String baselineProfile,
+        final long validatedAtMillis
+    ) {
+        return applyCorrection(
+            key, revision, presence, patch, patchMode, baselineProfile, validatedAtMillis,
+            CorrectionProfile.SOURCE_LIGHT_V2
+        );
+    }
+
+    public boolean applyCorrection(
+        final CorrectionStore.Key key,
+        final long revision,
+        final byte[] presence,
+        final PatchCodec.Patch patch,
+        final int patchMode,
+        final String baselineProfile,
+        final long validatedAtMillis,
+        final CorrectionProfile correctionProfile
+    ) {
+        final CorrectionStore store = state.manualSeed() ? null : correctionStore;
+        if (store == null || !store.apply(
+            key, revision, presence, patch, patchMode, baselineProfile, validatedAtMillis,
+            correctionProfile
+        )) {
+            return false;
+        }
+        markCorrectionDirty(key);
+        return true;
+    }
+
+    /** Validates an unchanged committed correction snapshot. */
+    public boolean validateCorrection(
+        final CorrectionStore.Key key,
+        final long revision,
+        final byte[] presence,
+        final long validatedAtMillis
+    ) {
+        return validateCorrection(
+            key, revision, presence, validatedAtMillis,
+            CorrectionProfile.SOURCE_LIGHT_V2
+        );
+    }
+
+    public boolean validateCorrection(
+        final CorrectionStore.Key key,
+        final long revision,
+        final byte[] presence,
+        final long validatedAtMillis,
+        final CorrectionProfile correctionProfile
+    ) {
+        final CorrectionStore store = correctionStore;
+        if (store == null || !store.validate(
+            key, revision, presence, validatedAtMillis, correctionProfile
+        )) {
+            return false;
+        }
+        markCorrectionDirty(key);
+        return true;
+    }
+
+    /** Records uncommitted scan progress without replacing or recomposing the drawable snapshot. */
+    public boolean applyPartialCorrection(
+        final CorrectionStore.Key key,
+        final byte[] presence,
+        final PatchCodec.Patch patch
+    ) {
+        final CorrectionStore store = correctionStore;
+        if (store == null || !store.applyPartial(key, presence, patch)) {
+            return false;
+        }
+        final SessionGuard.Session session = sessionGuard.current();
+        final TileKey tile = correctionTile(session, key);
+        if (tile == null) {
+            return true;
+        }
+        synchronized (this) {
+            mipCache.removeCoverage(tile);
+            // The biome twin reads the same patch, and an exact cache hit would otherwise keep
+            // serving the pixels of the correction this call just replaced.
+            mipCache.removeCoverage(BiomeTileKeys.toBiome(tile));
+        }
+        return true;
+    }
+
+    /** Invalidates correction freshness and every derived mip while keeping the uploaded tile visible. */
+    public boolean invalidateCorrectionValidation(final CorrectionStore.Key key) {
+        return invalidateCorrectionValidations(List.of(key));
+    }
+
+    /** Applies one server invalidation batch without rewriting the persistent journal per tile. */
+    public boolean invalidateCorrectionValidations(final Collection<CorrectionStore.Key> keys) {
+        final CorrectionStore store = correctionStore;
+        if (store == null || keys == null || keys.isEmpty()) {
+            return false;
+        }
+        final boolean changed = store.invalidateCoverages(keys);
+        final SessionGuard.Session session = sessionGuard.current();
+        synchronized (this) {
+            lowerCoverageGeneration++;
+            missingLowerCoverage.clear();
+            for (final CorrectionStore.Key key : keys) {
+                if (key == null) {
+                    continue;
+                }
+                final TileKey tile = correctionTile(session, key);
+                if (tile == null) {
+                    continue;
+                }
+                mipCache.removeCoverage(tile);
+                // Same reason as applyPartialCorrection: the biome twin carries the coverage too.
+                mipCache.removeCoverage(BiomeTileKeys.toBiome(tile));
+            }
+        }
+        return changed;
+    }
+
+    private void markCorrectionDirty(final CorrectionStore.Key key) {
+        final SessionGuard.Session session = sessionGuard.current();
+        final TileKey tile = correctionTile(session, key);
+        if (tile == null) {
+            return;
+        }
+        synchronized (this) {
+            lowerCoverageGeneration++;
+            missingLowerCoverage.clear();
+            invalidateCachedTileAndAncestors(tile);
+            // The biome twin composes from the same patch, so its cached pixels are stale for the
+            // same reason. Dropping them here is what stops an exact cache hit from resurrecting a
+            // correction the store has already replaced or cleared.
+            invalidateCachedTileAndAncestors(BiomeTileKeys.toBiome(tile));
+        }
+        host.markDirty(tile, session.token());
+        host.markBiomeDirtyIfRequested(BiomeTileKeys.toBiome(tile), session.token());
+    }
+
+    private static CorrectionStore.Key regionKey(
+        final String dimension, final int lod, final ChunkRegionSlice slice
+    ) {
+        final int chunksPerTile = 16 << lod;
+        return new CorrectionStore.Key(
+            dimension,
+            lod,
+            Math.floorDiv(slice.minChunkX(), chunksPerTile),
+            Math.floorDiv(slice.minChunkZ(), chunksPerTile)
+        );
+    }
+
+    private static TileKey correctionTile(
+        final SessionGuard.Session session, final CorrectionStore.Key key
+    ) {
+        final DimensionId dimension = DimensionId.parse(key.dimension());
+        final MapLayer layer = PredictionDimensions.layer(dimension);
+        if (!session.active() || layer == null || !dimension.equals(session.dimension())) {
+            return null;
+        }
+        return new TileKey(
+            session.world(), dimension, layer.cacheId() + PredictedTileKeys.SUFFIX,
+            key.lod(), key.tileX(), key.tileZ()
+        );
+    }
+
+
+    /**
+     * One atomic prepare step over the reduce state: fresh-check, missing-check, and queue
+     * admission share one critical section. The host translates the outcome into its own
+     * lower-coverage state vocabulary.
+     */
+    public enum LowerCoverageOutcome { FRESH, MISSING, QUEUED }
+
+    public LowerCoverageOutcome prepareLowerCoverage(
+        final TileKey parent,
+        final long nowMillis,
+        final long token
+    ) {
+        synchronized (this) {
+            if (freshLowerCoverageAt(parent, nowMillis)) {
+                return LowerCoverageOutcome.FRESH;
+            }
+            if (missingLowerCoverage.contains(parent)) {
+                return LowerCoverageOutcome.MISSING;
+            }
+            if (!lowerCoverageInFlight.contains(parent)) {
+                lowerCoverageQueue.putIfAbsent(parent, token);
+            }
+        }
+        pumpLowerCoverage();
+        return LowerCoverageOutcome.QUEUED;
+    }
+
+    private boolean freshLowerCoverageAt(final TileKey parent, final long nowMillis) {
+        final PredictionMipCache.Tile exact = mipCache.exact(parent);
+        final long validatedAt = exact != null && exact.serverCoverageValidatedAtMillis() > 0L
+            ? exact.serverCoverageValidatedAtMillis()
+            : mipCache.lowerCoverageValidatedAt(parent);
+        return validatedAt > 0L
+            && nowMillis >= validatedAt
+            && nowMillis - validatedAt <= PredictionTileService.CORRECTION_REUSE_TTL_MS;
+    }
+
+    /** Whether the parent can be reconstructed entirely from newer, committed lower-LOD results. */
+    public boolean hasFreshLowerCoverage(final TileKey parent, final long nowMillis) {
+        return freshLowerCoverageAt(parent, nowMillis);
+    }
+
+    /** Test-support only: whether the reduce queues have drained. */
+    public boolean lowerCoverageIdleForTest() {
+        synchronized (this) {
+            return lowerCoverageQueue.isEmpty() && lowerCoverageInFlight.isEmpty();
+        }
+    }
+
+    private void pumpLowerCoverage() {
+        final TileKey key;
+        final long token;
+        final long generation;
+        synchronized (this) {
+            if (executors.workers().isShutdown()) {
+                lowerCoverageQueue.clear();
+                lowerCoverageInFlight.clear();
+                return;
+            }
+            if (!lowerCoverageInFlight.isEmpty() || lowerCoverageQueue.isEmpty()) {
+                return;
+            }
+            final Map.Entry<TileKey, Long> next = lowerCoverageQueue.entrySet().iterator().next();
+            key = next.getKey();
+            token = next.getValue();
+            lowerCoverageQueue.remove(key);
+            lowerCoverageInFlight.add(key);
+            generation = lowerCoverageGeneration;
+        }
+        try {
+            executors.workers().execute(() -> reduceLowerCoverageAndFinish(key, token, generation));
+        } catch (final RejectedExecutionException e) {
+            synchronized (this) {
+                lowerCoverageInFlight.remove(key);
+                lowerCoverageQueue.clear();
+            }
+        }
+    }
+
+    private void reduceLowerCoverageAndFinish(
+        final TileKey parent,
+        final long token,
+        final long generation
+    ) {
+        PredictionMipCache.Tile reduced = null;
+        TileMetadata reducedMetadata = null;
+        int[] reducedPixels = null;
+        try {
+            final long nowMillis = millisClock.getAsLong();
+            if (hasFreshPersistedChildren(parent, token, nowMillis)) {
+                reduced = reduceFreshChildren(parent, token, nowMillis);
+            }
+            if (reduced != null) {
+                // The reduced tile is planar, so its upload re-shades through the same seam a
+                // cache hit uses. The reduction path has no parent-level CorrectionTile to
+                // re-apply; the aggregated correction planes already ride along on the tile.
+                // Shaded out here so the compose never runs under the source monitor.
+                final DerivedGrid cachedDerived = new DerivedGrid();
+                final BaselineGrid cachedGrid = new BaselineGrid(
+                    parent.lod(), parent.originBlockX(), parent.originBlockZ()
+                );
+                reconstructGrids(reduced, cachedGrid, cachedDerived);
+                final QuadrantLayout.Mask quadrantMask =
+                    reapplyCachedLayering(parent, cachedGrid, cachedDerived);
+                reducedPixels = shade(parent, cachedDerived, cachedGrid, null, effectiveViewMode(), quadrantMask);
+                PredictionTileShading.applyLayerLighting(
+                    parent, reducedPixels, reduced.blockLight(), mapColorStyle, daylightModel
+                );
+                reducedMetadata = new TileMetadata(
+                    biomeIds(cachedGrid, null, cachedGrid),
+                    surfaceYs(cachedDerived, null, cachedDerived)
+                );
+            }
+        } finally {
+            synchronized (this) {
+                if (generation == lowerCoverageGeneration && sessionGuard.isCurrent(token)) {
+                    if (reduced == null) {
+                        missingLowerCoverage.add(parent);
+                    } else {
+                        mipCache.put(parent, reduced);
+                        metadataTiles.put(metadataKey(parent), reducedMetadata);
+                        uploads.submitUpload(TileUpdate.fullTile(parent, reducedPixels));
+                    }
+                }
+                lowerCoverageInFlight.remove(parent);
+            }
+            pumpLowerCoverage();
+        }
+    }
+
+    /** Checks the complete persisted coverage before spending native work composing any child. */
+    private boolean hasFreshPersistedChildren(
+        final TileKey parent,
+        final long token,
+        final long nowMillis
+    ) {
+        if (parent.lod() <= 0 || !sessionGuard.isCurrent(token)) {
+            return false;
+        }
+        final CorrectionStore store = correctionStore;
+        if (store == null) {
+            return false;
+        }
+        for (int childZ = 0; childZ < 2; childZ++) {
+            for (int childX = 0; childX < 2; childX++) {
+                final TileKey childKey = new TileKey(
+                    parent.world(), parent.dimension(), parent.layerId(), parent.lod() - 1,
+                    parent.tileX() * 2 + childX, parent.tileZ() * 2 + childZ
+                );
+                final CorrectionTile correction = store.get(
+                    childKey.dimension(), childKey.lod(), childKey.tileX(), childKey.tileZ()
+                );
+                if (!correction.hasCommittedState()
+                    || !correction.isFreshAt(nowMillis, PredictionTileService.CORRECTION_REUSE_TTL_MS)) {
+                    if (!hasFreshPersistedChildren(childKey, token, nowMillis)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private PredictionMipCache.Tile reduceFreshChildren(
+        final TileKey parent,
+        final long token,
+        final long nowMillis
+    ) {
+        if (parent.lod() <= 0 || !sessionGuard.isCurrent(token)) {
+            return null;
+        }
+        final PredictionMipCache.Tile[] children = new PredictionMipCache.Tile[4];
+        for (int childZ = 0; childZ < 2; childZ++) {
+            for (int childX = 0; childX < 2; childX++) {
+                final TileKey childKey = new TileKey(
+                    parent.world(), parent.dimension(), parent.layerId(), parent.lod() - 1,
+                    parent.tileX() * 2 + childX, parent.tileZ() * 2 + childZ
+                );
+                final CorrectionStore store = correctionStore;
+                final CorrectionTile correction = store == null ? null : store.get(
+                    childKey.dimension(), childKey.lod(), childKey.tileX(), childKey.tileZ()
+                );
+                final PredictionMipCache.Tile child;
+                if (correction != null && correction.hasCommittedState()
+                    && correction.isFreshAt(nowMillis, PredictionTileService.CORRECTION_REUSE_TTL_MS)) {
+                    final Composition composition = composeTile(childKey, token);
+                    child = composition == null ? null : composition.tile();
+                } else {
+                    child = reduceFreshChildren(childKey, token, nowMillis);
+                }
+                if (child == null) {
+                    return null;
+                }
+                children[childZ * 2 + childX] = child;
+            }
+        }
+        return PredictionMipCache.aggregate(children, parent.lod());
+    }
+
+
+    private static byte[] biomeIds(
+        final BaselineGrid grid,
+        final CorrectionTile corrections,
+        final BaselineGrid correctionGrid
+    ) {
+        final byte[] biomes = new byte[BaselineGrid.PIXELS * BaselineGrid.PIXELS];
+        for (int z = 0; z < BaselineGrid.PIXELS; z++) {
+            for (int x = 0; x < BaselineGrid.PIXELS; x++) {
+                biomes[z * BaselineGrid.PIXELS + x] = (byte) grid.biomeId[BaselineGrid.index(x, z)];
+            }
+        }
+        if (corrections != null) {
+            final PatchCodec.Patch correctionPatch = corrections.copyPatch();
+            if (corrections.patchMode() == Proto.PATCH_MODE_RESIDUAL) {
+                final byte[] evaluated = correctionPatch.evaluated();
+                for (int pixel = 0; pixel < biomes.length; pixel++) {
+                    if ((evaluated[pixel >>> 3] & (1 << (pixel & 7))) != 0) {
+                        biomes[pixel] = (byte) correctionGrid.biomeId[
+                            BaselineGrid.index(pixel & 255, pixel >>> 8)
+                        ];
+                    }
+                }
+            }
+            for (final PatchCodec.Sample sample : correctionPatch.samples()) {
+                if (SurfaceKind.byOrdinal(sample.kind()) == SurfaceKind.UNKNOWN) {
+                    final int pixel = sample.pixelIndex();
+                    biomes[pixel] = (byte) grid.biomeId[
+                        BaselineGrid.index(pixel & 255, pixel >>> 8)
+                    ];
+                } else {
+                    biomes[sample.pixelIndex()] = (byte) sample.biomeId();
+                }
+            }
+        }
+        return biomes;
+    }
+
+    private static short[] surfaceYs(
+        final DerivedGrid derived,
+        final CorrectionTile corrections,
+        final DerivedGrid correctionDerived
+    ) {
+        final short[] surfaces = new short[BaselineGrid.PIXELS * BaselineGrid.PIXELS];
+        for (int z = 0; z < BaselineGrid.PIXELS; z++) {
+            for (int x = 0; x < BaselineGrid.PIXELS; x++) {
+                surfaces[z * BaselineGrid.PIXELS + x] =
+                    packedSurfaceY(derived.surfaceY[BaselineGrid.index(x, z)]);
+            }
+        }
+        if (corrections != null) {
+            final PatchCodec.Patch correctionPatch = corrections.copyPatch();
+            if (corrections.patchMode() == Proto.PATCH_MODE_RESIDUAL) {
+                final byte[] evaluated = correctionPatch.evaluated();
+                for (int pixel = 0; pixel < surfaces.length; pixel++) {
+                    if ((evaluated[pixel >>> 3] & (1 << (pixel & 7))) != 0) {
+                        surfaces[pixel] = packedSurfaceY(correctionDerived.surfaceY[
+                            BaselineGrid.index(pixel & 255, pixel >>> 8)
+                        ]);
+                    }
+                }
+            }
+            for (final PatchCodec.Sample sample : correctionPatch.samples()) {
+                final SurfaceKind sampleKind = SurfaceKind.byOrdinal(sample.kind());
+                final int pixel = sample.pixelIndex();
+                if (sampleKind == SurfaceKind.UNKNOWN) {
+                    surfaces[pixel] = packedSurfaceY(derived.surfaceY[
+                        BaselineGrid.index(pixel & 255, pixel >>> 8)
+                    ]);
+                } else if (sampleKind == SurfaceKind.VOID) {
+                    // The wire carries a short-domain sentinel here; the lookup reads back
+                    // against BaselineGrid.NO_SURFACE, and a synchronized void column must
+                    // surface as "known, no surface" to teleport staging.
+                    surfaces[pixel] = BaselineGrid.NO_SURFACE_SHORT;
+                } else {
+                    surfaces[pixel] = packedSurfaceY(sample.surfaceY());
+                }
+            }
+        }
+        return surfaces;
+    }
+
+    /**
+     * Maps the int-domain surface height onto the packed short plane. {@code (short) NO_SURFACE}
+     * is {@code 0} - a perfectly valid Y - so the sentinel is translated, never narrowed.
+     */
+    private static short packedSurfaceY(final int surfaceY) {
+        if (surfaceY == BaselineGrid.NO_SURFACE) {
+            return BaselineGrid.NO_SURFACE_SHORT;
+        }
+        if (surfaceY < Short.MIN_VALUE + 1 || surfaceY > Short.MAX_VALUE) {
+            // Only a corrupt/unknown-domain sample can land here; keep it "no surface" rather
+            // than wrap it into a plausible-looking height.
+            return BaselineGrid.NO_SURFACE_SHORT;
+        }
+        return (short) surfaceY;
+    }
+
+    /**
+     * Metadata slot a composition publishes under: the tile's own layer, prediction suffix
+     * stripped but the biome-identity suffix kept. Biome tiles therefore own a separate slot
+     * from terrain tiles of the same base layer - their terrain-free surfaces would otherwise
+     * masquerade as teleport heights whenever they compose last.
+     */
+    private static TileKey metadataKey(final TileKey key) {
+        final String layer = PredictedTileKeys.isPredicted(key)
+            ? PredictedTileKeys.realLayerId(key.layerId())
+            : key.layerId();
+        return new TileKey(
+            key.world(), key.dimension(), layer + PredictedTileKeys.SUFFIX,
+            key.lod(), key.tileX(), key.tileZ()
+        );
+    }
+
+    /** Whether the requested layer is a lower-Nether slice plane (the biome-only view). */
+    public static boolean isLowerNetherLayer(
+        final DimensionId dimension,
+        final MapLayer layer
+    ) {
+        return dimension.equals(DimensionId.NETHER)
+            && layer.type().isNetherFloor();
+    }
+
+
+    /**
+     * Everything the sampling branches and the fresh tail need from the pre-sampling section:
+     * identity and styling snapshots, correction references, and - on a cache hit - the already
+     * complete {@link #cached()} composition. A baseline hit instead fills the {@code served*}
+     * grids (reconstructed planes plus the re-applied quadrant layering) and leaves {@code
+     * cached()} null, so both composition shapes run the same fresh tail; {@code baselineKey}
+     * stays set on every baseline-eligible tile (hit or miss) and drives publication.
+     */
+    private record CompositionPlan(
+        TileKey key,
+        long token,
+        PredictionViewMode compositionMode,
+        MapColorStyle style,
+        boolean lowerNetherBiome,
+        int netherY,
+        int lod,
+        int tileOriginX,
+        int tileOriginZ,
+        long seed,
+        int nativeDim,
+        CorrectionTile directCorrections,
+        boolean directHasServerState,
+        long directValidatedAt,
+        Composition cached,
+        BaselineGrid servedGrid,
+        DerivedGrid servedDerived,
+        QuadrantLayout.Mask servedQuadrantMask,
+        PredictionBaselineCache.Planes servedBaseline,
+        PredictionBaselineCache.Key baselineKey
+    ) {
+        boolean end() {
+            return PredictionDimensions.isEnd(key.dimension());
+        }
+    }
+
+    /** Post-sampling overworld products handed to the fresh composition tail. */
+    private record OverworldSampled(DerivedGrid derived, QuadrantLayout.Mask quadrantMask) {
+    }
+}

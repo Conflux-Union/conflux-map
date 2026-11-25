@@ -1853,11 +1853,11 @@ class PredictionTileServiceTest {
         final TileService uploads = new TileService(new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel());
         final PredictionTileService predictionTiles = newService(sessionGuard, executors, uploads);
 
-        assertEquals(64, predictionTiles.cacheLimitForTest());
+        assertEquals(64L * PredictionMipCache.DERIVED_ENTRY_BYTES, predictionTiles.cacheLimitForTest());
         predictionTiles.setMapQuality(ConfluxConfig.MapQuality.BALANCED);
-        assertEquals(256, predictionTiles.cacheLimitForTest());
+        assertEquals(256L * PredictionMipCache.DERIVED_ENTRY_BYTES, predictionTiles.cacheLimitForTest());
         predictionTiles.setMapQuality(ConfluxConfig.MapQuality.ULTRA_QUALITY);
-        assertEquals(1024, predictionTiles.cacheLimitForTest());
+        assertEquals(1024L * PredictionMipCache.DERIVED_ENTRY_BYTES, predictionTiles.cacheLimitForTest());
     }
 
     @Test
@@ -2793,7 +2793,7 @@ class PredictionTileServiceTest {
      * the new identity, and the old entry stays usable when the engine flips back.
      */
     @Test
-    void engineChangeRejectsBaselinesFromTheOtherBackend() throws InterruptedException {
+    void engineChangeRejectsBaselinesFromTheOtherBackend(@TempDir final Path tempDir) throws InterruptedException {
         Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
         final SessionGuard sessionGuard = new SessionGuard();
         sessionGuard.begin(WORLD, DIM);
@@ -2804,6 +2804,7 @@ class PredictionTileServiceTest {
         final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
         final PredictionTileService service = harness.service();
         final RecordingWaveSampler sampler = harness.sampler();
+        service.bindCorrectionStore(new CorrectionStore(tempDir));
 
         try {
             service.servingEngineForTest = () -> PredictionBaselineCache.ENGINE_GPU;
@@ -2817,10 +2818,10 @@ class PredictionTileServiceTest {
 
             // The device is gone: the engine now serves the CPU reference, whose planes sit
             // inside different drift bounds near waterlines. The GPU-era entry must not serve.
-            // The view-mode flip first drops the mip entry, so the baseline plane is what the
-            // recomposition actually falls back to.
+            // Dropping the derived mip entry first (correction invalidation leaves baselines
+            // alone) makes the baseline plane what the recomposition actually falls back to.
             service.servingEngineForTest = () -> PredictionBaselineCache.ENGINE_CPU;
-            service.setViewMode(PredictionViewMode.GENERATED_ONLY);
+            service.invalidateCorrectionValidation(new CorrectionStore.Key(DIM.toString(), 2, 0, 0));
             service.requestTile(key);
             awaitIdle(service, 10_000L);
             uploads.drainUploads(64);
@@ -2834,10 +2835,9 @@ class PredictionTileServiceTest {
                 "both engines' entries coexist in the bounded cache"
             );
 
-            // Back on the GPU under the original mode: the original entry is still the right
-            // planes for this identity.
+            // Back on the GPU: the original entry is still the right planes for this identity.
             service.servingEngineForTest = () -> PredictionBaselineCache.ENGINE_GPU;
-            service.setViewMode(PredictionViewMode.EVERYWHERE);
+            service.invalidateCorrectionValidation(new CorrectionStore.Key(DIM.toString(), 2, 0, 0));
             service.requestTile(key);
             awaitIdle(service, 10_000L);
             uploads.drainUploads(64);

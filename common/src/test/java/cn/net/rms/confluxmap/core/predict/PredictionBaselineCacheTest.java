@@ -16,7 +16,8 @@ import org.junit.jupiter.api.Test;
 class PredictionBaselineCacheTest {
     @Test
     void baselineIdentityIncludesSeedPresetReloadAndNetherHeight() {
-        final PredictionBaselineCache cache = new PredictionBaselineCache(16);
+        final PredictionBaselineCache cache = new PredictionBaselineCache(
+            16L * PredictionBaselineCache.SAMPLE_ENTRY_BYTES);
         final FlatBaseline flat1 = new FlatBaseline(1, 64, 0, 0, 0, "minecraft:stone");
         final FlatBaseline flat2 = new FlatBaseline(1, 64, 0, 0, 0, "minecraft:dirt");
         final QuadrantLayout q1 = new QuadrantLayout(
@@ -84,8 +85,13 @@ class PredictionBaselineCacheTest {
 
     @Test
     void sharesOnlyBaselinePlanesAndEvictsLeastRecentlyUsedEntry() {
-        final PredictionBaselineCache cache = new PredictionBaselineCache(2);
         final PredictionMipCache.Tile first = tile();
+        final long entryBytes = PredictionBaselineCache.sampleEntryBytes(
+            first.packedSurfaceKind(),
+            PredictionBaselineCache.compressWithGuard(first.fluidDepth()),
+            PredictionBaselineCache.compressWithGuard(first.biomes())
+        );
+        final PredictionBaselineCache cache = new PredictionBaselineCache(2L * entryBytes);
         cache.put(key(0, 1, 0, WorldPreset.DEFAULT, 127), first);
         cache.put(key(1, 1, 0, WorldPreset.DEFAULT, 127), tile());
         final PredictionBaselineCache.Planes planes = cache.get(key(0, 1, 0, WorldPreset.DEFAULT, 127));
@@ -105,53 +111,58 @@ class PredictionBaselineCacheTest {
         cache.put(key(2, 1, 0, WorldPreset.DEFAULT, 127), tile());
         assertNull(cache.get(key(1, 1, 0, WorldPreset.DEFAULT, 127)));
         assertNotNull(cache.get(key(0, 1, 0, WorldPreset.DEFAULT, 127)));
-        cache.setLimit(1);
+        cache.setBudget(entryBytes);
         assertEquals(1, cache.size());
     }
 
+    /** The bound is bytes, not entries: an exact budget holds its entries and evicts on overflow. */
     @Test
-    void adaptToViewportExpandsInstantlyAndDefersShrinkage() {
-        final PredictionBaselineCache cache = new PredictionBaselineCache(256);
-        assertEquals(256, cache.configuredLimit());
-        // Initial limit defaults to minimal (32) to save memory on small screens
-        assertEquals(32, cache.limit());
+    void budgetEvictsByBytesNotCount() {
+        final PredictionMipCache.Tile entry = tile();
+        final long entryBytes = PredictionBaselineCache.sampleEntryBytes(
+            entry.packedSurfaceKind(),
+            PredictionBaselineCache.compressWithGuard(entry.fluidDepth()),
+            PredictionBaselineCache.compressWithGuard(entry.biomes())
+        );
+        final PredictionBaselineCache cache = new PredictionBaselineCache(3L * entryBytes);
+        for (int i = 0; i < 3; i++) {
+            cache.put(key(i, 1, 0, WorldPreset.DEFAULT, 127), tile());
+        }
+        assertEquals(3, cache.size(),
+            "entries at exactly the budget's worth of bytes all stay resident");
+        cache.put(key(3, 1, 0, WorldPreset.DEFAULT, 127), tile());
+        assertEquals(3, cache.size(), "one byte-budget overflow triggers one eviction");
+        assertNull(cache.get(key(0, 1, 0, WorldPreset.DEFAULT, 127)),
+            "the least recently used entry goes when the bytes overflow");
+        assertNotNull(cache.get(key(3, 1, 0, WorldPreset.DEFAULT, 127)));
+    }
 
-        // Small viewport (10 tiles * 1.5 = 15 <= DEFAULT_MIN_TILES=32): remains 32
-        cache.adaptToViewport(10);
-        assertEquals(32, cache.limit());
+    /** Decision 1: the legacy 256-entry clamp is gone from both the constructor and setBudget. */
+    @Test
+    void sampleBudgetIgnoresLegacyClamp() {
+        final long budget = 512L * PredictionBaselineCache.SAMPLE_ENTRY_BYTES;
+        final PredictionBaselineCache cache = new PredictionBaselineCache(budget);
+        assertEquals(budget, cache.budgetForTest(), "the constructor must not clamp to 256 entries");
+        cache.setBudget(budget);
+        assertEquals(budget, cache.budgetForTest(), "setBudget must not clamp to 256 entries");
+        for (int i = 0; i < 257; i++) {
+            cache.put(key(i, 1, 0, WorldPreset.DEFAULT, 127), tile());
+        }
+        assertEquals(257, cache.size(),
+            "more than the legacy 256-entry clamp stays resident within the byte budget");
+    }
 
-        // Medium viewport (40 tiles * 1.5 = 60): expands instantly to 60
-        cache.adaptToViewport(40);
-        assertEquals(60, cache.limit());
-
-        // Large 2K/4K viewport (100 tiles * 1.5 = 150): expands to 150
-        cache.adaptToViewport(100);
-        assertEquals(150, cache.limit());
-
-        // Extreme viewport exceeding MAX_TILES (200 tiles * 1.5 = 300): clamped to configuredLimit 256
-        cache.adaptToViewport(200);
-        assertEquals(256, cache.limit());
-
-        // Shrinkage anti-churn: zooming in back to 10 tiles does NOT shrink limit immediately
-        cache.adaptToViewport(10);
-        assertEquals(256, cache.limit(), "Capacity must be preserved during zoom-in to prevent LRU thrashing");
-
-        // Explicit setLimit respects new ceiling (e.g. tier switch to ULTRA_PERFORMANCE = 64)
-        // Since limit was 256, switching ceiling to 64 smoothly trims active limit to 64
-        cache.setLimit(64);
-        assertEquals(64, cache.configuredLimit());
-        assertEquals(64, cache.limit(), "Switching tier must enforce ceiling");
-
-        // Now with configuredLimit = 64, even a huge viewport cannot exceed 64
-        cache.adaptToViewport(200);
-        assertEquals(64, cache.limit(), "Adaptive expansion must respect configured tier ceiling");
-
-        // Configured ceiling lower than DEFAULT_MIN_TILES (e.g. 1 in testing) is strictly respected
-        cache.setLimit(1);
-        assertEquals(1, cache.configuredLimit());
-        assertEquals(1, cache.limit());
-        cache.adaptToViewport(100);
-        assertEquals(1, cache.limit(), "Viewport adaptation must never breach configured ceiling even below minimum");
+    /** The budget constant and the per-entry formula are two views of one measured model. */
+    @Test
+    void sampleEntryBytesTracksTheMeasuredWorstCase() {
+        final long worst = PredictionBaselineCache.sampleEntryBytes(
+            new short[PackedSurfacePlane.CELLS],
+            new PredictionBaselineCache.GuardedRle(new byte[PackedSurfacePlane.CELLS], true),
+            new PredictionBaselineCache.GuardedRle(
+                new byte[BaselineGrid.PIXELS * BaselineGrid.PIXELS], true)
+        );
+        assertEquals(PredictionBaselineCache.SAMPLE_ENTRY_BYTES, worst,
+            "the budget constant and the per-entry formula must not drift apart");
     }
 
     @Test
@@ -202,7 +213,7 @@ class PredictionBaselineCacheTest {
         return new PredictionMipCache.Tile(
             0, new short[PackedSurfacePlane.CELLS], new byte[PackedSurfacePlane.CELLS],
             new byte[PatchCodec.PIXELS], new byte[PatchCodec.PIXELS], new byte[PatchCodec.MASK_BYTES],
-            null, PredictionViewMode.EVERYWHERE, false, 0L, 0L, CorrectionProfile.LEGACY_V1
+            null, false, 0L, 0L, CorrectionProfile.LEGACY_V1
         );
     }
 }

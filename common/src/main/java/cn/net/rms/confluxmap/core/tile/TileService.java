@@ -142,6 +142,15 @@ public final class TileService {
         realCoverageMask.setLocalAuthorityViewport(viewport);
     }
 
+    /**
+     * The predicted-pixel mask this service masks uploads through, local-authority viewport
+     * included. The predicted source composes against the same instance so the capture side's
+     * authority snapshot governs its pixels too - a second mask would never see that snapshot.
+     */
+    public RealCoverageMask realCoverageMask() {
+        return realCoverageMask;
+    }
+
     /** Main thread, from the session tracker: forget every queued/in-flight tile and pending upload. */
     public void onSessionChanged(final SessionGuard.Session session) {
         synchronized (this) {

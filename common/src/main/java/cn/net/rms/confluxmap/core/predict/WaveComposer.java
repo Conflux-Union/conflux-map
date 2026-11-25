@@ -25,7 +25,7 @@ import org.apache.logging.log4j.Logger;
  * dissolves the wave on mismatch - a batch would borrow the wrong generator, so there is no
  * per-tile fallback for that case.
  */
-final class WaveComposer {
+public final class WaveComposer {
     private static final Logger LOGGER = LogManager.getLogger("ConfluxMap/PredictionTiles");
 
     /** Spec cap on one wave's size. */
@@ -124,7 +124,7 @@ final class WaveComposer {
      * wave dissolved (expired or a member failed) or the member's own tile was dropped, true
      * when {@link #grid(int)} holds the fully staged result.
      */
-    boolean runMember(final int index) {
+    public boolean runMember(final int index) {
         if (members.length == 1) {
             return runSingleMember();
         }
@@ -160,7 +160,7 @@ final class WaveComposer {
     }
 
     /** The member's accounted sampled cells when the wave was built with timing on; 0 otherwise. */
-    long sampledPoints(final int index) {
+    public long sampledPoints(final int index) {
         return accounting != null ? accounting[index].points() : 0L;
     }
 
@@ -170,7 +170,7 @@ final class WaveComposer {
      * own stages, or the leader's batch credits/repairs for it) all precede a barrier it
      * advanced past.
      */
-    long[] stageNanos(final int index) {
+    public long[] stageNanos(final int index) {
         return accounting != null ? accounting[index].stageNanos() : null;
     }
 
@@ -180,7 +180,7 @@ final class WaveComposer {
      * Batched stages carry an even share of the batch's wall per member; a member whose stage
      * was repaired per tile carries its own repair wall instead.
      */
-    long[] overworldStageNanos(final int index) {
+    public long[] overworldStageNanos(final int index) {
         return overworldStages != null ? overworldStages[index] : null;
     }
 
@@ -199,12 +199,12 @@ final class WaveComposer {
     }
 
     /** The member's composed grid once {@link #runMember} returned true. */
-    BaselineGrid grid(final int index) {
+    public BaselineGrid grid(final int index) {
         return index == LEADER && legacyGrid != null ? legacyGrid : members[index].grid;
     }
 
     /** Marks a member's tile decided before its stages (a precheck bypass); it still attends barriers. */
-    void bypassMember(final int index) {
+    public void bypassMember(final int index) {
         dropped[index] = true;
     }
 
