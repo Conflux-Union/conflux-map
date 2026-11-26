@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Set;
 
 import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
 /**
@@ -41,8 +42,10 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * with no sweep, and the same refresh recomposes.
  *
  * <p>Threads (§3.11). Every decision runs under this monitor; the source is only ever
- * called outside it - {@code serves} probing happens before the lock, compose on workers.
- * Callers never wait on workers. The monitor order is pyramid → scheduler → mailbox, and
+ * called outside it - {@code serves} probing happens before the lock, the dispatch pass's
+ * {@code stageable} grouping and the commit requeue's {@code cheapFor} probe run after the
+ * critical section that collected their inputs, and compose runs on workers. Callers never
+ * wait on workers. The monitor order is pyramid → scheduler → mailbox, and
  * the attached source is wrapped so a finished compose hands its result to {@link #commit}
  * while the worker still runs; commit then owns the I4 enqueue and the scheduler's own
  * submit cannot double-fire. Because that I4 requeue can dispatch a node's next compose
@@ -190,6 +193,36 @@ public final class TilePyramid {
     }
 
     /**
+     * Session teardown's demand half (the R36 invariant on the node table): drops every node
+     * of every world other than {@code current}, with its per-slot demand bits and staged
+     * parking. A dead session's node must not survive as tracked or demanded work: its
+     * composition can never land (the source's own session precheck rejects the dead world's
+     * key), so I3's no-usable-texture judgment would re-dispatch it on every demand refresh -
+     * a compose that can never serve, re-requested forever, holding the plane's idle judgment
+     * (and the viewport-load window) open. Queued members are cancelled through the
+     * scheduler; in-flight work is untouched, and its commit already drops results whose
+     * node no longer sits in the table.
+     */
+    public void forgetWorldsOtherThan(final WorldIdentity current) {
+        synchronized (this) {
+            nodes.values().removeIf(node -> {
+                if (node.key.world().equals(current)) {
+                    return false;
+                }
+                node.demand = 0;
+                scheduler.cancelIfQueued(node);
+                return true;
+            });
+            composing.removeIf(key -> !key.world().equals(current));
+            slotDemands.keySet().removeIf(key -> !key.world().equals(current));
+            pendingStaged.values().removeIf(waiting -> {
+                waiting.removeIf(node -> !node.key.world().equals(current));
+                return waiting.isEmpty();
+            });
+        }
+    }
+
+    /**
      * Per-slot demand entry (Ruling R27): creates nodes for the keys with no {@code serves()}
      * gate, grants the given {@link DemandRegistry} level bits, and anchors them to the next
      * {@link #setDemand}/{@link #clearDemand}. No rework: an idle node with a usable texture
@@ -330,12 +363,16 @@ public final class TilePyramid {
     }
 
     /**
-     * I4 commit: input snapshot, staleness settled, work idle, mailbox enqueue - one
-     * critical section. Called by the compose wrapper on the worker; order matters inside:
-     * the I4 requeue runs before the enqueue, because a queued upload would otherwise
-     * hide the refresh from I3.
+     * I4 commit: input snapshot, staleness settled, work idle, mailbox enqueue - one critical
+     * section, with the refresh requeue handed to the scheduler right after it (§3.11: the
+     * scheduler's {@code cheapFor} probe must not run under this monitor). Called by the
+     * compose wrapper on the worker; order matters inside: the refresh's staleness fold runs
+     * before the enqueue, because a queued upload would otherwise hide the refresh from I3.
+     * The requeue still lands after {@code uploadQueued} was set - the scheduler's held-back
+     * gate reads a queued upload as blocking only while the node is not stale.
      */
     public void commit(final TileNode node, final TileUpdate result, final boolean incremental) {
+        final boolean requeue;
         synchronized (this) {
             if (nodes.get(node.key) != node) {
                 return;   // forgotten or re-created while composing: the result is dropped
@@ -344,24 +381,30 @@ public final class TilePyramid {
             if (result == null) {
                 return;   // abandoned compose: the slot release is the scheduler's half
             }
+            boolean drop = false;
             if (incremental) {
                 node.pendingWork = null;
-                if (!node.gpu) {
-                    requestNodeLocked(node);   // I1: drop it, refetch as full
-                    return;
+                drop = !node.gpu;   // I1: drop it, refetch as full
+            }
+            if (drop) {
+                requeue = true;
+            } else {
+                if (!inputsMatchLocked(node.composedInputs)) {
+                    return;   // identity inputs moved mid-compose (§3.3): discard, stay non-current
                 }
+                requeue = node.stale;   // I4: stale moved under the compose - refresh at once
+                node.composedInputs = snapshotLocked();
+                // The node's demand bits ride the enqueue as its tier: the mailbox drains the
+                // visible band before ring-only entries (risk R6).
+                uploads.submit(result, node.demand);
+                node.uploadQueued = true;
             }
-            if (!inputsMatchLocked(node.composedInputs)) {
-                return;   // identity inputs moved mid-compose (§3.3): discard, stay non-current
+            if (requeue) {
+                foldEpochIntoStaleLocked(node);
             }
-            if (node.stale) {
-                requestNodeLocked(node);   // I4: stale moved under the compose - refresh at once
-            }
-            node.composedInputs = snapshotLocked();
-            // The node's demand bits ride the enqueue as its tier: the mailbox drains the
-            // visible band before ring-only entries (risk R6).
-            uploads.submit(result, node.demand);
-            node.uploadQueued = true;
+        }
+        if (requeue) {
+            scheduler.request(node);   // §3.11: outside the pyramid's monitor
         }
     }
 
@@ -455,6 +498,15 @@ public final class TilePyramid {
     }
 
     /**
+     * Read-only wave-integrity pass-through for the source's party guard ({@link
+     * TileScheduler#sameWaveInFlight}): how many of a staged registration's members are
+     * dispatched members of one live wave.
+     */
+    public int sameWaveInFlight(final Collection<TileKey> keys) {
+        return scheduler.sameWaveInFlight(keys);
+    }
+
+    /**
      * Test seam: quiescent including composes still in flight. The scheduler's own idle
      * check can read true while an I4-requeued composition is still running - the previous
      * compose's finish already emptied the scheduler's tables - so the pyramid adds its
@@ -531,10 +583,12 @@ public final class TilePyramid {
     }
 
     /**
-     * Outside every monitor (§3.11): hands the pass's candidates to the scheduler. Staged
-     * members assemble into wave groups by (layerId, lod) and dispatch whole (Ruling R24);
-     * everything else requests singly. A {@code requestWave} refused because a member picked
-     * up work meanwhile falls back to the single-shot request, which is idempotent.
+     * Outside every monitor (§3.11): classifies the pass's candidates through the source's
+     * {@code stageable} and groups them by (layerId, lod) outside the lock (Ruling R24), then
+     * takes the monitor only for the pending-table bookkeeping. Staged members assemble into
+     * wave groups and dispatch whole (Ruling R24); everything else requests singly. A {@code
+     * requestWave} refused because a member picked up work meanwhile falls back to the
+     * single-shot request, which is idempotent.
      */
     private void dispatchWork(final List<TileNode> candidates, final boolean batchStaged) {
         if (candidates.isEmpty()) {
@@ -543,15 +597,10 @@ public final class TilePyramid {
         final TileSource attached = source;
         final List<List<TileNode>> slices = new ArrayList<>();
         final List<TileNode> singles = new ArrayList<>();
-        synchronized (this) {
-            final Map<String, List<TileNode>> groups = new LinkedHashMap<>();
+        final Map<String, List<TileNode>> groups = new LinkedHashMap<>();
+        if (attached != null) {
             for (final TileNode node : candidates) {
-                if (attached != null && attached.stageable(node)) {
-                    // A key already parked for a wave stays with its parked entry: enrolling it
-                    // here too would register the key in two staged waves and strand a party.
-                    if (isPendingStagedLocked(node)) {
-                        continue;
-                    }
+                if (attached.stageable(node)) {
                     groups.computeIfAbsent(
                         node.key.layerId() + "@" + node.key.lod(),
                         ignored -> new ArrayList<>()
@@ -560,8 +609,18 @@ public final class TilePyramid {
                     singles.add(node);
                 }
             }
+        } else {
+            singles.addAll(candidates);
+        }
+        synchronized (this) {
             for (final Map.Entry<String, List<TileNode>> entry : groups.entrySet()) {
                 final List<TileNode> group = entry.getValue();
+                // A key already parked for a wave stays with its parked entry: enrolling it
+                // here too would register the key in two staged waves and strand a party.
+                group.removeIf(this::isPendingStagedLocked);
+                if (group.isEmpty()) {
+                    continue;
+                }
                 if (batchStaged) {
                     // The wave-admission order the legacy pump produced: one whole wave at a
                     // time, each trailing slice released by a finished composition (the
@@ -705,13 +764,13 @@ public final class TilePyramid {
     /**
      * Caller must hold the monitor. Folds an epoch mismatch into the stale flag before the
      * scheduler sees the node: the scheduler's own usable-texture check reads only the
-     * flag, so a presentation bump must reach it through {@code node.stale}.
+     * flag, so a presentation bump must reach it through {@code node.stale}. The caller
+     * hands the node to {@link TileScheduler#request} itself, outside this monitor (§3.11).
      */
-    private void requestNodeLocked(final TileNode node) {
+    private void foldEpochIntoStaleLocked(final TileNode node) {
         if (!node.stale && !inputsMatchLocked(node.composedInputs)) {
             node.stale = true;
         }
-        scheduler.request(node);
     }
 
     /**

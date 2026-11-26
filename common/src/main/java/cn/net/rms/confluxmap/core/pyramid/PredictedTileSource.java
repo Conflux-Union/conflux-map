@@ -63,6 +63,8 @@ import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
  * The predicted plane's {@link TileSource} (plan §3.8): it owns the compose machinery -
@@ -78,6 +80,7 @@ import java.util.function.Supplier;
  * work back to the pyramid through {@link Host} strictly outside its critical sections.
  */
 public final class PredictedTileSource implements TileSource {
+    private static final Logger LOGGER = LogManager.getLogger("ConfluxMap/PredictionTiles");
     /**
      * Construction default only - the client applies the MapQuality tier at startup, so this
      * survives for tests: 64 entries' worth of bytes on each plane (16,989,184 B sample /
@@ -136,7 +139,11 @@ public final class PredictedTileSource implements TileSource {
             int[] tileOriginZ
         );
 
-        /** Test-only observation, recorded at staging time: one wave group's member count. */
+        /**
+         * Test-only observation, recorded at staging time: one wave group's member count. A
+         * negative value reports the group's barrier-timeout dissolution (the wave's safety net),
+         * one entry per dissolved group.
+         */
         void noteWaveAdmissionForTest(int size);
     }
 
@@ -304,7 +311,18 @@ public final class PredictedTileSource implements TileSource {
         final TileKey key = node.key;
         final boolean timing = PredictionTileService.debugTimingEnabled();
         final long composeStartNanos = timing ? System.nanoTime() : 0L;
-        final StagedWave staged = locateStaged(key);
+        StagedWave staged = locateStaged(key);
+        final TilePyramid owner = pyramid;
+        if (staged != null && owner != null
+                && owner.sameWaveInFlight(staged.members) != staged.members.size()) {
+            // The registration's party can never assemble: a refused requestWave fell back to
+            // per-member requests, so a member is composing outside the wave - or settled
+            // before the registration existed - and the exact-size barrier would wait forever
+            // (the gated-gametest viewport-load stall). Dissolve, then compose single-shot.
+            host.waveMemberFaulted(staged.composer);
+            LOGGER.debug("staged wave party mismatch; composing {} solo", key);
+            staged = null;
+        }
         final int index = staged == null ? -1 : staged.members.indexOf(key);
         // Ruling R25: the compose context is read once, here, as one snapshot, and never
         // re-read mid-compose - the composition runs under the values as of compose start,
@@ -494,6 +512,9 @@ public final class PredictedTileSource implements TileSource {
         staged.composer = host.buildWave(
             size, () -> !isCompositionCurrent(generation, token), lod, originX, originZ
         );
+        // The safety net's dissolution reports the group's negated size onto the observation
+        // list, so a test can watch the group die beside its staging.
+        staged.composer.onDissolve(() -> host.noteWaveAdmissionForTest(-size));
         return staged.composer;
     }
 
@@ -701,6 +722,7 @@ public final class PredictedTileSource implements TileSource {
      * own queue slots on the way out; the reload generation itself belongs to the host.
      */
     public void clearCachedState() {
+        final List<WaveComposer> dissolve;
         synchronized (this) {
             nonCacheableTiles.clear();
             staleRealCoverageTiles.clear();
@@ -709,7 +731,24 @@ public final class PredictedTileSource implements TileSource {
             baselineCache.clear();
             lowerCoverageQueue.clear();
             missingLowerCoverage.clear();
+            // R37: dissolve every live wave composer before the registration table clears.
+            // The reclaim releases the dead session's slots, but a composer left standing
+            // parks its arrived members on the barrier until the net's cap - the R36 rerun
+            // paid the full thirty seconds. dissolve is idempotent; the mates leave through
+            // the ordinary null-settle path, and a member task still queued past this point
+            // runs solo off the vanished registration. The host calls themselves run outside
+            // the monitor (this class's own lock rule): the composers are snapshotted here
+            // and dissolved right after the block.
+            dissolve = new ArrayList<>();
+            for (final StagedWave staged : stagedWaves) {
+                if (staged.composer != null) {
+                    dissolve.add(staged.composer);
+                }
+            }
             stagedWaves.clear();
+        }
+        for (final WaveComposer composer : dissolve) {
+            host.waveMemberFaulted(composer);
         }
     }
 

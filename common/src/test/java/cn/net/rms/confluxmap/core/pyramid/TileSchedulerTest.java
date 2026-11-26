@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -230,6 +231,131 @@ class TileSchedulerTest {
             assertTrue(source.awaitAdmitted(1, 5000));
             assertTrue(awaitTrue(scheduler::isIdleForTest, 5000));
             assertEquals(0, uploads.pending());
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    /**
+     * The staged composition's party guard reads {@code sameWaveInFlight} to decide whether a
+     * registered group's members are all still dispatched members of one live wave, so the
+     * membership must persist from dispatch until each member's own finish - a wave reads whole
+     * while its members run, shrinks one member per staggered finish, and reads empty once the
+     * last one releases. (The guard dissolves a registration whose live count falls short of
+     * its member list; that is the composed side of this pin.)
+     */
+    /**
+     * Ruling R36: the session teardown's reclaim. A dead session's compose occupying a slot
+     * stops counting against admission the moment the session ends - the new session's queued
+     * request admits at once instead of waiting for the dead compose's worker - and the dead
+     * composition's late result is dropped on return instead of uploading into the new session.
+     */
+    @Test
+    void sessionTeardownReclaimsTheDeadSlotAndAdmitsNewWorkAtOnce() throws Exception {
+        final MapExecutors executors = new MapExecutors(1);
+        try {
+            final FakeTileSource source = new FakeTileSource(tiered());
+            final UploadMailbox uploads = new UploadMailbox(key -> { });
+            final TileScheduler scheduler = new TileScheduler(executors, uploads);
+            scheduler.attachSource(source);
+
+            // The dead session's compose occupies the only slot, held open past the session end.
+            final TileKey deadKey = key(0, 0, 0);
+            source.serve(deadKey);
+            final CountDownLatch deadHold = new CountDownLatch(1);
+            source.hold(deadKey, deadHold);
+            assertTrue(scheduler.request(new TileNode(deadKey)));
+            assertTrue(source.awaitAdmitted(1, 5000));
+
+            // The new session's first request cannot dispatch while the dead slot still counts.
+            final TileKey newKey = key(0, 1, 0);
+            source.serve(newKey);
+            final TileNode newNode = new TileNode(newKey);
+            assertTrue(scheduler.request(newNode));
+            assertFalse(scheduler.runningKeysForTest().contains(newKey),
+                "the pool is full; the new session's request waits for a slot");
+
+            // The session ends: the dead slot stops counting, and the queued request admits.
+            scheduler.clearWaves();
+            assertTrue(awaitTrue(() -> scheduler.runningKeysForTest().contains(newKey), 5000),
+                "the new session's work must admit immediately after the session change; a"
+                    + " dead session's slot must not hold it");
+
+            // The dead compose's late result is dropped without effect; the new session's commits.
+            deadHold.countDown();
+            assertTrue(awaitTrue(scheduler::isIdleForTest, 5000));
+            assertEquals(1, uploads.pending(), "only the new session's result may upload");
+            assertEquals(newKey, uploads.drain(1).get(0).key(),
+                "the uploaded result must be the new session's, never the dead session's");
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    /** R36's drop half on its own: the abandoned compose returns a result after the session ended. */
+    @Test
+    void aLateResultFromTheAbandonedSessionIsDroppedWithoutEffect() throws Exception {
+        final MapExecutors executors = new MapExecutors(1);
+        try {
+            final FakeTileSource source = new FakeTileSource(tiered());
+            final UploadMailbox uploads = new UploadMailbox(key -> { });
+            final TileScheduler scheduler = new TileScheduler(executors, uploads);
+            scheduler.attachSource(source);
+
+            final TileKey deadKey = key(0, 0, 0);
+            source.serve(deadKey);
+            final CountDownLatch deadHold = new CountDownLatch(1);
+            source.hold(deadKey, deadHold);
+            assertTrue(scheduler.request(new TileNode(deadKey)));
+            assertTrue(source.awaitAdmitted(1, 5000));
+
+            // The session ends while the dead compose still runs; its result returns after.
+            scheduler.clearWaves();
+            deadHold.countDown();
+            assertTrue(awaitTrue(scheduler::isIdleForTest, 5000));
+            assertEquals(0, uploads.pending(),
+                "the dead session's late result must be dropped, not uploaded");
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    @Test
+    void waveMembershipPersistsUntilEachMemberFinishes() throws Exception {
+        final MapExecutors executors = new MapExecutors(3);
+        try {
+            final FakeTileSource source = new FakeTileSource(tiered());
+            final TileScheduler scheduler = new TileScheduler(executors, new UploadMailbox(key -> { }));
+            scheduler.attachSource(source);
+
+            final List<TileNode> members = new ArrayList<>();
+            final List<TileKey> keys = new ArrayList<>();
+            final List<CountDownLatch> holds = new ArrayList<>();
+            for (int i = 0; i < 3; i++) {
+                final TileKey waveKey = key(0, 300 + i, 0);
+                source.serve(waveKey);
+                final CountDownLatch hold = new CountDownLatch(1);
+                source.hold(waveKey, hold);
+                holds.add(hold);
+                keys.add(waveKey);
+                members.add(new TileNode(waveKey));
+            }
+            assertTrue(scheduler.requestWave(members));
+            assertTrue(source.awaitAdmitted(3, 5000));
+            assertEquals(Set.copyOf(keys), scheduler.runningKeysForTest(),
+                "the wave's members are exactly the keys assigned to workers");
+
+            assertEquals(3, scheduler.sameWaveInFlight(keys),
+                "a dispatched wave's members read as one live wave while they compose");
+            holds.get(0).countDown();
+            assertTrue(awaitTrue(() -> scheduler.sameWaveInFlight(keys) == 2, 5000),
+                "a finished member stops reading as in flight");
+            holds.get(1).countDown();
+            assertTrue(awaitTrue(() -> scheduler.sameWaveInFlight(keys) == 1, 5000));
+            holds.get(2).countDown();
+            assertTrue(awaitTrue(scheduler::isIdleForTest, 5000));
+            assertEquals(0, scheduler.sameWaveInFlight(keys),
+                "the wave reads empty once every member released");
         } finally {
             executors.shutdown(5000);
         }

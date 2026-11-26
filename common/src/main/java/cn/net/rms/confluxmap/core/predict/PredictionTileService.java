@@ -594,6 +594,10 @@ public final class PredictionTileService {
         // Demand ends with the session: the pyramid cancels queued work, drops idle nodes, and
         // discards in-flight results through the epoch bump (every domain is identity here).
         pyramid.clearDemand("fullscreen");
+        // The dead world's nodes stop existing (the teardown's demand half): a compose of
+        // theirs can never land, so a surviving node would be re-dispatched on every demand
+        // refresh and hold the plane's idle judgment open forever.
+        pyramid.forgetWorldsOtherThan(session.world());
         // The wave ledger's capacity comes back at once (the legacy facade's ledger reset);
         // running members release their own slots on the way out.
         scheduler.clearWaves();
@@ -1526,6 +1530,16 @@ public final class PredictionTileService {
     /** Test-support only: queued (not yet dispatched) predicted tile keys, remapped onto the pyramid. */
     public synchronized Set<TileKey> pendingKeysForTest() {
         return pyramid.queuedKeysForTest();
+    }
+
+    /** Test-support only: every tile with work in the pipeline, remapped onto the pyramid. */
+    public synchronized Set<TileKey> workKeysForTest() {
+        return pyramid.workKeysForTest();
+    }
+
+    /** Test-support only: every tracked node key, remapped onto the pyramid. */
+    public synchronized Set<TileKey> trackedKeysForTest() {
+        return pyramid.viewportKeysForTest();
     }
 
     /**

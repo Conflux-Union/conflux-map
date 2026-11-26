@@ -240,6 +240,100 @@ class PredictionTileServiceTest {
     }
 
     /**
+     * The demand-driven rework loop behind the R37 rerun's window death, pinned: an ended
+     * session's in-flight node survives the session change (the teardown's demand half only
+     * cancels QUEUED work and drops IDLE nodes), its compose settles null on the dead world's
+     * precheck, and it is left idle with no usable texture. The geometric demand rect still
+     * matches it - the rect carries no world - so the very next demand refresh re-dispatches a
+     * compose that can never land, forever, holding the plane's idle judgment (and the
+     * viewport-load window) open. Blocking the pool holds the wrong re-dispatch in the QUEUED
+     * state, so the assertion is deterministic instead of racing a null compose to finish.
+     */
+    @Test
+    void sessionChangeForgetsTheDeadWorldsNodesSoTheyStopBeingDemandWork()
+            throws InterruptedException {
+        final SessionGuard sessionGuard = new SessionGuard();
+        sessionGuard.begin(WORLD, DIM);
+        final MapExecutors executors = new MapExecutors();
+        final TileService uploads = new TileService(
+            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
+        );
+        final PredictionState state = new PredictionState();
+        state.setPresets(WorldPreset.FLAT, WorldPreset.DEFAULT);
+        state.setFlatBaseline(new FlatBaseline(1, 63, SurfaceKind.LAND.ordinal(), 11, 0));
+        final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
+        final TileKey deadKey = new TileKey(WORLD, DIM, "surface!pred", 0, 0, 0);
+
+        final CountDownLatch workersBusy = new CountDownLatch(executors.workerCount());
+        final CountDownLatch releaseWorkers = new CountDownLatch(1);
+        blockEveryWorker(executors, workersBusy, releaseWorkers);
+        try {
+            assertTrue(workersBusy.await(2, TimeUnit.SECONDS));
+            // The ended session's composition is IN FLIGHT when the session changes - the
+            // state the rerun's five parked mates were captured in.
+            predictionTiles.requestTile(deadKey);
+
+            // The next session is a different world over the same coordinates.
+            final WorldIdentity nextWorld =
+                WorldIdentity.singleplayer(WORLD.worldId() + "-next");
+            predictionTiles.onSessionChanged(sessionGuard.begin(nextWorld, DIM));
+            // The dead compose now runs and settles null on the ended world's precheck.
+            // The scheduler's tables read empty the moment the reclaim moves the in-flight
+            // node to the abandoned set, so idle is no signal here; wait for the settle by
+            // watching the node leave the work set (its settle leaves it idle, no upload).
+            releaseWorkers.countDown();
+            final long settleDeadline = System.currentTimeMillis() + 10_000L;
+            while (predictionTiles.workKeysForTest().contains(deadKey)
+                && System.currentTimeMillis() < settleDeadline) {
+                Thread.sleep(10);
+            }
+            assertFalse(predictionTiles.workKeysForTest().contains(deadKey),
+                "the dead compose must settle (as a null) after release");
+            assertFalse(predictionTiles.trackedKeysForTest().contains(deadKey),
+                "the ended session's node must not survive the session change in the node"
+                    + " table: tracked=" + predictionTiles.trackedKeysForTest());
+
+            // The next demand refresh must not resurrect the dead node as demand work.
+            final CountDownLatch workersBusyAgain = new CountDownLatch(executors.workerCount());
+            final CountDownLatch releaseWorkersAgain = new CountDownLatch(1);
+            blockEveryWorker(executors, workersBusyAgain, releaseWorkersAgain);
+            try {
+                assertTrue(workersBusyAgain.await(2, TimeUnit.SECONDS));
+                predictionTiles.setViewport(DIM, 0, 0, 0, 0, 0);
+                assertFalse(predictionTiles.workKeysForTest().contains(deadKey),
+                    "the ended session's node must not be re-dispatched as demand work: its"
+                        + " compose can never land, so a surviving node would be re-requested"
+                        + " on every demand refresh and hold the plane's idle judgment open;"
+                        + " observed work=" + predictionTiles.workKeysForTest());
+            } finally {
+                releaseWorkersAgain.countDown();
+            }
+            awaitIdle(predictionTiles);
+        } finally {
+            releaseWorkers.countDown();
+            executors.shutdown(2000L);
+        }
+    }
+
+    /** Blocks every pool worker behind {@code release}, the pool-blocking test's standard rig. */
+    private static void blockEveryWorker(
+        final MapExecutors executors,
+        final CountDownLatch workersBusy,
+        final CountDownLatch release
+    ) {
+        for (int i = 0; i < executors.workerCount(); i++) {
+            executors.workers().execute(() -> {
+                workersBusy.countDown();
+                try {
+                    release.await();
+                } catch (final InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
+    }
+
+    /**
      * Service-level wave-formation pin: staged tiles admitted with room to spare must compose
      * as ONE wave through the batch seam, not silently fall back to per-tile compositions. The
      * 1x1 lod-2 viewport's padded ring is exactly eight tiles, so one preload pump with eight

@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
@@ -701,6 +702,82 @@ class TilePyramidTest {
         }
     }
 
+    /**
+     * The §3.11 lock rule behind the assembly pass, pinned (Ruling R24): the pyramid
+     * classifies the dispatch candidates through the source's {@code stageable} outside its
+     * own monitor. A source that took a lock of its own inside the query would otherwise
+     * invert the one-way order against the worker path (source monitor → pyramid monitor in
+     * {@code beginCompose}).
+     */
+    @Test
+    void theAssemblyPassQueriesStageableOutsideThePyramidMonitor() throws Exception {
+        final MapExecutors executors = new MapExecutors(2);
+        final FakeTileSource plain = new FakeTileSource(tiered());
+        final UploadMailbox uploads = new UploadMailbox(ignored -> { });
+        final TileScheduler scheduler = new TileScheduler(executors, uploads);
+        final TilePyramid pyramid = new TilePyramid(scheduler, new InputEpochs());
+        pyramid.bindUploads(uploads);
+        final LockObservingSource observed = new LockObservingSource(plain, pyramid);
+        pyramid.attachSource(observed);
+        try {
+            final TileKey a = key(0, 0, 0);
+            plain.serve(a);
+            pyramid.requestTile(a);
+            assertTrue(observed.stageableCalls.get() >= 1,
+                "the assembly pass must consult the source about staging");
+            assertFalse(observed.stageableUnderLock,
+                "stageable must run outside the pyramid monitor (§3.11): a source taking its"
+                    + " own lock in the query would invert the lock order against the worker"
+                    + " path");
+            assertTrue(plain.awaitAdmitted(1, 5000));
+            assertTrue(awaitTrue(pyramid::isIdleForTest, 5000));
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    /**
+     * The commit's I4 refresh requeue must ask the source's cheap probe outside the pyramid
+     * monitor (§3.11): the commit holds the monitor while it settles the result, and the
+     * requeue's {@code cheapFor} evaluation runs after that critical section - a source
+     * taking its own lock in the probe would invert the lock order against the worker path.
+     */
+    @Test
+    void theCommitRequeueEvaluatesCheapForOutsideThePyramidMonitor() throws Exception {
+        final MapExecutors executors = new MapExecutors(2);
+        final FakeTileSource plain = new FakeTileSource(tiered());
+        final UploadMailbox uploads = new UploadMailbox(ignored -> { });
+        final TileScheduler scheduler = new TileScheduler(executors, uploads);
+        final TilePyramid pyramid = new TilePyramid(scheduler, new InputEpochs());
+        pyramid.bindUploads(uploads);
+        final LockObservingSource observed = new LockObservingSource(plain, pyramid);
+        pyramid.attachSource(observed);
+        try {
+            final TileKey a = key(0, 0, 0);
+            plain.serve(a);
+            final CountDownLatch hold = new CountDownLatch(1);
+            plain.hold(a, hold);
+            pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
+            assertTrue(plain.awaitAdmitted(1, 5000));
+
+            // The input moves while the composition runs; the commit's requeue then asks the
+            // cheap probe for the refresh composition's channel.
+            pyramid.markStale(a);
+            hold.countDown();
+            assertTrue(plain.awaitAdmitted(2, 5000));
+            assertTrue(awaitTrue(pyramid::isIdleForTest, 5000));
+            assertTrue(observed.cheapForCalls.get() >= 2,
+                "the requeue must re-run the cheap probe for the refresh composition");
+            assertFalse(observed.cheapForUnderLock,
+                "the commit's requeue must evaluate cheapFor outside the pyramid monitor"
+                    + " (§3.11): the commit holds the monitor, and a source taking its own"
+                    + " lock in the probe would invert the lock order against the worker path");
+            assertTrue(pyramid.current(a));
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
     /** The fake with staging turned on: delegates composition, records the groups handed over. */
     private static final class StagingFake implements TileSource {
         private final FakeTileSource inner;
@@ -722,6 +799,63 @@ class TilePyramidTest {
                 keys.add(member.key);
             }
             stagedGroups.add(keys);
+        }
+
+        @Override
+        public boolean serves(final TileKey key) {
+            return inner.serves(key);
+        }
+
+        @Override
+        public boolean isCurrent(final TileNode node) {
+            return inner.isCurrent(node);
+        }
+
+        @Override
+        public TileUpdate compose(final TileNode node) {
+            return inner.compose(node);
+        }
+
+        @Override
+        public AdmissionPolicy admission() {
+            return inner.admission();
+        }
+    }
+
+    /**
+     * The lock-timing observation wrapper (§3.11): delegates everything to a fake and records,
+     * per query callback, whether it ran under the pyramid's monitor - the pin for the
+     * "the source is only ever called outside it" contract.
+     */
+    private static final class LockObservingSource implements TileSource {
+        private final FakeTileSource inner;
+        private final TilePyramid pyramid;
+        final AtomicInteger stageableCalls = new AtomicInteger();
+        final AtomicInteger cheapForCalls = new AtomicInteger();
+        volatile boolean stageableUnderLock;
+        volatile boolean cheapForUnderLock;
+
+        private LockObservingSource(final FakeTileSource inner, final TilePyramid pyramid) {
+            this.inner = inner;
+            this.pyramid = pyramid;
+        }
+
+        @Override
+        public boolean stageable(final TileNode node) {
+            stageableCalls.incrementAndGet();
+            if (Thread.holdsLock(pyramid)) {
+                stageableUnderLock = true;
+            }
+            return inner.stageable(node);
+        }
+
+        @Override
+        public boolean cheapFor(final TileNode node) {
+            cheapForCalls.incrementAndGet();
+            if (Thread.holdsLock(pyramid)) {
+                cheapForUnderLock = true;
+            }
+            return inner.cheapFor(node);
         }
 
         @Override

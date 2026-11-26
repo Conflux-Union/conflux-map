@@ -1,6 +1,8 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -20,8 +22,10 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * owns the slots. One instance per pyramid, sharing the worker pool and the {@link UploadMailbox}.
  *
  * <p>Threads (§3.11): dispatch decisions run under this monitor and never call back into the
- * source - the admission policy is cached at attach time and {@code cheapFor} is read before
- * the monitor. Composition runs on a worker outside every monitor; a caller thread never waits
+ * source - the admission policy is cached at attach time, and {@code cheapFor} is read outside
+ * every monitor, after the in-lock held-back gate (so a slot already served or in flight never
+ * re-runs the probe, and the pyramid's commit calls {@code request} after its own critical
+ * section). Composition runs on a worker outside every monitor; a caller thread never waits
  * on a worker. The finish path takes the mailbox monitor while holding this one; the mailbox
  * monitor guards only its own queue and fires {@code onEvicted} after releasing it, so the
  * reverse order cannot happen (same one-way order as TileService → UploadMailbox).
@@ -51,16 +55,56 @@ public final class TileScheduler {
 
     /** Guarded by {@code this}: nodes waiting for a dispatch slot. */
     private final Map<TileKey, TileNode> queued = new HashMap<>();
-    /** Guarded by {@code this}: compositions currently assigned to workers. */
-    private final Set<TileKey> running = new HashSet<>();
+    /**
+     * Guarded by {@code this}: compositions currently assigned to workers, keyed by node
+     * identity - a re-entered world's same key is a different node, so a stale finish can never
+     * release the new session's slot.
+     */
+    private final Set<TileNode> running = Collections.newSetFromMap(new IdentityHashMap<>());
+    /**
+     * Guarded by {@code this}: compositions a session teardown abandoned (R36). Their slots stop
+     * counting against admission at the teardown itself, and their results drop when the workers
+     * come home - the ending session can no longer tax the new session's dispatch. The set only
+     * ever empties: an abandoned compose leaves here at its own finish.
+     */
+    private final Set<TileNode> abandoned = Collections.newSetFromMap(new IdentityHashMap<>());
     /** Guarded by {@code this}: group → {remaining, held}; a row exists only for a dispatched wave. */
     private final Map<WaveGroup, int[]> waveLedger = new IdentityHashMap<>();
-    /** Guarded by {@code this}: node → its staged group, while the group waits for dispatch. */
-    private final Map<TileKey, WaveGroup> waveMemberOf = new HashMap<>();
+    /**
+     * Guarded by {@code this}: tile key → a dispatched member and its staged group, from
+     * requestWave acceptance until the member's finish. The entry carries the member's node so a
+     * stale finish of an earlier session's same-key node leaves a newer session's entry alone.
+     */
+    private final Map<TileKey, Membership> waveMemberOf = new HashMap<>();
 
     /** A staged group: members dispatched as one barrier whose slots stay reserved until the last member finishes. */
     private static final class WaveGroup {
         final List<TileNode> members = new ArrayList<>();
+    }
+
+    /** One key's dispatched wave membership: the member node (by identity) and its group. */
+    private static final class Membership {
+        final TileNode node;
+        final WaveGroup group;
+
+        Membership(final TileNode node, final WaveGroup group) {
+            this.node = node;
+            this.group = group;
+        }
+    }
+
+    /**
+     * Caller must hold the monitor: drops the key's membership entry when it still belongs to
+     * this node, returning the entry or null. An earlier session's same-key node must not
+     * remove a newer session's entry at its own (stale) finish.
+     */
+    private Membership removeOwnedMembership(final TileKey key, final TileNode node) {
+        final Membership membership = waveMemberOf.get(key);
+        if (membership == null || membership.node != node) {
+            return null;
+        }
+        waveMemberOf.remove(key);
+        return membership;
     }
 
     public TileScheduler(final MapExecutors executors, final UploadMailbox uploads) {
@@ -75,27 +119,37 @@ public final class TileScheduler {
     }
 
     /**
-     * Queues the node for composition. The cheap channel is dispatched immediately, past the
-     * capacity check: cheap work books no wave slot and must not starve behind a full wave
-     * ledger (§3.7). Returns false when the node is held back - it needs no work (I3
-     * unsatisfied: usable texture or upload already queued); true means scheduled (queued for
-     * a slot, cheap-dispatched, or already scheduled by an earlier request).
+     * Queues the node for composition. The in-lock held-back gate runs first; the cheap
+     * channel is probed outside every monitor, and only for a node that still needs work -
+     * per-frame retries of already-served slots never re-run the probe, and the probe never
+     * runs under the pyramid's dispatch lock (the commit-time requeue calls this after its
+     * own critical section). State that moved under the probe is re-checked at dispatch:
+     * the earlier holder wins. Returns false when the node is held back - it needs no work
+     * (I3 unsatisfied: usable texture); true means scheduled (queued for a slot,
+     * cheap-dispatched, or already scheduled by an earlier request).
      */
     public boolean request(final TileNode node) {
         final TileSource attached = source;
-        final boolean cheap = attached != null && attached.cheapFor(node);
         Runnable cheapDispatch = null;
         synchronized (this) {
-            if (node.work == TileNode.Work.QUEUED || node.work == TileNode.Work.RUNNING
-                || node.uploadQueued) {
+            if (heldBackLocked(node)) {
                 return true;
+            }
+            if (node.gpu && !node.stale) {
+                return false;
+            }
+        }
+        final boolean cheap = attached != null && attached.cheapFor(node);
+        synchronized (this) {
+            if (heldBackLocked(node)) {
+                return true;   // state moved under the probe: the earlier holder wins
             }
             if (node.gpu && !node.stale) {
                 return false;
             }
             if (cheap) {
                 node.work = TileNode.Work.RUNNING;
-                running.add(node.key);
+                running.add(node);
                 cheapDispatch = () -> runComposition(node, null);
             } else {
                 node.work = TileNode.Work.QUEUED;
@@ -108,6 +162,19 @@ public final class TileScheduler {
             pump();
         }
         return true;
+    }
+
+    /**
+     * Caller must hold the monitor: whether the node already has work or a usable texture
+     * arriving, so any request is idempotent. A queued upload counts as usable only while
+     * the node is not stale - the refresh of a stale node must pass (its own result uploads
+     * anyway, and the recompose is the only thing that can make the texture current).
+     */
+    private boolean heldBackLocked(final TileNode node) {
+        if (node.work == TileNode.Work.QUEUED || node.work == TileNode.Work.RUNNING) {
+            return true;
+        }
+        return node.uploadQueued && !node.stale;
     }
 
     /**
@@ -134,7 +201,7 @@ public final class TileScheduler {
                 node.work = TileNode.Work.QUEUED;
                 queued.put(node.key, node);
                 group.members.add(node);
-                waveMemberOf.put(node.key, group);
+                waveMemberOf.put(node.key, new Membership(node, group));
             }
         }
         pump();
@@ -148,26 +215,33 @@ public final class TileScheduler {
                 return;
             }
             queued.remove(node.key);
-            final WaveGroup group = waveMemberOf.remove(node.key);
-            if (group != null) {
-                group.members.remove(node);
+            final Membership membership = removeOwnedMembership(node.key, node);
+            if (membership != null) {
+                membership.group.members.remove(node);
             }
             node.work = TileNode.Work.IDLE;
         }
     }
 
     /**
-     * Session teardown: drops every wave ledger row and detaches queued members from their
-     * groups, so a session change releases the wave capacity at once instead of waiting for
-     * members whose planes will discard their results anyway. Running members release their
-     * own slots on the way out (their finish finds no row and no group); parity with the
-     * legacy facade's ledger reset on session change.
+     * Session teardown (Ruling R36): drops every wave ledger row and detaches queued members
+     * from their groups, and abandons every in-flight composition - the ending session's slots
+     * stop counting against admission at this call, so a session change releases the wave
+     * capacity and the running slots at once instead of taxing the new session's dispatch for
+     * the dead composes' remaining runtime (parity with the legacy facade's ledger reset on
+     * session change). The workers themselves are not touched here: the source dissolves the
+     * dead session's composers in its own teardown step (R37), so their members settle at once
+     * and the freed capacity re-pumps what is already queued. The net's cap stays the safety
+     * net for a composer no teardown step reaches.
      */
     public void clearWaves() {
         synchronized (this) {
             waveLedger.clear();
             waveMemberOf.clear();
+            abandoned.addAll(running);
+            running.clear();
         }
+        pump();
     }
 
     /** Freed upload room releases the back-pressure: the drain re-pumps (TS:1646-1649 analog). */
@@ -186,6 +260,41 @@ public final class TileScheduler {
     public boolean isIdleForTest() {
         synchronized (this) {
             return queued.isEmpty() && running.isEmpty() && waveLedger.isEmpty();
+        }
+    }
+
+    /** Read-only probe: the keys currently assigned to workers (abandoned slots excluded). */
+    public Set<TileKey> runningKeysForTest() {
+        synchronized (this) {
+            final Set<TileKey> keys = new HashSet<>(running.size());
+            for (final TileNode node : running) {
+                keys.add(node.key);
+            }
+            return keys;
+        }
+    }
+
+    /**
+     * How many of {@code keys} are currently dispatched members of ONE live wave. Keys outside
+     * any group - singles, already finished, cancelled - are not counted; keys split across two
+     * groups report -1. The staged composition's party guard compares this against a
+     * registration's member count: a registration whose members are not all dispatched members
+     * of the same wave can never assemble its exact-size barrier, because the missing members
+     * are composing outside the wave - or already finished.
+     */
+    public int sameWaveInFlight(final Collection<TileKey> keys) {
+        synchronized (this) {
+            final Set<WaveGroup> groups = new HashSet<>();
+            int count = 0;
+            for (final TileKey key : keys) {
+                final Membership membership = waveMemberOf.get(key);
+                if (membership == null) {
+                    continue;
+                }
+                groups.add(membership.group);
+                count++;
+            }
+            return groups.size() > 1 ? -1 : count;
         }
     }
 
@@ -234,7 +343,8 @@ public final class TileScheduler {
         if (best == null) {
             return null;
         }
-        final WaveGroup group = waveMemberOf.get(best.key);
+        final Membership membership = waveMemberOf.get(best.key);
+        final WaveGroup group = membership == null ? null : membership.group;
         if (group != null) {
             final List<TileNode> survivors = liveMembers(group);
             if (survivors.size() > 1) {
@@ -315,7 +425,7 @@ public final class TileScheduler {
     /** Caller must hold the monitor: drops a group that can no longer dispatch as a wave. */
     private void dissolveGroup(final WaveGroup group) {
         for (final TileNode member : group.members) {
-            waveMemberOf.remove(member.key);
+            removeOwnedMembership(member.key, member);
         }
     }
 
@@ -323,7 +433,7 @@ public final class TileScheduler {
     private Runnable dispatchSingle(final TileNode node) {
         queued.remove(node.key);
         node.work = TileNode.Work.RUNNING;
-        running.add(node.key);
+        running.add(node);
         return () -> submitSingle(() -> runComposition(node, null), node);
     }
 
@@ -333,9 +443,10 @@ public final class TileScheduler {
         waveLedger.put(group, row);
         for (final TileNode member : members) {
             queued.remove(member.key);
-            waveMemberOf.remove(member.key);
+            // The waveMemberOf entry stays until the member's finish: the staged-composition
+            // guard reads it to verify a registration's party is still fully dispatched.
             member.work = TileNode.Work.RUNNING;
-            running.add(member.key);
+            running.add(member);
         }
         return () -> submitWave(group, members, row);
     }
@@ -345,7 +456,7 @@ public final class TileScheduler {
             executors.workers().execute(dispatch);
         } catch (final RejectedExecutionException shuttingDown) {
             synchronized (this) {
-                running.remove(node.key);
+                running.remove(node);
                 node.work = TileNode.Work.IDLE;
             }
         }
@@ -364,7 +475,8 @@ public final class TileScheduler {
             synchronized (this) {
                 for (int i = submitted; i < members.size(); i++) {
                     final TileNode member = members.get(i);
-                    running.remove(member.key);
+                    running.remove(member);
+                    removeOwnedMembership(member.key, member);
                     member.work = TileNode.Work.IDLE;
                 }
                 if (submitted == 0) {
@@ -391,11 +503,16 @@ public final class TileScheduler {
      * Shared completion path of both admission shapes: release the slot, settle the wave
      * ledger, queue the upload. The input-version half of I4 (composedInputs snapshot, stale
      * clear) belongs to the pyramid's commit; the scheduler owns this slot-and-mailbox half.
+     * An abandoned composition (R36 - its session ended mid-flight) releases nothing and
+     * uploads nothing: its slot left the admission count at the teardown, its membership was
+     * cleared with the wave state, and its result drops here.
      */
     private void finish(final TileNode node, final WaveGroup wave, final TileUpdate result) {
         synchronized (this) {
-            running.remove(node.key);
+            running.remove(node);
+            final boolean abandonedSession = abandoned.remove(node);
             node.work = TileNode.Work.IDLE;
+            removeOwnedMembership(node.key, node);
             final int[] row = wave == null ? null : waveLedger.get(wave);
             if (row != null) {
                 // releaseWaveMemberSlot parity (PTS:1345-1355): the finished member's slot moves
@@ -407,7 +524,7 @@ public final class TileScheduler {
                     waveLedger.remove(wave);
                 }
             }
-            if (result != null) {
+            if (result != null && !abandonedSession) {
                 uploads.submit(result);
                 node.uploadQueued = true;
             }
