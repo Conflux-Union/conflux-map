@@ -499,7 +499,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
             () -> {
                 tileService.reloadLighting();
                 tileTextureManager.releaseAll();
-                predictionTileService.reloadAll();
+                predictionTileService.bumpLighting();
             }
         );
 
@@ -745,26 +745,32 @@ public final class ConfluxMapClient implements ClientModInitializer {
         return uiResourceTheme;
     }
 
-    /** Forces a prediction-only cache/queue reload; captured map textures remain resident. */
+    /**
+     * Forces a prediction-plane re-shade through the style epoch; no cache is cleared (D7) and
+     * captured map textures remain resident.
+     */
     public void reloadPredictionTiles() {
-        predictionTileService.reloadAll();
-        gameBridge.runOnRenderThread(tileTextureManager::releasePredicted);
-        ConfluxMapMod.LOGGER.info("Prediction tiles force-reloaded");
+        predictionTileService.bumpMapColorStyle();
+        ConfluxMapMod.LOGGER.info("Prediction tiles re-shaded");
     }
 
-    /** Invalidates every rendered terrain plane after the shared colour style changes. */
+    /**
+     * Restyles every rendered terrain plane after the shared colour style changes: the captured
+     * plane reloads its textures, the predicted plane re-shades in place through its epoch (D7).
+     */
     public void onMapColorStyleChanged() {
         predictionTileService.setMapColorStyle(config.mapColorStyle);
-        predictionTileService.reloadAll();
         tileService.reloadMapColorStyle();
         gameBridge.runOnRenderThread(tileTextureManager::releaseAll);
         ConfluxMapMod.LOGGER.info("Map color style changed to {}", config.mapColorStyle);
     }
 
-    /** Invalidates every rendered terrain plane after the void-column color changes. */
+    /**
+     * Restyles every rendered terrain plane after the void-column color changes: the captured
+     * plane recomposes, the predicted plane re-shades in place through its epoch (D7).
+     */
     public void onVoidColumnColorChanged() {
         predictionTileService.setVoidColumnColor(config.voidColumnColor);
-        predictionTileService.reloadAll();
         tileService.invalidateCompositions();
         gameBridge.runOnRenderThread(tileTextureManager::releaseAll);
         ConfluxMapMod.LOGGER.info("Void column color changed to {}", config.voidColumnColor);

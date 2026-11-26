@@ -101,6 +101,10 @@ public final class TileService {
     private volatile RegionCacheService regionCache;
     private volatile Consumer<TileKey> realCoverageListener = ignored -> { };
     private volatile Consumer<TileKey> predictedUploadReloader = ignored -> { };
+    /** The prediction plane's drain notification: the keys freed from the queue, per drain. */
+    private volatile Consumer<List<TileUpdate>> predictedDrainListener = ignored -> { };
+    /** The prediction plane's eviction notification: a key whose GPU texture is gone. */
+    private volatile Consumer<TileKey> predictedEvictionListener = ignored -> { };
     /** The predicted-pixel alpha mask and the local-authority viewport it reads. */
     private final RealCoverageMask realCoverageMask;
 
@@ -135,6 +139,31 @@ public final class TileService {
      */
     public void bindPredictedUploadReloader(final Consumer<TileKey> reloader) {
         predictedUploadReloader = reloader == null ? ignored -> { } : reloader;
+    }
+
+    /**
+     * Registers the prediction plane's drain notification, on the {@link
+     * #bindPredictedUploadReloader} precedent (Task 2.9, Rulings R7/R23): fired after every
+     * {@link #drainUploads}, so the plane's pyramid learns which of its queued updates
+     * became render-thread work (the texture-landed half) and that freed upload room exists
+     * (the scheduler's back-pressure release).
+     */
+    public void bindPredictedDrainListener(final Consumer<List<TileUpdate>> listener) {
+        predictedDrainListener = listener == null ? ignored -> { } : listener;
+    }
+
+    /** Registers the prediction plane's eviction notification (Task 2.9, Ruling R23). */
+    public void bindPredictedEvictionListener(final Consumer<TileKey> listener) {
+        predictedEvictionListener = listener == null ? ignored -> { } : listener;
+    }
+
+    /**
+     * The shared bounded upload queue every composition producer feeds. The prediction
+     * facade binds this instance into its pyramid and scheduler so commit's enqueue, the
+     * scheduler's back-pressure term, and the render-thread drain all see one queue.
+     */
+    public UploadMailbox uploadQueue() {
+        return uploads;
     }
 
     /** Publishes the server send-distance snapshot used for local source authority. */
@@ -564,6 +593,8 @@ public final class TileService {
     public synchronized void forgetTile(final TileKey key) {
         requestedTiles.remove(key);
         staleTiles.remove(key);
+        // Outside this monitor: the listener takes the prediction pyramid's lock (Task 2.9).
+        predictedEvictionListener.accept(key);
     }
 
     /**
@@ -1520,6 +1551,9 @@ public final class TileService {
             // The room this just freed is what the composition backpressure in pump() waits for.
             pump();
         }
+        // After every drain (Ruling R7): the prediction plane learns its landed keys and that
+        // upload room freed. Fired outside this monitor; the listener takes the pyramid's.
+        predictedDrainListener.accept(result);
         return result;
     }
 

@@ -108,16 +108,26 @@ class PredictionTileServiceTest {
             uploads.setLocalAuthorityViewport(new ChunkViewport(0, 0, 0, 0));
             predictionTiles.refreshLiveCoverage();
             awaitIdle(predictionTiles);
+            // §3.4: an authority move re-shades only nodes with server state - this tile has
+            // none, so it must not recompose, must stay current, and must keep its prediction.
+            assertTrue(uploads.drainUploads(8).isEmpty(),
+                "a serverless tile must not recompose on an authority move");
+            assertTrue(predictionTiles.compositionCurrent(key),
+                "the serverless tile must stay current across authority moves");
             assertTrue(
-                latestUpdate(uploads, key).argbPixels()[8 * 256 + 8] != Argb.TRANSPARENT,
+                predictionTiles.snapshotTile(key, PredictionViewMode.EVERYWHERE).join()[8 * 256 + 8]
+                    != Argb.TRANSPARENT,
                 "the player-view chunk must keep prediction until its local snapshot exists"
             );
 
             uploads.setLocalAuthorityViewport(new ChunkViewport(1, 1, 0, 0));
             predictionTiles.refreshLiveCoverage();
             awaitIdle(predictionTiles);
+            assertTrue(uploads.drainUploads(8).isEmpty(),
+                "an authority move must not recompose the serverless outer source either");
             assertTrue(
-                latestUpdate(uploads, key).argbPixels()[8 * 256 + 8] != Argb.TRANSPARENT,
+                predictionTiles.snapshotTile(key, PredictionViewMode.EVERYWHERE).join()[8 * 256 + 8]
+                    != Argb.TRANSPARENT,
                 "leaving player view must preserve the predicted outer source"
             );
         } finally {
@@ -165,6 +175,9 @@ class PredictionTileServiceTest {
                 session.token(), DIM, MapLayer.SURFACE, List.of(new TileService.RegionUnit(0, 0))
             );
             awaitIdle(predictionTiles);
+            // Render-thread parity: the queued upload lands, so the parent's pyramid node
+            // stops holding uploadQueued and can take the refresh rework below.
+            uploads.drainUploads(64);
             assertFalse(predictionTiles.compositionCurrent(parent),
                 "a parent whose real coverage changed behind the zoomed-in viewport is stale");
 
@@ -278,6 +291,61 @@ class PredictionTileServiceTest {
             final Set<TileKey> missing = new HashSet<>(ring);
             missing.removeAll(uploaded);
             assertTrue(missing.isEmpty(), "every wave member must compose and upload; missing: " + missing);
+        } finally {
+            executors.shutdown(2000L);
+        }
+    }
+
+    /**
+     * The starvation pin behind {@code waveCapacity}: the assembly slices to the worker pool,
+     * not the spec cap, because {@code fits} admits a wave only when its party fits the pool -
+     * an 8-party wave on a 6-worker pool can never clear that check and its members would wait
+     * forever (the gated-gametest viewport-load stall this pins; the production AUTO pool on
+     * this shape of machine is six). Same stage as the batch-seam pin above, one smaller pool:
+     * the eight staged ring tiles must still all compose, as a 6-party wave plus its 2-party
+     * remainder.
+     */
+    @Test
+    void aWaveSlicesToTheWorkerPoolWhenThePoolIsSmallerThanTheCap() throws InterruptedException {
+        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
+        final SessionGuard sessionGuard = new SessionGuard();
+        sessionGuard.begin(WORLD, DIM);
+        final MapExecutors executors = new MapExecutors(6);
+        final TileService uploads = new TileService(
+            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
+        );
+        final PredictionState state = new PredictionState();
+        state.setPresets(WorldPreset.DEFAULT, WorldPreset.DEFAULT);
+        state.setSeed(146008555L, McVersions.toCubiomes("1.17").orElseThrow());
+        final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
+        final RecordingWaveSampler sampler = new RecordingWaveSampler();
+        predictionTiles.waveSamplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
+
+        final Set<TileKey> ring = new HashSet<>();
+        for (int tileX = -1; tileX <= 1; tileX++) {
+            for (int tileZ = -1; tileZ <= 1; tileZ++) {
+                if (tileX != 0 || tileZ != 0) {
+                    ring.add(new TileKey(WORLD, DIM, "surface!pred", 2, tileX, tileZ));
+                }
+            }
+        }
+
+        try {
+            predictionTiles.setViewport(DIM, 2, 0, 0, 0, 0);
+            predictionTiles.preloadViewportPaddedRing();
+            awaitIdle(predictionTiles, 10_000L);
+
+            assertEquals(
+                List.of("heights:6", "biomes:6", "heights:2", "biomes:2"),
+                sampler.batchCalls,
+                "the pool bounds the wave: the staged ring composes as a 6-party wave plus its remainder"
+            );
+            final Set<TileKey> uploaded = uploads.drainUploads(64).stream()
+                .map(TileUpdate::key)
+                .collect(Collectors.toSet());
+            final Set<TileKey> missing = new HashSet<>(ring);
+            missing.removeAll(uploaded);
+            assertTrue(missing.isEmpty(), "every staged ring tile must compose; missing: " + missing);
         } finally {
             executors.shutdown(2000L);
         }
@@ -1764,14 +1832,29 @@ class PredictionTileServiceTest {
                 PredictionTileService.LowerCoverageState.PENDING,
                 predictionTiles.prepareFreshLowerCoverage(DIM, 4, 0, 0, nowMillis)
             );
+            // The reduce commits the derived plane, then the pyramid schedules the parent
+            // compose whose commit reaches this seam - wait for the update itself, because
+            // the reduce queues idle a moment before that compose starts (I6).
+            TileUpdate reducedUpdate = null;
+            final long reduceDeadline = System.currentTimeMillis() + 20_000L;
+            while (reducedUpdate == null && System.currentTimeMillis() < reduceDeadline) {
+                for (final TileUpdate update : uploads.drainUploads(16)) {
+                    if (update.key().lod() == 4) {
+                        reducedUpdate = update;
+                    }
+                }
+                if (reducedUpdate == null) {
+                    Thread.sleep(10);
+                }
+            }
+            assertTrue(
+                reducedUpdate != null,
+                "the locally reduced LOD4 tile must reach the normal upload seam"
+            );
             awaitIdle(predictionTiles, 20_000L);
             assertEquals(
                 PredictionTileService.LowerCoverageState.READY,
                 predictionTiles.prepareFreshLowerCoverage(DIM, 4, 0, 0, nowMillis)
-            );
-            assertTrue(
-                uploads.drainUploads(512).stream().anyMatch(update -> update.key().lod() == 4),
-                "the locally reduced LOD4 tile must reach the normal upload seam"
             );
         } finally {
             executors.shutdown(2000);
@@ -1960,12 +2043,23 @@ class PredictionTileServiceTest {
         }
     }
 
+    /**
+     * §3.10 rewrite: a reload while workers run keeps the tile's pending work alive and
+     * re-runs it exactly once after it finishes. The reload bumps the identity epochs, so the
+     * pending pass's result is discarded at commit; the next demand refresh recomposes the
+     * tile and exactly one upload lands. On the legacy machinery this failed at the first
+     * assertion - the reload dropped queued work outright, so the tile vanished from the
+     * pending set instead of being re-run.
+     */
     @Test
     void reloadRequeuesInFlightTilesWithoutSchedulingDuplicates() throws InterruptedException {
         final SessionGuard sessionGuard = new SessionGuard();
         final MapExecutors executors = new MapExecutors();
         final TileService uploads = new TileService(new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel());
-        final PredictionTileService predictionTiles = newService(sessionGuard, executors, uploads);
+        final PredictionState state = new PredictionState();
+        state.setPresets(WorldPreset.FLAT, WorldPreset.DEFAULT);
+        state.setFlatBaseline(new FlatBaseline(1, 63, SurfaceKind.LAND.ordinal(), 11, 0));
+        final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
         sessionGuard.begin(WORLD, DIM);
 
         final int cap = executors.workerCount();
@@ -1985,19 +2079,44 @@ class PredictionTileServiceTest {
         try {
             predictionTiles.requestTile(key);
             predictionTiles.reloadAll();
-            assertTrue(predictionTiles.pendingKeysForTest().contains(key), "reload must requeue an in-flight tile");
+            assertTrue(
+                predictionTiles.queuedOrInFlightKeysForTest().contains(key),
+                "a reload must keep the queued tile pending - its recompose is the only one"
+            );
+            release.countDown();
+            awaitIdle(predictionTiles);
+
+            // The demand refresh recomposes the discarded tile exactly once.
+            predictionTiles.setViewport(DIM, 2, 3, 3, 4, 4);
+            awaitIdle(predictionTiles);
+            assertEquals(
+                1,
+                uploads.drainUploads(16).stream().filter(update -> update.key().equals(key)).count(),
+                "the re-run lands exactly one upload; the discarded pass landed none"
+            );
         } finally {
             release.countDown();
             executors.shutdown(2000);
         }
     }
 
+    /**
+     * §3.10 rewrite: a demand refresh requeues a stale resident tile. After a reload the
+     * composed tile reads stale (its input snapshot mismatches the bumped epochs), and the
+     * viewport's demand publication recomposes and re-uploads it - even though the reduction
+     * caches are gone. On the legacy machinery this failed at the currency assertion: the
+     * reload cleared the tracked-stale sets, so the tile kept reading current until its LOD
+     * was swept.
+     */
     @Test
     void reloadResweepsTheNextViewportEvenWithoutReductionCaches() throws InterruptedException {
         final SessionGuard sessionGuard = new SessionGuard();
         final MapExecutors executors = new MapExecutors();
         final TileService uploads = new TileService(new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel());
-        final PredictionTileService predictionTiles = newService(sessionGuard, executors, uploads);
+        final PredictionState state = new PredictionState();
+        state.setPresets(WorldPreset.FLAT, WorldPreset.DEFAULT);
+        state.setFlatBaseline(new FlatBaseline(1, 63, SurfaceKind.LAND.ordinal(), 11, 0));
+        final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
         sessionGuard.begin(WORLD, DIM);
 
         final int cap = executors.workerCount();
@@ -2013,23 +2132,39 @@ class PredictionTileServiceTest {
         }
         Thread.sleep(50);
 
+        final TileKey key = new TileKey(WORLD, DIM, "surface!pred", 1, 0, 0);
         try {
-            // The e2e order: reload drops every cache, then the renderer moves the viewport.
-            // Resident-texture tiles then have neither a cache entry nor a missing-texture
-            // retry - only the reload's resweep schedules them.
+            // The e2e order: compose the tile first, then reload drops every cache.
+            predictionTiles.requestTile(key);
+            release.countDown();
+            awaitIdle(predictionTiles);
+            uploads.drainUploads(16);
             predictionTiles.reloadAll();
-            predictionTiles.setViewport(DIM, 1, -1, 0, -1, 0);
-            final Set<TileKey> pending = predictionTiles.queuedOrInFlightKeysForTest();
-            for (int z = -1; z <= 0; z++) {
-                for (int x = -1; x <= 0; x++) {
-                    final TileKey key = new TileKey(WORLD, DIM, "surface!pred", 1, x, z);
-                    assertTrue(pending.contains(key), "reload must resweep viewport tile " + key);
-                }
-            }
-            // The resweep is reload-gated: a plain viewport move stays cache-gated.
+            assertFalse(
+                predictionTiles.compositionCurrent(key),
+                "a reload leaves the composed tile stale - its inputs moved underneath it"
+            );
+
+            // The demand refresh recomposes the stale resident tile even though the
+            // reduction caches hold nothing for it.
+            predictionTiles.setViewport(DIM, 1, 0, 0, 0, 0);
+            assertTrue(
+                predictionTiles.queuedOrInFlightKeysForTest().contains(key),
+                "the demand refresh must requeue the stale resident tile"
+            );
+            awaitIdle(predictionTiles);
+            assertTrue(
+                uploads.drainUploads(16).stream().anyMatch(update -> update.key().equals(key)),
+                "the recomposed tile must upload again"
+            );
+
+            // A plain viewport move on a service without a reload stays cache-gated.
             final PredictionTileService fresh = newService(sessionGuard, executors, uploads);
             fresh.setViewport(DIM, 1, -1, 0, -1, 0);
-            assertTrue(fresh.queuedOrInFlightKeysForTest().isEmpty(), "plain viewport moves must stay cache-gated");
+            assertTrue(
+                fresh.queuedOrInFlightKeysForTest().isEmpty(),
+                "plain viewport moves must stay cache-gated"
+            );
         } finally {
             release.countDown();
             executors.shutdown(2000);
@@ -2536,6 +2671,60 @@ class PredictionTileServiceTest {
                 "the reused composition must still publish its biome metadata"
             );
         } finally {
+            executors.shutdown(2000);
+        }
+    }
+
+    /**
+     * Ruling R25's contract pin: the composition runs under the view mode as of compose
+     * start. The tile is admitted (queued behind a blocked worker pool), the mode changes
+     * while it waits, and the composition that then runs must use the new mode - not a mode
+     * captured at request time.
+     */
+    @Test
+    void composeUsesTheViewModeAsOfComposeStart() throws InterruptedException {
+        final SessionGuard sessionGuard = new SessionGuard();
+        final MapExecutors executors = new MapExecutors();
+        final TileService uploads = new TileService(new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel());
+        final PredictionState state = new PredictionState();
+        state.setPresets(WorldPreset.FLAT, WorldPreset.DEFAULT);
+        state.setFlatBaseline(new FlatBaseline(1, 63, SurfaceKind.LAND.ordinal(), 11, 0));
+        final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
+        sessionGuard.begin(WORLD, DIM);
+
+        final int cap = executors.workerCount();
+        final CountDownLatch release = new CountDownLatch(1);
+        for (int i = 0; i < cap; i++) {
+            executors.workers().execute(() -> {
+                try {
+                    release.await();
+                } catch (final InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
+        Thread.sleep(50);
+
+        final TileKey key = new TileKey(WORLD, DIM, "surface!pred", 0, 0, 0);
+        try {
+            predictionTiles.requestTile(key);
+            predictionTiles.setViewMode(PredictionViewMode.GENERATED_ONLY);
+            assertTrue(
+                predictionTiles.queuedOrInFlightKeysForTest().contains(key),
+                "the admitted tile waits behind the blocked pool while the mode changes"
+            );
+            release.countDown();
+            awaitIdle(predictionTiles);
+            final TileUpdate update = uploads.drainUploads(16).stream()
+                .filter(candidate -> candidate.key().equals(key))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("the admitted tile must compose and upload"));
+            assertTrue(
+                java.util.Arrays.stream(update.argbPixels()).allMatch(pixel -> pixel == 0),
+                "the composition must use the mode as of compose start (generated-only clears it)"
+            );
+        } finally {
+            release.countDown();
             executors.shutdown(2000);
         }
     }

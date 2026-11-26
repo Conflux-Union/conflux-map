@@ -30,6 +30,27 @@ public interface TileSource {
         return false;
     }
 
+    /**
+     * Ruling R24: whether the node belongs to a staged wave this source composes through the
+     * six-stage skeleton. A pure query - source-side facts only (dimension, layer, seed
+     * state) - so the pyramid's assembly pass can call it outside every monitor. Default
+     * false: real work never stages.
+     */
+    default boolean stageable(TileNode node) {
+        return false;
+    }
+
+    /**
+     * Ruling R28: the pyramid hands a formed wave group to the source, once, outside its
+     * lock. The members' list carries the group's size and membership; the source registers
+     * its staging table there, the first member to compose builds the exact-size wave
+     * composer from the registered group, and the registration clears when the whole group
+     * finishes composing. {@code stageable} stays a pure query; this tell is the one stateful
+     * seam. Default: no staging table.
+     */
+    default void stageWave(java.util.List<TileNode> members) {
+    }
+
     /** The admission order for this plane's work; cached by the scheduler at attach time. */
     AdmissionPolicy admission();
 }

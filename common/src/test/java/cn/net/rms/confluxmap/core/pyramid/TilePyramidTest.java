@@ -5,6 +5,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -18,13 +24,16 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
 /**
- * The pyramid's node lifecycle under multi-consumer demand (plan §8 2b), driven end to end
- * through {@link FakeTileSource}: invariants I1, I2, I3, I4 and I7, the identity-versus-
- * presentation split of §3.3, the §3.7 upload back-pressure, and the R13 demand-lifetime
- * surface. I5 is a placeholder here - the real-plane coverage mask lands with the real
- * plane in Step 3. The GPU residency flags ({@code gpu} / {@code uploadQueued}) are
- * produced by the facade's texture callbacks from 2.9; the tests write them directly to
- * simulate an upload landing and an eviction.
+ * The pyramid's node lifecycle under demand (plan §8 2b), driven end to end through
+ * {@link FakeTileSource}: invariants I1, I2, I3, I4 and I7, the identity-versus-presentation
+ * split of §3.3, the §3.7 upload back-pressure, and the R13 demand-lifetime surface. I5 is a
+ * placeholder here - the real-plane coverage mask lands with the real plane in Step 3. Since
+ * the Task 2.9 cutover {@code setDemand} is pure anchoring (Ruling R26): it creates no nodes
+ * and queues no work; work enters through the per-slot entries ({@code demandTiles} /
+ * {@code demandUrgent} / {@code requestTile}), which create nodes with no {@code serves()}
+ * gate and grant their tier by entry point (Ruling R27). The GPU residency flags ({@code gpu}
+ * / {@code uploadQueued}) are produced by the facade's texture callbacks from 2.9; the tests
+ * write them directly to simulate an upload landing and an eviction.
  */
 class TilePyramidTest {
 
@@ -84,7 +93,6 @@ class TilePyramidTest {
             scheduler = new TileScheduler(executors, uploads);
             pyramid = new TilePyramid(scheduler, new InputEpochs());
             pyramid.bindUploads(uploads);
-            pyramid.bindPlane(WorldIdentity.NONE, DimensionId.OVERWORLD, "terrain");
             pyramid.attachSource(source);
         }
 
@@ -108,7 +116,7 @@ class TilePyramidTest {
             h.source.serve(a);
             final CountDownLatch hold = new CountDownLatch(1);
             h.source.hold(a, hold);
-            h.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(1, 5000));
             h.pyramid.clearDemand("c");
             hold.countDown();
@@ -133,9 +141,10 @@ class TilePyramidTest {
             h.source.serve(b);
             final CountDownLatch hold = new CountDownLatch(1);
             h.source.hold(a, hold);
-            h.pyramid.setDemand("c", rect(0, 0, 1, 0, 1));
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(1, 5000));
             assertEquals(TileNode.Work.RUNNING, h.pyramid.nodeForTest(a).work);
+            h.pyramid.demandTiles(List.of(b), DemandRegistry.VIEWPORT);
             assertEquals(TileNode.Work.QUEUED, h.pyramid.nodeForTest(b).work);
 
             h.pyramid.clearDemand("c");
@@ -166,7 +175,7 @@ class TilePyramidTest {
 
             final TileKey a = key(0, 0, 0);
             h.source.serve(a);
-            h.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertEquals(TileNode.Work.QUEUED, h.pyramid.nodeForTest(a).work);
 
             h.pyramid.clearDemand("c");
@@ -174,7 +183,7 @@ class TilePyramidTest {
 
             hold.countDown();
             assertTrue(awaitTrue(h.scheduler::isIdleForTest, 5000));
-            h.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.pyramid.viewportKeysForTest().contains(a));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
             assertEquals(2, h.source.admittedCount());
@@ -192,7 +201,7 @@ class TilePyramidTest {
             h.source.serve(a);
             final CountDownLatch hold = new CountDownLatch(1);
             h.source.hold(a, hold);
-            h.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(1, 5000));
 
             // The input moves while the composition runs: the result still uploads, the node
@@ -233,7 +242,7 @@ class TilePyramidTest {
             h.source.serve(a);
             final CountDownLatch hold = new CountDownLatch(1);
             h.source.hold(a, hold);
-            h.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(1, 5000));
 
             // The session (identity) ends mid-compose: the facade bumps every input domain,
@@ -251,7 +260,7 @@ class TilePyramidTest {
             assertEquals(1, h.source.admittedCount());
 
             // The next demand refresh composes again under the new inputs and lands.
-            h.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(2, 5000));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
             assertEquals(1, h.uploads.pending());
@@ -267,7 +276,7 @@ class TilePyramidTest {
         try {
             final TileKey a = key(0, 0, 0);
             h.source.serve(a);
-            h.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(1, 5000));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
 
@@ -283,7 +292,7 @@ class TilePyramidTest {
             h.pyramid.invalidateAll(InputEpochs.Input.LIGHTING);
             assertFalse(h.pyramid.current(a));
 
-            h.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(2, 5000));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
             assertTrue(h.pyramid.current(a));
@@ -301,8 +310,10 @@ class TilePyramidTest {
             final TileKey b = key(0, 10, 10);
             h.source.serve(a);
             h.source.serve(b);
-            h.pyramid.setDemand("minimap", rect(0, 0, 0, 0, 0));
-            h.pyramid.setDemand("fullscreen", rect(0, 10, 10, 10, 10));
+            // Two consumers publish their slots; each per-slot demand lives until the next
+            // anchoring call, and a union slot keeps whatever bits the last publications gave.
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
+            h.pyramid.demandTiles(List.of(b), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(2, 5000));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
             assertTrue(h.pyramid.current(a));
@@ -315,8 +326,10 @@ class TilePyramidTest {
             nodeB.gpu = true;
             nodeB.uploadQueued = false;
 
-            // The minimap goes away; the fullscreen consumer's tiles are untouched.
+            // The minimap goes away: its anchoring expires the per-slot entries, but a resident
+            // node survives (I7), and the fullscreen consumer's republished slot is untouched.
             h.pyramid.clearDemand("minimap");
+            h.pyramid.demandTiles(List.of(b), DemandRegistry.VIEWPORT);
             assertTrue(h.pyramid.current(a));
             assertTrue(h.pyramid.current(b));
 
@@ -341,7 +354,7 @@ class TilePyramidTest {
             h.source.serve(a);
             final CountDownLatch hold = new CountDownLatch(1);
             h.source.hold(a, hold);
-            h.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(1, 5000));
 
             // The texture is evicted while the incremental composition runs (I1).
@@ -372,7 +385,11 @@ class TilePyramidTest {
             for (int x = 0; x < 4; x++) {
                 h.source.serve(key(0, x, 0));
             }
-            h.pyramid.setDemand("c", rect(0, 0, 3, 0, 0));
+            final java.util.List<TileKey> row = new java.util.ArrayList<>();
+            for (int x = 0; x < 4; x++) {
+                row.add(key(0, x, 0));
+            }
+            h.pyramid.demandTiles(row, DemandRegistry.VIEWPORT);
             Thread.sleep(300);
             assertEquals(0, h.source.admittedCount());
             assertFalse(h.pyramid.isIdleForTest());
@@ -385,6 +402,32 @@ class TilePyramidTest {
             assertEquals(1, h.source.admittedCount());
             assertEquals(UploadMailbox.CAPACITY, h.uploads.pending());
             assertFalse(h.pyramid.isIdleForTest());
+        } finally {
+            h.shutdown();
+        }
+    }
+
+    @Test
+    void commitEnqueuesUnderTheNodeDemandTier() throws Exception {
+        final Harness h = new Harness(1);
+        try {
+            // The preload ring composes at RING demand; I4's enqueue must carry that tier so
+            // the visible band keeps beating ring pixels (risk R6's drain order).
+            final TileKey ring = key(0, 9, 0);
+            h.source.serve(ring);
+            h.pyramid.demandTiles(List.of(ring), DemandRegistry.RING);
+            assertTrue(h.source.awaitAdmitted(1, 5000));
+            assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
+            assertEquals(1, h.uploads.pending());
+
+            // A later tier-less submission (the real plane's pump shape) is visible work.
+            final TileKey visible = key(0, 0, 0);
+            h.uploads.submit(TileUpdate.fullTile(visible, new int[0]));
+
+            final java.util.List<TileUpdate> drained = h.uploads.drain(1);
+            assertEquals(1, drained.size());
+            assertEquals(visible, drained.get(0).key());
+            assertEquals(1, h.uploads.pending());
         } finally {
             h.shutdown();
         }
@@ -404,7 +447,7 @@ class TilePyramidTest {
 
             final TileKey a = key(0, 0, 0);
             queued.source.serve(a);
-            queued.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            queued.pyramid.demandTiles(java.util.List.of(a), DemandRegistry.VIEWPORT);
             assertEquals(TileNode.Work.QUEUED, queued.pyramid.nodeForTest(a).work);
             queued.pyramid.clearDemand("c");
             assertFalse(queued.pyramid.viewportKeysForTest().contains(a));
@@ -421,7 +464,7 @@ class TilePyramidTest {
             finished.source.serve(a);
             final CountDownLatch hold = new CountDownLatch(1);
             finished.source.hold(a, hold);
-            finished.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            finished.pyramid.demandTiles(java.util.List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(finished.source.awaitAdmitted(1, 5000));
             finished.pyramid.clearDemand("c");
             hold.countDown();
@@ -468,6 +511,237 @@ class TilePyramidTest {
             assertFalse(h.pyramid.demanded(a));
         } finally {
             h.shutdown();
+        }
+    }
+
+    @Test
+    void anchoringCreatesNoNodesAndQueuesNoWork() throws Exception {
+        final Harness h = new Harness(2);
+        try {
+            h.source.serve(key(0, 0, 0));
+            h.source.serve(key(0, 1, 0));
+            h.pyramid.setDemand("c", rect(0, 0, 1, 0, 1));
+            // Ruling R26: the rect only anchors demand geometry; every slot's work enters
+            // through a per-slot entry.
+            assertTrue(h.pyramid.viewportKeysForTest().isEmpty());
+            assertTrue(h.pyramid.isIdleForTest());
+            assertEquals(0, h.source.admittedCount());
+        } finally {
+            h.shutdown();
+        }
+    }
+
+    @Test
+    void perSlotEntriesCreateNodesWithoutServesAndGrantTheirTier() throws Exception {
+        final Harness h = new Harness(2);
+        try {
+            // Neither key is served by the source; the per-slot entries create their nodes
+            // regardless (Ruling R27), and the tier is the entry point's (Ruling R27.2).
+            final TileKey viewed = key(0, 0, 0);
+            final TileKey ring = key(0, 5, 0);
+            h.pyramid.setDemand("c", rect(0, 0, 1, 0, 1));
+            h.pyramid.demandTiles(List.of(viewed), DemandRegistry.VIEWPORT);
+            h.pyramid.demandTiles(List.of(ring), DemandRegistry.RING);
+            assertEquals(DemandRegistry.VIEWPORT, h.pyramid.nodeForTest(viewed).demand);
+            assertEquals(DemandRegistry.RING, h.pyramid.nodeForTest(ring).demand);
+            assertTrue(h.source.awaitAdmitted(2, 5000));
+            assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
+            assertTrue(h.pyramid.current(viewed));
+            assertTrue(h.pyramid.current(ring));
+        } finally {
+            h.shutdown();
+        }
+    }
+
+    @Test
+    void anchoringExpiresPerSlotDemandAndPrunesTheNode() throws Exception {
+        final Harness h = new Harness(1);
+        try {
+            // Occupy the only worker so the demanded tile stays queued.
+            final TileKey blocker = key(0, 50, 50);
+            h.source.serve(blocker);
+            final CountDownLatch hold = new CountDownLatch(1);
+            h.source.hold(blocker, hold);
+            assertTrue(h.scheduler.request(new TileNode(blocker)));
+            assertTrue(h.source.awaitAdmitted(1, 5000));
+
+            final TileKey a = key(0, 0, 0);
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
+            assertEquals(TileNode.Work.QUEUED, h.pyramid.nodeForTest(a).work);
+
+            // The next anchoring expires the per-slot entry: I2 cancels the queued node, I7
+            // removes it (no texture, no upload in flight).
+            h.pyramid.setDemand("c", rect(0, 20, 21, 20, 21));
+            assertFalse(h.pyramid.viewportKeysForTest().contains(a));
+            assertTrue(h.pyramid.queuedKeysForTest().isEmpty());
+            hold.countDown();
+        } finally {
+            h.shutdown();
+        }
+    }
+
+    @Test
+    void urgentEntryReworksAnIdleResidentNode() throws Exception {
+        final Harness h = new Harness(2);
+        try {
+            final TileKey a = key(0, 0, 0);
+            h.source.serve(a);
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
+            assertTrue(h.source.awaitAdmitted(1, 5000));
+            assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
+            final TileNode node = h.pyramid.nodeForTest(a);
+            node.gpu = true;
+            node.uploadQueued = false;
+            assertTrue(h.pyramid.current(a));
+
+            // Ruling R29: an idle node re-published as URGENT is stale-and-requeued exactly
+            // once, even though it holds a fresh texture; the rerun lands current again.
+            h.pyramid.demandUrgent(List.of(a));
+            assertEquals(DemandRegistry.URGENT, h.pyramid.nodeForTest(a).demand & DemandRegistry.URGENT);
+            assertTrue(h.source.awaitAdmitted(2, 5000));
+            assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
+            assertTrue(h.pyramid.current(a));
+            assertEquals(2, h.source.admittedCount());
+        } finally {
+            h.shutdown();
+        }
+    }
+
+    @Test
+    void requestTileReworksAnIdleResidentNodeAndStaysIdempotentWhileRunning() throws Exception {
+        final Harness h = new Harness(1);
+        try {
+            final TileKey a = key(0, 0, 0);
+            h.source.serve(a);
+            h.pyramid.requestTile(a);
+            assertTrue(h.source.awaitAdmitted(1, 5000));
+            assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
+            final TileNode node = h.pyramid.nodeForTest(a);
+            node.gpu = true;
+            node.uploadQueued = false;
+
+            // Idle: the rework authority requeues a fresh resident node (Ruling R29).
+            final CountDownLatch hold = new CountDownLatch(1);
+            h.source.hold(a, hold);
+            h.pyramid.requestTile(a);
+            assertTrue(h.source.awaitAdmitted(2, 5000));
+            assertEquals(TileNode.Work.RUNNING, node.work);
+
+            // Running: the same request is idempotent - no third composition either.
+            h.pyramid.requestTile(a);
+            hold.countDown();
+            assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
+            assertTrue(h.pyramid.current(a));
+            assertEquals(2, h.source.admittedCount());
+        } finally {
+            h.shutdown();
+        }
+    }
+
+    /**
+     * The key-unique queue invariant behind the wave party: a staged key parked in the pending
+     * table must hold exactly one entry there, and a later dispatch pass must not enroll it a
+     * second time next to its parked entry. Two queue positions for one key would register the
+     * key in two staged waves (or hand one wave a duplicate member), so a party index loses its
+     * attender and the wave barrier waits forever - the gated gametest stall this pins.
+     */
+    @Test
+    void aParkedStagedKeyStaysASingleQueueEntryAcrossEntries() throws Exception {
+        final MapExecutors executors = new MapExecutors(2);
+        final FakeTileSource plain = new FakeTileSource(tiered());
+        final StagingFake source = new StagingFake(plain);
+        final UploadMailbox uploads = new UploadMailbox(ignored -> { });
+        final TileScheduler scheduler = new TileScheduler(executors, uploads);
+        final TilePyramid pyramid = new TilePyramid(scheduler, new InputEpochs());
+        pyramid.bindUploads(uploads);
+        pyramid.attachSource(source);
+        final CountDownLatch release = new CountDownLatch(1);
+        try {
+            // The held composition keeps the scheduler busy (one of the two workers), so a
+            // single-key entry's staged candidate parks instead of dispatching. The held key's
+            // layer is not stageable, so its own composition goes out as a single.
+            final TileKey held = new TileKey(
+                WorldIdentity.NONE, DimensionId.OVERWORLD, "hold", 0, 9, 9);
+            plain.serve(held);
+            plain.hold(held, release);
+            pyramid.requestTile(held);
+            assertTrue(plain.awaitAdmitted(1, 5000));
+
+            final TileKey parked = key(0, 0, 0);
+            pyramid.requestTile(parked);
+            pyramid.requestTile(parked);   // the renderer's retry of the same slot
+            assertEquals(
+                Map.of("terrain@0", List.of(parked)),
+                pyramid.pendingStagedForTest(),
+                "one key, one parked entry - however often its slot is re-requested"
+            );
+
+            // A later batch pass listing the parked key must leave it to the parked entry's
+            // flush instead of enrolling it into a second staged registration.
+            final TileKey other = key(0, 1, 0);
+            pyramid.demandTiles(List.of(parked, other), DemandRegistry.VIEWPORT);
+            final Set<TileKey> parkedNow = new HashSet<>();
+            for (final List<TileKey> group : pyramid.pendingStagedForTest().values()) {
+                assertTrue(Collections.disjoint(parkedNow, group), "a key parked twice");
+                parkedNow.addAll(group);
+            }
+            for (final List<TileKey> group : source.stagedGroups) {
+                assertTrue(Collections.disjoint(parkedNow, group), "a key parked and staged");
+            }
+
+            release.countDown();
+            pyramid.flushPendingStaged();
+            assertTrue(awaitTrue(pyramid::isIdleForTest, 5000));
+            // Dispatch order: the held single first, then the batch pass's other (the parked
+            // key is skipped), and the parked key when the explicit flush lets it out.
+            assertEquals(List.of(held, other, parked), plain.admittedOrder());
+        } finally {
+            release.countDown();
+            executors.shutdown(5000);
+        }
+    }
+
+    /** The fake with staging turned on: delegates composition, records the groups handed over. */
+    private static final class StagingFake implements TileSource {
+        private final FakeTileSource inner;
+        final List<List<TileKey>> stagedGroups = new ArrayList<>();
+
+        private StagingFake(final FakeTileSource inner) {
+            this.inner = inner;
+        }
+
+        @Override
+        public boolean stageable(final TileNode node) {
+            return "terrain".equals(node.key.layerId());
+        }
+
+        @Override
+        public void stageWave(final List<TileNode> members) {
+            final List<TileKey> keys = new ArrayList<>(members.size());
+            for (final TileNode member : members) {
+                keys.add(member.key);
+            }
+            stagedGroups.add(keys);
+        }
+
+        @Override
+        public boolean serves(final TileKey key) {
+            return inner.serves(key);
+        }
+
+        @Override
+        public boolean isCurrent(final TileNode node) {
+            return inner.isCurrent(node);
+        }
+
+        @Override
+        public TileUpdate compose(final TileNode node) {
+            return inner.compose(node);
+        }
+
+        @Override
+        public AdmissionPolicy admission() {
+            return inner.admission();
         }
     }
 }

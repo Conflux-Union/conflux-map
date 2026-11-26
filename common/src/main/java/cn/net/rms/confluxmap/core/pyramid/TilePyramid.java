@@ -1,16 +1,16 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.TileKey;
-import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
 /**
@@ -55,12 +55,41 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * slot is keyed off demand lifetime from here on: {@link #demanded(TileKey)} is the
  * pyramid-provided lifetime key the planner consumes (2.9 reroute) instead of keeping
  * entries for slots no consumer draws anymore.
+ *
+ * <p>Demand entry points (Rulings R26/R27, 2.9). {@link #setDemand} is pure anchoring: it
+ * records the consumer's rect, releases what left it, and creates no nodes and queues no
+ * work - the geometric window feeds only {@link #demanded} and the RING band of
+ * {@link DemandRegistry#demandLevel}. Work is triggered by the per-slot entries: they create
+ * nodes for their keys with no {@code serves()} gate (the unseeded-state tests demand it),
+ * grant their tier bits by entry point ({@link #requestTile} and the setViewport population
+ * → VIEWPORT, the preload ring → RING, {@link #demandUrgent} (the FramePlan.misses channel)
+ * → URGENT), and expire with the next anchoring call, so I2/I7 pruning stays
+ * geometry-driven. {@link #requestTile} and {@link #demandUrgent} additionally rework idle
+ * nodes (Ruling R29): the screen publishes demand per non-EXACT slot, so a re-published
+ * resident tile is a deliberate rework request, not per-frame noise; queued and in-flight
+ * nodes see both entries as idempotent.
  */
 public final class TilePyramid {
 
     private final TileScheduler scheduler;
     private final InputEpochs epochs;
     private final DemandRegistry demands = new DemandRegistry();
+    /**
+     * Guarded by {@code this}: explicit per-slot demand bits from the tier-granting entry
+     * points, unioned over the geometric levels. Anchored: every {@link #setDemand} or
+     * {@link #clearDemand} clears the whole map, and the plane owner re-publishes its
+     * population right after, so demand items expire when the viewport moves.
+     */
+    private final Map<TileKey, Integer> slotDemands = new HashMap<>();
+    /**
+     * Guarded by {@code this}: staged-eligible work requested one key at a time (the
+     * renderer's per-slot retries), waiting for enough company to fill a wave. A batch
+     * request assembles and dispatches its own groups directly; the pending table only
+     * exists so the single-key entries can still ride the wave skeleton once
+     * {@link TileScheduler#waveCapacity()} keys of one (layerId, lod) have accumulated. Flushes
+     * verify each member still needs work; demand-ended members drop out.
+     */
+    private final Map<String, List<TileNode>> pendingStaged = new HashMap<>();
     /** Guarded by {@code this}: the live node table; node identity is checked on commit. */
     private final Map<TileKey, TileNode> nodes = new HashMap<>();
     /**
@@ -73,11 +102,6 @@ public final class TilePyramid {
     private final Set<TileKey> composing = new HashSet<>();
     private volatile UploadMailbox uploads;
     private volatile TileSource source;
-    private volatile PlaneKeys plane =
-        new PlaneKeys(WorldIdentity.NONE, DimensionId.OVERWORLD, "");
-
-    /** The TileKey identity every created node carries; one plane per pyramid. */
-    private record PlaneKeys(WorldIdentity world, DimensionId dimension, String layerId) { }
 
     private static final InputEpochs.Input[] INPUTS = InputEpochs.Input.values();
 
@@ -93,15 +117,6 @@ public final class TilePyramid {
      */
     public void bindUploads(final UploadMailbox bound) {
         this.uploads = bound;
-    }
-
-    /**
-     * Binds the TileKey identity created nodes carry: a {@link ViewportRect} names only
-     * the tile-space window, so the world, dimension and layer come from the plane owner.
-     * Re-bound on session change.
-     */
-    public void bindPlane(final WorldIdentity world, final DimensionId dimension, final String layerId) {
-        plane = new PlaneKeys(world, dimension, layerId);
     }
 
     /**
@@ -148,21 +163,143 @@ public final class TilePyramid {
     }
 
     /**
-     * §3.2; re-evaluates I3 for in-viewport nodes every call, even for an unchanged rect -
-     * a late upload eviction or a manual reload therefore self-heals.
+     * Pure anchoring (Ruling R26): records the consumer's rect, releases what left it, and
+     * creates no nodes and queues no work. Also expires the per-slot demand entries - the
+     * plane owner re-publishes its population right after (Ruling R27's anchoring clause).
+     * The I3 re-check over the surviving nodes still runs every call, even for an unchanged
+     * rect - a late upload eviction or a manual reload therefore self-heals.
      */
     public void setDemand(final String consumerId, final ViewportRect rect) {
-        final List<TileKey> served = servedSlots(rect);
+        final List<TileNode> requested;
         synchronized (this) {
             demands.setDemand(consumerId, rect);
-            refreshLocked(served);
+            slotDemands.clear();
+            requested = collectWorkLocked();
         }
+        dispatchWork(requested, true);
     }
 
     public void clearDemand(final String consumerId) {
+        final List<TileNode> requested;
         synchronized (this) {
             demands.clearDemand(consumerId);
-            refreshLocked(List.of());
+            slotDemands.clear();
+            requested = collectWorkLocked();
+        }
+        dispatchWork(requested, true);
+    }
+
+    /**
+     * Per-slot demand entry (Ruling R27): creates nodes for the keys with no {@code serves()}
+     * gate, grants the given {@link DemandRegistry} level bits, and anchors them to the next
+     * {@link #setDemand}/{@link #clearDemand}. No rework: an idle node with a usable texture
+     * stays untouched (I3); the tier bits land in {@link TileNode#demand} and expire with the
+     * anchoring. The setViewport population and the preload ring publish through this, as one
+     * batch - its staged members assemble into waves directly (Ruling R24).
+     */
+    public void demandTiles(final Collection<TileKey> keys, final int level) {
+        if (keys.isEmpty()) {
+            return;
+        }
+        final List<TileNode> requested;
+        synchronized (this) {
+            for (final TileKey key : keys) {
+                slotDemands.merge(key, level, (have, given) -> have | given);
+            }
+            requested = new ArrayList<>(keys.size());
+            for (final TileKey key : keys) {
+                ensureNodeLocked(key, requested);
+            }
+            collectWorkLocked(requested);
+        }
+        dispatchWork(requested, true);
+    }
+
+    /**
+     * The URGENT per-slot entry (Ruling R23's name, Ruling R27's tier-by-entry-point): the
+     * FramePlan.misses channel and the PTS urgent request land here. Creates the nodes with
+     * no {@code serves()} gate, grants the URGENT tier, and reworks idle nodes (Ruling R29) -
+     * a miss whose texture just arrived is a no-op, everything else recomposes; queued and
+     * in-flight nodes see it as idempotent.
+     */
+    public void demandUrgent(final Collection<TileKey> keys) {
+        if (keys.isEmpty()) {
+            return;
+        }
+        final List<TileNode> requested = new ArrayList<>(keys.size());
+        synchronized (this) {
+            for (final TileKey key : keys) {
+                slotDemands.merge(key, DemandRegistry.URGENT, (have, given) -> have | given);
+                final TileNode node = ensureNodeLocked(key, requested);
+                node.demand = demandLevelLocked(node.key);
+                if (node.work == TileNode.Work.IDLE && !composing.contains(key)) {
+                    node.stale = true;
+                    node.uploadQueued = false;
+                    if (!requested.contains(node)) {
+                        requested.add(node);
+                    }
+                }
+            }
+        }
+        dispatchWork(requested, false);
+    }
+
+    /**
+     * The VIEWPORT per-slot entry with the caller's rework authority (Ruling R29): idle nodes
+     * are demand-refreshed and stale-and-requeued even when they hold a fresh texture - the
+     * renderer's per-frame retry of a requested tile means "recompose this", and the
+     * queued/in-flight cases stay idempotent. The pyramid adds no resident gate of its own:
+     * healthy resident slots are never re-published (the screen only publishes non-EXACT
+     * slots), and the {@link #uploadLanded}/{@link #textureEvicted} notifications keep I3's
+     * judgment honest.
+     */
+    public void requestTile(final TileKey key) {
+        final List<TileNode> requested = new ArrayList<>(1);
+        synchronized (this) {
+            slotDemands.merge(key, DemandRegistry.VIEWPORT, (have, given) -> have | given);
+            final TileNode node = ensureNodeLocked(key, requested);
+            node.demand = demandLevelLocked(node.key);
+            if (node.work == TileNode.Work.IDLE && !composing.contains(key)) {
+                node.stale = true;
+                node.uploadQueued = false;   // the rework supersedes the in-queue pixels
+                if (!requested.contains(node)) {
+                    requested.add(node);
+                }
+            }
+            // queued or in flight: idempotent (Ruling R29)
+        }
+        dispatchWork(requested, false);
+    }
+
+    /**
+     * Facade texture callback (Ruling R23): a queued update for {@code key} was drained on
+     * the render thread, so the texture is resident. Unblocks the node exactly once per
+     * landing; the eviction counterpart keeps I3's {@code gpu} judgment honest.
+     */
+    public void uploadLanded(final TileKey key) {
+        synchronized (this) {
+            final TileNode node = nodes.get(key);
+            if (node == null) {
+                return;
+            }
+            node.gpu = true;
+            node.uploadQueued = false;
+        }
+    }
+
+    /**
+     * Facade texture callback (Ruling R23): the GPU texture for {@code key} is gone (LRU
+     * eviction or a session release). Clears the residency flag; a demanded stale-eligible
+     * node requeues on the next demand refresh (I3), not here - an extra requeue per eviction
+     * would loop evicted RING tiles through compose and evict forever.
+     */
+    public void textureEvicted(final TileKey key) {
+        synchronized (this) {
+            final TileNode node = nodes.get(key);
+            if (node == null) {
+                return;
+            }
+            node.gpu = false;
         }
     }
 
@@ -172,6 +309,7 @@ public final class TilePyramid {
      * node requeues right away.
      */
     public void markStale(final TileKey key) {
+        final List<TileNode> requested = new ArrayList<>(1);
         synchronized (this) {
             final TileNode node = nodes.get(key);
             if (node == null) {
@@ -180,9 +318,10 @@ public final class TilePyramid {
             node.stale = true;
             if (node.demand != 0 && node.work == TileNode.Work.IDLE && !node.uploadQueued
                     && !composing.contains(key)) {
-                requestNodeLocked(node);
+                requested.add(node);
             }
         }
+        dispatchWork(requested, false);
     }
 
     /** Bump only; no sweep (§3.3): every stale discovery is a version comparison. */
@@ -219,7 +358,9 @@ public final class TilePyramid {
                 requestNodeLocked(node);   // I4: stale moved under the compose - refresh at once
             }
             node.composedInputs = snapshotLocked();
-            uploads.submit(result);
+            // The node's demand bits ride the enqueue as its tier: the mailbox drains the
+            // visible band before ring-only entries (risk R6).
+            uploads.submit(result, node.demand);
             node.uploadQueued = true;
         }
     }
@@ -259,6 +400,54 @@ public final class TilePyramid {
         }
     }
 
+    /**
+     * Test seam (the R2 remap of PTS's pendingKeysForTest): the nodes currently queued for a
+     * dispatch slot - not yet running, not yet committed.
+     */
+    public Set<TileKey> queuedKeysForTest() {
+        synchronized (this) {
+            final Set<TileKey> keys = new HashSet<>();
+            for (final TileNode node : nodes.values()) {
+                if (node.work == TileNode.Work.QUEUED) {
+                    keys.add(node.key);
+                }
+            }
+            return keys;
+        }
+    }
+
+    /**
+     * Test seam (the R2 remap of PTS's queuedOrInFlightKeysForTest): every node with work in
+     * the pipeline - queued, running, composing, or with an upload still queued.
+     */
+    public Set<TileKey> workKeysForTest() {
+        synchronized (this) {
+            final Set<TileKey> keys = new HashSet<>();
+            for (final TileNode node : nodes.values()) {
+                if (node.work != TileNode.Work.IDLE || node.uploadQueued
+                        || composing.contains(node.key)) {
+                    keys.add(node.key);
+                }
+            }
+            return keys;
+        }
+    }
+
+    /** Test seam: the staged candidates parked per (layerId, lod) group, entries as parked. */
+    public Map<String, List<TileKey>> pendingStagedForTest() {
+        synchronized (this) {
+            final Map<String, List<TileKey>> groups = new LinkedHashMap<>();
+            for (final Map.Entry<String, List<TileNode>> entry : pendingStaged.entrySet()) {
+                final List<TileKey> keys = new ArrayList<>(entry.getValue().size());
+                for (final TileNode node : entry.getValue()) {
+                    keys.add(node.key);
+                }
+                groups.put(entry.getKey(), keys);
+            }
+            return groups;
+        }
+    }
+
     public TileNode nodeForTest(final TileKey key) {
         synchronized (this) {
             return nodes.get(key);
@@ -277,29 +466,43 @@ public final class TilePyramid {
         }
     }
 
-    /** The served slots of one window (viewport plus its one-tile ring), probed outside the lock. */
-    private List<TileKey> servedSlots(final ViewportRect rect) {
-        final PlaneKeys keys = plane;
-        final TileSource attached = source;
-        final List<TileKey> served = new ArrayList<>();
-        for (int x = rect.minTileX() - 1; x <= rect.maxTileX() + 1; x++) {
-            for (int z = rect.minTileZ() - 1; z <= rect.maxTileZ() + 1; z++) {
-                final TileKey key = new TileKey(
-                    keys.world(), keys.dimension(), keys.layerId(), rect.lod(), x, z);
-                if (attached != null && attached.serves(key)) {
-                    served.add(key);
-                }
-            }
+    /**
+     * The node for {@code key}, created on first demand; caller must hold the monitor. A
+     * created node joins {@code requested} for the caller's out-of-lock dispatch - the
+     * refresh pass's I3 re-check deliberately skips the RING band (an evicted ring tile must
+     * not cycle compose-and-evict), so the entry's own candidate list is the band's one shot
+     * at work.
+     */
+    private TileNode ensureNodeLocked(final TileKey key, final List<TileNode> requested) {
+        TileNode node = nodes.get(key);
+        if (node == null) {
+            node = new TileNode(key);
+            node.demand = demandLevelLocked(key);
+            nodes.put(key, node);
+            requested.add(node);
         }
-        return served;
+        return node;
     }
 
-    /** Caller must hold the monitor: the demand diff plus the I3 re-check over every node. */
-    private void refreshLocked(final List<TileKey> servedSlots) {
+    /** Caller must hold the monitor: geometric demand levels unioned with the per-slot entries. */
+    private int demandLevelLocked(final TileKey key) {
+        int level = demands.demandLevel(key);
+        final Integer slot = slotDemands.get(key);
+        return slot == null ? level : level | slot;
+    }
+
+    /**
+     * Caller must hold the monitor: the demand diff plus the I3 re-check over every node.
+     * Node creation is not part of the pass (Ruling R26) - only the per-slot entries create
+     * nodes. Nodes that need work are collected into {@code requested} for the caller's
+     * out-of-lock dispatch; nothing is requested here, so the wave assembly (Ruling R24)
+     * sees members the scheduler's all-or-nothing {@code requestWave} can still accept.
+     */
+    private void collectWorkLocked(final List<TileNode> requested) {
         final Iterator<TileNode> it = nodes.values().iterator();
         while (it.hasNext()) {
             final TileNode node = it.next();
-            node.demand = demands.demandLevel(node.key);
+            node.demand = demandLevelLocked(node.key);
             if (node.demand == 0) {
                 if (node.work == TileNode.Work.QUEUED) {
                     scheduler.cancelIfQueued(node);   // I2: QUEUED implies demand
@@ -308,23 +511,191 @@ public final class TilePyramid {
                     it.remove();   // I7: demand gone, nothing in flight, nothing resident
                 }
             } else if (needsWorkLocked(node)) {
-                requestNodeLocked(node);
+                // The scheduler's usable-texture check reads only the flag: fold an epoch
+                // mismatch into staleness before the dispatch hands the node over.
+                if (!node.stale && !inputsMatchLocked(node.composedInputs)) {
+                    node.stale = true;
+                }
+                if (!requested.contains(node)) {
+                    requested.add(node);
+                }
             }
-        }
-        for (final TileKey key : servedSlots) {
-            if (nodes.containsKey(key)) {
-                continue;
-            }
-            final TileNode node = new TileNode(key);
-            node.demand = demands.demandLevel(key);
-            nodes.put(key, node);
-            requestNodeLocked(node);
         }
     }
 
-    /** Caller must hold the monitor: I3 with the epoch comparison folded into staleness. */
+    /** Caller must hold the monitor: the demand diff plus the I3 re-check over every node. */
+    private List<TileNode> collectWorkLocked() {
+        final List<TileNode> requested = new ArrayList<>();
+        collectWorkLocked(requested);
+        return requested;
+    }
+
+    /**
+     * Outside every monitor (§3.11): hands the pass's candidates to the scheduler. Staged
+     * members assemble into wave groups by (layerId, lod) and dispatch whole (Ruling R24);
+     * everything else requests singly. A {@code requestWave} refused because a member picked
+     * up work meanwhile falls back to the single-shot request, which is idempotent.
+     */
+    private void dispatchWork(final List<TileNode> candidates, final boolean batchStaged) {
+        if (candidates.isEmpty()) {
+            return;
+        }
+        final TileSource attached = source;
+        final List<List<TileNode>> slices = new ArrayList<>();
+        final List<TileNode> singles = new ArrayList<>();
+        synchronized (this) {
+            final Map<String, List<TileNode>> groups = new LinkedHashMap<>();
+            for (final TileNode node : candidates) {
+                if (attached != null && attached.stageable(node)) {
+                    // A key already parked for a wave stays with its parked entry: enrolling it
+                    // here too would register the key in two staged waves and strand a party.
+                    if (isPendingStagedLocked(node)) {
+                        continue;
+                    }
+                    groups.computeIfAbsent(
+                        node.key.layerId() + "@" + node.key.lod(),
+                        ignored -> new ArrayList<>()
+                    ).add(node);
+                } else {
+                    singles.add(node);
+                }
+            }
+            for (final Map.Entry<String, List<TileNode>> entry : groups.entrySet()) {
+                final List<TileNode> group = entry.getValue();
+                if (batchStaged) {
+                    // The wave-admission order the legacy pump produced: one whole wave at a
+                    // time, each trailing slice released by a finished composition (the
+                    // facade's settled callback runs flushPendingStaged).
+                    final int cap = scheduler.waveCapacity();
+                    final List<TileNode> leading = new ArrayList<>(group.subList(
+                        0, Math.min(cap, group.size())
+                    ));
+                    sliceForDispatch(leading, cap, slices);
+                    if (group.size() > cap) {
+                        parkStaged(entry.getKey(), group.subList(cap, group.size()));
+                    }
+                } else {
+                    parkStaged(entry.getKey(), group);
+                    // A parked slice leaves the table when a whole wave has gathered, or at
+                    // once when the scheduler is completely quiet - a lone staged candidate
+                    // keeps the single-shot path (PTS parity) instead of waiting for company
+                    // that may never come. A batch pass's parked tail waits for a finished
+                    // composition instead.
+                    flushPendingStagedLocked(true, slices);
+                }
+            }
+        }
+        dispatchSlicesAndSingles(attached, slices, singles);
+    }
+
+    /** Caller must hold the monitor: appends members to one (layerId, lod) pending group. */
+    private void parkStaged(final String groupKey, final List<TileNode> members) {
+        final List<TileNode> pending = pendingStaged.computeIfAbsent(groupKey, ignored -> new ArrayList<>());
+        for (final TileNode member : members) {
+            // One key, one queue position: a second entry would hand the key to two staged
+            // registrations (or one wave a duplicate member) and strand a wave party forever.
+            if (!pending.contains(member)) {
+                pending.add(member);
+            }
+        }
+    }
+
+    /** Caller must hold the monitor: whether the node already waits in the pending table. */
+    private boolean isPendingStagedLocked(final TileNode node) {
+        for (final List<TileNode> waiting : pendingStaged.values()) {
+            if (waiting.contains(node)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Caller must hold the monitor: verifies the parked members still need work, cuts the
+     * surviving groups into dispatch slices, and collects them. A batch pass leaves its
+     * parked tail here until a composition finishes; single-key entries dispatch now when a
+     * whole wave has gathered or the scheduler is quiet.
+     */
+    private void flushPendingStagedLocked(final boolean wholeWavesOnly, final List<List<TileNode>> slices) {
+        final Iterator<Map.Entry<String, List<TileNode>>> pending =
+            pendingStaged.entrySet().iterator();
+        while (pending.hasNext()) {
+            final List<TileNode> waiting = pending.next().getValue();
+            waiting.removeIf(node ->
+                node.demand == 0 || node.work != TileNode.Work.IDLE || node.uploadQueued);
+            if (waiting.isEmpty()) {
+                pending.remove();
+            } else if (!wholeWavesOnly || waiting.size() >= scheduler.waveCapacity()
+                    || scheduler.isIdleForTest()) {
+                sliceForDispatch(waiting, scheduler.waveCapacity(), slices);
+                pending.remove();
+            }
+        }
+    }
+
+    /** Caller holds the monitor: cuts {@code group} into dispatch slices of at most {@code cap}. */
+    private void sliceForDispatch(
+        final List<TileNode> group, final int cap, final List<List<TileNode>> slices
+    ) {
+        for (int from = 0; from < group.size(); from += cap) {
+            slices.add(new ArrayList<>(group.subList(
+                from, Math.min(from + cap, group.size())
+            )));
+        }
+    }
+
+    /**
+     * The wave-admission rhythm's second half: dispatches everything parked in the pending
+     * table, whole group or not. Called from the facade's composition-settled callback
+     * (worker thread, no pyramid or scheduler lock held), so every finished composition
+     * releases the next staged slice.
+     */
+    public void flushPendingStaged() {
+        final TileSource attached = source;
+        final List<List<TileNode>> slices = new ArrayList<>();
+        final List<TileNode> singles = new ArrayList<>();
+        synchronized (this) {
+            flushPendingStagedLocked(false, slices);
+        }
+        dispatchSlicesAndSingles(attached, slices, singles);
+    }
+
+    /** Outside every monitor: waves go in whole (registered first, Ruling R28); singles singly. */
+    private void dispatchSlicesAndSingles(
+        final TileSource attached,
+        final List<List<TileNode>> slices,
+        final List<TileNode> singles
+    ) {
+        for (final List<TileNode> slice : slices) {
+            if (slice.size() > 1) {
+                // Register before requesting: requestWave pumps, and a worker can reach the
+                // first member's compose before this loop returns. A refused wave (a member
+                // got work in the race) falls back to the idempotent single-shot requests.
+                attached.stageWave(slice);
+                if (!scheduler.requestWave(slice)) {
+                    for (final TileNode member : slice) {
+                        scheduler.request(member);
+                    }
+                }
+            } else {
+                scheduler.request(slice.get(0));
+            }
+        }
+        for (final TileNode node : singles) {
+            scheduler.request(node);
+        }
+    }
+
+    /**
+     * Caller must hold the monitor: I3 with the epoch comparison folded into staleness. The
+     * self-healing requeue counts the URGENT and VIEWPORT tiers only - an evicted RING tile
+     * would otherwise cycle through compose-and-evict on every refresh (the prefetch band
+     * never draws, so eviction always falls on it); the ring requeues through its entry
+     * point, a stale event, or a band promotion instead.
+     */
     private boolean needsWorkLocked(final TileNode node) {
-        if (node.demand == 0 || node.work != TileNode.Work.IDLE || node.uploadQueued
+        if ((node.demand & (DemandRegistry.URGENT | DemandRegistry.VIEWPORT)) == 0
+                || node.work != TileNode.Work.IDLE || node.uploadQueued
                 || composing.contains(node.key)) {
             return false;
         }

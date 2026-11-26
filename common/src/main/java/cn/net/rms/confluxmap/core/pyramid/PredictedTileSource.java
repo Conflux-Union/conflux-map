@@ -43,7 +43,6 @@ import cn.net.rms.confluxmap.core.predict.WorldPreset;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.BiomeTileKeys;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import cn.net.rms.confluxmap.core.util.ChunkRegionSlice;
 import cn.net.rms.confluxmap.core.util.TileMath;
@@ -53,6 +52,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,14 +66,16 @@ import java.util.function.Supplier;
 
 /**
  * The predicted plane's {@link TileSource} (plan §3.8): it owns the compose machinery -
- * composeTile/precheckTile/shade, cubiomes sampling, staged wave membership, lower-LOD
- * reduce, correction ingest, and the cursor metadata plane - while the scheduling state
- * (dirty queue, waves, viewport pruning, dispatch tiers) stays in
- * {@code PredictionTileService}, which forwards its compose requests here.
+ * composeTile/precheckTile/shade, cubiomes sampling, staged wave membership and its assembly
+ * seam (Rulings R24/R28), lower-LOD reduce, correction ingest, and the cursor metadata plane.
+ * Since the Task 2.9 demand cutover the scheduling state lives in {@link TilePyramid} and
+ * {@link TileScheduler}: the facade {@code PredictionTileService} publishes demand into the
+ * pyramid, and this source answers the scheduler's inquiries ({@code serves}, {@code cheapFor},
+ * {@code stageable}, {@link #admission()}) and composes the nodes it is handed.
  *
  * <p>Lock order: {@code PredictionTileService}'s monitor first, this instance's second - this
  * class never calls back into the host while holding its own monitor. Correction ingest hands
- * work back to the scheduler through {@link Host} strictly outside its critical sections.
+ * work back to the pyramid through {@link Host} strictly outside its critical sections.
  */
 public final class PredictedTileSource implements TileSource {
     /**
@@ -92,15 +94,50 @@ public final class PredictedTileSource implements TileSource {
     }
 
     /**
-     * The scheduling host this source composes for: the dirty-tile enqueue paths correction
-     * ingest and reduce need, plus the reload generation the baseline cache key carries.
+     * The scheduling host this source composes for: the stale-event entry points correction
+     * ingest and reduce need, the reload generation the baseline cache key carries, and - from
+     * the 2.9 cutover - the composition lifecycle callbacks the facade's debug timing and
+     * requested-tile tracking ride on, plus the wave-fault dissolve seam (WaveComposer's
+     * dissolve is package-private to core.predict, so a member fault around the stages hands
+     * the composer back to the host instead of dissolving it here).
      */
     public interface Host {
-        void markDirty(TileKey key, long token);
+        void markDirty(TileKey key);
 
-        void markBiomeDirtyIfRequested(TileKey key, long token);
+        void markBiomeDirtyIfRequested(TileKey key);
 
         long reloadGeneration();
+
+        /** Worker thread, at the start of one composition: the dispatch-to-compose callback. */
+        void compositionStarted(TileKey key);
+
+        /**
+         * Worker thread, at the end of one composition: {@code composition} is the settled
+         * result when it composed under inputs that still hold (the host may upload-track it),
+         * null when the composition was abandoned or its identity moved underneath it.
+         */
+        void compositionSettled(TileKey key, Composition composition, long composeNanos);
+
+        /** Worker thread: a wave member faulted around its stages; the host dissolves the wave. */
+        void waveMemberFaulted(WaveComposer composer);
+
+        /**
+         * Host-side wave construction (Ruling R28): the registered group's exact size, the
+         * building member's identity snapshot, and the members' origins go in, the composer
+         * comes out. The batch-dispatch seam it resolves is package-private to core.predict,
+         * so the sampler and batch resolution stay with the facade, which already owns the
+         * test-injected factory and the engine gate.
+         */
+        WaveComposer buildWave(
+            int size,
+            BooleanSupplier expired,
+            int lod,
+            int[] tileOriginX,
+            int[] tileOriginZ
+        );
+
+        /** Test-only observation, recorded at staging time: one wave group's member count. */
+        void noteWaveAdmissionForTest(int size);
     }
 
     /** One finished composition's generation cost: identity, sampled workload, backend, stage split, wall time. */
@@ -141,7 +178,6 @@ public final class PredictedTileSource implements TileSource {
     private final SessionGuard sessionGuard;
     private final PredictionState state;
     private final MapExecutors executors;
-    private final TileService uploads;
     private final LongSupplier millisClock;
     private final RealCoverageMask pixelMask;
     private final Host host;
@@ -158,8 +194,6 @@ public final class PredictedTileSource implements TileSource {
 
     /** Guarded by {@code this}: output-pixel metadata retained for fullscreen cursor/actions. */
     private final Map<TileKey, TileMetadata> metadataTiles = new HashMap<>();
-    /** Tracked textures that were last composed under an older view mode. */
-    private final Set<TileKey> staleViewModeTiles = new HashSet<>();
     /** Tracked textures whose local real-map coverage changed while they were off-screen. */
     private final Set<TileKey> staleRealCoverageTiles = new HashSet<>();
     /**
@@ -182,21 +216,45 @@ public final class PredictedTileSource implements TileSource {
     private final Set<TileKey> lowerCoverageInFlight = new HashSet<>();
     private final Set<TileKey> missingLowerCoverage = new HashSet<>();
     private long lowerCoverageGeneration;
+    /** The admission policy the pyramid's scheduler dispatches this plane through (Task 2.9). */
+    private volatile PredictedAdmission admission;
+    /** The owning pyramid, bound at wiring time; staging-table recycling reads its node table. */
+    private volatile TilePyramid pyramid;
+    /**
+     * Guarded by {@code this}: the wave groups the pyramid's assembly pass registered
+     * (Ruling R28), until every member finished composing. The first member to compose builds
+     * the exact-size composer from the registered group; a registration whose members all sit
+     * idle without a composer (a refused or cancelled wave) is recycled by the next
+     * {@link #stageWave}, and a session change clears the table.
+     */
+    private final List<StagedWave> stagedWaves = new ArrayList<>();
+
+    /** One registered wave group: ordered member keys, the lazily built composer, finishing members. */
+    private static final class StagedWave {
+        final List<TileKey> members;
+        WaveComposer composer;
+        int remaining;
+
+        StagedWave(final List<TileKey> members) {
+            this.members = members;
+            this.remaining = members.size();
+        }
+    }
     /** Live Nether current-layer biome plane height, with the generation that invalidates it. */
     private volatile int netherBiomeY = PredictionDimensions.NETHER_ROOF_Y;
     /** Guarded by {@code this}: rejects current-layer compositions started at an older pivot Y. */
     private long netherBiomeGeneration;
 
     /**
-     * The shared dependencies live with the facade (one session, one state, one upload queue);
-     * {@code pixelMask} is the facade's upload service's mask instance, so the local-authority
-     * viewport the capture side publishes governs these compositions too.
+     * The shared dependencies live with the facade (one session, one state); {@code pixelMask}
+     * is the facade's upload service's mask instance, so the local-authority viewport the
+     * capture side publishes governs these compositions too. The upload queue itself stays
+     * facade-side: since I6 this source never enqueues updates - the pyramid's commit does.
      */
     public PredictedTileSource(
         final SessionGuard sessionGuard,
         final PredictionState state,
         final MapExecutors executors,
-        final TileService uploads,
         final LongSupplier millisClock,
         final RealCoverageMask pixelMask,
         final Host host,
@@ -206,7 +264,6 @@ public final class PredictedTileSource implements TileSource {
         this.sessionGuard = sessionGuard;
         this.state = state;
         this.executors = executors;
-        this.uploads = uploads;
         this.millisClock = millisClock;
         this.pixelMask = pixelMask;
         this.host = host;
@@ -217,14 +274,16 @@ public final class PredictedTileSource implements TileSource {
     /**
      * Whether the composition last uploaded for {@code key} still matches the state it was
      * composed under. A predicted tile's pixels are transparent exactly where real data won at
-     * compose time; once real coverage (or the view mode) changes under it, that mask overstates
-     * prediction until a recompose lands - and only the current viewport's LOD recomposes. The
+     * compose time; once real coverage changes under it, that mask overstates prediction until
+     * a recompose lands - and only the current viewport's LOD recomposes, so out-of-viewport
+     * tiles keep their stale mark here while their nodes stay fresh. View-mode staleness is not
+     * tracked here (D7): it is the presentation epoch the pyramid's node comparison carries. The
      * frame planner consults this to order the planes: a current tile draws above the real one,
      * a stale one below it, so real data always wins where it exists.
      */
     public boolean compositionCurrent(final TileKey key) {
         synchronized (this) {
-            return !staleRealCoverageTiles.contains(key) && !staleViewModeTiles.contains(key);
+            return !staleRealCoverageTiles.contains(key);
         }
     }
 
@@ -242,41 +301,235 @@ public final class PredictedTileSource implements TileSource {
 
     @Override
     public TileUpdate compose(final TileNode node) {
-        if (!(node.pendingWork instanceof ComposeRequest request)) {
-            return null;
+        final TileKey key = node.key;
+        final boolean timing = PredictionTileService.debugTimingEnabled();
+        final long composeStartNanos = timing ? System.nanoTime() : 0L;
+        final StagedWave staged = locateStaged(key);
+        final int index = staged == null ? -1 : staged.members.indexOf(key);
+        // Ruling R25: the compose context is read once, here, as one snapshot, and never
+        // re-read mid-compose - the composition runs under the values as of compose start,
+        // not as of request time.
+        final long token = sessionGuard.current().token();
+        final long generation = host.reloadGeneration();
+        final long netherGeneration = netherBiomeGeneration();
+        final PredictionViewMode requestedMode = effectiveViewMode();
+        final int netherY = netherBiomeY;
+        host.compositionStarted(key);
+        Composition composition;
+        try {
+            if (staged == null) {
+                composition = composeTile(key, token, requestedMode, netherY);
+            } else {
+                final WaveComposer wave = waveFor(staged, generation, token, key.lod());
+                composition = composeStagedMember(wave, index, key, token, requestedMode, netherY);
+            }
+        } catch (final Throwable fault) {
+            // Anything failing around a member's stages must free its wave-mates; the dissolve
+            // entry is package-private to core.predict, so the host does it.
+            if (staged != null) {
+                host.waveMemberFaulted(staged.composer);
+            }
+            composition = null;
+        } finally {
+            if (staged != null) {
+                stagedFinished(staged);
+            }
         }
-        final Composition composition = composeTile(
-            node.key, request.token(), request.requestedMode(), request.currentNetherY()
-        );
+        // Identity gate (§3.3, the finish-time parity of the legacy dispatch): a composition
+        // whose reload generation or Nether pivot moved underneath it is dropped - nothing is
+        // committed, cached, or uploaded, and the node's next demand refresh recomposes it.
+        final boolean identityHolds = composition != null
+            && generation == host.reloadGeneration()
+            && (!isCurrentNetherBiomeKey(key) || netherGeneration == netherBiomeGeneration());
+        if (!identityHolds) {
+            composition = null;
+        } else {
+            // The cache-side products land while the worker still runs, before the pyramid's
+            // commit enqueues the update (the same order the legacy finish path used).
+            commitComposition(key, composition);
+        }
+        host.compositionSettled(key, composition, timing && composeStartNanos != 0L
+            ? System.nanoTime() - composeStartNanos : 0L);
         return composition == null ? null : composition.update();
     }
 
     /**
      * Deviation 3: a mip/baseline hit needs only shade and mask. The decision runs the same
-     * precheck the compose itself will run, so a hit admitted through the cheap channel is the
-     * same hit the composition would land; without a staged {@link ComposeRequest} the answer is
-     * conservatively false. Consulted by the scheduler's cheap channel once the plane is wired
-     * onto it (Task 2.9); the facade's legacy dispatch does not read it.
+     * precheck the compose itself will run, under the same live snapshot the compose would
+     * read, so a hit admitted through the cheap channel is the same hit the composition would
+     * land. Consulted by the scheduler's cheap channel on every request.
      */
     @Override
     public boolean cheapFor(final TileNode node) {
-        if (!(node.pendingWork instanceof ComposeRequest request)) {
-            return false;
-        }
+        final long token = sessionGuard.current().token();
         final CompositionPlan plan = precheckTile(
-            node.key, request.token(), request.requestedMode(), request.currentNetherY()
+            node.key, token, effectiveViewMode(), netherBiomeY
         );
         return plan != null && (plan.cached() != null || plan.servedGrid() != null);
     }
 
     /**
-     * The admission order is the pyramid-side PredictedAdmission, wired when the demand cutover
-     * moves prediction scheduling onto the pyramid (Task 2.9); until then the facade's legacy
-     * dispatch keeps its own tier order and nothing reads this.
+     * Ruling R24: the staged skeleton serves seeded, non-superflat Overworld terrain tiles of
+     * one layer and LOD. Everything else (biome view, Nether, End, superflat, unseeded) keeps
+     * the single-shot path; the per-member precheck re-validates all of this at compose time.
+     */
+    @Override
+    public boolean stageable(final TileNode node) {
+        final TileKey key = node.key;
+        if (!key.dimension().equals(DimensionId.OVERWORLD) || BiomeTileKeys.isBiome(key)) {
+            return false;
+        }
+        if (isSuperflat(key.dimension()) || !state.predictable(key.dimension())) {
+            return false;
+        }
+        final MapLayer requestedLayer;
+        try {
+            requestedLayer = MapLayer.parse(BiomeTileKeys.baseLayerId(key));
+        } catch (final IllegalArgumentException e) {
+            return false;
+        }
+        return requestedLayer.equals(PredictionDimensions.layer(key.dimension()));
+    }
+
+    /**
+     * Ruling R28: registers one formed group's size and members. Recorded before the wave is
+     * requested (the request pumps, and a worker can reach the first member's compose before
+     * the pyramid's assembly call returns); a refused or cancelled wave leaves the entry until
+     * the next staging pass recycles it.
+     */
+    @Override
+    public void stageWave(final List<TileNode> members) {
+        synchronized (this) {
+            recycleStagedWaves();
+            final List<TileKey> keys = new ArrayList<>(members.size());
+            for (final TileNode member : members) {
+                keys.add(member.key);
+            }
+            stagedWaves.add(new StagedWave(keys));
+        }
+        host.noteWaveAdmissionForTest(members.size());
+    }
+
+    /**
+     * The admission order is the pyramid-side PredictedAdmission; the plane owner binds it
+     * before {@code attachSource} so the scheduler caches the real policy (Task 2.9).
      */
     @Override
     public AdmissionPolicy admission() {
+        return admission;
+    }
+
+    /** Binds the admission policy the pyramid's scheduler dispatches this plane through. */
+    public void bindAdmission(final PredictedAdmission bound) {
+        this.admission = bound;
+    }
+
+    /** Binds the owning pyramid; staging-table recycling reads its node table (Task 2.9). */
+    public void bindPyramid(final TilePyramid bound) {
+        this.pyramid = bound;
+    }
+
+    /** Caller holds the source monitor: drops registrations whose members all sit idle. */
+    private void recycleStagedWaves() {
+        final Iterator<StagedWave> it = stagedWaves.iterator();
+        while (it.hasNext()) {
+            final StagedWave staged = it.next();
+            if (staged.composer != null) {
+                continue;   // composing or about to: its members finish the registration
+            }
+            boolean allIdle = true;
+            for (final TileKey key : staged.members) {
+                final TileNode node = nodeFor(key);
+                if (node != null && (node.work != TileNode.Work.IDLE || node.uploadQueued)) {
+                    allIdle = false;
+                    break;
+                }
+            }
+            if (allIdle) {
+                it.remove();
+            }
+        }
+    }
+
+    /** The pyramid's node for {@code key}, or null; registration recycling's only pyramid read. */
+    private TileNode nodeFor(final TileKey key) {
+        final TilePyramid owner = pyramid;
+        return owner == null ? null : owner.nodeForTest(key);
+    }
+
+    private synchronized StagedWave locateStaged(final TileKey key) {
+        for (final StagedWave staged : stagedWaves) {
+            if (staged.members.contains(key)) {
+                return staged;
+            }
+        }
         return null;
+    }
+
+    /**
+     * The group's composer, built by the first member to compose from the registered group
+     * (Ruling R28) - the exact party count the batch seam and the barrier protocol need. The
+     * expiry supplier carries the building member's identity snapshot; today's admission-time
+     * capture happened on the dispatching thread instead of the composing one, a difference
+     * the R25 report argument covers. The sampler and batch resolution live host-side: the
+     * batch-dispatch seam is package-private to core.predict.
+     */
+    private synchronized WaveComposer waveFor(
+        final StagedWave staged,
+        final long generation,
+        final long token,
+        final int lod
+    ) {
+        if (staged.composer != null) {
+            return staged.composer;
+        }
+        final int size = staged.members.size();
+        final int[] originX = new int[size];
+        final int[] originZ = new int[size];
+        for (int i = 0; i < size; i++) {
+            final TileKey member = staged.members.get(i);
+            originX[i] = member.originBlockX();
+            originZ[i] = member.originBlockZ();
+        }
+        staged.composer = host.buildWave(
+            size, () -> !isCompositionCurrent(generation, token), lod, originX, originZ
+        );
+        return staged.composer;
+    }
+
+    /** Whether a composition started at {@code generation}/{@code token} may still land. */
+    private boolean isCompositionCurrent(final long generation, final long token) {
+        if (generation != host.reloadGeneration()) {
+            return false;
+        }
+        return sessionGuard.isCurrent(token);
+    }
+
+    /** One member finished composing; the registration leaves when the whole group has. */
+    private void stagedFinished(final StagedWave staged) {
+        synchronized (this) {
+            staged.remaining--;
+            if (staged.remaining == 0) {
+                stagedWaves.remove(staged);
+            }
+        }
+    }
+
+    /**
+     * Whether {@code key} is a live Nether current-layer biome plane tile: the one key family
+     * whose compositions additionally reject on a Nether pivot change (the identity gate in
+     * {@link #compose}). Shared with the facade, which gates its pivot refresh on it too.
+     */
+    public static boolean isCurrentNetherBiomeKey(final TileKey key) {
+        if (!key.dimension().equals(DimensionId.NETHER) || !BiomeTileKeys.isBiome(key)) {
+            return false;
+        }
+        try {
+            return MapLayer.parse(BiomeTileKeys.baseLayerId(key)).type()
+                == MapLayer.Type.NETHER_CURRENT;
+        } catch (final IllegalArgumentException e) {
+            return false;
+        }
     }
 
 
@@ -285,31 +538,19 @@ public final class PredictedTileSource implements TileSource {
     }
 
     /**
-     * Writes the mode and marks every requested tile stale in one critical section; returns
-     * false when the mode did not change, in which case the caller does nothing.
+     * Writes the mode; returns false when it did not change, in which case the caller does
+     * nothing. The staleness itself travels through the presentation epoch the caller bumps
+     * (D7) - no stale set is walked for a view-mode switch.
      */
-    public boolean beginViewModeChange(
-        final PredictionViewMode nextMode,
-        final Set<TileKey> requestedTiles
-    ) {
-        synchronized (this) {
-            if (nextMode == viewMode) {
-                return false;
-            }
-            viewMode = nextMode;
-            staleViewModeTiles.addAll(requestedTiles);
-            return true;
+    public boolean beginViewModeChange(final PredictionViewMode nextMode) {
+        if (nextMode == viewMode) {
+            return false;
         }
+        viewMode = nextMode;
+        return true;
     }
 
-    /** Caller snapshots under its own monitor; the list is a copy, safe to iterate unlocked. */
-    public List<TileKey> viewModeStaleSnapshot() {
-        synchronized (this) {
-            return new ArrayList<>(staleViewModeTiles);
-        }
-    }
-
-    /** As {@link #viewModeStaleSnapshot()} for the real-coverage staleness set. */
+    /** As {@link #realCoverageStaleSnapshot()} for the real-coverage staleness set. */
     public List<TileKey> realCoverageStaleSnapshot() {
         synchronized (this) {
             return new ArrayList<>(staleRealCoverageTiles);
@@ -334,12 +575,28 @@ public final class PredictedTileSource implements TileSource {
         serverPolicyAllowsPrediction = allowed == null ? () -> true : allowed;
     }
 
-    public void setMapColorStyle(final MapColorStyle style) {
-        mapColorStyle = style == null ? MapColorStyle.CONFLUX : style;
+    /**
+     * Writes the style; returns true when it changed. The caller bumps the style's
+     * presentation epoch on a change (D7) - the caches stay, only shading requeues.
+     */
+    public boolean setMapColorStyle(final MapColorStyle style) {
+        final MapColorStyle next = style == null ? MapColorStyle.CONFLUX : style;
+        if (next == mapColorStyle) {
+            return false;
+        }
+        mapColorStyle = next;
+        return true;
     }
 
-    public void setVoidColumnColor(final ConfluxConfig.VoidColumnColor color) {
-        voidColumnColor = color == null ? ConfluxConfig.VoidColumnColor.OFF : color;
+    /** As {@link #setMapColorStyle} for the void-column color's own presentation epoch. */
+    public boolean setVoidColumnColor(final ConfluxConfig.VoidColumnColor color) {
+        final ConfluxConfig.VoidColumnColor next =
+            color == null ? ConfluxConfig.VoidColumnColor.OFF : color;
+        if (next == voidColumnColor) {
+            return false;
+        }
+        voidColumnColor = next;
+        return true;
     }
 
     public void bindDaylightModel(final DaylightModel model) {
@@ -380,6 +637,11 @@ public final class PredictedTileSource implements TileSource {
     /** Test-support only: how many baseline plane sets the reuse cache currently holds. */
     public int baselineCacheSizeForTest() {
         return baselineCache.size();
+    }
+
+    /** Test-support only: the derived-plane entry one tile holds, or null. */
+    public PredictionMipCache.Tile mipEntryForTest(final TileKey key) {
+        return mipCache.exact(key);
     }
 
 
@@ -440,7 +702,6 @@ public final class PredictedTileSource implements TileSource {
      */
     public void clearCachedState() {
         synchronized (this) {
-            staleViewModeTiles.clear();
             nonCacheableTiles.clear();
             staleRealCoverageTiles.clear();
             metadataTiles.clear();
@@ -448,6 +709,7 @@ public final class PredictedTileSource implements TileSource {
             baselineCache.clear();
             lowerCoverageQueue.clear();
             missingLowerCoverage.clear();
+            stagedWaves.clear();
         }
     }
 
@@ -463,7 +725,6 @@ public final class PredictedTileSource implements TileSource {
             } else {
                 nonCacheableTiles.add(key);
             }
-            staleViewModeTiles.remove(key);
             staleRealCoverageTiles.remove(key);
         }
     }
@@ -1510,8 +1771,8 @@ public final class PredictedTileSource implements TileSource {
             // correction the store has already replaced or cleared.
             invalidateCachedTileAndAncestors(BiomeTileKeys.toBiome(tile));
         }
-        host.markDirty(tile, session.token());
-        host.markBiomeDirtyIfRequested(BiomeTileKeys.toBiome(tile), session.token());
+        host.markDirty(tile);
+        host.markBiomeDirtyIfRequested(BiomeTileKeys.toBiome(tile));
     }
 
     private static CorrectionStore.Key regionKey(
@@ -1627,28 +1888,23 @@ public final class PredictedTileSource implements TileSource {
     ) {
         PredictionMipCache.Tile reduced = null;
         TileMetadata reducedMetadata = null;
-        int[] reducedPixels = null;
+        boolean reducedCommitted = false;
         try {
             final long nowMillis = millisClock.getAsLong();
             if (hasFreshPersistedChildren(parent, token, nowMillis)) {
                 reduced = reduceFreshChildren(parent, token, nowMillis);
             }
             if (reduced != null) {
-                // The reduced tile is planar, so its upload re-shades through the same seam a
-                // cache hit uses. The reduction path has no parent-level CorrectionTile to
-                // re-apply; the aggregated correction planes already ride along on the tile.
-                // Shaded out here so the compose never runs under the source monitor.
+                // I6 (§3.4): the reduce writes the derived plane only. The parent's GPU texture
+                // comes from the pyramid scheduling a compose, which re-shades through the same
+                // reconstructGrids -> reapplyCachedLayering -> shade seam a cache hit uses. The
+                // metadata goes down now so the cursor readouts work without waiting for that
+                // compose.
                 final DerivedGrid cachedDerived = new DerivedGrid();
                 final BaselineGrid cachedGrid = new BaselineGrid(
                     parent.lod(), parent.originBlockX(), parent.originBlockZ()
                 );
                 reconstructGrids(reduced, cachedGrid, cachedDerived);
-                final QuadrantLayout.Mask quadrantMask =
-                    reapplyCachedLayering(parent, cachedGrid, cachedDerived);
-                reducedPixels = shade(parent, cachedDerived, cachedGrid, null, effectiveViewMode(), quadrantMask);
-                PredictionTileShading.applyLayerLighting(
-                    parent, reducedPixels, reduced.blockLight(), mapColorStyle, daylightModel
-                );
                 reducedMetadata = new TileMetadata(
                     biomeIds(cachedGrid, null, cachedGrid),
                     surfaceYs(cachedDerived, null, cachedDerived)
@@ -1662,10 +1918,16 @@ public final class PredictedTileSource implements TileSource {
                     } else {
                         mipCache.put(parent, reduced);
                         metadataTiles.put(metadataKey(parent), reducedMetadata);
-                        uploads.submitUpload(TileUpdate.fullTile(parent, reducedPixels));
+                        reducedCommitted = true;
                     }
                 }
                 lowerCoverageInFlight.remove(parent);
+            }
+            if (reducedCommitted) {
+                // Outside the monitor - the markCorrectionDirty order. The pyramid schedules
+                // the parent compose from the derived plane just written; the cheap channel
+                // admits it as the cache hit it is.
+                host.markDirty(parent);
             }
             pumpLowerCoverage();
         }

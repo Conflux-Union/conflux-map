@@ -27,8 +27,22 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * reverse order cannot happen (same one-way order as TileService → UploadMailbox).
  */
 public final class TileScheduler {
-    /** Spec cap on one wave's size; parity with WaveComposer.WAVE_CAP, package-private in core.predict. */
+    /**
+     * Spec cap on one wave's size; parity with WaveComposer.WAVE_CAP, package-private in core.predict.
+     * The assemblers must slice to {@link #waveCapacity()} instead: {@code fits} admits a wave
+     * only when its party fits the worker pool, so a slice larger than the pool starves forever.
+     */
     static final int WAVE_CAP = 8;
+
+    /**
+     * The wave size this scheduler can actually admit: the spec cap bounded by the worker pool
+     * (§3.7 - {@code fits} requires {@code running + party - 1 < maxWorkers}, so a party at or
+     * above the pool size can never clear that check). Parity with the legacy pump, which cut
+     * each dispatch to the free slots it had.
+     */
+    public int waveCapacity() {
+        return Math.min(WAVE_CAP, executors.workerCount());
+    }
 
     private final MapExecutors executors;
     private final UploadMailbox uploads;
@@ -139,6 +153,20 @@ public final class TileScheduler {
                 group.members.remove(node);
             }
             node.work = TileNode.Work.IDLE;
+        }
+    }
+
+    /**
+     * Session teardown: drops every wave ledger row and detaches queued members from their
+     * groups, so a session change releases the wave capacity at once instead of waiting for
+     * members whose planes will discard their results anyway. Running members release their
+     * own slots on the way out (their finish finds no row and no group); parity with the
+     * legacy facade's ledger reset on session change.
+     */
+    public void clearWaves() {
+        synchronized (this) {
+            waveLedger.clear();
+            waveMemberOf.clear();
         }
     }
 

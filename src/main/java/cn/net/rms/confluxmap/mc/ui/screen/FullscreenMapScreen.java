@@ -2571,11 +2571,19 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             realSlots, predictedSlots, drawTextures, predictionTiles::compositionCurrent
         );
         lastPlanForTest = plan;
-        // A resident-but-incomplete tile is already queued for an incremental recomposition by its
-        // missing region's arrival, so only an absent tile may trigger a full recompose request.
+        // Every non-EXACT slot the plan drew from is published as demand (Ruling R8): the
+        // pyramid owns the residency decision (invariant I3), so a resident-but-incomplete
+        // tile re-requests exactly when its own state says it needs work. A miss - a slot the
+        // plan had nothing to draw for - is URGENT demand on the predicted plane, where the
+        // menu-target tier exists; a real-plane miss keeps the plain request.
         for (final TileKey key : plan.requests()) {
-            if (!drawTextures.resident(key)) {
+            if (PredictedTileKeys.isPredicted(key) || !drawTextures.resident(key)) {
                 drawTextures.request(key);
+            }
+        }
+        for (final TileKey key : plan.misses()) {
+            if (PredictedTileKeys.isPredicted(key)) {
+                predictionTiles.requestTileUrgently(key);
             }
         }
 
