@@ -186,11 +186,6 @@ loom {
                 if (project.hasProperty('e2eBackend')) {
                     vmArg "-Dconfluxmap.e2e.backend=${project.property('e2eBackend')}"
                 }
-                // -PtileAcceptance turns the zoom round trip gametest gate on in this
-                // client gametest JVM; only runs that pass the property enable it.
-                if (project.hasProperty('tileAcceptance')) {
-                    vmArg "-Dconfluxmap.tileAcceptance=true"
-                }
                 runDir "build/client-gametest"
             }
         }

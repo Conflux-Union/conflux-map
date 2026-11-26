@@ -25,8 +25,8 @@ package cn.net.rms.confluxmap.gametest;
 //#endif
 
 /**
- * Exposure sentinel for the fullscreen map, gated behind {@code -Dconfluxmap.tileAcceptance=true}
- * (returns immediately without it). Per sampled frame it reads the {@link FramePlanner.FramePlan}
+ * Exposure sentinel for the fullscreen map, running ungated in the standard gametest lane.
+ * Per sampled frame it reads the {@link FramePlanner.FramePlan}
  * the screen actually drew from ({@code FullscreenMapScreen#lastPlanForTest}) and counts, per
  * viewport slot, every finest-level cell (a LOD 0 tile) of the slot's rectangle that no op of
  * that plan covers - the draw rule, not pixels, so it measures what the planner decided to draw.
@@ -73,9 +73,6 @@ package cn.net.rms.confluxmap.gametest;
 //$$
 //$$     @Override
 //$$     public void runTest(final ClientGameTestContext context) {
-//$$         if (!Boolean.getBoolean("confluxmap.tileAcceptance")) {
-//$$             return;
-//$$         }
 //$$         try (
 //$$             TestSingleplayerContext world = context.worldBuilder()
 //$$                 .setUseConsistentSettings(false)

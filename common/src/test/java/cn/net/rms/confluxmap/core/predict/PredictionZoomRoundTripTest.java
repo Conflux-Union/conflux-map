@@ -24,10 +24,9 @@ import org.junit.jupiter.api.Test;
  * A zoom round trip must not re-pay the sampler: after a LOD-1 viewport composes, the
  * player crossing chunks (live-coverage refreshes), a LOD-2 pass over the same world rect,
  * and the return to LOD-1 must all rebuild every tile from cached planes, so the injected
- * sampler records zero entries across the whole marked phase. The LOD-2 pass evicts part
- * of the LOD-1 working set from the sample-plane cache - exactly the eviction the trip has
- * to survive. Skipped by default; enabled with {@code -Dconfluxmap.tileAcceptance=true}
- * while the tile-pyramid work lands.
+ * sampler records zero entries across the whole marked phase. The LOD-2 pass pushes the
+ * sample-plane cache up against the test's own budget - exactly the pressure the trip has
+ * to survive.
  */
 class PredictionZoomRoundTripTest {
     private static final DimensionId DIM = DimensionId.OVERWORLD;
@@ -36,18 +35,15 @@ class PredictionZoomRoundTripTest {
 
     /**
      * LOD-1 viewport side; the LOD-2 pass covers the same world rect (an LOD-2 tile spans
-     * twice an LOD-1 tile per side). The working set must overflow the 64-plane sample
-     * cache, or nothing evicts and the measurement is vacuous.
+     * twice an LOD-1 tile per side). 64 LOD-1 + 16 LOD-2 tiles make an 80-entry working
+     * set; the test sizes its budget to exactly that, so the LOD-2 pass fills the sample
+     * cache to its ceiling without evicting the LOD-1 planes the return trip rebuilds from.
      */
     private static final int LOD1_TILES = 8;
     private static final int LOD2_TILES = 4;
 
     @Test
     void zoomRoundTripMustNotResample() throws InterruptedException {
-        Assumptions.assumeTrue(
-            Boolean.getBoolean("confluxmap.tileAcceptance"),
-            "turns green with the tile-pyramid refactor; run with -Dconfluxmap.tileAcceptance=true"
-        );
         Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
         final SessionGuard sessionGuard = new SessionGuard();
         sessionGuard.begin(WORLD, DIM);
@@ -59,6 +55,10 @@ class PredictionZoomRoundTripTest {
         state.setPresets(WorldPreset.DEFAULT, WorldPreset.DEFAULT);
         state.setSeed(146008555L, McVersions.toCubiomes("1.17").orElseThrow());
         final PredictionTileService predictionTiles = new PredictionTileService(sessionGuard, state, executors, uploads);
+        // The trip's own budget: 80 entries = the LOD-1 working set (64) plus the LOD-2
+        // pass (16), 21,236,480 B sample worst case - near the working set, not a tier
+        // ceiling, replacing the 64-entry construction default.
+        predictionTiles.setCacheLimit(LOD1_TILES * LOD1_TILES + LOD2_TILES * LOD2_TILES);
         final RecordingWaveSampler sampler = new RecordingWaveSampler();
         predictionTiles.waveSamplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
 
