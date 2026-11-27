@@ -159,6 +159,16 @@ public final class TilePyramid {
             }
 
             @Override
+            public boolean stageable(final TileNode node) {
+                return attached.stageable(node);
+            }
+
+            @Override
+            public void stageWave(final List<TileNode> members) {
+                attached.stageWave(members);
+            }
+
+            @Override
             public AdmissionPolicy admission() {
                 return attached.admission();
             }

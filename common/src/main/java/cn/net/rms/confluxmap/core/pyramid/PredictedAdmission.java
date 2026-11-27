@@ -1,13 +1,10 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
-import cn.net.rms.confluxmap.core.model.TileKey;
-
 /**
- * The predicted plane's {@link AdmissionPolicy} (§3.7): tiers granted by demand level -
- * {@code URGENT > VIEWPORT > RING}, the dispatch-tier ladder the prediction pump used
- * (PTS:1393-1405) - then viewport-center distance ({@link ViewportRect#centerDistanceSq},
- * the parity of PTS:3207+), with the row-major tiebreak (the parity of PTS:1467-1470) so a
- * pick never depends on the node table's iteration order.
+ * The predicted plane's {@link AdmissionPolicy}: tiers granted by demand level - {@code
+ * URGENT > VIEWPORT > RING}, the shared demand-tier ladder - then viewport-center distance
+ * ({@link ViewportRect#centerDistanceSq}), with the row-major tiebreak so a pick never
+ * depends on the node table's iteration order.
  *
  * <p>The comparator needs the consumer's viewport rect, and the policy instance is cached by
  * the scheduler at attach time, so the rect rides along as a plain field: the plane owner
@@ -29,10 +26,7 @@ public final class PredictedAdmission implements AdmissionPolicy {
 
     @Override
     public int tier(final TileNode node) {
-        if ((node.demand & DemandRegistry.URGENT) != 0) {
-            return 0;
-        }
-        return (node.demand & DemandRegistry.VIEWPORT) != 0 ? 1 : 2;
+        return AdmissionPolicy.demandTier(node);
     }
 
     @Override
@@ -44,12 +38,6 @@ public final class PredictedAdmission implements AdmissionPolicy {
         if (order != 0) {
             return order;
         }
-        return rowMajorBefore(a.key, b.key);
-    }
-
-    /** Row-major tiebreak, parity with PTS:1467-1470; deterministic within equal distance. */
-    private static int rowMajorBefore(final TileKey candidate, final TileKey current) {
-        final int byZ = Integer.compare(candidate.tileZ(), current.tileZ());
-        return byZ != 0 ? byZ : Integer.compare(candidate.tileX(), current.tileX());
+        return AdmissionPolicy.rowMajorBefore(a.key, b.key);
     }
 }

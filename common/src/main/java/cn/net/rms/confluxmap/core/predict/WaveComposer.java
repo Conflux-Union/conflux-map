@@ -38,7 +38,7 @@ public final class WaveComposer {
     private static final Logger LOGGER = LogManager.getLogger("ConfluxMap/PredictionTiles");
 
     /** Spec cap on one wave's size. */
-    static final int WAVE_CAP = 8;
+    public static final int WAVE_CAP = 8;
 
     /**
      * Cap on one barrier wait, and the point of the wave's only timeout: a healthy wait is

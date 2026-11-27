@@ -13,6 +13,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Predicate;
 
 import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.predict.WaveComposer;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 
 /**
@@ -33,20 +34,14 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
  */
 public final class TileScheduler {
     /**
-     * Spec cap on one wave's size; parity with WaveComposer.WAVE_CAP, package-private in core.predict.
-     * The assemblers must slice to {@link #waveCapacity()} instead: {@code fits} admits a wave
-     * only when its party fits the worker pool, so a slice larger than the pool starves forever.
-     */
-    static final int WAVE_CAP = 8;
-
-    /**
-     * The wave size this scheduler can actually admit: the spec cap bounded by the worker pool
-     * (§3.7 - {@code fits} requires {@code running + party - 1 < maxWorkers}, so a party at or
-     * above the pool size can never clear that check). Parity with the legacy pump, which cut
-     * each dispatch to the free slots it had.
+     * The wave size this scheduler can actually admit: the spec cap ({@link
+     * WaveComposer#WAVE_CAP}) bounded by the worker pool ({@code fits} requires
+     * {@code running + party - 1 < maxWorkers}, so a party at or above the pool size can
+     * never clear that check). Assemblers must slice to this, never to the raw cap: a slice
+     * larger than the pool starves forever.
      */
     public int waveCapacity() {
-        return Math.min(WAVE_CAP, executors.workerCount());
+        return Math.min(WaveComposer.WAVE_CAP, executors.workerCount());
     }
 
     private final MapExecutors executors;
@@ -187,7 +182,7 @@ public final class TileScheduler {
      * dispatch; the wave dispatches with the survivors' slots.
      */
     public boolean requestWave(final List<TileNode> members) {
-        if (members.isEmpty() || members.size() > WAVE_CAP) {
+        if (members.isEmpty() || members.size() > WaveComposer.WAVE_CAP) {
             return false;
         }
         final WaveGroup group = new WaveGroup();
