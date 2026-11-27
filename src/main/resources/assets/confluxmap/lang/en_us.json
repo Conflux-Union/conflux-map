@@ -24,7 +24,7 @@
   "key.confluxmap.toggle_local_waypoints.comment": "Show or hide locally stored waypoints.",
   "key.confluxmap.open_config.comment": "Open the Conflux Map settings screen.",
   "key.confluxmap.cycle_prediction.comment": "Switch the area covered by map autofill.",
-  "key.confluxmap.reload_prediction.comment": "Discard and regenerate the current autofilled tiles.",
+  "key.confluxmap.reload_prediction.comment": "Redraw the current autofilled tiles with the current appearance settings.",
   "confluxmap.screen.map.title": "World Map",
   "confluxmap.map.scale": "Scale: %s",
   "confluxmap.map.server_sync.syncing": "Updating map: %s/%s complete",

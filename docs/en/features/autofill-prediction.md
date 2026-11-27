@@ -17,7 +17,7 @@ Map autofill predicts unexplored terrain locally on the client from the world se
 - **Compute Backend**: Predictions default to the **AUTO** backend, which measures the GPU against the CPU pool once per machine and serves the faster one (integrated graphics land on the CPU); the backend can be selected in map autofill settings.
 - **Keybinds**:
   - Press `P` to cycle **everywhere / generated-only / explored-only**.
-  - Press `F9` to force a tile refresh.
+  - Press `F9` to redraw the current autofilled tiles with the current appearance settings.
 
 !!! note "Server Permissions"
     Multiplayer servers can control seed sharing via `shareSeed` or disable the prediction underlay for cooperating clients via `allowPrediction` in `config/confluxmap/server.json`.

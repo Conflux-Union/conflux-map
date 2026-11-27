@@ -22,7 +22,7 @@ Once [installed](install.md), Conflux Map works out of the box with no extra con
 
 4. **Map Autofill (Seed Prediction)**
    - Once the world seed is available (automatic in singleplayer, or shared by the server / configured as a local seed), unexplored areas display predicted terrain.
-   - Press `P` to cycle **everywhere / generated-only / explored-only**, and `F9` to force a tile refresh.
+   - Press `P` to cycle **everywhere / generated-only / explored-only**, and `F9` to redraw the autofilled tiles with the current appearance settings.
 
 5. **Settings**
    - Press `,` to open the Conflux Map settings screen; all display, layer, radar, and autofill changes take effect immediately.
