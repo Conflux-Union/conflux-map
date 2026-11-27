@@ -37,29 +37,12 @@ public final class UploadMailbox {
      * submission order holds within a band.
      */
     private final Map<TileKey, Integer> tiers = new HashMap<>();
-    /**
-     * Guarded by {@code this}: mirror of the producer's composition generation. A submission
-     * carrying an older generation is a result whose global rendering inputs changed while it
-     * was being composed; it is dropped instead of queued.
-     */
-    private long generation;
 
     public UploadMailbox(final Consumer<TileKey> onEvicted) {
         this.onEvicted = onEvicted;
     }
 
-    /**
-     * Refreshes the generation mirror, from the same critical section that bumps the mirrored
-     * value; otherwise a submission could slip an obsolete result past the drop check between
-     * the bump and the refresh.
-     */
-    public void setGeneration(final long generation) {
-        synchronized (this) {
-            this.generation = generation;
-        }
-    }
-
-    /** Drops every queued upload without requeueing any of them: session or generation invalidation. */
+    /** Drops every queued upload without requeueing any of them: session invalidation. */
     public void clear() {
         synchronized (this) {
             uploads.clear();
@@ -80,31 +63,13 @@ public final class UploadMailbox {
         submit(update, DemandRegistry.VIEWPORT);
     }
 
-    /** As {@link #submit(TileUpdate, int)} for the real plane's generation-checked submissions. */
-    public void submit(final TileUpdate update, final Long expectedGeneration) {
-        submit(update, expectedGeneration, DemandRegistry.VIEWPORT);
-    }
-
     /**
      * Queues a finished composition under the node's demand tier, evicting the oldest pending
      * upload over capacity; see {@link #drain} for the band order.
      */
     public void submit(final TileUpdate update, final int tier) {
-        submit(update, null, tier);
-    }
-
-    /**
-     * Shared enqueue body. A non-null {@code expectedGeneration} older than the mirrored
-     * generation drops the update instead of queueing it.
-     */
-    private void submit(
-        final TileUpdate update, final Long expectedGeneration, final int tier
-    ) {
         final List<TileKey> evicted;
         synchronized (this) {
-            if (expectedGeneration != null && expectedGeneration.longValue() != generation) {
-                return;
-            }
             evicted = enqueueLocked(update, tier);
         }
         // Outside the monitor: recomposing goes back through the producer's dirty map and pump.

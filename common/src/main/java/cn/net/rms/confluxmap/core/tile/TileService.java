@@ -63,8 +63,6 @@ public final class TileService {
     private final RealAdmission admission;
     private final TileScheduler scheduler;
     private final TilePyramid pyramid;
-    /** Mirrors {@link #invalidateCompositions} into the upload queue's generation guard. */
-    private long compositionGeneration;
 
     /**
      * Late-bound instead of a constructor parameter: {@link RegionCacheService} itself needs a
@@ -491,10 +489,12 @@ public final class TileService {
         pyramid.invalidateAll(InputEpochs.Input.VOID_COLUMN_COLOR);
     }
 
-    /** Drops composed results whose capture-time baked data has been replaced underneath them. */
+    /**
+     * Clears the shared upload queue: compositions produced before this call are dropped
+     * instead of landing stale pixels on the render thread, because the callers replace the
+     * baked data those results were composed from.
+     */
     public synchronized void invalidateCompositions() {
-        final long generation = ++compositionGeneration;
-        uploads.setGeneration(generation);
         uploads.clear();
     }
 

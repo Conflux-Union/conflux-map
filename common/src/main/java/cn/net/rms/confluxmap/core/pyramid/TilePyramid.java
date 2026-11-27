@@ -125,8 +125,8 @@ public final class TilePyramid {
     /**
      * Registers the plane's source with the scheduler, wrapped so a finished compose is
      * committed by the composing worker itself. The wrapper returns null to the scheduler:
-     * commit already enqueued the accepted results, so the scheduler's finish must not
-     * submit them again.
+     * commit already enqueued the accepted results (snapshot, staleness settle, and mailbox
+     * enqueue in one critical section), so the scheduler's completion path uploads nothing.
      */
     public void attachSource(final TileSource attached) {
         source = attached;

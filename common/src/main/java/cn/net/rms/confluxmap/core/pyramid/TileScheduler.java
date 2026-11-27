@@ -14,7 +14,6 @@ import java.util.function.Predicate;
 
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
-import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
 /**
  * The shared dispatch mechanism of §3.7: capacity and upload back-pressure, the wave ledger,
@@ -26,9 +25,11 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * every monitor, after the in-lock held-back gate (so a slot already served or in flight never
  * re-runs the probe, and the pyramid's commit calls {@code request} after its own critical
  * section). Composition runs on a worker outside every monitor; a caller thread never waits
- * on a worker. The finish path takes the mailbox monitor while holding this one; the mailbox
- * monitor guards only its own queue and fires {@code onEvicted} after releasing it, so the
- * reverse order cannot happen (same one-way order as TileService → UploadMailbox).
+ * on a worker. Composition results do not pass through the scheduler: the pyramid's compose
+ * wrapper commits the result (and enqueues it into the mailbox) inside the compose call, so
+ * the finish path touches only this monitor. The scheduler still takes the mailbox monitor
+ * for the back-pressure read in {@code fits}; that monitor guards only its own queue and
+ * fires {@code onEvicted} after releasing it, so the reverse order cannot happen.
  */
 public final class TileScheduler {
     /**
@@ -494,44 +495,42 @@ public final class TileScheduler {
         }
     }
 
-    /** Worker thread: compose outside every monitor, then finish. Null result = abandon. */
+    /** Worker thread: compose outside every monitor, then finish. */
     private void runComposition(final TileNode node, final WaveGroup wave) {
-        TileUpdate result = null;
         try {
-            result = source.compose(node);
+            // The composed result never comes back through the scheduler: the pyramid's
+            // attached source wrapper commits it - snapshot, staleness, mailbox enqueue -
+            // inside the compose call, so compose's return value is dead here.
+            source.compose(node);
         } finally {
-            finish(node, wave, result);
+            finish(node, wave);
         }
     }
 
     /**
      * Shared completion path of both admission shapes: release the slot, settle the wave
-     * ledger, queue the upload. The input-version half of I4 (composedInputs snapshot, stale
-     * clear) belongs to the pyramid's commit; the scheduler owns this slot-and-mailbox half.
-     * An abandoned composition (R36 - its session ended mid-flight) releases nothing and
-     * uploads nothing: its slot left the admission count at the teardown, its membership was
-     * cleared with the wave state, and its result drops here.
+     * ledger. The input-version half of I4 (composedInputs snapshot, stale clear) and the
+     * mailbox enqueue belong to the pyramid's commit; this class owns only the slot
+     * accounting. An abandoned composition (its session ended mid-flight) releases nothing
+     * extra: its slot left the admission count at the teardown, its membership was cleared
+     * with the wave state, and its result was already dropped by the commit's node check.
      */
-    private void finish(final TileNode node, final WaveGroup wave, final TileUpdate result) {
+    private void finish(final TileNode node, final WaveGroup wave) {
         synchronized (this) {
             running.remove(node);
-            final boolean abandonedSession = abandoned.remove(node);
+            abandoned.remove(node);
             node.work = TileNode.Work.IDLE;
             removeOwnedMembership(node.key, node);
             final int[] row = wave == null ? null : waveLedger.get(wave);
             if (row != null) {
-                // releaseWaveMemberSlot parity (PTS:1345-1355): the finished member's slot moves
-                // remaining→held; the row leaves only at remaining==0, so a staggered finish
-                // never admits singletons into the wave's capacity.
+                // The finished member's slot moves remaining→held; the row leaves only at
+                // remaining==0, so a staggered finish never admits singletons into the wave's
+                // capacity.
                 row[0]--;
                 row[1]++;
                 if (row[0] == 0) {
                     waveLedger.remove(wave);
                 }
-            }
-            if (result != null && !abandonedSession) {
-                uploads.submit(result);
-                node.uploadQueued = true;
             }
         }
         pump();
