@@ -19,7 +19,7 @@ import cn.net.rms.confluxmap.core.pyramid.TilePyramid;
 import cn.net.rms.confluxmap.core.pyramid.TileScheduler;
 import cn.net.rms.confluxmap.core.pyramid.UploadMailbox;
 import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch;
-import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch.ViewportRect;
+import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch.LayerViewportRect;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
@@ -72,8 +72,8 @@ public final class TileService {
      */
     private volatile RegionCacheService regionCache;
     /**
-     * The disk-preload cursor, moved to {@link ViewportRegionPrefetch}; this facade forwards the
-     * viewport lifecycle to it.
+     * The disk-preload cursor, moved to {@link ViewportRegionPrefetch}; this facade offers
+     * each published viewport to it and clears it with the session state.
      */
     private final ViewportRegionPrefetch viewportRegionPrefetch;
     private volatile Consumer<TileKey> realCoverageListener = ignored -> { };
@@ -231,7 +231,7 @@ public final class TileService {
         final int maxTileZ
     ) {
         viewportRegionPrefetch.offer(
-            new ViewportRect(layer.type(), lod, minTileX, maxTileX, minTileZ, maxTileZ)
+            new LayerViewportRect(layer.type(), lod, minTileX, maxTileX, minTileZ, maxTileZ)
         );
         pyramid.setDemand(
             consumerId,
@@ -249,7 +249,6 @@ public final class TileService {
     /** Ends one consumer's demand; the anchoring re-check cancels its queued work and prunes its nodes. */
     public void clearViewport(final String consumerId) {
         pyramid.clearDemand(consumerId);
-        viewportRegionPrefetch.viewportChanged();
     }
 
     /**

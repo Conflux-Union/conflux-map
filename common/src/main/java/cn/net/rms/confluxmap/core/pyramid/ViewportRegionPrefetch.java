@@ -10,10 +10,9 @@ import java.util.function.Supplier;
 
 /**
  * The bounded row-major slice of a viewport's LOD-0 regions offered to the disk cache per call -
- * the moved {@code TileService.scheduleViewportRegionLoads} semantics: the 128-attempts cap, the
- * cursor read and advanced under monitor discipline, session-deduped by {@link RegionDiskCache}.
- * Keeps its own cursor and monitor so the offer path survives the facade's dispatch lock going
- * away; until then the owner forwards under its own monitor exactly where the inline code ran.
+ * the 128-attempts cap, the cursor read and advanced under monitor discipline, session-deduped
+ * by {@link RegionDiskCache}. Keeps its own cursor and monitor so the offer path does not
+ * depend on the owner's dispatch lock.
  */
 public final class ViewportRegionPrefetch {
 
@@ -25,24 +24,15 @@ public final class ViewportRegionPrefetch {
 
     /**
      * The viewport the recorded cursor is traversing; the offer compares against it to detect a
-     * change (the parity of the owner's former live viewport-field check), while a clear or a
-     * session reset nulls it. Guarded by {@code this}.
+     * change and restart the traversal, and a session reset nulls it. Guarded by {@code this}.
      */
-    private ViewportRect active;
+    private LayerViewportRect active;
 
     /** Next LOD-0 region in the current viewport to offer to the bounded disk-load queue. Guarded by {@code this}. */
     private long cursor;
 
     public ViewportRegionPrefetch(final Supplier<RegionDiskCache> cache) {
         this.cache = cache;
-    }
-
-    /** The cursor reset when the owner's viewport changed; the next offer restarts the traversal. */
-    public void viewportChanged() {
-        synchronized (this) {
-            active = null;
-            cursor = 0L;
-        }
     }
 
     /** Session clear: drops the traversal with the rest of the session state. */
@@ -55,10 +45,12 @@ public final class ViewportRegionPrefetch {
 
     /**
      * Offers a bounded row-major slice of the coarse viewport's LOD-0 regions to the disk cache.
-     * The cache has its own pending-read cap; when full, the cursor stays put and the next rendered
+     * A rect different from the one the cursor is traversing restarts the traversal from the
+     * first region; re-offering the same rect continues past what previous offers covered. The
+     * cache has its own pending-read cap; when full, the cursor stays put and the next rendered
      * frame retries. Already accepted regions are session-deduped by {@link RegionDiskCache}.
      */
-    public void offer(final ViewportRect active) {
+    public void offer(final LayerViewportRect active) {
         if (!active.layerType().persistent()) {
             return;
         }
@@ -76,7 +68,7 @@ public final class ViewportRegionPrefetch {
         final long total = tileWidth * tileHeight * regionsPerTileSquared;
         final long cursorAtRead;
         synchronized (this) {
-            // The moved TileService.setViewport changed-branch reset: a new rect or a reset-nulled traversal restarts the cursor.
+            // A new rect, or a reset-nulled traversal, restarts the cursor.
             if (!active.equals(this.active)) {
                 cursor = 0L;
             }
@@ -118,11 +110,11 @@ public final class ViewportRegionPrefetch {
     }
 
     /**
-     * The fullscreen viewport rect, moved verbatim from the facade with the prefetch that traverses
-     * it. Carries the layer type the offer gates on, which the shared demand rect
+     * The fullscreen viewport rect the prefetch traverses. Carries the layer type the offer
+     * gates on, which the shared demand rect
      * {@link cn.net.rms.confluxmap.core.pyramid.ViewportRect} does not.
      */
-    public record ViewportRect(
+    public record LayerViewportRect(
         MapLayer.Type layerType, int lod, int minTileX, int maxTileX, int minTileZ, int maxTileZ
     ) {
         public boolean contains(final TileKey key) {
