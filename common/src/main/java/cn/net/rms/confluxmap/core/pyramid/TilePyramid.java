@@ -54,10 +54,10 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * {@code composing} set rather than read off {@code work}; the requeued node stays held by
  * its {@code uploadQueued} flag, so the crossed-over state cannot double-dispatch.
  *
- * <p>R13 ownership. The sticky stand-in state the FramePlanner accumulates per visited
- * slot is keyed off demand lifetime from here on: {@link #demanded(TileKey)} is the
- * pyramid-provided lifetime key the planner consumes (2.9 reroute) instead of keeping
- * entries for slots no consumer draws anymore.
+ * <p>Stand-in lifetime. The FramePlanner clears its sticky stand-in table whenever the
+ * viewport LOD changes; entries for slots no consumer draws anymore are therefore not
+ * reclaimed until that change. {@link #demanded(TileKey)} is a query seam over the demand
+ * lifetime - today only tests read it.
  *
  * <p>Demand entry points (Rulings R26/R27, 2.9). {@link #setDemand} is pure anchoring: it
  * records the consumer's rect, releases what left it, and creates no nodes and queues no
@@ -427,9 +427,9 @@ public final class TilePyramid {
     }
 
     /**
-     * R13 surface: whether any consumer's viewport still covers the slot - the demand
-     * lifetime the planner keys its sticky stand-in entries on. The RING band schedules
-     * work but draws nothing, so it does not keep an entry alive.
+     * Whether any consumer's viewport still covers the slot: the VIEWPORT demand band. The
+     * RING band schedules work but draws nothing, so it does not count. A query seam over
+     * demand lifetime - today only tests read it.
      */
     public boolean demanded(final TileKey slot) {
         synchronized (this) {
