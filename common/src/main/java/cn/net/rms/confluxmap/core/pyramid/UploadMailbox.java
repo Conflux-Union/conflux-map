@@ -23,6 +23,10 @@ import java.util.function.Predicate;
  * handed back to whoever can compose it again instead of being forgotten: {@code onEvicted}
  * receives each key dropped for capacity, one call per key in drop order, always outside the
  * mailbox monitor.
+ *
+ * <p>The callback re-enters a pyramid, so a caller holding one takes {@link #enqueue} under it
+ * and {@link #notifyEvicted} after releasing it; {@link #submit} is for a caller holding nothing
+ * the recompose blocks on.
  */
 public final class UploadMailbox {
     /** Maximum queued uploads; a submission over this evicts the oldest pending entry. */
@@ -64,16 +68,27 @@ public final class UploadMailbox {
     }
 
     /**
-     * Queues a finished composition under the node's demand tier, evicting the oldest pending
-     * upload over capacity; see {@link #drain} for the band order.
+     * Queues a finished composition under the node's demand tier and notifies what it evicted;
+     * for a caller holding nothing the recompose blocks on.
      */
     public void submit(final TileUpdate update, final int tier) {
-        final List<TileKey> evicted;
+        notifyEvicted(enqueue(update, tier));
+    }
+
+    /**
+     * Queues a finished composition under the node's demand tier and reports the keys it dropped
+     * for capacity, oldest first, without notifying them - {@link #notifyEvicted} does that once
+     * the caller holds no lock the recompose re-enters. See {@link #drain} for the band order.
+     */
+    public List<TileKey> enqueue(final TileUpdate update, final int tier) {
         synchronized (this) {
-            evicted = enqueueLocked(update, tier);
+            return enqueueLocked(update, tier);
         }
-        // Outside the monitor: recomposing a dropped key re-enters submit through the
-        // pyramid's request path.
+    }
+
+    /** Hands each capacity-dropped key back to whoever can compose it again, in drop order. */
+    public void notifyEvicted(final List<TileKey> evicted) {
+        // Not under the mailbox monitor: the recompose re-enters a pyramid's request path.
         for (final TileKey key : evicted) {
             onEvicted.accept(key);
         }

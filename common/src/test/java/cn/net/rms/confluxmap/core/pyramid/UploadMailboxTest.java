@@ -1,7 +1,9 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -41,6 +43,27 @@ class UploadMailboxTest {
         assertEquals(List.of(key(10, 0)), keys(mailbox.drain(1)));
         assertEquals(List.of(key(10, 1)), keys(mailbox.drain(4)));
         assertEquals(0, mailbox.pending());
+    }
+
+    @Test
+    void anEvictionIsNotifiedAtOnceOrByTheCallerAfterItsCriticalSection() {
+        final List<TileKey> notified = new ArrayList<>();
+        final UploadMailbox mailbox = new UploadMailbox(notified::add);
+        for (int i = 0; i < UploadMailbox.CAPACITY; i++) {
+            mailbox.submit(full(key(10, i)));
+        }
+        mailbox.submit(full(key(11, 0)));
+        assertEquals(List.of(key(10, 0)), notified, "submit notifies what it evicts");
+
+        // A caller holding a lock the recompose re-enters splits the two halves.
+        notified.clear();
+        final List<TileKey> evicted = mailbox.enqueue(full(key(11, 1)), DemandRegistry.VIEWPORT);
+        assertEquals(List.of(key(10, 1)), evicted, "enqueue reports what it dropped");
+        assertEquals(UploadMailbox.CAPACITY, mailbox.pending());
+        assertTrue(notified.isEmpty(), "enqueue holds the notification back");
+
+        mailbox.notifyEvicted(evicted);
+        assertEquals(List.of(key(10, 1)), notified);
     }
 
     private static TileUpdate full(final TileKey key) {

@@ -29,8 +29,8 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
  * on a worker. Composition results do not pass through the scheduler: the pyramid's compose
  * wrapper commits the result (and enqueues it into the mailbox) inside the compose call, so
  * the finish path touches only this monitor. The scheduler still takes the mailbox monitor
- * for the back-pressure read in {@code fits}; that monitor guards only its own queue and
- * fires {@code onEvicted} after releasing it, so the reverse order cannot happen.
+ * for the back-pressure read in {@code fits}; that monitor guards only its own queue and calls
+ * back to nothing, so the reverse order cannot happen.
  */
 public final class TileScheduler {
     /**

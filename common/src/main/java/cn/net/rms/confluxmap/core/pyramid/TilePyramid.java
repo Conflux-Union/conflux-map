@@ -47,14 +47,15 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * called outside it - {@code serves} probing happens before the lock, the dispatch pass's
  * {@code stageable} grouping and the commit requeue's {@code cheapFor} probe run after the
  * critical section that collected their inputs, and compose runs on workers. Callers never
- * wait on workers. The monitor order is pyramid → scheduler → mailbox, and
- * the attached source is wrapped so a finished compose hands its result to {@link #commit}
- * while the worker still runs; commit then owns the I4 enqueue and the scheduler's own
- * submit cannot double-fire. Because that I4 requeue can dispatch a node's next compose
- * before the previous one's scheduler finish runs (the finish then writes {@code work =
- * IDLE} over the fresh RUNNING), in-flight-ness is tracked in the pyramid's own
- * {@code composing} set rather than read off {@code work}; the requeued node stays held by
- * its {@code uploadQueued} flag, so the crossed-over state cannot double-dispatch.
+ * wait on workers. The monitor order is pyramid → scheduler → mailbox (a commit's eviction
+ * callback, which re-enters the other plane's pyramid, runs after its section). The attached
+ * source is wrapped so a finished compose hands its result to {@link #commit} while the worker
+ * still runs; commit then owns the I4 enqueue and the scheduler's own submit cannot double-fire.
+ * Because that I4 requeue can dispatch a node's next compose before the previous one's scheduler
+ * finish runs (the finish then writes {@code work = IDLE} over the fresh RUNNING), in-flight-ness
+ * is tracked in the pyramid's own {@code composing} set rather than read off {@code work}; the
+ * requeued node stays held by its {@code uploadQueued} flag, so the crossed-over state cannot
+ * double-dispatch.
  *
  * <p>Stand-in lifetime. The FramePlanner clears its sticky stand-in table whenever the
  * viewport LOD changes; entries for slots no consumer draws anymore are therefore not
@@ -372,15 +373,17 @@ public final class TilePyramid {
 
     /**
      * I4 commit: input snapshot, staleness settled, work idle, mailbox enqueue - one critical
-     * section, with the refresh requeue handed to the scheduler right after it (the
-     * scheduler's {@code cheapFor} probe must not run under this monitor). Called by the
-     * compose wrapper on the worker; order matters inside: the refresh's staleness fold runs
-     * before the enqueue, because a queued upload would otherwise hide the refresh from I3.
-     * The requeue still lands after {@code uploadQueued} was set - the scheduler's held-back
-     * gate reads a queued upload as blocking only while the node is not stale.
+     * section, with the capacity evictions and the refresh requeue handed on right after it:
+     * the scheduler's {@code cheapFor} probe must not run under this monitor, and the shared
+     * mailbox hands an evicted key back to the other plane's pyramid. Called by the compose
+     * wrapper on the worker; order matters inside: the refresh's staleness fold runs before the
+     * enqueue, because a queued upload would otherwise hide the refresh from I3. The requeue
+     * still lands after {@code uploadQueued} was set - the scheduler's held-back gate reads a
+     * queued upload as blocking only while the node is not stale.
      */
     public void commit(final TileNode node, final TileUpdate result, final boolean incremental) {
         final boolean requeue;
+        List<TileKey> evicted = List.of();
         synchronized (this) {
             if (nodes.get(node.key) != node) {
                 return;   // forgotten or re-created while composing: the result is dropped
@@ -404,13 +407,14 @@ public final class TilePyramid {
                 node.composedInputs = snapshotLocked();
                 // The node's demand bits ride the enqueue as its tier: the mailbox drains the
                 // visible band before ring-only entries.
-                uploads.submit(result, node.demand);
+                evicted = uploads.enqueue(result, node.demand);
                 node.uploadQueued = true;
             }
             if (requeue) {
                 foldEpochIntoStaleLocked(node);
             }
         }
+        uploads.notifyEvicted(evicted);   // outside the pyramid's monitor
         if (requeue) {
             scheduler.request(node);   // outside the pyramid's monitor
         }
