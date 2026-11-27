@@ -69,8 +69,15 @@ public final class PredictionTileService {
         MISSING_OR_STALE
     }
 
-    /** What the e2e gametest asserts about the last closed viewport load (debug timing only). */
-    public record ViewportLoadResult(boolean complete, int lod, int tiles, long wallNanos) {
+    /**
+     * What the e2e gametest asserts about the last closed viewport load (debug timing only).
+     * {@code tiles} is what the window alone counted; {@code viewportUploads} also includes the
+     * windows closed before it on the same viewport, and is the one that tells whether the
+     * viewport loaded as a whole.
+     */
+    public record ViewportLoadResult(
+        boolean complete, int lod, int tiles, int viewportUploads, long wallNanos
+    ) {
     }
 
     /** Re-entry freshness window for corrections; expiry never schedules background polling. */
@@ -1280,7 +1287,8 @@ public final class PredictionTileService {
         }
         logBackendSnapshot();
         lastViewportLoadForTest = new ViewportLoadResult(
-            summary.complete(), summary.lod(), summary.tiles(), summary.wallNanos()
+            summary.complete(), summary.lod(), summary.tiles(), summary.viewportUploads(),
+            summary.wallNanos()
         );
         final long[] stageNanos = summary.stageNanos();
         LOGGER.info(String.format(Locale.ROOT,

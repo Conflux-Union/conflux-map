@@ -150,8 +150,9 @@ package cn.net.rms.confluxmap.gametest;
 //$$     }
 //$$
 //$$     /**
-//$$      * Waits for one cold viewport load window: the round's LOD reported complete with every
-//$$      * visible predicted tile resident on the GPU. {@code previous} is the round's starting
+//$$      * Waits for one cold viewport load: the round's LOD reported complete with every visible
+//$$      * predicted tile resident on the GPU and at least one upload received per visible tile.
+//$$      * {@code previous} is the round's starting
 //$$      * {@code lastViewportLoadForTest} (null on the first round), so a summary left over from
 //$$      * an earlier round never satisfies the wait; {@code lod < 0} accepts any LOD (the CI
 //$$      * smoke round on the opening view).
@@ -174,10 +175,13 @@ package cn.net.rms.confluxmap.gametest;
 //$$         if (!load.complete()) {
 //$$             throw new AssertionError("viewport load window closed incomplete (viewport moved mid-load?)");
 //$$         }
+//$$         // Counted across every window on the viewport, not the last one alone: a tile
+//$$         // composed again once the load's window closed opens a window of its own, and the
+//$$         // test thread may first look between the two.
 //$$         final int visibleTiles = prediction.viewportTilesForTest().size();
-//$$         if (load.tiles() < visibleTiles) {
+//$$         if (load.viewportUploads() < visibleTiles) {
 //$$             throw new AssertionError(
-//$$                 "aggregate counted " + load.tiles() + " uploads but the viewport holds "
+//$$                 "the viewport received " + load.viewportUploads() + " uploads but holds "
 //$$                     + visibleTiles + " tiles"
 //$$             );
 //$$         }
