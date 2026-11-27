@@ -66,7 +66,7 @@ final class MinimapTilePainter {
 
     /** No minimap surface this frame: release the GPU tile viewport and capture claim. */
     void clearViewport() {
-        tiles.clearViewport();
+        tiles.clearViewport("minimap");
     }
 
     /** Publishes an empty capture viewport so stale chunks stop flowing in. */
@@ -112,7 +112,7 @@ final class MinimapTilePainter {
         final int lastTileZ = TileMath.blockToTile((int) Math.ceil(player.z() + coverRadius));
         final MapLayer layer = layerSelector.current().layer();
         final String layerId = layer.cacheId();
-        tiles.setViewport(layer, 0, firstTileX, lastTileX, firstTileZ, lastTileZ);
+        tiles.setViewport("minimap", layer, 0, firstTileX, lastTileX, firstTileZ, lastTileZ);
 
         final List<TileKey> realSlots = new ArrayList<>();
         for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {

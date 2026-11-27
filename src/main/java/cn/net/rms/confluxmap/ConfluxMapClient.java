@@ -498,7 +498,6 @@ public final class ConfluxMapClient implements ClientModInitializer {
             tileService,
             () -> {
                 tileService.reloadLighting();
-                tileTextureManager.releaseAll();
                 predictionTileService.bumpLighting();
             }
         );
@@ -755,24 +754,24 @@ public final class ConfluxMapClient implements ClientModInitializer {
     }
 
     /**
-     * Restyles every rendered terrain plane after the shared colour style changes: the captured
-     * plane reloads its textures, the predicted plane re-shades in place through its epoch (D7).
+     * Restyles every rendered terrain plane after the shared colour style changes: both planes
+     * re-shade in place through their style epochs (D7) - resident textures stay until each
+     * tile's recomposed replacement uploads.
      */
     public void onMapColorStyleChanged() {
         predictionTileService.setMapColorStyle(config.mapColorStyle);
         tileService.reloadMapColorStyle();
-        gameBridge.runOnRenderThread(tileTextureManager::releaseAll);
         ConfluxMapMod.LOGGER.info("Map color style changed to {}", config.mapColorStyle);
     }
 
     /**
-     * Restyles every rendered terrain plane after the void-column color changes: the captured
-     * plane recomposes, the predicted plane re-shades in place through its epoch (D7).
+     * Restyles every rendered terrain plane after the void-column color changes: both planes
+     * re-shade in place through their void epochs (D7) - resident textures stay until each
+     * tile's recomposed replacement uploads.
      */
     public void onVoidColumnColorChanged() {
         predictionTileService.setVoidColumnColor(config.voidColumnColor);
-        tileService.invalidateCompositions();
-        gameBridge.runOnRenderThread(tileTextureManager::releaseAll);
+        tileService.reloadVoidColumnColor();
         ConfluxMapMod.LOGGER.info("Void column color changed to {}", config.voidColumnColor);
     }
 

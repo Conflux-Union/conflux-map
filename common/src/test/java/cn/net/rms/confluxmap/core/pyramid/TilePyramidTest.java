@@ -691,6 +691,10 @@ class TilePyramidTest {
             }
 
             release.countDown();
+            // The batch pass's single is dispatched asynchronously: under load the flush
+            // below can win the race and admit the parked key first. Wait for `other` to
+            // land so the flush stays last.
+            assertTrue(awaitTrue(() -> plain.admittedOrder().contains(other), 5000));
             pyramid.flushPendingStaged();
             assertTrue(awaitTrue(pyramid::isIdleForTest, 5000));
             // Dispatch order: the held single first, then the batch pass's other (the parked

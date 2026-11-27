@@ -120,14 +120,18 @@ class TileServiceUploadQueueTest {
     }
 
     @Test
-    void lightingReloadDropsQueuedCompositions() {
+    void lightingReloadKeepsQueuedCompositions() {
         final Fixture fixture = new Fixture();
         try {
             fixture.tiles.submitUpload(TileUpdate.fullTile(fixture.key(0, 0, 0), blankTile()));
 
             fixture.tiles.reloadLighting();
 
-            assertTrue(fixture.tiles.drainUploads(1).isEmpty());
+            assertEquals(
+                fixture.key(0, 0, 0),
+                fixture.tiles.drainUploads(1).get(0).key(),
+                "a reload re-shades in place; the queued upload survives for the render thread"
+            );
         } finally {
             fixture.close();
         }

@@ -437,6 +437,19 @@ public final class TilePyramid {
         }
     }
 
+    /**
+     * Whether a node exists for {@code key} - a surface has demanded this slot and it has not
+     * been pruned. Source-side capture events gate their incremental payload on this (the I7
+     * equivalence of the legacy requested gate): a key with no node has no texture to keep
+     * fresh, so parking work for it would only leak - {@code markStale} acts only on existing
+     * nodes, so a parked payload would never be consumed.
+     */
+    public boolean hasNode(final TileKey key) {
+        synchronized (this) {
+            return nodes.containsKey(key);
+        }
+    }
+
     public Set<TileKey> viewportKeysForTest() {
         synchronized (this) {
             return Set.copyOf(nodes.keySet());
