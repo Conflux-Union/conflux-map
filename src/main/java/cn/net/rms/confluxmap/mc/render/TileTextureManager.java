@@ -486,7 +486,11 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
         ConfluxMapMod.LOGGER.debug("TileTextureManager: released all tile textures");
     }
 
-    /** Render thread: drop only predicted textures, leaving captured map tiles intact. */
+    /**
+     * Render thread: drop only predicted textures, leaving captured map tiles intact. Each
+     * released key is forgotten like an eviction, so the prediction pyramid's nodes stop
+     * claiming a texture they no longer have.
+     */
     public void releasePredicted() {
         assert RenderSystem.isOnRenderThread() : "TileTextureManager.releasePredicted() must run on the render thread";
         final Iterator<Map.Entry<TileKey, TileTexture>> it = textures.iterator();
@@ -496,6 +500,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             if (PredictedTileKeys.isPredicted(entry.getKey())) {
                 entry.getValue().texture.close();
                 it.remove();
+                tiles.forgetTile(entry.getKey());
                 released++;
             }
         }
