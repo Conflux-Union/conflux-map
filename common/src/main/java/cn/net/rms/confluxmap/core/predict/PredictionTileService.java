@@ -603,7 +603,7 @@ public final class PredictionTileService {
         }
         // Demand ends with the session: the pyramid cancels queued work, drops idle nodes, and
         // discards in-flight results through the epoch bump (every domain is identity here).
-        pyramid.clearDemand("fullscreen");
+        pyramid.clearDemand(DemandRegistry.FULLSCREEN);
         // The dead world's nodes stop existing (the teardown's demand half): a compose of
         // theirs can never land, so a surviving node would be re-dispatched on every demand
         // refresh and hold the plane's idle judgment open forever.
@@ -771,7 +771,7 @@ public final class PredictionTileService {
                 rect.lod(), rect.minTileX(), rect.maxTileX(), rect.minTileZ(), rect.maxTileZ()
             );
         admission.setViewportRect(anchoring);
-        pyramid.setDemand("fullscreen", anchoring);
+        pyramid.setDemand(DemandRegistry.FULLSCREEN, anchoring);
         pyramid.demandTiles(publish, DemandRegistry.VIEWPORT);
         // The resweep/stale population recomposes unconditionally (the legacy sweep queued
         // every key it listed, cache hit or not): rework each published node after its demand
@@ -789,7 +789,7 @@ public final class PredictionTileService {
             source.clearMetadata();
         }
         admission.setViewportRect(null);
-        pyramid.clearDemand("fullscreen");
+        pyramid.clearDemand(DemandRegistry.FULLSCREEN);
     }
 
     /**

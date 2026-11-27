@@ -13,6 +13,11 @@ import cn.net.rms.confluxmap.core.model.TileKey;
  * is unioned into {@link TileNode#demand} by the pyramid.
  */
 public final class DemandRegistry {
+    /** Consumer id of the fullscreen map. */
+    public static final String FULLSCREEN = "fullscreen";
+    /** Consumer id of the minimap HUD. */
+    public static final String MINIMAP = "minimap";
+
     public static final int URGENT = 1;
     public static final int VIEWPORT = 2;
     public static final int RING = 4;

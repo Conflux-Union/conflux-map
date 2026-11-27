@@ -10,6 +10,7 @@ import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.net.CorrectionProfile;
 import cn.net.rms.confluxmap.core.predict.CorrectionTile;
 import cn.net.rms.confluxmap.core.predict.PredictedTileKeys;
+import cn.net.rms.confluxmap.core.pyramid.DemandRegistry;
 import cn.net.rms.confluxmap.core.pyramid.DirtyWork;
 import cn.net.rms.confluxmap.core.pyramid.InputEpochs;
 import cn.net.rms.confluxmap.core.pyramid.RealAdmission;
@@ -176,8 +177,8 @@ public final class TileService {
      * every domain is identity here, the PTS teardown shape).
      */
     public void onSessionChanged(final SessionGuard.Session session) {
-        pyramid.clearDemand("fullscreen");
-        pyramid.clearDemand("minimap");
+        pyramid.clearDemand(DemandRegistry.FULLSCREEN);
+        pyramid.clearDemand(DemandRegistry.MINIMAP);
         // The dead world's nodes stop existing: a compose of theirs can never land, so a
         // surviving node would be re-dispatched on every demand refresh and hold the plane's
         // idle judgment open forever.
@@ -211,7 +212,7 @@ public final class TileService {
         final int minTileZ,
         final int maxTileZ
     ) {
-        setViewport("fullscreen", layer, lod, minTileX, maxTileX, minTileZ, maxTileZ);
+        setViewport(DemandRegistry.FULLSCREEN, layer, lod, minTileX, maxTileX, minTileZ, maxTileZ);
     }
 
     /**
@@ -243,7 +244,7 @@ public final class TileService {
 
     /** Clears fullscreen ordering after the screen closes so minimap requests return to distance priority. */
     public void clearViewport() {
-        clearViewport("fullscreen");
+        clearViewport(DemandRegistry.FULLSCREEN);
     }
 
     /** Ends one consumer's demand; the anchoring re-check cancels its queued work and prunes its nodes. */
