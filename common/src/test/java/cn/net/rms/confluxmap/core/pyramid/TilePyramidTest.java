@@ -25,15 +25,15 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
 /**
- * The pyramid's node lifecycle under demand (plan §8 2b), driven end to end through
+ * The pyramid's node lifecycle under demand, driven end to end through
  * {@link FakeTileSource}: invariants I1, I2, I3, I4 and I7, the identity-versus-presentation
- * split of §3.3, the §3.7 upload back-pressure, and the R13 demand-lifetime surface. I5 is a
- * placeholder here - the real-plane coverage mask lands with the real plane in Step 3. Since
- * the Task 2.9 cutover {@code setDemand} is pure anchoring (Ruling R26): it creates no nodes
+ * split, the upload back-pressure, and the demand-lifetime surface. I5's coverage mask lives
+ * on the texture entry and has its own suite ({@code RegionCoverageMaskTest}); it is not
+ * exercised here. {@code setDemand} is pure anchoring: it creates no nodes
  * and queues no work; work enters through the per-slot entries ({@code demandTiles} /
  * {@code demandUrgent} / {@code requestTile}), which create nodes with no {@code serves()}
- * gate and grant their tier by entry point (Ruling R27). The GPU residency flags ({@code gpu}
- * / {@code uploadQueued}) are produced by the facade's texture callbacks from 2.9; the tests
+ * gate and grant their tier by entry point. The GPU residency flags ({@code gpu}
+ * / {@code uploadQueued}) are produced by the facade's texture callbacks; the tests
  * write them directly to simulate an upload landing and an eviction.
  */
 class TilePyramidTest {
@@ -106,7 +106,7 @@ class TilePyramidTest {
     void eventNeverCreatesNode() throws Exception {
         final Harness h = new Harness(2);
         try {
-            // An event for a key nobody demanded creates nothing (P2/I7).
+            // An event for a key nobody demanded creates nothing (I7).
             h.source.serve(key(0, 99, 99));
             h.pyramid.markStale(key(0, 99, 99));
             assertTrue(h.pyramid.viewportKeysForTest().isEmpty());
@@ -377,7 +377,7 @@ class TilePyramidTest {
     void uploadBackpressureHoldsQueuedNodes() throws Exception {
         final Harness h = new Harness(4);
         try {
-            // Fill the shared mailbox to capacity: §3.7's upload term blocks every dispatch.
+            // Fill the shared mailbox to capacity: the upload term blocks every dispatch.
             for (int i = 0; i < UploadMailbox.CAPACITY; i++) {
                 h.uploads.submit(TileUpdate.fullTile(key(0, 300 + i, 0), new int[0]));
             }
@@ -413,7 +413,7 @@ class TilePyramidTest {
         final Harness h = new Harness(1);
         try {
             // The preload ring composes at RING demand; I4's enqueue must carry that tier so
-            // the visible band keeps beating ring pixels (risk R6's drain order).
+            // the visible band keeps beating ring pixels in the drain order.
             final TileKey ring = key(0, 9, 0);
             h.source.serve(ring);
             h.pyramid.demandTiles(List.of(ring), DemandRegistry.RING);
@@ -421,7 +421,7 @@ class TilePyramidTest {
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
             assertEquals(1, h.uploads.pending());
 
-            // A later tier-less submission (the real plane's pump shape) is visible work.
+            // A later tier-less submission (no demand tier passed) is visible work.
             final TileKey visible = key(0, 0, 0);
             h.uploads.submit(TileUpdate.fullTile(visible, new int[0]));
 
@@ -522,7 +522,7 @@ class TilePyramidTest {
             h.source.serve(key(0, 0, 0));
             h.source.serve(key(0, 1, 0));
             h.pyramid.setDemand("c", rect(0, 0, 1, 0, 1));
-            // Ruling R26: the rect only anchors demand geometry; every slot's work enters
+            // The rect only anchors demand geometry; every slot's work enters
             // through a per-slot entry.
             assertTrue(h.pyramid.viewportKeysForTest().isEmpty());
             assertTrue(h.pyramid.isIdleForTest());
@@ -537,7 +537,7 @@ class TilePyramidTest {
         final Harness h = new Harness(2);
         try {
             // Neither key is served by the source; the per-slot entries create their nodes
-            // regardless (Ruling R27), and the tier is the entry point's (Ruling R27.2).
+            // regardless, and the tier is the entry point's.
             final TileKey viewed = key(0, 0, 0);
             final TileKey ring = key(0, 5, 0);
             h.pyramid.setDemand("c", rect(0, 0, 1, 0, 1));
@@ -595,7 +595,7 @@ class TilePyramidTest {
             node.uploadQueued = false;
             assertTrue(h.pyramid.current(a));
 
-            // Ruling R29: an idle node re-published as URGENT is stale-and-requeued exactly
+            // An idle node re-published as URGENT is stale-and-requeued exactly
             // once, even though it holds a fresh texture; the rerun lands current again.
             h.pyramid.demandUrgent(List.of(a));
             assertEquals(DemandRegistry.URGENT, h.pyramid.node(a).demand & DemandRegistry.URGENT);
@@ -621,7 +621,7 @@ class TilePyramidTest {
             node.gpu = true;
             node.uploadQueued = false;
 
-            // Idle: the rework authority requeues a fresh resident node (Ruling R29).
+            // Idle: the rework authority requeues a fresh resident node.
             final CountDownLatch hold = new CountDownLatch(1);
             h.source.hold(a, hold);
             h.pyramid.requestTile(a);
@@ -707,7 +707,7 @@ class TilePyramidTest {
     }
 
     /**
-     * The §3.11 lock rule behind the assembly pass, pinned (Ruling R24): the pyramid
+     * The lock rule behind the assembly pass: the pyramid
      * classifies the dispatch candidates through the source's {@code stageable} outside its
      * own monitor. A source that took a lock of its own inside the query would otherwise
      * invert the one-way order against the worker path (source monitor → pyramid monitor in
@@ -742,7 +742,7 @@ class TilePyramidTest {
 
     /**
      * The commit's I4 refresh requeue must ask the source's cheap probe outside the pyramid
-     * monitor (§3.11): the commit holds the monitor while it settles the result, and the
+     * monitor: the commit holds the monitor while it settles the result, and the
      * requeue's {@code cheapFor} evaluation runs after that critical section - a source
      * taking its own lock in the probe would invert the lock order against the worker path.
      */
@@ -827,7 +827,7 @@ class TilePyramidTest {
     }
 
     /**
-     * The lock-timing observation wrapper (§3.11): delegates everything to a fake and records,
+     * The lock-timing observation wrapper: delegates everything to a fake and records,
      * per query callback, whether it ran under the pyramid's monitor - the pin for the
      * "the source is only ever called outside it" contract.
      */

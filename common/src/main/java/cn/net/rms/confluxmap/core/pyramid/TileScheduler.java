@@ -17,11 +17,11 @@ import cn.net.rms.confluxmap.core.predict.WaveComposer;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 
 /**
- * The shared dispatch mechanism of §3.7: capacity and upload back-pressure, the wave ledger,
+ * The shared dispatch mechanism: capacity and upload back-pressure, the wave ledger,
  * and the cheap channel. Policy lives with the source ({@link AdmissionPolicy}); this class
  * owns the slots. One instance per pyramid, sharing the worker pool and the {@link UploadMailbox}.
  *
- * <p>Threads (§3.11): dispatch decisions run under this monitor and never call back into the
+ * <p>Threads: dispatch decisions run under this monitor and never call back into the
  * source - the admission policy is cached at attach time, and {@code cheapFor} is read outside
  * every monitor, after the in-lock held-back gate (so a slot already served or in flight never
  * re-runs the probe, and the pyramid's commit calls {@code request} after its own critical
@@ -58,7 +58,7 @@ public final class TileScheduler {
      */
     private final Set<TileNode> running = Collections.newSetFromMap(new IdentityHashMap<>());
     /**
-     * Guarded by {@code this}: compositions a session teardown abandoned (R36). Their slots stop
+     * Guarded by {@code this}: compositions a session teardown abandoned. Their slots stop
      * counting against admission at the teardown itself, and their results drop when the workers
      * come home - the ending session can no longer tax the new session's dispatch. The set only
      * ever empties: an abandoned compose leaves here at its own finish.
@@ -176,8 +176,8 @@ public final class TileScheduler {
     /**
      * Submits a staged group as one wave: from dispatch until its LAST member finishes, the
      * whole group's slots stay reserved by one ledger row, so a staggered finish cannot admit
-     * singletons into the wave's capacity (PTS:153 semantics; a group that wants per-member
-     * release instead goes through {@link #request} one member at a time). All members must
+     * singletons into the wave's capacity; a group that wants per-member
+     * release instead goes through {@link #request} one member at a time. All members must
      * want work (I3) or nothing changes. Members may still be cancelled individually before
      * dispatch; the wave dispatches with the survivors' slots.
      */
@@ -220,15 +220,14 @@ public final class TileScheduler {
     }
 
     /**
-     * Session teardown (Ruling R36): drops every wave ledger row and detaches queued members
+     * Session teardown: drops every wave ledger row and detaches queued members
      * from their groups, and abandons every in-flight composition - the ending session's slots
      * stop counting against admission at this call, so a session change releases the wave
      * capacity and the running slots at once instead of taxing the new session's dispatch for
-     * the dead composes' remaining runtime (parity with the legacy facade's ledger reset on
-     * session change). The workers themselves are not touched here: the source dissolves the
-     * dead session's composers in its own teardown step (R37), so their members settle at once
-     * and the freed capacity re-pumps what is already queued. The net's cap stays the safety
-     * net for a composer no teardown step reaches.
+     * the dead composes' remaining runtime. The workers themselves are not touched here: the
+     * source dissolves the dead session's composers in its own teardown step, so their members
+     * settle at once and the freed capacity re-pumps what is already queued. The net's cap
+     * stays the safety net for a composer no teardown step reaches.
      */
     public void clearWaves() {
         synchronized (this) {
@@ -240,7 +239,7 @@ public final class TileScheduler {
         pump();
     }
 
-    /** Freed upload room releases the back-pressure: the drain re-pumps (TS:1646-1649 analog). */
+    /** Freed upload room releases the back-pressure: the drain re-pumps. */
     public void onUploadDrained() {
         pump();
     }
@@ -310,8 +309,7 @@ public final class TileScheduler {
      * Test seam for the wave reservation ledger: composition slots currently reserved by waves
      * that have not fully finished. Every live wave pins its whole size - its unfinished
      * members count through {@code running}, its finished members through the ledger - so an
-     * eight-member wave reads 8 from dispatch until its last member releases all of them;
-     * parity with PTS:2959.
+     * eight-member wave reads 8 from dispatch until its last member releases all of them.
      */
     public int reservedWaveSlotsForTest() {
         synchronized (this) {
@@ -355,7 +353,7 @@ public final class TileScheduler {
                 // The wave waits whole for room and must not block a single: fall through to
                 // the best queued node that heads no wave.
             } else {
-                // A lone survivor is a degenerate wave: keep the single-shot path (PTS parity).
+                // A lone survivor is a degenerate wave: keep the single-shot path.
                 dissolveGroup(group);
             }
         }
@@ -371,7 +369,7 @@ public final class TileScheduler {
         return null;
     }
 
-    /** Caller must hold the monitor: §3.7 capacity for {@code additional} more running compositions. */
+    /** Caller must hold the monitor: capacity for {@code additional} more running compositions. */
     private boolean fits(final int additional) {
         final SchedulerCapacity capacity = new SchedulerCapacity(
             executors.workerCount() - heldSlots(), uploads.pending());
@@ -472,7 +470,7 @@ public final class TileScheduler {
             }
         } catch (final RejectedExecutionException shuttingDown) {
             // Free the members the pool refused; submitted members release their own slots on
-            // the way out. The record now owes exactly the accepted submissions (PTS parity).
+            // the way out. The record now owes exactly the accepted submissions.
             synchronized (this) {
                 for (int i = submitted; i < members.size(); i++) {
                     final TileNode member = members.get(i);

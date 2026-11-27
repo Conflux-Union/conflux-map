@@ -108,7 +108,7 @@ class PredictionTileServiceTest {
             uploads.setLocalAuthorityViewport(new ChunkViewport(0, 0, 0, 0));
             predictionTiles.refreshLiveCoverage();
             awaitIdle(predictionTiles);
-            // §3.4: an authority move re-shades only nodes with server state - this tile has
+            // An authority move re-shades only nodes with server state - this tile has
             // none, so it must not recompose, must stay current, and must keep its prediction.
             assertTrue(uploads.drainUploads(8).isEmpty(),
                 "a serverless tile must not recompose on an authority move");
@@ -240,7 +240,7 @@ class PredictionTileServiceTest {
     }
 
     /**
-     * The demand-driven rework loop behind the R37 rerun's window death, pinned: an ended
+     * The demand-driven rework loop's dead-world re-dispatch, pinned: an ended
      * session's in-flight node survives the session change (the teardown's demand half only
      * cancels QUEUED work and drops IDLE nodes), its compose settles null on the dead world's
      * precheck, and it is left idle with no usable texture. The geometric demand rect still
@@ -344,7 +344,7 @@ class PredictionTileServiceTest {
     @Test
     void stagedTilesFormOneWaveThroughTheBatchSeam() throws InterruptedException {
         // The staged-eligibility gate consults PredictionState#predictable, which requires the
-        // native predictor; without it every tile stays legacy and the pin could never observe
+        // native predictor; without it every tile stays single-shot and the pin could never observe
         // a wave. The wave itself runs on the injected fake - no native sampling below.
         Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
         final SessionGuard sessionGuard = new SessionGuard();
@@ -2138,12 +2138,11 @@ class PredictionTileServiceTest {
     }
 
     /**
-     * §3.10 rewrite: a reload while workers run keeps the tile's pending work alive and
+     * A reload while workers run keeps the tile's pending work alive and
      * re-runs it exactly once after it finishes. The reload bumps the identity epochs, so the
      * pending pass's result is discarded at commit; the next demand refresh recomposes the
-     * tile and exactly one upload lands. On the legacy machinery this failed at the first
-     * assertion - the reload dropped queued work outright, so the tile vanished from the
-     * pending set instead of being re-run.
+     * tile and exactly one upload lands. A reload that dropped queued work outright would
+     * let the tile vanish from the pending set instead of being re-run.
      */
     @Test
     void reloadRequeuesInFlightTilesWithoutSchedulingDuplicates() throws InterruptedException {
@@ -2195,12 +2194,11 @@ class PredictionTileServiceTest {
     }
 
     /**
-     * §3.10 rewrite: a demand refresh requeues a stale resident tile. After a reload the
+     * A demand refresh requeues a stale resident tile. After a reload the
      * composed tile reads stale (its input snapshot mismatches the bumped epochs), and the
      * viewport's demand publication recomposes and re-uploads it - even though the reduction
-     * caches are gone. On the legacy machinery this failed at the currency assertion: the
-     * reload cleared the tracked-stale sets, so the tile kept reading current until its LOD
-     * was swept.
+     * caches are gone. A reload that cleared the tracked-stale sets would leave the tile
+     * reading current until its LOD was swept.
      */
     @Test
     void reloadResweepsTheNextViewportEvenWithoutReductionCaches() throws InterruptedException {
@@ -2770,7 +2768,7 @@ class PredictionTileServiceTest {
     }
 
     /**
-     * Ruling R25's contract pin: the composition runs under the view mode as of compose
+     * The composition runs under the view mode as of compose
      * start. The tile is admitted (queued behind a blocked worker pool), the mode changes
      * while it waits, and the composition that then runs must use the new mode - not a mode
      * captured at request time.

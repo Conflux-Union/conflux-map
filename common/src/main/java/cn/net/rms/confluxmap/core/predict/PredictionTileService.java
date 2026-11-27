@@ -47,17 +47,17 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Predicted-underlay facade over the demand-driven scheduling pyramid (plan §3.2, Task 2.9):
+ * Predicted-underlay facade over the demand-driven scheduling pyramid:
  * the fullscreen viewport publishes demand into a per-plane {@link
  * cn.net.rms.confluxmap.core.pyramid.TilePyramid}, whose {@link
  * cn.net.rms.confluxmap.core.pyramid.TileScheduler} dispatches compositions through {@link
  * PredictedTileSource} - capacity, upload back-pressure, and the wave ledger live there, and
  * this facade keeps the public API, the session/layer gates, the correction ingest surface,
  * the debug-timing aggregation, and the cursor readouts. Results reach the renderer through
- * {@code TileService}'s upload queue via {@link TileService#submitUpload} - the same bounded,
- * key-deduped queue the pyramid's commit enqueues into. Native availability, a known seed, and
- * a supported dimension all gate every request - see {@link PredictionState#predictable} - so
- * a missing seed or a native-load failure degrades to a silent no-op rather than an error
+ * the bounded, key-deduped upload queue both map planes share: the pyramid's {@code commit}
+ * enqueues a finished composition into that queue directly. Native availability, a known seed,
+ * and a supported dimension all gate every request - see {@link PredictionState#predictable} -
+ * so a missing seed or a native-load failure degrades to a silent no-op rather than an error
  * anywhere in this class.
  */
 public final class PredictionTileService {
@@ -81,13 +81,13 @@ public final class PredictionTileService {
     private final TileService uploads;
     /** The compose machinery the pyramid schedules; see the class javadoc for the split. */
     private final PredictedTileSource source;
-    /** The demand-driven node table this facade publishes demand into (Task 2.9). */
+    /** The demand-driven node table this facade publishes demand into. */
     private final TilePyramid pyramid;
     /** The pyramid's dispatch mechanism; the drain callback releases its back-pressure term. */
     private final TileScheduler scheduler;
     /** The admission policy the pyramid's scheduler dispatches through; carries the comparator rect. */
     private final PredictedAdmission admission;
-    /** The pyramid's input epochs; reload bumps them as identity (§3.3). */
+    /** The pyramid's input epochs; reload bumps them as identity. */
     private final InputEpochs epochs = new InputEpochs();
     /** Debug-gated viewport cold-load aggregation; consulted only while the timing flag is on. */
     private final ViewportLoadTiming viewportTiming = new ViewportLoadTiming();
@@ -123,8 +123,7 @@ public final class PredictionTileService {
     /**
      * Guarded by {@code this}: the reload generation this facade's viewport resweep last saw.
      * A reload bumps {@link #reloadGeneration}; the next viewport change then resweeps its
-     * whole rect once (the cache-gate waiver the legacy {@code reloadAwaitingViewport} flag
-     * provided), and the snapshot catches up so later moves stay cache-gated.
+     * whole rect once, and the snapshot catches up so later moves stay cache-gated.
      */
     private long sweptGeneration;
 
@@ -267,7 +266,7 @@ public final class PredictionTileService {
 
     /**
      * Caller must hold the monitor. Marks stale only - a real-coverage event never deletes a
-     * plane (§3.5); the recompose re-shades through the cached planes instead. A key inside the
+     * plane, the recompose re-shades through the cached planes instead. A key inside the
      * viewport is appended to {@code rework} for the caller to {@code markStale} outside the
      * monitor.
      */
@@ -302,7 +301,7 @@ public final class PredictionTileService {
     }
 
     /**
-     * Bumps the LIGHTING epoch unconditionally - the gamma bucket's predicted-plane path (D7).
+     * Bumps the LIGHTING epoch unconditionally - the gamma bucket's predicted-plane path.
      * The captured plane's reload stays in the composition root.
      */
     public void bumpLighting() {
@@ -311,7 +310,7 @@ public final class PredictionTileService {
 
     /**
      * Bumps the MAP_COLOR_STYLE epoch unconditionally - the manual reload path, where the style
-     * value itself may not have changed (Ruling R32). A re-shade, not an identity clear.
+     * value itself may not have changed. A re-shade, not an identity clear.
      */
     public void bumpMapColorStyle() {
         pyramid.invalidateAll(InputEpochs.Input.MAP_COLOR_STYLE);
@@ -322,7 +321,7 @@ public final class PredictionTileService {
     }
 
     /**
-     * A view-mode switch is a presentation change (D7/§3.4): no cache is touched - the epoch
+     * A view-mode switch is a presentation change: no cache is touched - the epoch
      * bump flips every node's currency by version comparison alone - and the viewport's nodes
      * re-shade at once through the cheap channel, from the planes they already hold.
      */
@@ -347,8 +346,7 @@ public final class PredictionTileService {
         // epochs at compose start, so its commit matches and the re-shade lands.
         pyramid.invalidateAll(InputEpochs.Input.VIEW_MODE);
         // Outside this monitor: the pyramid takes its own lock. A composing tile only takes
-        // the stale flag (its commit requeues it); an idle demanded one recomposes at once -
-        // the same immediacy the legacy dirtyPut loop provided.
+        // the stale flag (its commit requeues it); an idle demanded one recomposes at once.
         for (final TileKey key : refresh) {
             pyramid.markStale(key);
         }
@@ -374,8 +372,8 @@ public final class PredictionTileService {
     /**
      * Applies a MapQuality tier: the tier's tile count stays the input and translates 1:1 into
      * per-entry byte budgets sized on the measured per-entry cost - the sample worst case and
-     * the uncorrected derived entry, separate per plane (Decision 1 + 2, Deviation 7). The
-     * legacy 256-entry sample clamp is gone, so the 512/1024 tiers pass through unscaled.
+     * the uncorrected derived entry, separate per plane. No entry-count clamp narrows the
+     * budgets, so the 512/1024 tiers pass through unscaled.
      */
     public void setCacheLimit(final int limit) {
         source.setCacheLimit(limit);
@@ -608,8 +606,8 @@ public final class PredictionTileService {
         // theirs can never land, so a surviving node would be re-dispatched on every demand
         // refresh and hold the plane's idle judgment open forever.
         pyramid.forgetWorldsOtherThan(session.world());
-        // The wave ledger's capacity comes back at once (the legacy facade's ledger reset);
-        // running members release their own slots on the way out.
+        // The wave ledger's capacity comes back at once; running members release their own
+        // slots on the way out.
         scheduler.clearWaves();
         bumpAllEpochs();
         CubiomesContexts.bumpEpoch();
@@ -618,7 +616,7 @@ public final class PredictionTileService {
     /**
      * Drops every queued/uploaded prediction and invalidates native contexts. A seed-source
      * event (a session change or a local seed setting): presentation inputs bump their epochs
-     * instead (D7). The bump is an identity bump (§3.4): in-flight results are discarded at
+     * instead. The bump is an identity bump: in-flight results are discarded at
      * commit, every node's snapshot mismatches, and the next demand refresh recomposes what is
      * still demanded. Real-map tiles and persisted server corrections are untouched.
      */
@@ -641,9 +639,11 @@ public final class PredictionTileService {
         }
     }
 
-    /** Where the viewer currently is; dispatch ordering moved to the pyramid's admission policy. */
+    /**
+     * Deliberate no-op kept for the facade's public API: production callers remain, and
+     * dispatch ordering lives in the pyramid's admission policy.
+     */
     public void setViewpoint(final int blockX, final int blockZ) {
-        // Kept as a no-op: the facade no longer orders dispatches, the admission policy does.
     }
 
     /** Updates the debounced Y used by the live Nether current-layer biome plane. */
@@ -667,7 +667,7 @@ public final class PredictionTileService {
 
     /**
      * Recomposes the requested tiles holding server state after the player's local-authority
-     * boundary moves (§3.4): an authority move only re-shades nodes with server state - a
+     * boundary moves: an authority move only re-shades nodes with server state - a
      * serverless tile's pixels do not depend on the boundary. Stale-only: no plane is touched.
      */
     public void refreshLiveCoverage() {
@@ -710,9 +710,9 @@ public final class PredictionTileService {
 
     /**
      * Called once per frame by the fullscreen map with the exact range of predicted tiles it's
-     * about to draw. The pyramid call is pure anchoring (Ruling R26): the rect records demand
+     * about to draw. The pyramid call is pure anchoring: the rect records demand
      * geometry, releases what left it, and expires the per-slot entries - then this facade
-     * republishes per-slot demand only for the population the legacy sweep queued (a reload
+     * republishes per-slot demand only for the stale populations (a reload
      * resweep, the lower-coverage resweep set, and the real-coverage stale set; view-mode
      * staleness rides the presentation epoch the anchoring's own re-check compares). Metadata
      * pruning rides along.
@@ -735,7 +735,7 @@ public final class PredictionTileService {
                     viewportTimingIdle(viewportTiming.windowRect()), System.nanoTime()
                 );
             }
-            // The legacy sweep ran only when the viewport changed; an unchanged frame
+            // The sweep runs only when the viewport changed; an unchanged frame
             // republishes nothing and stays cache-gated.
             if (changed && session.active() && dimension.equals(session.dimension())) {
                 for (final TileKey key : source.realCoverageStaleSnapshot()) {
@@ -773,8 +773,8 @@ public final class PredictionTileService {
         admission.setViewportRect(anchoring);
         pyramid.setDemand(DemandRegistry.FULLSCREEN, anchoring);
         pyramid.demandTiles(publish, DemandRegistry.VIEWPORT);
-        // The resweep/stale population recomposes unconditionally (the legacy sweep queued
-        // every key it listed, cache hit or not): rework each published node after its demand
+        // The resweep/stale population recomposes unconditionally (every published key is
+        // reworked, cache hit or not): rework each published node after its demand
         // landed. A composing node only takes the flag and refreshes at commit.
         for (final TileKey key : publish) {
             pyramid.markStale(key);
@@ -866,17 +866,17 @@ public final class PredictionTileService {
         );
     }
 
+    /** Received server terrain only. The seed baseline has no evaluated coverage bits. */
+    public byte[] synchronizedCoverage(final TileKey key) {
+        return source.synchronizedCoverage(key);
+    }
+
     /**
      * Predicted biome on the requested fullscreen layer, including Nether height planes. The
      * answer prefers the layer's own metadata slot and falls back to the biome-identity tile's
      * slot, so a cursor readout works in the biome view even though only its cheap biome tiles
      * (never the terrain twins) composed there.
      */
-    /** Received server terrain only. The seed baseline has no evaluated coverage bits. */
-    public byte[] synchronizedCoverage(final TileKey key) {
-        return source.synchronizedCoverage(key);
-    }
-
     public OptionalInt predictedBiomeAt(
         final DimensionId dimension,
         final MapLayer layer,
@@ -963,7 +963,7 @@ public final class PredictionTileService {
 
     /**
      * The per-slot demand refresh for a predicted tile the renderer asked for: publishes the
-     * VIEWPORT tier and reworks an idle node (the pyramid's {@code requestTile}, Ruling R29),
+     * VIEWPORT tier and reworks an idle node (the pyramid's {@code requestTile}),
      * while the queued/in-flight cases stay idempotent. The authoritative availability gate
      * (native library loaded, seed known, dimension supported) lives in the composition
      * precheck rather than here - {@link cn.net.rms.confluxmap.mc.render.TileTextureManager}
@@ -990,7 +990,7 @@ public final class PredictionTileService {
      * The URGENT per-slot entry for a tile a map action is actively waiting on - a right-click
      * menu target whose surface height gates teleport - ahead of the viewport and background
      * order. Idempotent while queued or in flight, exactly like {@link #requestTile}; the
-     * pyramid reworks idle nodes (Ruling R29).
+     * pyramid reworks idle nodes.
      */
     public void requestTileUrgently(final TileKey key) {
         final SessionGuard.Session session = sessionGuard.current();
@@ -1038,7 +1038,7 @@ public final class PredictionTileService {
     /**
      * Worker thread, from the source's compose start: the dispatch-to-compose callback behind
      * the debug scheduling-delay stat. The tier gate is the viewport rect - only a visible
-     * viewport tile opens or feeds a load window (the legacy dispatchTier Visible tier).
+     * viewport tile opens or feeds a load window.
      */
     private void compositionStarted(final TileKey key) {
         if (!debugTimingEnabled()) {
@@ -1050,7 +1050,7 @@ public final class PredictionTileService {
     }
 
     /**
-     * Worker thread, from the source's compose end: the legacy finish path - the cache products
+     * Worker thread, from the source's compose end: the cache products
      * already landed in the source (it commits them before this runs), the pyramid's commit
      * owns the upload enqueue, and this records the requested tile, refreshes the visible
      * ancestors, and feeds the debug-timing aggregation. {@code composition} is null when the
@@ -1109,7 +1109,7 @@ public final class PredictionTileService {
     }
 
     /**
-     * Host-side wave construction (Ruling R28): the exact party count and the building member's
+     * Host-side wave construction: the exact party count and the building member's
      * identity snapshot come from the source; the sampler factory, the batch-dispatch seam, and
      * the composer itself stay here - the seam type is package-private to core.predict.
      */
@@ -1164,7 +1164,7 @@ public final class PredictionTileService {
     /**
      * Render thread, from the shared upload queue's drain: the drained updates leave for the
      * texture pool, so the pyramid learns each predicted key's texture landed, and the
-     * scheduler learns freed upload room exists (Ruling R7 - the drain is the only frame entry).
+     * scheduler learns freed upload room exists (the drain is the only frame entry).
      */
     private void onPredictedDrain(final List<TileUpdate> drained) {
         for (final TileUpdate update : drained) {
@@ -1527,7 +1527,7 @@ public final class PredictionTileService {
         return PredictedTileSource.supportsCorrectionBaseline(corrections, currentBaselineProfile);
     }
 
-    /** Test-support only: queued plus in-flight predicted keys, remapped onto the pyramid (R2). */
+    /** Test-support only: queued plus in-flight predicted keys, remapped onto the pyramid. */
     public synchronized Set<TileKey> queuedOrInFlightKeysForTest() {
         return pyramid.workKeysForTest();
     }

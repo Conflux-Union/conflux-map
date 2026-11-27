@@ -3,7 +3,7 @@ package cn.net.rms.confluxmap.core.pyramid;
 import java.util.concurrent.atomic.AtomicLongArray;
 
 /**
- * §3.3 global presentation-epoch counters. A presentation change bumps one number instead of
+ * Global presentation-epoch counters. A presentation change bumps one number instead of
  * clearing any cache; nodes discover staleness by comparing their {@link TileNode#composedInputs}
  * snapshot against {@link #epoch} at compose time - no collection is ever walked.
  */

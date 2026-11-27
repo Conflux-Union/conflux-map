@@ -745,7 +745,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
     }
 
     /**
-     * Forces a prediction-plane re-shade through the style epoch; no cache is cleared (D7) and
+     * Forces a prediction-plane re-shade through the style epoch; no cache is cleared and
      * captured map textures remain resident.
      */
     public void reloadPredictionTiles() {
@@ -755,7 +755,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
     /**
      * Restyles every rendered terrain plane after the shared colour style changes: both planes
-     * re-shade in place through their style epochs (D7) - resident textures stay until each
+     * re-shade in place through their style epochs - resident textures stay until each
      * tile's recomposed replacement uploads.
      */
     public void onMapColorStyleChanged() {
@@ -766,7 +766,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
     /**
      * Restyles every rendered terrain plane after the void-column color changes: both planes
-     * re-shade in place through their void epochs (D7) - resident textures stay until each
+     * re-shade in place through their void epochs - resident textures stay until each
      * tile's recomposed replacement uploads.
      */
     public void onVoidColumnColorChanged() {

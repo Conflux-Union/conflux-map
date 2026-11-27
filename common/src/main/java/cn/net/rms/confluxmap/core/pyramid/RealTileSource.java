@@ -30,11 +30,11 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 
 /**
- * The real plane's compose machinery (§3.8): the three composeTile paths, the LOD
+ * The real plane's compose machinery: the three composeTile paths, the LOD
  * downsample/stitch pipeline, the incremental {@link DirtyWork} payload, the capture events'
  * consumer computation, and the demand-free direct compose path behind the facade's
- * {@code snapshotTile}. Scheduling stays in the facade {@code TileService} (the Task 2.8
- * pattern); {@link #compose} joins the shared scheduling mechanism at the 3.4 cutover.
+ * {@code snapshotTile}. Scheduling and demand live in the facade {@code TileService} and its
+ * {@link TilePyramid}; this class only composes.
  */
 public final class RealTileSource implements TileSource {
     private static final ThreadLocal<ComposeScratch> COMPOSE_SCRATCH =
@@ -46,11 +46,10 @@ public final class RealTileSource implements TileSource {
     /** The admission order the pyramid's scheduler dispatches this plane through. */
     private AdmissionPolicy admission;
     /**
-     * Per-key parked incremental payloads from capture events (the {@code staleRealCoverageTiles}
-     * precedent): {@code TilePyramid.markStale} carries no payload, so the capture path parks the
-     * computed {@link DirtyWork} here and {@link #compose} pops it into {@link TileNode#pendingWork}
-     * at compose start - the R25 shape, where the compose's inputs are read once. Guarded by its
-     * own monitor; cleared with the session.
+     * Per-key parked incremental payloads from capture events: {@code TilePyramid.markStale}
+     * carries no payload, so the capture path parks the computed {@link DirtyWork} here and
+     * {@link #compose} pops it into {@link TileNode#pendingWork} at compose start, so a compose
+     * reads its payload once. Guarded by its own monitor; cleared with the session.
      */
     private final Map<TileKey, DirtyWork> parkedWork = new HashMap<>();
 
@@ -71,7 +70,7 @@ public final class RealTileSource implements TileSource {
 
     /**
      * Parks one capture event's incremental payload for {@code key}, merging with any earlier
-     * parked work for the same tile ({@link DirtyWork#merge} keeps the legacy semantics: a full
+     * parked work for the same tile ({@link DirtyWork#merge} semantics: a full
      * payload merged with anything stays full). Called only for keys with a node.
      */
     public void parkIncremental(final TileKey key, final DirtyWork work) {
@@ -113,7 +112,7 @@ public final class RealTileSource implements TileSource {
     /**
      * The real plane's source-side freshness: the node's key still belongs to the current
      * session. Presentation-input staleness is the pyramid's epoch comparison; the real plane
-     * keeps no source-side stale set until the 3.4 cutover parks capture payloads.
+     * keeps no source-side stale set.
      */
     @Override
     public boolean isCurrent(final TileNode node) {
@@ -278,8 +277,8 @@ public final class RealTileSource implements TileSource {
         final XaeroMapStyle.Shadow xaeroShadow = XaeroMapStyle.shadowFor(key.dimension());
         final ColumnStore store = world.store(layer);
         // The roof view is block-accurate and lives around one almost-flat Y. Keep the shared,
-        // symmetric local relief there, but omit the fixed Y=80 absolute-height wash that used to
-        // turn the whole bedrock roof pale.
+        // symmetric local relief there, but omit the fixed Y=80 absolute-height wash: on a
+        // nearly flat roof it would turn the whole bedrock roof pale.
         final boolean applyAbsoluteHeight = layer.type() != MapLayer.Type.NETHER_CEILING;
         // Dynamic daylight only touches SURFACE. NETHER_CEILING has no sky cycle, but its static
         // per-column block light is applied separately below from ChunkSnapshot#light.
@@ -678,7 +677,7 @@ public final class RealTileSource implements TileSource {
                     // END_SURFACE snapshots keep raw colours (no daylight model covers the End),
                     // so the zero-sky-light curve - readability floor, warm tint, gamma - is
                     // multiplied in here. Applying it at composition, not capture, also relights
-                    // every already-cached region the moment the fix ships.
+                    // every already-cached region.
                     composed = LightTint.applyBlockLightTint(
                         composed, light[idx] & 0xFF, false, gamma
                     );

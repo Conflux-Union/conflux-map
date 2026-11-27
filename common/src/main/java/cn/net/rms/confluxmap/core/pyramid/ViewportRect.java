@@ -3,11 +3,8 @@ package cn.net.rms.confluxmap.core.pyramid;
 import cn.net.rms.confluxmap.core.model.TileKey;
 
 /**
- * One consumer's demand rect in tile coordinates (§3.2). Geometry parity with the viewport
- * rects it replaces: {@link #contains} from {@code TileService}'s viewport,
- * {@link #containsPadded} (the one-tile ring) and {@link #centerDistanceSq} from
- * {@code PredictionTileService}. The plane/dimension gate stays with the plane owner - one
- * pyramid per plane, so this record carries only the tile-space window.
+ * One consumer's demand rect in tile coordinates. The plane/dimension gate stays with the
+ * plane owner - one pyramid per plane, so this record carries only the tile-space window.
  */
 public record ViewportRect(int lod, int minTileX, int maxTileX, int minTileZ, int maxTileZ) {
 

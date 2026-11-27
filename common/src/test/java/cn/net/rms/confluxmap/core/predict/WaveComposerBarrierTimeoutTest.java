@@ -15,11 +15,11 @@ import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 
 /**
- * The barrier safety net (Ruling R35): a staged wave whose party can never assemble - a member
+ * The barrier safety net: a staged wave whose party can never assemble - a member
  * whose compose was delayed past the wave's staged registration (a queued task behind a
- * non-compose job) and then ran outside the wave - used to park its arrived mates on
- * {@code Phaser.arriveAndAwaitAdvance} forever: five leaked workers in the gated-gametest
- * viewport-load stall, every later wave starved on {@code fits}. The net caps one barrier wait:
+ * non-compose job) and then ran outside the wave - would park its arrived mates on
+ * {@code Phaser.arriveAndAwaitAdvance} forever, and every later wave would starve on
+ * {@code fits}. The net caps one barrier wait:
  * on timeout the composer dissolves, the arrived members return false, their slots release, and
  * they retry as singles; a fresh full-party composer composes normally afterwards. The pins run
  * against a 200 ms cap so the net's own timing is what they observe; production runs the

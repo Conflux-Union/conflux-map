@@ -6,7 +6,7 @@ import java.util.Map;
 import cn.net.rms.confluxmap.core.model.TileKey;
 
 /**
- * §3.2 multi-consumer demand: every rendering surface is a consumer with its own rect, and a
+ * Multi-consumer demand: every rendering surface is a consumer with its own rect, and a
  * node's demand is the union over all of them - a minimap keeps publishing through a fullscreen
  * fade-out without the two fighting over one field. The registry grants the geometric levels
  * only; the URGENT level arrives through {@code FramePlan.misses} (the true-miss channel) and

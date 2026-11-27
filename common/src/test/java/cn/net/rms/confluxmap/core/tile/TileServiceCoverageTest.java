@@ -86,9 +86,9 @@ class TileServiceCoverageTest {
     /**
      * A LOD1 tile composed while one of its two regions is absent recomposes only the missing
      * quadrant when that region arrives - the incremental payload rides through unchanged, so
-     * the resident quadrant's pixels are never rewritten. Surviving this test through the
-     * pyramid cutover is its purpose; {@link #lodComposeClaimsOnlyResidentQuadrants} is its
-     * discriminating twin on the compose side.
+     * the resident quadrant's pixels are never rewritten. {@link
+     * #lodComposeClaimsOnlyResidentQuadrants} is this test's discriminating twin on the compose
+     * side.
      */
     @Test
     void regionArrivalFillsOnlyTheMissingQuadrant() throws InterruptedException {

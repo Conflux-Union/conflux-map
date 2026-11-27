@@ -137,7 +137,7 @@ class PredictionBaselineCacheTest {
         assertNotNull(cache.get(key(3, 1, 0, WorldPreset.DEFAULT, 127)));
     }
 
-    /** Decision 1: the legacy 256-entry clamp is gone from both the constructor and setBudget. */
+    /** Neither the constructor nor setBudget clamps the byte budget into an entry count. */
     @Test
     void sampleBudgetIgnoresLegacyClamp() {
         final long budget = 512L * PredictionBaselineCache.SAMPLE_ENTRY_BYTES;

@@ -1646,7 +1646,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return true;
         }
         if (button == MouseButtons.LEFT && mapPointerPress) {
-            // Opposite the drag direction, 1:1 in world-space at the current scale (§4 pan mechanics).
+            // Opposite the drag direction, 1:1 in world-space at the current scale.
             centerX -= deltaX * scale;
             centerZ -= deltaY * scale;
             return true;
@@ -2573,9 +2573,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             realSlots, predictedSlots, drawTextures, predictionTiles::compositionCurrent
         );
         lastPlanForTest = plan;
-        // Every non-EXACT slot the plan drew from is published as demand (Ruling R8). Predicted
-        // requests go out unconditionally; real requests keep the caller-side !resident filter
-        // (Ruling R51): requestTile force-reworks an idle node without consulting uploadQueued,
+        // Every non-EXACT slot the plan drew from is published as demand. Predicted
+        // requests go out unconditionally; real requests keep the caller-side !resident filter:
+        // requestTile force-reworks an idle node without consulting uploadQueued,
         // so an unfiltered resident-but-incomplete tile would be full-recomposed at frame rate
         // while its backing regions arrive from disk. A miss is URGENT demand on the predicted
         // plane; a real-plane miss keeps the plain request.

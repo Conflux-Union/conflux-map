@@ -90,7 +90,7 @@ class PredictionMipCacheTest {
     }
 
     /**
-     * D6: the cached planes are mode-independent - the view mode gates the re-shade, not the
+     * The cached planes are mode-independent - the view mode gates the re-shade, not the
      * cache - so a tile re-composed under another mode still serves as the key's exact entry.
      */
     @Test

@@ -34,7 +34,7 @@ import org.junit.jupiter.api.Test;
  * categorical drift gates across the engine switch with the col serve proven through the
  * wrapper's served brackets; the height bound asserts where measured to hold (the near
  * bucket) and the carved scenes - cave-mouth, 30M-border, and the 1M-class tile whose window
- * sits on carved terrain - print their measured height distributions for the ledger. The
+ * sits on carved terrain - print their measured height distributions without a bound. The
  * rect entries run the same fp32 kernels as this seam, so composed drift no
  * longer attributes to the col seam alone; the drift gates bound the whole
  * composition. Probes for served drift sit in the fork's documented cave-mouth region,
@@ -212,7 +212,7 @@ class NativeColumnGpuEngagementTest {
      * anchor window contains no drifted anchor - drift-free-but-served is fine, the wrapper's
      * bracket proves the serve), while the 1M-class bucket reaches composed terrainY |dY| 16 -
      * the same carve-discontinuity class as the cave-mouth and 30M-border scenes, whose
-     * height distributions print without the bound and feed the drift ledger. The rect
+     * height distributions print without the bound. The rect
      * entries stay bit-exact on both sides of the switch, so composed drift attributes to
      * this seam alone.
      */

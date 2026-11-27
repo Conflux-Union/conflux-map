@@ -33,7 +33,7 @@ public final class UploadMailbox {
     private final LinkedHashMap<TileKey, TileUpdate> uploads = new LinkedHashMap<>();
     /**
      * Guarded by {@code this}: the demand tier ({@link DemandRegistry} bits) each entry was
-     * last submitted under. The drain pops the urgent/viewport band before ring-only (risk R6);
+     * last submitted under. The drain pops the urgent/viewport band before ring-only;
      * submission order holds within a band.
      */
     private final Map<TileKey, Integer> tiers = new HashMap<>();
@@ -57,7 +57,7 @@ public final class UploadMailbox {
 
     /**
      * Queues a finished composition for the render thread. Tier-less entries count as visible
-     * work: the real plane's pump only composes viewport tiles.
+     * work: {@link #submit(TileUpdate)} carries no demand tier to pass.
      */
     public void submit(final TileUpdate update) {
         submit(update, DemandRegistry.VIEWPORT);
@@ -72,7 +72,8 @@ public final class UploadMailbox {
         synchronized (this) {
             evicted = enqueueLocked(update, tier);
         }
-        // Outside the monitor: recomposing goes back through the producer's dirty map and pump.
+        // Outside the monitor: recomposing a dropped key re-enters submit through the
+        // pyramid's request path.
         for (final TileKey key : evicted) {
             onEvicted.accept(key);
         }

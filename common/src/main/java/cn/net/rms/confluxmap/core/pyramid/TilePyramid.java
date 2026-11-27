@@ -15,12 +15,12 @@ import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
 /**
- * The demand-driven node table of one plane (§3.1/§3.2): every rendering surface is a
+ * The demand-driven node table of one plane: every rendering surface is a
  * consumer publishing its viewport, nodes exist only for served slots of a published
  * window, and invalidation is a version comparison - bumping an epoch never walks this
- * table. One instance per plane; {@code PredictionTileService} delegates here from 2.9.
+ * table. One instance per plane; {@code PredictionTileService} delegates here.
  *
- * <p>Invariants (§3.1). I1 - a node without a resident texture accepts only full compose
+ * <p>Invariants. I1 - a node without a resident texture accepts only full compose
  * results; an incremental one is dropped and refetched as full. I2 - a QUEUED node always
  * has demand; RUNNING work may outlive demand and still commits. I3 - a demanded node
  * needs work exactly when it has no usable texture ({@code gpu} and not stale), is idle,
@@ -28,20 +28,22 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * staleness and enqueues the upload in one critical section; an input that went stale
  * during the compose uploads the result anyway, keeps the node stale, and requeues
  * immediately - before the upload queues, so the refresh is not blocked by its own
- * {@code uploadQueued} flag. I5 is a placeholder here: the real-plane coverage mask lands
- * with the real plane in Step 3. I6 belongs to the reduce path (2.10). I7 - events never
- * create nodes, and a node whose demand ended while it is idle and textureless is removed
- * at once; a node with an upload in flight or a resident texture survives until that
- * clears.
+ * {@code uploadQueued} flag. I5 - a tile's data completeness is carried by its texture
+ * entry's coverage mask ({@code RegionCoverageMask}); the planner draws a tile without a
+ * stand-in only when that mask is complete. I6 belongs to the reduce path, whose
+ * lower-LOD aggregate only writes the derived plane and never enqueues an upload.
+ * I7 - events never create nodes, and a node whose demand ended while it is idle and
+ * textureless is removed at once; a node with an upload in flight or a resident texture
+ * survives until that clears.
  *
- * <p>Identity versus presentation (§3.3). The dispatch snapshot written when a compose
+ * <p>Identity versus presentation. The dispatch snapshot written when a compose
  * begins is compared against the live epochs in {@link #commit}: a mismatch means the
  * inputs moved under a running compose (an ended session bumps every domain), and the
  * result is discarded - currency stays false until the next demand refresh recomposes.
  * A single-domain bump is presentation: currency flips from the version comparison alone
  * with no sweep, and the same refresh recomposes.
  *
- * <p>Threads (§3.11). Every decision runs under this monitor; the source is only ever
+ * <p>Threads. Every decision runs under this monitor; the source is only ever
  * called outside it - {@code serves} probing happens before the lock, the dispatch pass's
  * {@code stageable} grouping and the commit requeue's {@code cheapFor} probe run after the
  * critical section that collected their inputs, and compose runs on workers. Callers never
@@ -59,7 +61,7 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * reclaimed until that change. {@link #demanded(TileKey)} is a query seam over the demand
  * lifetime - today only tests read it.
  *
- * <p>Demand entry points (Rulings R26/R27, 2.9). {@link #setDemand} is pure anchoring: it
+ * <p>Demand entry points. {@link #setDemand} is pure anchoring: it
  * records the consumer's rect, releases what left it, and creates no nodes and queues no
  * work - the geometric window feeds only {@link #demanded} and the RING band of
  * {@link DemandRegistry#demandLevel}. Work is triggered by the per-slot entries: they create
@@ -68,7 +70,7 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * → VIEWPORT, the preload ring → RING, {@link #demandUrgent} (the FramePlan.misses channel)
  * → URGENT), and expire with the next anchoring call, so I2/I7 pruning stays
  * geometry-driven. {@link #requestTile} and {@link #demandUrgent} additionally rework idle
- * nodes (Ruling R29): the screen publishes demand per non-EXACT slot, so a re-published
+ * nodes: the screen publishes demand per non-EXACT slot, so a re-published
  * resident tile is a deliberate rework request, not per-frame noise; queued and in-flight
  * nodes see both entries as idempotent.
  */
@@ -176,9 +178,9 @@ public final class TilePyramid {
     }
 
     /**
-     * Pure anchoring (Ruling R26): records the consumer's rect, releases what left it, and
+     * Pure anchoring: records the consumer's rect, releases what left it, and
      * creates no nodes and queues no work. Also expires the per-slot demand entries - the
-     * plane owner re-publishes its population right after (Ruling R27's anchoring clause).
+     * plane owner re-publishes its population right after.
      * The I3 re-check over the surviving nodes still runs every call, even for an unchanged
      * rect - a late upload eviction or a manual reload therefore self-heals.
      */
@@ -203,7 +205,7 @@ public final class TilePyramid {
     }
 
     /**
-     * Session teardown's demand half (the R36 invariant on the node table): drops every node
+     * Session teardown's demand half: drops every node
      * of every world other than {@code current}, with its per-slot demand bits and staged
      * parking. A dead session's node must not survive as tracked or demanded work: its
      * composition can never land (the source's own session precheck rejects the dead world's
@@ -233,12 +235,12 @@ public final class TilePyramid {
     }
 
     /**
-     * Per-slot demand entry (Ruling R27): creates nodes for the keys with no {@code serves()}
+     * Per-slot demand entry: creates nodes for the keys with no {@code serves()}
      * gate, grants the given {@link DemandRegistry} level bits, and anchors them to the next
      * {@link #setDemand}/{@link #clearDemand}. No rework: an idle node with a usable texture
      * stays untouched (I3); the tier bits land in {@link TileNode#demand} and expire with the
      * anchoring. The setViewport population and the preload ring publish through this, as one
-     * batch - its staged members assemble into waves directly (Ruling R24).
+     * batch - its staged members assemble into waves directly.
      */
     public void demandTiles(final Collection<TileKey> keys, final int level) {
         if (keys.isEmpty()) {
@@ -259,11 +261,10 @@ public final class TilePyramid {
     }
 
     /**
-     * The URGENT per-slot entry (Ruling R23's name, Ruling R27's tier-by-entry-point): the
-     * FramePlan.misses channel and the PTS urgent request land here. Creates the nodes with
-     * no {@code serves()} gate, grants the URGENT tier, and reworks idle nodes (Ruling R29) -
-     * a miss whose texture just arrived is a no-op, everything else recomposes; queued and
-     * in-flight nodes see it as idempotent.
+     * The URGENT per-slot entry: the FramePlan.misses channel and the predicted facade's urgent
+     * request land here. Creates the nodes with no {@code serves()} gate, grants the URGENT tier,
+     * and reworks idle nodes - a miss whose texture just arrived is a no-op, everything else
+     * recomposes; queued and in-flight nodes see it as idempotent.
      */
     public void demandUrgent(final Collection<TileKey> keys) {
         if (keys.isEmpty()) {
@@ -288,7 +289,7 @@ public final class TilePyramid {
     }
 
     /**
-     * The VIEWPORT per-slot entry with the caller's rework authority (Ruling R29): idle nodes
+     * The VIEWPORT per-slot entry with the caller's rework authority: idle nodes
      * are demand-refreshed and stale-and-requeued even when they hold a fresh texture - the
      * renderer's per-frame retry of a requested tile means "recompose this", and the
      * queued/in-flight cases stay idempotent. The pyramid adds no resident gate of its own:
@@ -309,13 +310,13 @@ public final class TilePyramid {
                     requested.add(node);
                 }
             }
-            // queued or in flight: idempotent (Ruling R29)
+            // queued or in flight: idempotent
         }
         dispatchWork(requested, false);
     }
 
     /**
-     * Facade texture callback (Ruling R23): a queued update for {@code key} was drained on
+     * Facade texture callback: a queued update for {@code key} was drained on
      * the render thread, so the texture is resident. Unblocks the node exactly once per
      * landing; the eviction counterpart keeps I3's {@code gpu} judgment honest.
      */
@@ -331,7 +332,7 @@ public final class TilePyramid {
     }
 
     /**
-     * Facade texture callback (Ruling R23): the GPU texture for {@code key} is gone (LRU
+     * Facade texture callback: the GPU texture for {@code key} is gone (LRU
      * eviction or a session release). Clears the residency flag; a demanded stale-eligible
      * node requeues on the next demand refresh (I3), not here - an extra requeue per eviction
      * would loop evicted RING tiles through compose and evict forever.
@@ -347,7 +348,7 @@ public final class TilePyramid {
     }
 
     /**
-     * Marks stale; never creates nodes (P2/I7). Source events funnel here. A running
+     * Marks stale; never creates nodes (I7). Source events funnel here. A running
      * composition only takes the flag - commit keeps it and requeues; an idle demanded
      * node requeues right away.
      */
@@ -367,14 +368,14 @@ public final class TilePyramid {
         dispatchWork(requested, false);
     }
 
-    /** Bump only; no sweep (§3.3): every stale discovery is a version comparison. */
+    /** Bump only; no sweep: every stale discovery is a version comparison. */
     public void invalidateAll(final InputEpochs.Input input) {
         epochs.bump(input);
     }
 
     /**
      * I4 commit: input snapshot, staleness settled, work idle, mailbox enqueue - one critical
-     * section, with the refresh requeue handed to the scheduler right after it (§3.11: the
+     * section, with the refresh requeue handed to the scheduler right after it (the
      * scheduler's {@code cheapFor} probe must not run under this monitor). Called by the
      * compose wrapper on the worker; order matters inside: the refresh's staleness fold runs
      * before the enqueue, because a queued upload would otherwise hide the refresh from I3.
@@ -400,12 +401,12 @@ public final class TilePyramid {
                 requeue = true;
             } else {
                 if (!inputsMatchLocked(node.composedInputs)) {
-                    return;   // identity inputs moved mid-compose (§3.3): discard, stay non-current
+                    return;   // identity inputs moved mid-compose: discard, stay non-current
                 }
                 requeue = node.stale;   // I4: stale moved under the compose - refresh at once
                 node.composedInputs = snapshotLocked();
                 // The node's demand bits ride the enqueue as its tier: the mailbox drains the
-                // visible band before ring-only entries (risk R6).
+                // visible band before ring-only entries.
                 uploads.submit(result, node.demand);
                 node.uploadQueued = true;
             }
@@ -414,17 +415,16 @@ public final class TilePyramid {
             }
         }
         if (requeue) {
-            scheduler.request(node);   // §3.11: outside the pyramid's monitor
+            scheduler.request(node);   // outside the pyramid's monitor
         }
     }
 
     /**
-     * Replaces the {@code compositionCurrent} reads (PTS:1107-1111 semantics, node-backed):
-     * the last submitted composition still matches the state it was composed under. A
-     * compose in flight reads false - the resident texture is the one about to be replaced,
+     * Whether the last submitted composition still matches the state it was composed under.
+     * A compose in flight reads false - the resident texture is the one about to be replaced,
      * so the planner draws it below real data. Currency stays true after eviction (the
      * pixels were composed under matching inputs); consumers query it only for resident
-     * tiles, parity with the reads this replaces.
+     * tiles.
      */
     public boolean current(final TileKey key) {
         synchronized (this) {
@@ -449,10 +449,10 @@ public final class TilePyramid {
 
     /**
      * Whether a node exists for {@code key} - a surface has demanded this slot and it has not
-     * been pruned. Source-side capture events gate their incremental payload on this (the I7
-     * equivalence of the legacy requested gate): a key with no node has no texture to keep
-     * fresh, so parking work for it would only leak - {@code markStale} acts only on existing
-     * nodes, so a parked payload would never be consumed.
+     * been pruned. Source-side capture events gate their incremental payload on this: a key
+     * with no node has no texture to keep fresh, so parking work for it would only leak -
+     * {@code markStale} acts only on existing nodes, so a parked payload would never be
+     * consumed.
      */
     public boolean hasNode(final TileKey key) {
         synchronized (this) {
@@ -467,7 +467,7 @@ public final class TilePyramid {
     }
 
     /**
-     * Test seam (the R2 remap of PTS's pendingKeysForTest): the nodes currently queued for a
+     * Test seam: the nodes currently queued for a
      * dispatch slot - not yet running, not yet committed.
      */
     public Set<TileKey> queuedKeysForTest() {
@@ -483,7 +483,7 @@ public final class TilePyramid {
     }
 
     /**
-     * Test seam (the R2 remap of PTS's queuedOrInFlightKeysForTest): every node with work in
+     * Test seam: every node with work in
      * the pipeline - queued, running, composing, or with an upload still queued.
      */
     public Set<TileKey> workKeysForTest() {
@@ -573,9 +573,9 @@ public final class TilePyramid {
 
     /**
      * Caller must hold the monitor: the demand diff plus the I3 re-check over every node.
-     * Node creation is not part of the pass (Ruling R26) - only the per-slot entries create
+     * Node creation is not part of the pass - only the per-slot entries create
      * nodes. Nodes that need work are collected into {@code requested} for the caller's
-     * out-of-lock dispatch; nothing is requested here, so the wave assembly (Ruling R24)
+     * out-of-lock dispatch; nothing is requested here, so the wave assembly
      * sees members the scheduler's all-or-nothing {@code requestWave} can still accept.
      */
     private void collectWorkLocked(final List<TileNode> requested) {
@@ -611,10 +611,10 @@ public final class TilePyramid {
     }
 
     /**
-     * Outside every monitor (§3.11): classifies the pass's candidates through the source's
-     * {@code stageable} and groups them by (layerId, lod) outside the lock (Ruling R24), then
+     * Outside every monitor: classifies the pass's candidates through the source's
+     * {@code stageable} and groups them by (layerId, lod) outside the lock, then
      * takes the monitor only for the pending-table bookkeeping. Staged members assemble into
-     * wave groups and dispatch whole (Ruling R24); everything else requests singly. A {@code
+     * wave groups and dispatch whole; everything else requests singly. A {@code
      * requestWave} refused because a member picked up work meanwhile falls back to the
      * single-shot request, which is idempotent.
      */
@@ -650,9 +650,9 @@ public final class TilePyramid {
                     continue;
                 }
                 if (batchStaged) {
-                    // The wave-admission order the legacy pump produced: one whole wave at a
-                    // time, each trailing slice released by a finished composition (the
-                    // facade's settled callback runs flushPendingStaged).
+                    // The wave-admission order: one whole wave at a time, each trailing slice
+                    // released by a finished composition (the facade's settled callback runs
+                    // flushPendingStaged).
                     final int cap = scheduler.waveCapacity();
                     final List<TileNode> leading = new ArrayList<>(group.subList(
                         0, Math.min(cap, group.size())
@@ -665,7 +665,7 @@ public final class TilePyramid {
                     parkStaged(entry.getKey(), group);
                     // A parked slice leaves the table when a whole wave has gathered, or at
                     // once when the scheduler is completely quiet - a lone staged candidate
-                    // keeps the single-shot path (PTS parity) instead of waiting for company
+                    // keeps the single-shot path instead of waiting for company
                     // that may never come. A batch pass's parked tail waits for a finished
                     // composition instead.
                     flushPendingStagedLocked(true, slices);
@@ -747,7 +747,7 @@ public final class TilePyramid {
         dispatchSlicesAndSingles(attached, slices, singles);
     }
 
-    /** Outside every monitor: waves go in whole (registered first, Ruling R28); singles singly. */
+    /** Outside every monitor: waves go in whole (registered first); singles singly. */
     private void dispatchSlicesAndSingles(
         final TileSource attached,
         final List<List<TileNode>> slices,
@@ -793,7 +793,7 @@ public final class TilePyramid {
      * Caller must hold the monitor. Folds an epoch mismatch into the stale flag before the
      * scheduler sees the node: the scheduler's own usable-texture check reads only the
      * flag, so a presentation bump must reach it through {@code node.stale}. The caller
-     * hands the node to {@link TileScheduler#request} itself, outside this monitor (§3.11).
+     * hands the node to {@link TileScheduler#request} itself, outside this monitor.
      */
     private void foldEpochIntoStaleLocked(final TileNode node) {
         if (!node.stale && !inputsMatchLocked(node.composedInputs)) {

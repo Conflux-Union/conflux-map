@@ -23,7 +23,7 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * The scheduler mechanism's wave ledger, cheap channel, back-pressure, and cancel/abandon
  * paths, driven through {@link FakeTileSource}: the wave ledger books a dispatched wave's
  * slots as one row until its LAST member finishes; the cheap channel runs past a full ledger
- * without touching it; §3.7's upload term holds queued nodes until the mailbox drains.
+ * without touching it; the upload term holds queued nodes until the mailbox drains.
  */
 class TileSchedulerTest {
 
@@ -161,7 +161,7 @@ class TileSchedulerTest {
             final TileScheduler scheduler = new TileScheduler(executors, uploads);
             scheduler.attachSource(source);
 
-            // Fill the shared mailbox to capacity: §3.7's upload term blocks any new dispatch.
+            // Fill the shared mailbox to capacity: the upload term blocks any new dispatch.
             // Distinct keys - the mailbox merges per key and would collapse repeats to one.
             for (int i = 0; i < UploadMailbox.CAPACITY; i++) {
                 uploads.submit(TileUpdate.fullTile(key(0, 300 + i, 0), new int[0]));
@@ -237,14 +237,6 @@ class TileSchedulerTest {
     }
 
     /**
-     * The staged composition's party guard reads {@code sameWaveInFlight} to decide whether a
-     * registered group's members are all still dispatched members of one live wave, so the
-     * membership must persist from dispatch until each member's own finish - a wave reads whole
-     * while its members run, shrinks one member per staggered finish, and reads empty once the
-     * last one releases. (The guard dissolves a registration whose live count falls short of
-     * its member list; that is the composed side of this pin.)
-     */
-    /**
      * The session teardown's reclaim. A dead session's compose occupying a slot stops counting
      * against admission the moment the session ends - the new session's queued request admits
      * at once instead of waiting for the dead compose's worker - and the dead compose's return
@@ -319,6 +311,13 @@ class TileSchedulerTest {
         }
     }
 
+    /**
+     * The staged composition's party guard reads {@code sameWaveInFlight} to decide whether a
+     * registered group's members are all still dispatched members of one live wave, so the
+     * membership must persist from dispatch until each member's own finish - a wave reads whole
+     * while its members run, shrinks one member per staggered finish, and reads empty once the
+     * last one releases.
+     */
     @Test
     void waveMembershipPersistsUntilEachMemberFinishes() throws Exception {
         final MapExecutors executors = new MapExecutors(3);

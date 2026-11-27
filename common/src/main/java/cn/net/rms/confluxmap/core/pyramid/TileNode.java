@@ -3,10 +3,10 @@ package cn.net.rms.confluxmap.core.pyramid;
 import cn.net.rms.confluxmap.core.model.TileKey;
 
 /**
- * The single owner of one tile's scheduling state (plan P1): demand, work, freshness, and the
+ * The single owner of one tile's scheduling state: demand, work, freshness, and the
  * upload handoff all live here instead of being scattered across per-service collections.
  * {@code work} transitions only inside the pyramid/scheduler monitor; {@code stale},
- * {@code gpu}, and {@code uploadQueued} are volatile for lock-free planner reads (§3.11).
+ * {@code gpu}, and {@code uploadQueued} are volatile for lock-free planner reads.
  */
 public final class TileNode {
     public enum Work { IDLE, QUEUED, RUNNING }

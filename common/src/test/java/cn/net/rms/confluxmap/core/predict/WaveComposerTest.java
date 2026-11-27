@@ -180,7 +180,7 @@ class WaveComposerTest {
     /**
      * Per-member six-stage wall accounting: batched stages credit every member an even share of
      * the batch wall, per-tile stages land in their own buckets, timing-off waves expose null,
-     * and a degenerate timing wave fills the buckets through the retained legacy path.
+     * and a degenerate timing wave fills the buckets through the legacy per-tile path.
      */
     @Test
     void overworldStageNanosFillPerMemberBuckets() throws InterruptedException {
@@ -368,7 +368,7 @@ class WaveComposerTest {
 
     /**
      * With debug timing on, every wave member must account the sampling it consumed - its own
-     * per-tile stage calls plus its share of the shared batch dispatches - the way a legacy
+     * per-tile stage calls plus its share of the shared batch dispatches - the way a
      * single-shot composition does.
      */
     @Test

@@ -67,10 +67,10 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * The predicted plane's {@link TileSource} (plan §3.8): it owns the compose machinery -
+ * The predicted plane's {@link TileSource}: it owns the compose machinery -
  * composeTile/precheckTile/shade, cubiomes sampling, staged wave membership and its assembly
- * seam (Rulings R24/R28), lower-LOD reduce, correction ingest, and the cursor metadata plane.
- * Since the Task 2.9 demand cutover the scheduling state lives in {@link TilePyramid} and
+ * seam, lower-LOD reduce, correction ingest, and the cursor metadata plane.
+ * The scheduling state lives in {@link TilePyramid} and
  * {@link TileScheduler}: the facade {@code PredictionTileService} publishes demand into the
  * pyramid, and this source answers the scheduler's inquiries ({@code serves}, {@code cheapFor},
  * {@code stageable}, {@link #admission()}) and composes the nodes it is handed.
@@ -98,9 +98,9 @@ public final class PredictedTileSource implements TileSource {
 
     /**
      * The scheduling host this source composes for: the stale-event entry points correction
-     * ingest and reduce need, the reload generation the baseline cache key carries, and - from
-     * the 2.9 cutover - the composition lifecycle callbacks the facade's debug timing and
-     * requested-tile tracking ride on, plus the wave-fault dissolve seam (WaveComposer's
+     * ingest and reduce need, the reload generation the baseline cache key carries, the
+     * composition lifecycle callbacks the facade's debug timing and
+     * requested-tile tracking ride on, and the wave-fault dissolve seam (WaveComposer's
      * dissolve is package-private to core.predict, so a member fault around the stages hands
      * the composer back to the host instead of dissolving it here).
      */
@@ -125,7 +125,7 @@ public final class PredictedTileSource implements TileSource {
         void waveMemberFaulted(WaveComposer composer);
 
         /**
-         * Host-side wave construction (Ruling R28): the registered group's exact size, the
+         * Host-side wave construction: the registered group's exact size, the
          * building member's identity snapshot, and the members' origins go in, the composer
          * comes out. The batch-dispatch seam it resolves is package-private to core.predict,
          * so the sampler and batch resolution stay with the facade, which already owns the
@@ -223,13 +223,13 @@ public final class PredictedTileSource implements TileSource {
     private final Set<TileKey> lowerCoverageInFlight = new HashSet<>();
     private final Set<TileKey> missingLowerCoverage = new HashSet<>();
     private long lowerCoverageGeneration;
-    /** The admission policy the pyramid's scheduler dispatches this plane through (Task 2.9). */
+    /** The admission policy the pyramid's scheduler dispatches this plane through. */
     private volatile PredictedAdmission admission;
     /** The owning pyramid, bound at wiring time; staging-table recycling reads its node table. */
     private volatile TilePyramid pyramid;
     /**
-     * Guarded by {@code this}: the wave groups the pyramid's assembly pass registered
-     * (Ruling R28), until every member finished composing. The first member to compose builds
+     * Guarded by {@code this}: the wave groups the pyramid's assembly pass registered,
+     * until every member finished composing. The first member to compose builds
      * the exact-size composer from the registered group; a registration whose members all sit
      * idle without a composer (a refused or cancelled wave) is recycled by the next
      * {@link #stageWave}, and a session change clears the table.
@@ -256,7 +256,7 @@ public final class PredictedTileSource implements TileSource {
      * The shared dependencies live with the facade (one session, one state); {@code pixelMask}
      * is the facade's upload service's mask instance, so the local-authority viewport the
      * capture side publishes governs these compositions too. The upload queue itself stays
-     * facade-side: since I6 this source never enqueues updates - the pyramid's commit does.
+     * facade-side: this source never enqueues updates - the pyramid's commit does (I6).
      */
     public PredictedTileSource(
         final SessionGuard sessionGuard,
@@ -284,7 +284,7 @@ public final class PredictedTileSource implements TileSource {
      * compose time; once real coverage changes under it, that mask overstates prediction until
      * a recompose lands - and only the current viewport's LOD recomposes, so out-of-viewport
      * tiles keep their stale mark here while their nodes stay fresh. View-mode staleness is not
-     * tracked here (D7): it is the presentation epoch the pyramid's node comparison carries. The
+     * tracked here: it is the presentation epoch the pyramid's node comparison carries. The
      * frame planner consults this to order the planes: a current tile draws above the real one,
      * a stale one below it, so real data always wins where it exists.
      */
@@ -317,14 +317,14 @@ public final class PredictedTileSource implements TileSource {
                 && owner.sameWaveInFlight(staged.members) != staged.members.size()) {
             // The registration's party can never assemble: a refused requestWave fell back to
             // per-member requests, so a member is composing outside the wave - or settled
-            // before the registration existed - and the exact-size barrier would wait forever
-            // (the gated-gametest viewport-load stall). Dissolve, then compose single-shot.
+            // before the registration existed - and the exact-size barrier would wait forever.
+            // Dissolve, then compose single-shot.
             host.waveMemberFaulted(staged.composer);
             LOGGER.debug("staged wave party mismatch; composing {} solo", key);
             staged = null;
         }
         final int index = staged == null ? -1 : staged.members.indexOf(key);
-        // Ruling R25: the compose context is read once, here, as one snapshot, and never
+        // The compose context is read once, here, as one snapshot, and never
         // re-read mid-compose - the composition runs under the values as of compose start,
         // not as of request time.
         final long token = sessionGuard.current().token();
@@ -353,7 +353,7 @@ public final class PredictedTileSource implements TileSource {
                 stagedFinished(staged);
             }
         }
-        // Identity gate (§3.3, the finish-time parity of the legacy dispatch): a composition
+        // Identity gate: a composition
         // whose reload generation or Nether pivot moved underneath it is dropped - nothing is
         // committed, cached, or uploaded, and the node's next demand refresh recomposes it.
         final boolean identityHolds = composition != null
@@ -363,7 +363,7 @@ public final class PredictedTileSource implements TileSource {
             composition = null;
         } else {
             // The cache-side products land while the worker still runs, before the pyramid's
-            // commit enqueues the update (the same order the legacy finish path used).
+            // commit enqueues the update.
             commitComposition(key, composition);
         }
         host.compositionSettled(key, composition, timing && composeStartNanos != 0L
@@ -372,7 +372,7 @@ public final class PredictedTileSource implements TileSource {
     }
 
     /**
-     * Deviation 3: a mip/baseline hit needs only shade and mask. The decision runs the same
+     * A mip/baseline hit needs only shade and mask. The decision runs the same
      * cache-plane lookup the compose itself will run, under the same live snapshot the compose
      * would read, so a hit admitted through the cheap channel is the same hit the composition
      * would land. None of the lookup's materialisation runs here: the probe only reads the
@@ -388,7 +388,7 @@ public final class PredictedTileSource implements TileSource {
     }
 
     /**
-     * Ruling R24: the staged skeleton serves seeded, non-superflat Overworld terrain tiles of
+     * The staged skeleton serves seeded, non-superflat Overworld terrain tiles of
      * one layer and LOD. Everything else (biome view, Nether, End, superflat, unseeded) keeps
      * the single-shot path; the per-member precheck re-validates all of this at compose time.
      */
@@ -411,7 +411,7 @@ public final class PredictedTileSource implements TileSource {
     }
 
     /**
-     * Ruling R28: registers one formed group's size and members. Recorded before the wave is
+     * Registers one formed group's size and members. Recorded before the wave is
      * requested (the request pumps, and a worker can reach the first member's compose before
      * the pyramid's assembly call returns); a refused or cancelled wave leaves the entry until
      * the next staging pass recycles it.
@@ -431,7 +431,7 @@ public final class PredictedTileSource implements TileSource {
 
     /**
      * The admission order is the pyramid-side PredictedAdmission; the plane owner binds it
-     * before {@code attachSource} so the scheduler caches the real policy (Task 2.9).
+     * before {@code attachSource} so the scheduler caches the real policy.
      */
     @Override
     public AdmissionPolicy admission() {
@@ -443,7 +443,7 @@ public final class PredictedTileSource implements TileSource {
         this.admission = bound;
     }
 
-    /** Binds the owning pyramid; staging-table recycling reads its node table (Task 2.9). */
+    /** Binds the owning pyramid; staging-table recycling reads its node table. */
     public void bindPyramid(final TilePyramid bound) {
         this.pyramid = bound;
     }
@@ -486,12 +486,12 @@ public final class PredictedTileSource implements TileSource {
     }
 
     /**
-     * The group's composer, built by the first member to compose from the registered group
-     * (Ruling R28) - the exact party count the batch seam and the barrier protocol need. The
-     * expiry supplier carries the building member's identity snapshot; today's admission-time
-     * capture happened on the dispatching thread instead of the composing one, a difference
-     * the R25 report argument covers. The sampler and batch resolution live host-side: the
-     * batch-dispatch seam is package-private to core.predict.
+     * The group's composer, built by the first member to compose from the registered group -
+     * the exact party count the batch seam and the barrier protocol need. The expiry supplier
+     * carries the building member's identity snapshot, read on the composing thread like every
+     * other compose input, not captured at admission time on the dispatching thread. The sampler
+     * and batch resolution live host-side: the batch-dispatch seam is package-private to
+     * core.predict.
      */
     private synchronized WaveComposer waveFor(
         final StagedWave staged,
@@ -561,8 +561,8 @@ public final class PredictedTileSource implements TileSource {
 
     /**
      * Writes the mode; returns false when it did not change, in which case the caller does
-     * nothing. The staleness itself travels through the presentation epoch the caller bumps
-     * (D7) - no stale set is walked for a view-mode switch.
+     * nothing. The staleness itself travels through the presentation epoch the caller bumps -
+     * no stale set is walked for a view-mode switch.
      */
     public boolean beginViewModeChange(final PredictionViewMode nextMode) {
         if (nextMode == viewMode) {
@@ -572,7 +572,7 @@ public final class PredictedTileSource implements TileSource {
         return true;
     }
 
-    /** As {@link #realCoverageStaleSnapshot()} for the real-coverage staleness set. */
+    /** A snapshot of the tiles marked stale because the real coverage under them changed. */
     public List<TileKey> realCoverageStaleSnapshot() {
         synchronized (this) {
             return new ArrayList<>(staleRealCoverageTiles);
@@ -599,7 +599,7 @@ public final class PredictedTileSource implements TileSource {
 
     /**
      * Writes the style; returns true when it changed. The caller bumps the style's
-     * presentation epoch on a change (D7) - the caches stay, only shading requeues.
+     * presentation epoch on a change - the caches stay, only shading requeues.
      */
     public boolean setMapColorStyle(final MapColorStyle style) {
         final MapColorStyle next = style == null ? MapColorStyle.CONFLUX : style;
@@ -643,8 +643,8 @@ public final class PredictedTileSource implements TileSource {
     /**
      * Applies a MapQuality tier: the tier's tile count stays the input and translates 1:1 into
      * per-entry byte budgets sized on the measured per-entry cost - the sample worst case and
-     * the uncorrected derived entry, separate per plane (Decision 1 + 2, Deviation 7). The
-     * legacy 256-entry sample clamp is gone, so the 512/1024 tiers pass through unscaled.
+     * the uncorrected derived entry, separate per plane. No entry-count clamp narrows the
+     * budgets, so the 512/1024 tiers pass through unscaled.
      */
     public void setCacheLimit(final int limit) {
         mipCache.setBudget((long) limit * PredictionMipCache.DERIVED_ENTRY_BYTES);
@@ -732,10 +732,10 @@ public final class PredictedTileSource implements TileSource {
             baselineCache.clear();
             lowerCoverageQueue.clear();
             missingLowerCoverage.clear();
-            // R37: dissolve every live wave composer before the registration table clears.
+            // Dissolve every live wave composer before the registration table clears.
             // The reclaim releases the dead session's slots, but a composer left standing
-            // parks its arrived members on the barrier until the net's cap - the R36 rerun
-            // paid the full thirty seconds. dissolve is idempotent; the mates leave through
+            // parks its arrived members on the barrier until the safety net's cap fires.
+            // dissolve is idempotent; the mates leave through
             // the ordinary null-settle path, and a member task still queued past this point
             // runs solo off the vanished registration. The host calls themselves run outside
             // the monitor (this class's own lock rule): the composers are snapshotted here
@@ -1976,7 +1976,7 @@ public final class PredictedTileSource implements TileSource {
                 reduced = reduceFreshChildren(parent, token, nowMillis);
             }
             if (reduced != null) {
-                // I6 (§3.4): the reduce writes the derived plane only. The parent's GPU texture
+                // I6: the reduce writes the derived plane only. The parent's GPU texture
                 // comes from the pyramid scheduling a compose, which re-shades through the same
                 // reconstructGrids -> reapplyCachedLayering -> shade seam a cache hit uses. The
                 // metadata goes down now so the cursor readouts work without waiting for that

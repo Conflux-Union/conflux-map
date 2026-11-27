@@ -35,7 +35,7 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
- * The real plane's facade (§3.10): capture events, viewport demand, texture notifications, and
+ * The real plane's facade: capture events, viewport demand, texture notifications, and
  * the direct compose path of {@code PredictionTileService}'s sibling pyramid. Composition and
  * scheduling live in the shared machinery this class wires at construction - its own {@link
  * TilePyramid} + {@link TileScheduler} + {@link RealAdmission} + {@link RealTileSource}, the
@@ -73,7 +73,7 @@ public final class TileService {
      */
     private volatile RegionCacheService regionCache;
     /**
-     * The disk-preload cursor, moved to {@link ViewportRegionPrefetch}; this facade offers
+     * The disk-preload cursor, owned by {@link ViewportRegionPrefetch}; this facade offers
      * each published viewport to it and clears it with the session state.
      */
     private final ViewportRegionPrefetch viewportRegionPrefetch;
@@ -85,7 +85,7 @@ public final class TileService {
     private volatile Consumer<TileKey> predictedEvictionListener = ignored -> { };
     /** The predicted-pixel alpha mask and the local-authority viewport it reads. */
     private final RealCoverageMask realCoverageMask;
-    /** The moved compose machinery this facade delegates composition and capture computation to. */
+    /** The compose machinery this facade delegates composition and capture computation to. */
     private final RealTileSource source;
 
     public TileService(
@@ -101,8 +101,8 @@ public final class TileService {
         this.realCoverageMask = new RealCoverageMask(mapWorlds::current);
         this.viewportRegionPrefetch =
             new ViewportRegionPrefetch(() -> regionCache == null ? null : regionCache.current());
-        // The config parameter is the facade's fixed construction contract (D4); the compose
-        // machinery reads it through the source since the 3.2 move.
+        // The facade's constructor signature is part of its public contract, so config stays a
+        // parameter; the compose machinery reads it through RealTileSource.
         this.source = new RealTileSource(mapWorlds, config, daylightModel);
         this.epochs = new InputEpochs();
         this.admission = new RealAdmission();
@@ -134,7 +134,7 @@ public final class TileService {
 
     /**
      * Registers the prediction plane's drain notification, on the {@link
-     * #bindPredictedUploadReloader} precedent (Task 2.9, Rulings R7/R23): fired after every
+     * #bindPredictedUploadReloader} precedent: fired after every
      * {@link #drainUploads}, so the plane's pyramid learns which of its queued updates
      * became render-thread work (the texture-landed half) and that freed upload room exists
      * (the scheduler's back-pressure release).
@@ -143,7 +143,7 @@ public final class TileService {
         predictedDrainListener = listener == null ? ignored -> { } : listener;
     }
 
-    /** Registers the prediction plane's eviction notification (Task 2.9, Ruling R23). */
+    /** Registers the prediction plane's eviction notification. */
     public void bindPredictedEvictionListener(final Consumer<TileKey> listener) {
         predictedEvictionListener = listener == null ? ignored -> { } : listener;
     }
@@ -174,7 +174,7 @@ public final class TileService {
     /**
      * Main thread, from the session tracker: the session is identity, so every node, parked
      * payload, and queued upload dies (the epoch bump discards in-flight results at commit -
-     * every domain is identity here, the PTS teardown shape).
+     * every domain is identity here).
      */
     public void onSessionChanged(final SessionGuard.Session session) {
         pyramid.clearDemand(DemandRegistry.FULLSCREEN);
@@ -216,7 +216,7 @@ public final class TileService {
     }
 
     /**
-     * Publishes one rendering surface's viewport as a demand consumer (§3.2): the rect anchors
+     * Publishes one rendering surface's viewport as a demand consumer: the rect anchors
      * that consumer's geometric demand - pure anchoring, no node is created and no work is
      * queued here - while the per-slot entries arrive through {@link #requestTile}. Both
      * surfaces publish every frame and the demand registry unions their windows, so the
@@ -404,8 +404,8 @@ public final class TileService {
      * One capture event's effect on a single tile, parked for the batch's closing pass: a key
      * with no node has no texture to keep fresh (the pyramid's {@code markStale} never creates
      * nodes either), a served key parks its incremental payload. The stale marks go out only
-     * after the whole batch merged - the legacy shape, where one compose saw every event's
-     * payload instead of one compose per event.
+     * after the whole batch merged, so one compose sees every event's payload instead of one
+     * compose per event.
      */
     private void parkForCapture(final TileKey key, final DirtyWork work, final Set<TileKey> affected) {
         if (!pyramid.hasNode(key)) {
@@ -449,20 +449,20 @@ public final class TileService {
 
     /**
      * Called (from {@code McDaylightTracker}) whenever {@link DaylightModel}'s quantized bucket
-     * changes: bumps the LIGHTING epoch (§3.3); the next demand refresh discovers the mismatch
+     * changes: bumps the LIGHTING epoch; the next demand refresh discovers the mismatch
      * per node and recomposes it, so coarse LODs follow the same daylight the LOD-0 minimap
      * recomposed with, and nothing resident is cleared. The bump is global by construction -
      * non-current worlds hold no nodes after {@code forgetWorldsOtherThan}. A texture whose
      * backing regions were evicted to disk keeps its pixels (the recompose claims nothing) and
-     * is softened in place by the render side's {@code relightStale}. The token is kept as the
-     * call contract (D4); the current-session gate died with the walk.
+     * is softened in place by the render side's {@code relightStale}. The token stays in the
+     * signature as part of the facade's call contract only; the method does not gate on it.
      */
     public void markSurfaceRelit(final long token) {
         pyramid.invalidateAll(InputEpochs.Input.LIGHTING);
     }
 
     /**
-     * Re-shades queued and resident real tiles at the new map colour style (D7): the style
+     * Re-shades queued and resident real tiles at the new map colour style: the style
      * epoch bumps and the next demand refresh recomposes each stale node - nothing is
      * cleared.
      */
@@ -471,7 +471,7 @@ public final class TileService {
     }
 
     /**
-     * Re-shades queued and resident real tiles at the new global light state (D7): the
+     * Re-shades queued and resident real tiles at the new global light state: the
      * lighting epoch bumps and the next demand refresh recomposes each stale node - nothing
      * is cleared.
      */
@@ -480,7 +480,7 @@ public final class TileService {
     }
 
     /**
-     * Re-shades queued and resident real tiles at the new void-column colour (D7): the void
+     * Re-shades queued and resident real tiles at the new void-column colour: the void
      * epoch bumps and the next demand refresh recomposes each stale node - nothing is
      * cleared. The predicted plane's counterpart is {@code PredictionTileService#
      * setVoidColumnColor}.
@@ -531,7 +531,7 @@ public final class TileService {
      */
     public void forgetTile(final TileKey key) {
         pyramid.textureEvicted(key);
-        // The listener takes the prediction pyramid's lock (Task 2.9).
+        // The listener takes the prediction pyramid's lock.
         predictedEvictionListener.accept(key);
     }
 
@@ -539,9 +539,9 @@ public final class TileService {
      * Render thread: {@code key} has a texture again. Normally {@link #requestTile} already said
      * so, but an upload composed before an eviction can land after it - and a tile the renderer
      * holds while this service has forgotten it is exactly the tile that would freeze on screen,
-     * since {@code bind} only re-requests a texture that is missing outright. The body is the thin
-     * {@link TilePyramid#uploadLanded} notification (§3.10, Ruling R46): the residency sets died
-     * with the facade rewrite; the signature stays (D4).
+     * since {@code bind} only re-requests a texture that is missing outright. The body is the
+     * thin {@link TilePyramid#uploadLanded} notification; the method stays because it is part
+     * of the facade's API.
      */
     public void retainTile(final TileKey key) {
         pyramid.uploadLanded(key);
@@ -566,9 +566,10 @@ public final class TileService {
     }
 
     /**
-     * Public entry point for a composer that isn't this class's own pyramid (see {@code
-     * core.predict.PredictionTileService}) to share this same bounded, key-deduped upload queue
-     * instead of maintaining a second one.
+     * Retained as part of the facade's public API; production has no caller - the pyramid's
+     * {@code commit} enqueues every produced tile. A composer outside this class's own pyramid
+     * would call this to share the bounded, key-deduped upload queue instead of maintaining a
+     * second one.
      */
     public void submitUpload(final TileUpdate update) {
         uploads.submit(update);
@@ -583,7 +584,7 @@ public final class TileService {
      * Render thread: pop up to {@code max} freshly-composed tiles to upload to the GPU. The
      * drained real keys become resident textures (the same landed notification the texture
      * manager issues per fresh upload, idempotent), and the freed upload room releases the
-     * scheduler's back-pressure. After every drain (Ruling R7): the prediction plane learns its
+     * scheduler's back-pressure. After every drain: the prediction plane learns its
      * landed keys and that upload room freed; fired outside every monitor.
      */
     public List<TileUpdate> drainUploads(final int max) {

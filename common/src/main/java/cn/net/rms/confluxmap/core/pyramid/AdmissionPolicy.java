@@ -3,7 +3,7 @@ package cn.net.rms.confluxmap.core.pyramid;
 import cn.net.rms.confluxmap.core.model.TileKey;
 
 /**
- * §3.7 admission strategy, injected by the source: the mechanism ({@link TileScheduler}) owns
+ * Admission strategy, injected by the source: the mechanism ({@link TileScheduler}) owns
  * slots, back-pressure, and the wave ledger, while the policy decides what order work is
  * admitted in. Implementations must be pure and cheap - they are consulted under the
  * scheduler monitor on every dispatch decision.

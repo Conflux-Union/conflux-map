@@ -35,7 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The per-event invalidation contract of plan §3.4 (Task 2.10): real-coverage and authority
+ * The per-event invalidation contract: real-coverage and authority
  * events mark stale without deleting any plane, a correction invalidates exactly its tile and
  * ancestors, the lower-LOD reduce writes the derived plane only and never enqueues an update
  * (I6), and a presentation bump leaves both caches byte-identical while requeueing shading.
@@ -126,7 +126,7 @@ class PredictionInvalidationRulesTest {
     /**
      * A real-coverage event (local exploration stores a chunk) must leave every derived entry
      * in place - the recompose re-shades through the cached planes instead of paying the plane
-     * rebuild again (§3.5: re-composition never deletes a plane). Both chain entries are alive
+     * rebuild again: re-composition never deletes a plane. Both chain entries are alive
      * at once because compositions invalidate only their own coarser ancestors as they land.
      */
     @Test
@@ -168,7 +168,7 @@ class PredictionInvalidationRulesTest {
     }
 
     /**
-     * Pins the surviving correction rule (§3.4): a correction patch invalidates exactly the
+     * Pins the surviving correction rule: a correction patch invalidates exactly the
      * patched tile and its ancestors on the derived plane, while the sample plane and every
      * other chain stay untouched.
      */
@@ -337,7 +337,7 @@ class PredictionInvalidationRulesTest {
     }
 
     /**
-     * §3.4: a player crossing chunks (the local-authority boundary moving) re-shades only the
+     * A player crossing chunks (the local-authority boundary moving) re-shades only the
      * nodes holding server state - a serverless tile's pixels do not depend on the boundary,
      * so the jitter must not recompose it nor mark it stale.
      */
@@ -385,7 +385,7 @@ class PredictionInvalidationRulesTest {
     }
 
     /**
-     * D7: a presentation bump (the map color style here; gamma rides the same epochs) leaves
+     * A presentation bump (the map color style here; gamma rides the same epochs) leaves
      * both caches byte-identical and requeues only shading - the next viewport anchor
      * recomposes the demanded node from the cached planes without sampling again.
      */
@@ -436,7 +436,7 @@ class PredictionInvalidationRulesTest {
     }
 
     /**
-     * The composition root's reload surface (Ruling R32): the manual reload path bumps the
+     * The composition root's reload surface: the manual reload path bumps the
      * style epoch even when the style value itself did not change - a re-shade, not an
      * identity clear - while a style write that reports no change must not reshade at all.
      */
@@ -485,7 +485,7 @@ class PredictionInvalidationRulesTest {
         }
     }
 
-    /** The composition root's gamma surface (Ruling R32): a LIGHTING bump requeues shading. */
+    /** The composition root's gamma surface: a LIGHTING bump requeues shading. */
     @Test
     void lightingBumpReshadesFromCachedPlanes() throws InterruptedException {
         Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");

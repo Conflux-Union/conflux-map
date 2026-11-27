@@ -12,11 +12,10 @@ import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
 /**
- * The shared mailbox's tier split (plan §8 2c last clause, risk R6): the drain returns
- * urgent/viewport-tier updates before ring-band ones, so prefetch uploads can no longer queue
- * ahead of visible tiles inside one {@code UPLOADS_PER_FRAME} pass (Ruling R7 - the split
- * changes which updates a pass returns, not how often it runs). Bands keep submission order;
- * the legacy tier-less submits (the real plane's pump, which only composes viewport tiles)
+ * The shared mailbox's tier split: the drain returns urgent/viewport-tier updates before
+ * ring-band ones, so prefetch uploads cannot queue ahead of visible tiles inside one
+ * {@code UPLOADS_PER_FRAME} pass (the split changes which updates a pass returns, not how
+ * often it runs). Bands keep submission order; the tier-less submits (no tier passed)
  * count as visible work.
  */
 class UploadMailboxTest {
@@ -24,7 +23,7 @@ class UploadMailboxTest {
     @Test
     void drainPrefersHigherTierUpdates() {
         final UploadMailbox mailbox = new UploadMailbox(ignored -> { });
-        // Ring entries submitted first: under the old FIFO drain they would come back first.
+        // Ring entries submitted first: the drain still returns the visible band ahead of them.
         mailbox.submit(full(key(10, 0)), DemandRegistry.RING);
         mailbox.submit(full(key(10, 1)), DemandRegistry.RING);
         mailbox.submit(full(key(10, 2)));

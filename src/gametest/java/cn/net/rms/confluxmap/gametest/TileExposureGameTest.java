@@ -38,11 +38,10 @@ package cn.net.rms.confluxmap.gametest;
  * forces its window: with the LOD 0 working set resident it drops every coarser texture
  * ({@code TileTextureManager#releaseAboveLod0ForTest} - coarser levels such as the blur
  * backdrop's LOD 1 or the prediction plane's mip parents otherwise cover the same cells a
- * one-level stitch would) and holds the uploads
- * ({@code TileTextureManager#holdUploadsForTest}) across the first {@code HOLD_FRAMES} sampled
- * frames, so the
- * composed LOD 2 tiles stay queued and those frames see non-EXACT LOD 2 slots whose deepest
- * resident level is LOD 0 - a state only the descendant stitching can cover. At least one such
+ * one-level stitch would) and holds the uploads ({@code TileTextureManager#holdUploadsForTest})
+ * across the first {@code HOLD_FRAMES} sampled frames, so the composed LOD 2 tiles stay queued
+ * and those frames see non-EXACT LOD 2 slots whose deepest resident level is LOD 0 - a state
+ * only the descendant stitching can cover. At least one such
  * frame must be sampled, so a run that missed the window fails instead of passing on nothing.
  * With the planner's level-by-level descendant stitching in place both scenarios hold; reverting
  * the stitching fails the jump scenario's assertion again - the red that shows the metric
@@ -100,7 +99,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$                     + lod0Keys.size() + " limit=" + defaultLimit + ")"
 //$$             );
 //$$         }
-//$$         // Force the window (R22 of the plan's ledger): while LOD0 composes, coarser tiles
+//$$         // Force the window: while LOD0 composes, coarser tiles
 //$$         // (the blur backdrop's LOD1, the prediction plane's mip parents) become resident
 //$$         // and a one-level stitch would cover the same cells the level-by-level stitch does.
 //$$         // Drop everything above LOD0 and hold the uploads atomically, so a non-EXACT slot

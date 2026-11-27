@@ -19,7 +19,7 @@ import org.junit.jupiter.api.Test;
  * The two rendering surfaces publish viewports into the same composer, and neither publish
  * may evict the other's demand: the fullscreen map opening must not stop the minimap's tiles
  * from recomposing on capture, and the minimap must keep working while a coarse fullscreen
- * window is published. This is the multi-consumer demand seam (the plan's root cause 6).
+ * window is published. This is the multi-consumer demand seam.
  */
 class TileServiceConsumerViewportTest {
     @Test

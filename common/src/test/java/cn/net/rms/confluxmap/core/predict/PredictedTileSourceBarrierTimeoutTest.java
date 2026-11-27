@@ -33,12 +33,11 @@ import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 
 /**
- * The sixth member's grave, reproduced end to end (Ruling R35's barrier net pin): a staged
- * six-member wave is accepted, but its sixth compose task queues behind a non-compose job.
- * The session tears down (the staged registration and the wave ledger both clear) before that
- * sixth task runs, so its compose finds no registration and runs solo while its five arrived
- * mates wait on a barrier whose party can never assemble. That parked the five workers forever
- * in the gated-gametest viewport-load stall. The net releases them: they time out, dissolve,
+ * A staged six-member wave is accepted, but its sixth compose task queues behind a non-compose
+ * job. The session tears down (the staged registration and the wave ledger both clear) before
+ * that sixth task runs, so its compose finds no registration and runs solo while its five
+ * arrived mates wait on a barrier whose party can never assemble - without the net the five
+ * workers would park forever. The net releases them: they time out, dissolve,
  * their keys compose again as singles, the dissolution lands on the wave-observation list, and
  * the dead registration leaves the table so the keys re-stage cleanly.
  */
@@ -181,7 +180,7 @@ class PredictedTileSourceBarrierTimeoutTest {
     }
 
     /**
-     * The stall's exact sequence: the whole wave accepted with one compose task parked behind a
+     * The exact sequence: the whole wave accepted with one compose task parked behind a
      * non-compose job, the session tearing down before that task runs, and the blocker's release
      * sending the sixth member into a solo compose its five barrier-bound mates never see.
      */
@@ -189,8 +188,8 @@ class PredictedTileSourceBarrierTimeoutTest {
         final List<TileNode> members = h.waveNodes();
         h.source.stageWave(members);
 
-        // Occupy one worker with a non-compose job, exactly as the stall's structure query
-        // occupied Worker-5: the wave's six compose tasks can then place only five workers.
+        // Occupy one worker with a non-compose job: the wave's six compose tasks can then
+        // place only five workers.
         final CountDownLatch blocker = new CountDownLatch(1);
         final AtomicBoolean blockerStarted = new AtomicBoolean();
         h.executors.workers().execute(() -> {
@@ -209,15 +208,15 @@ class PredictedTileSourceBarrierTimeoutTest {
         assertTrue(awaitTrue(() -> h.started.size() >= 5, 5_000),
             "the five placed members must reach their composes");
 
-        // Session teardown while the sixth task still queues (the stall's teardown subset).
+        // Session teardown while the sixth task still queues.
         h.source.clearCachedState();
         h.scheduler.clearWaves();
 
         blocker.countDown();   // the sixth member's compose now runs - solo, registration gone
 
-        // R36: the teardown abandons the arrived members' slots, so the scheduler reads idle
+        // The teardown abandons the arrived members' slots, so the scheduler reads idle
         // at once; the release this scenario proves is the members' own settles - the teardown
-        // dissolves the dead wave itself (R37), so the members settle at once and every key
+        // dissolves the dead wave itself, so the members settle at once and every key
         // lands its composition (null or solo real).
         assertTrue(awaitTrue(() -> h.settledKeys.size() >= 6, 10_000),
             "the five arrived members must be released by the teardown's dissolve; an "
@@ -248,7 +247,7 @@ class PredictedTileSourceBarrierTimeoutTest {
     void aWaveWhoseSixthMemberArrivesLateReleasesItsArrivedMembers() throws Exception {
         try (Harness h = new Harness()) {
             runLeakScenario(h);
-            // R37: the teardown's dissolve releases the wave before the net's cap can fire,
+            // The teardown's dissolve releases the wave before the net's cap can fire,
             // so the observation list records the staging alone. The net's own timing keeps
             // its dedicated composer-level pin in WaveComposerBarrierTimeoutTest.
             assertEquals(List.of(6), h.admitted,
@@ -260,8 +259,8 @@ class PredictedTileSourceBarrierTimeoutTest {
     }
 
     /**
-     * The R36 rerun's tax, pinned: the reclaim releases the dead session's slots, but before
-     * R37 the composer stood untouched, so the five parked mates paid the full barrier cap
+     * The reclaim alone releases the dead session's slots but leaves the composer standing,
+     * so the five parked mates would pay the full barrier cap
      * (thirty seconds in production, the cap here) before the net dissolved the wave. The
      * teardown must dissolve the composer itself: the mates settle at once, and the net's
      * timeout notice never fires.

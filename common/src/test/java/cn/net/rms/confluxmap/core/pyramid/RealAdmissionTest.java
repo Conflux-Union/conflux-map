@@ -12,8 +12,8 @@ import cn.net.rms.confluxmap.core.model.WorldIdentity;
  * The real plane's admission order, pinned against {@code TileService.nearestDirty}'s
  * semantics: demand tiers dominate (URGENT &gt; VIEWPORT &gt; RING), the visible tiers
  * submit in viewport row-major order regardless of viewpoint distance, and the RING band
- * measures the squared distance from the tile's CENTER (origin plus {@code 128L << lod},
- * TileService.java:786-789) to the published viewpoint, row-major breaking ties.
+ * measures the squared distance from the tile's CENTER (origin plus {@code 128L << lod})
+ * to the published viewpoint, row-major breaking ties.
  */
 class RealAdmissionTest {
 
@@ -73,7 +73,7 @@ class RealAdmissionTest {
 
         // A LOD4 tile's center uses its own half edge, 128L << 4 = 2048: with the viewpoint at
         // (2560, 2560), slot (0,0) wins under the per-LOD key; a fixed LOD0-sized offset would
-        // hand the win to slot (1,1) (TileService.java:784-785's comment case).
+        // hand the win to slot (1,1).
         admission.setViewpoint(2560, 2560);
         final TileNode coarseNear = node(DemandRegistry.RING, 4, 0, 0);
         final TileNode coarseFar = node(DemandRegistry.RING, 4, 1, 1);
