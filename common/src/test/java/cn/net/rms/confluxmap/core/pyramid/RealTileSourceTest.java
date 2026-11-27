@@ -132,9 +132,7 @@ class RealTileSourceTest {
         Fixture() {
             mapWorlds.switchSession(session);
             world = mapWorlds.current();
-            source = new RealTileSource(
-                mapWorlds, executors, new ConfluxConfig(), new DaylightModel(), () -> null
-            );
+            source = new RealTileSource(mapWorlds, new ConfluxConfig(), new DaylightModel());
         }
 
         TileKey key(final String layerId) {

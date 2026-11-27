@@ -104,7 +104,7 @@ public final class TileService {
             new ViewportRegionPrefetch(() -> regionCache == null ? null : regionCache.current());
         // The config parameter is the facade's fixed construction contract (D4); the compose
         // machinery reads it through the source since the 3.2 move.
-        this.source = new RealTileSource(mapWorlds, executors, config, daylightModel, () -> regionCache);
+        this.source = new RealTileSource(mapWorlds, config, daylightModel);
         this.epochs = new InputEpochs();
         this.admission = new RealAdmission();
         this.scheduler = new TileScheduler(executors, uploads);

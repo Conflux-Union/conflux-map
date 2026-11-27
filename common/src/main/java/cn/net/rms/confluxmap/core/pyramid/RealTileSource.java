@@ -1,6 +1,5 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
-import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.color.BiomeColorPalette;
 import cn.net.rms.confluxmap.core.color.DaylightModel;
 import cn.net.rms.confluxmap.core.color.LightTint;
@@ -18,7 +17,6 @@ import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
-import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.BiomeTileKeys;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
@@ -30,7 +28,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
-import java.util.function.Supplier;
 
 /**
  * The real plane's compose machinery (§3.8): the three composeTile paths, the LOD
@@ -59,17 +56,12 @@ public final class RealTileSource implements TileSource {
 
     public RealTileSource(
         final MapWorldService mapWorlds,
-        final MapExecutors executors,
         final ConfluxConfig config,
-        final DaylightModel daylightModel,
-        final Supplier<RegionCacheService> regionCache
+        final DaylightModel daylightModel
     ) {
         this.mapWorlds = mapWorlds;
         this.config = config;
         this.daylightModel = daylightModel;
-        // The facade owns the worker dispatch and the backing-region await, so the executors
-        // and the late-bound regionCache supplier of the fixed construction contract have no
-        // 3.2 reader; store them when a consumer exists.
     }
 
     /** Binds the admission policy the pyramid's scheduler dispatches this plane through. */
