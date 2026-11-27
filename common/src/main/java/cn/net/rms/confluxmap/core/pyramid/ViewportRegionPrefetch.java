@@ -24,9 +24,9 @@ public final class ViewportRegionPrefetch {
     private final Supplier<RegionDiskCache> cache;
 
     /**
-     * The viewport the recorded cursor is traversing; nulled by a viewport change or a session
-     * clear. Guarded by {@code this}: the currency reference the offer guards compare against,
-     * the parity of the owner's live viewport-field check.
+     * The viewport the recorded cursor is traversing; the offer compares against it to detect a
+     * change (the parity of the owner's former live viewport-field check), while a clear or a
+     * session reset nulls it. Guarded by {@code this}.
      */
     private ViewportRect active;
 
@@ -74,13 +74,14 @@ public final class ViewportRegionPrefetch {
         final int regionsPerTile = 1 << active.lod();
         final long regionsPerTileSquared = (long) regionsPerTile * regionsPerTile;
         final long total = tileWidth * tileHeight * regionsPerTileSquared;
-        synchronized (this) {
-            this.active = active;
-        }
         final long cursorAtRead;
         synchronized (this) {
-            // A reset that landed since the record above nulled the traversal; skip a cleared viewport.
-            if (!active.equals(this.active) || cursor >= total) {
+            // The moved TileService.setViewport changed-branch reset: a new rect or a reset-nulled traversal restarts the cursor.
+            if (!active.equals(this.active)) {
+                cursor = 0L;
+            }
+            this.active = active;
+            if (cursor >= total) {
                 return;
             }
             cursorAtRead = cursor;

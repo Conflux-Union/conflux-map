@@ -35,7 +35,7 @@ import java.util.function.Predicate;
 
 /**
  * The real plane's facade (§3.10): capture events, viewport demand, texture notifications, and
- * the direct compose path of {@link PredictionTileService}'s sibling pyramid. Composition and
+ * the direct compose path of {@code PredictionTileService}'s sibling pyramid. Composition and
  * scheduling live in the shared machinery this class wires at construction - its own {@link
  * TilePyramid} + {@link TileScheduler} + {@link RealAdmission} + {@link RealTileSource}, the
  * shape the prediction facade uses - and this class only translates between the render
@@ -421,12 +421,12 @@ public final class TileService {
     public record RegionUnit(int x, int z) {
     }
 
-    /** Delegates to {@link RealCoverageMask}; the masking contract lives there. */
+    /** Delegation kept for the mask tests; production reads {@link RealCoverageMask} directly. */
     public void maskKnownRealPixels(final TileKey realKey, final int[] predictedPixels) {
         realCoverageMask.maskKnownRealPixels(realKey, predictedPixels);
     }
 
-    /** Delegates to {@link RealCoverageMask}; the masking contract lives there. */
+    /** Delegation kept for the mask tests; production reads {@link RealCoverageMask} directly. */
     public void maskPredictedPixels(
         final TileKey realKey,
         final int[] predictedPixels,
@@ -436,6 +436,7 @@ public final class TileService {
         realCoverageMask.maskPredictedPixels(realKey, predictedPixels, corrections, profile);
     }
 
+    /** Delegation kept for the mask tests; production reads {@link RealCoverageMask} directly. */
     public void maskPredictedPixels(
         final TileKey realKey,
         final int[] predictedPixels,
@@ -538,7 +539,9 @@ public final class TileService {
      * Render thread: {@code key} has a texture again. Normally {@link #requestTile} already said
      * so, but an upload composed before an eviction can land after it - and a tile the renderer
      * holds while this service has forgotten it is exactly the tile that would freeze on screen,
-     * since {@code bind} only re-requests a texture that is missing outright.
+     * since {@code bind} only re-requests a texture that is missing outright. The body is the thin
+     * {@link TilePyramid#uploadLanded} notification (§3.10, Ruling R46): the residency sets died
+     * with the facade rewrite; the signature stays (D4).
      */
     public void retainTile(final TileKey key) {
         pyramid.uploadLanded(key);
