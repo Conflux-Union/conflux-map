@@ -504,7 +504,12 @@ public final class TilePyramid {
         }
     }
 
-    public TileNode nodeForTest(final TileKey key) {
+    /**
+     * The live node for {@code key}, or null when no surface has demanded the slot (or the
+     * node was pruned). The predicted source reads the node's work state to recycle its
+     * staging-table registrations; tests read node fields to pin lifecycle transitions.
+     */
+    public TileNode node(final TileKey key) {
         synchronized (this) {
             return nodes.get(key);
         }
@@ -527,7 +532,7 @@ public final class TilePyramid {
      */
     public boolean isIdleForTest() {
         synchronized (this) {
-            return composing.isEmpty() && scheduler.isIdleForTest();
+            return composing.isEmpty() && scheduler.isQuiescent();
         }
     }
 
@@ -698,7 +703,7 @@ public final class TilePyramid {
             if (waiting.isEmpty()) {
                 pending.remove();
             } else if (!wholeWavesOnly || waiting.size() >= scheduler.waveCapacity()
-                    || scheduler.isIdleForTest()) {
+                    || scheduler.isQuiescent()) {
                 sliceForDispatch(waiting, scheduler.waveCapacity(), slices);
                 pending.remove();
             }

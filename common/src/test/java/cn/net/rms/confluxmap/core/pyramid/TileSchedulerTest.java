@@ -94,23 +94,23 @@ class TileSchedulerTest {
 
             // Dispatched as one: the ledger row books all 8 slots; held only counts finishes.
             assertEquals(8, scheduler.reservedWaveSlotsForTest());
-            assertEquals(0, scheduler.reservedWaveSlots());
-            assertFalse(scheduler.isIdle());
+            assertEquals(0, scheduler.heldWaveSlotsForTest());
+            assertFalse(scheduler.isQuiescent());
 
             // A staggered finish moves remaining→held one member at a time; the row survives.
             for (int finished = 1; finished < 8; finished++) {
                 final int held = finished;
                 holds.get(finished - 1).countDown();
-                assertTrue(awaitTrue(() -> scheduler.reservedWaveSlots() == held, 5000),
+                assertTrue(awaitTrue(() -> scheduler.heldWaveSlotsForTest() == held, 5000),
                     "member " + finished + " did not move its slot to held");
                 assertEquals(8, scheduler.reservedWaveSlotsForTest());
             }
 
             // The last member drops the row: remaining==0 is the only exit.
             holds.get(7).countDown();
-            assertTrue(awaitTrue(scheduler::isIdleForTest, 5000));
+            assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
             assertEquals(0, scheduler.reservedWaveSlotsForTest());
-            assertEquals(0, scheduler.reservedWaveSlots());
+            assertEquals(0, scheduler.heldWaveSlotsForTest());
         } finally {
             executors.shutdown(5000);
         }
@@ -141,12 +141,12 @@ class TileSchedulerTest {
             assertTrue(source.awaitAdmitted(9, 5000));
             assertEquals(cheapKey, source.admittedOrder().get(8));
             assertEquals(8, scheduler.reservedWaveSlotsForTest());
-            assertEquals(1, scheduler.reservedWaveSlots());
+            assertEquals(1, scheduler.heldWaveSlotsForTest());
 
             for (int i = 1; i < 8; i++) {
                 holds.get(i).countDown();
             }
-            assertTrue(awaitTrue(scheduler::isIdleForTest, 5000));
+            assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
         } finally {
             executors.shutdown(5000);
         }
@@ -172,7 +172,7 @@ class TileSchedulerTest {
             source.serve(heldKey);
             assertTrue(scheduler.request(new TileNode(heldKey)));
             assertEquals(0, source.admittedCount());
-            assertFalse(scheduler.isIdle());
+            assertFalse(scheduler.isQuiescent());
 
             // Freed upload room releases the back-pressure; the refilled term admits exactly one.
             uploads.drain(1);
@@ -208,7 +208,7 @@ class TileSchedulerTest {
             assertEquals(TileNode.Work.IDLE, cancelled.work);
 
             hold.countDown();
-            assertTrue(awaitTrue(scheduler::isIdleForTest, 5000));
+            assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
             assertEquals(1, source.admittedCount());
         } finally {
             executors.shutdown(5000);
@@ -229,7 +229,7 @@ class TileSchedulerTest {
             source.fault(faultKey);
             assertTrue(scheduler.request(new TileNode(faultKey)));
             assertTrue(source.awaitAdmitted(1, 5000));
-            assertTrue(awaitTrue(scheduler::isIdleForTest, 5000));
+            assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
             assertEquals(0, uploads.pending());
         } finally {
             executors.shutdown(5000);
@@ -283,7 +283,7 @@ class TileSchedulerTest {
 
             // The dead compose's late result is dropped without effect; the new session's commits.
             deadHold.countDown();
-            assertTrue(awaitTrue(scheduler::isIdleForTest, 5000));
+            assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
             assertEquals(1, uploads.pending(), "only the new session's result may upload");
             assertEquals(newKey, uploads.drain(1).get(0).key(),
                 "the uploaded result must be the new session's, never the dead session's");
@@ -312,7 +312,7 @@ class TileSchedulerTest {
             // The session ends while the dead compose still runs; its result returns after.
             scheduler.clearWaves();
             deadHold.countDown();
-            assertTrue(awaitTrue(scheduler::isIdleForTest, 5000));
+            assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
             assertEquals(0, uploads.pending(),
                 "the dead session's late result must be dropped, not uploaded");
         } finally {
@@ -353,7 +353,7 @@ class TileSchedulerTest {
             holds.get(1).countDown();
             assertTrue(awaitTrue(() -> scheduler.sameWaveInFlight(keys) == 1, 5000));
             holds.get(2).countDown();
-            assertTrue(awaitTrue(scheduler::isIdleForTest, 5000));
+            assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
             assertEquals(0, scheduler.sameWaveInFlight(keys),
                 "the wave reads empty once every member released");
         } finally {

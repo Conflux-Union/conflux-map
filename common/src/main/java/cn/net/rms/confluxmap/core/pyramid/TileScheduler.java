@@ -249,15 +249,14 @@ public final class TileScheduler {
         pump();
     }
 
-    /** Whether nothing is queued and nothing is running. */
-    public boolean isIdle() {
-        synchronized (this) {
-            return queued.isEmpty() && running.isEmpty();
-        }
-    }
-
-    /** Test seam: quiescent including the wave ledger; parity with PTS's isIdleForTest, 0 when quiescent. */
-    public boolean isIdleForTest() {
+    /**
+     * Whether the scheduler is completely quiet: nothing queued for a slot, nothing assigned
+     * to workers, and no wave ledger row reserving slots for members yet to finish. The
+     * pyramid's staged flush reads this as its quiet condition - a lone staged candidate takes
+     * the single-shot path instead of waiting for wave company that may never come - and the
+     * pyramid's own idle probe folds it in behind its in-flight set.
+     */
+    public boolean isQuiescent() {
         synchronized (this) {
             return queued.isEmpty() && running.isEmpty() && waveLedger.isEmpty();
         }
@@ -298,8 +297,14 @@ public final class TileScheduler {
         }
     }
 
-    /** Slots pinned by members that finished but whose wave has not; parity with PTS:2944. */
-    public int reservedWaveSlots() {
+    /**
+     * Test seam: composition slots pinned by wave members that have already finished while
+     * their wave has not closed. This is the held half of the ledger only - unfinished members
+     * count through the running set instead - so while a wave drains it is smaller than
+     * {@link #reservedWaveSlotsForTest()} (remaining plus held); it reads 0 only once every
+     * dispatched member has finished or the row is gone.
+     */
+    public int heldWaveSlotsForTest() {
         synchronized (this) {
             return heldSlots();
         }

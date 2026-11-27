@@ -473,7 +473,7 @@ public final class PredictedTileSource implements TileSource {
     /** The pyramid's node for {@code key}, or null; registration recycling's only pyramid read. */
     private TileNode nodeFor(final TileKey key) {
         final TilePyramid owner = pyramid;
-        return owner == null ? null : owner.nodeForTest(key);
+        return owner == null ? null : owner.node(key);
     }
 
     private synchronized StagedWave locateStaged(final TileKey key) {

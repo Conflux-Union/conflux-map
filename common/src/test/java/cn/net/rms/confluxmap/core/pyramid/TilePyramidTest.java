@@ -144,19 +144,19 @@ class TilePyramidTest {
             h.source.hold(a, hold);
             h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(1, 5000));
-            assertEquals(TileNode.Work.RUNNING, h.pyramid.nodeForTest(a).work);
+            assertEquals(TileNode.Work.RUNNING, h.pyramid.node(a).work);
             h.pyramid.demandTiles(List.of(b), DemandRegistry.VIEWPORT);
-            assertEquals(TileNode.Work.QUEUED, h.pyramid.nodeForTest(b).work);
+            assertEquals(TileNode.Work.QUEUED, h.pyramid.node(b).work);
 
             h.pyramid.clearDemand("c");
             assertFalse(h.pyramid.viewportKeysForTest().contains(b));
-            assertEquals(TileNode.Work.RUNNING, h.pyramid.nodeForTest(a).work);
+            assertEquals(TileNode.Work.RUNNING, h.pyramid.node(a).work);
 
             // RUNNING work outlives demand and still commits (I2).
             hold.countDown();
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
             assertEquals(1, h.uploads.pending());
-            assertTrue(h.pyramid.nodeForTest(a).uploadQueued);
+            assertTrue(h.pyramid.node(a).uploadQueued);
         } finally {
             h.shutdown();
         }
@@ -177,13 +177,13 @@ class TilePyramidTest {
             final TileKey a = key(0, 0, 0);
             h.source.serve(a);
             h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
-            assertEquals(TileNode.Work.QUEUED, h.pyramid.nodeForTest(a).work);
+            assertEquals(TileNode.Work.QUEUED, h.pyramid.node(a).work);
 
             h.pyramid.clearDemand("c");
             assertFalse(h.pyramid.viewportKeysForTest().contains(a));
 
             hold.countDown();
-            assertTrue(awaitTrue(h.scheduler::isIdleForTest, 5000));
+            assertTrue(awaitTrue(h.scheduler::isQuiescent, 5000));
             h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.pyramid.viewportKeysForTest().contains(a));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
@@ -215,13 +215,13 @@ class TilePyramidTest {
             assertTrue(h.source.awaitAdmitted(2, 5000));
 
             assertFalse(h.pyramid.current(a));
-            assertTrue(h.pyramid.nodeForTest(a).uploadQueued);
+            assertTrue(h.pyramid.node(a).uploadQueued);
             assertEquals(1, h.uploads.pending());
 
             // The rerun lands with fresh inputs and nothing runs a third time.
             rerun.countDown();
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000), () -> {
-                final TileNode d = h.pyramid.nodeForTest(a);
+                final TileNode d = h.pyramid.node(a);
                 return "rerun did not settle: work=" + d.work + " stale=" + d.stale
                     + " uploadQueued=" + d.uploadQueued + " gpu=" + d.gpu
                     + " pending=" + h.uploads.pending()
@@ -256,7 +256,7 @@ class TilePyramidTest {
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
 
             assertEquals(0, h.uploads.pending());
-            assertFalse(h.pyramid.nodeForTest(a).uploadQueued);
+            assertFalse(h.pyramid.node(a).uploadQueued);
             assertFalse(h.pyramid.current(a));
             assertEquals(1, h.source.admittedCount());
 
@@ -282,7 +282,7 @@ class TilePyramidTest {
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
 
             // Upload lands: the texture is resident and current.
-            final TileNode node = h.pyramid.nodeForTest(a);
+            final TileNode node = h.pyramid.node(a);
             node.gpu = true;
             node.uploadQueued = false;
             assertTrue(h.pyramid.current(a));
@@ -320,8 +320,8 @@ class TilePyramidTest {
             assertTrue(h.pyramid.current(a));
             assertTrue(h.pyramid.current(b));
 
-            final TileNode nodeA = h.pyramid.nodeForTest(a);
-            final TileNode nodeB = h.pyramid.nodeForTest(b);
+            final TileNode nodeA = h.pyramid.node(a);
+            final TileNode nodeB = h.pyramid.node(b);
             nodeA.gpu = true;
             nodeA.uploadQueued = false;
             nodeB.gpu = true;
@@ -359,7 +359,7 @@ class TilePyramidTest {
             assertTrue(h.source.awaitAdmitted(1, 5000));
 
             // The texture is evicted while the incremental composition runs (I1).
-            final TileNode node = h.pyramid.nodeForTest(a);
+            final TileNode node = h.pyramid.node(a);
             node.gpu = false;
             node.pendingWork = new Object();
             hold.countDown();
@@ -449,7 +449,7 @@ class TilePyramidTest {
             final TileKey a = key(0, 0, 0);
             queued.source.serve(a);
             queued.pyramid.demandTiles(java.util.List.of(a), DemandRegistry.VIEWPORT);
-            assertEquals(TileNode.Work.QUEUED, queued.pyramid.nodeForTest(a).work);
+            assertEquals(TileNode.Work.QUEUED, queued.pyramid.node(a).work);
             queued.pyramid.clearDemand("c");
             assertFalse(queued.pyramid.viewportKeysForTest().contains(a));
             hold.countDown();
@@ -472,7 +472,7 @@ class TilePyramidTest {
             assertTrue(awaitTrue(finished.pyramid::isIdleForTest, 5000));
             assertTrue(finished.pyramid.viewportKeysForTest().contains(a));
 
-            final TileNode node = finished.pyramid.nodeForTest(a);
+            final TileNode node = finished.pyramid.node(a);
             node.gpu = true;
             node.uploadQueued = false;
             finished.pyramid.clearDemand("c");
@@ -543,8 +543,8 @@ class TilePyramidTest {
             h.pyramid.setDemand("c", rect(0, 0, 1, 0, 1));
             h.pyramid.demandTiles(List.of(viewed), DemandRegistry.VIEWPORT);
             h.pyramid.demandTiles(List.of(ring), DemandRegistry.RING);
-            assertEquals(DemandRegistry.VIEWPORT, h.pyramid.nodeForTest(viewed).demand);
-            assertEquals(DemandRegistry.RING, h.pyramid.nodeForTest(ring).demand);
+            assertEquals(DemandRegistry.VIEWPORT, h.pyramid.node(viewed).demand);
+            assertEquals(DemandRegistry.RING, h.pyramid.node(ring).demand);
             assertTrue(h.source.awaitAdmitted(2, 5000));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
             assertTrue(h.pyramid.current(viewed));
@@ -568,7 +568,7 @@ class TilePyramidTest {
 
             final TileKey a = key(0, 0, 0);
             h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
-            assertEquals(TileNode.Work.QUEUED, h.pyramid.nodeForTest(a).work);
+            assertEquals(TileNode.Work.QUEUED, h.pyramid.node(a).work);
 
             // The next anchoring expires the per-slot entry: I2 cancels the queued node, I7
             // removes it (no texture, no upload in flight).
@@ -590,7 +590,7 @@ class TilePyramidTest {
             h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(1, 5000));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
-            final TileNode node = h.pyramid.nodeForTest(a);
+            final TileNode node = h.pyramid.node(a);
             node.gpu = true;
             node.uploadQueued = false;
             assertTrue(h.pyramid.current(a));
@@ -598,7 +598,7 @@ class TilePyramidTest {
             // Ruling R29: an idle node re-published as URGENT is stale-and-requeued exactly
             // once, even though it holds a fresh texture; the rerun lands current again.
             h.pyramid.demandUrgent(List.of(a));
-            assertEquals(DemandRegistry.URGENT, h.pyramid.nodeForTest(a).demand & DemandRegistry.URGENT);
+            assertEquals(DemandRegistry.URGENT, h.pyramid.node(a).demand & DemandRegistry.URGENT);
             assertTrue(h.source.awaitAdmitted(2, 5000));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
             assertTrue(h.pyramid.current(a));
@@ -617,7 +617,7 @@ class TilePyramidTest {
             h.pyramid.requestTile(a);
             assertTrue(h.source.awaitAdmitted(1, 5000));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
-            final TileNode node = h.pyramid.nodeForTest(a);
+            final TileNode node = h.pyramid.node(a);
             node.gpu = true;
             node.uploadQueued = false;
 
