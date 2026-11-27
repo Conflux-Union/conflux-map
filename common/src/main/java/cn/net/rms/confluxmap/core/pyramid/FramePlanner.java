@@ -175,9 +175,11 @@ public final class FramePlanner {
     }
 
     /**
-     * Stitches {@code block} from the level below it: a resident block draws its own texture into
-     * its rectangle and is not subdivided, a missing block above LOD 0 is itself stitched from its
-     * children, and a block with nothing resident below it stays uncovered.
+     * Stitches {@code block} from the level below it: a complete block draws its own texture into
+     * its rectangle and is not subdivided, a resident-but-incomplete block also draws itself and,
+     * above LOD 0, is additionally stitched from its children (the finer ops follow the coarser
+     * op, so finer coverage wins where both exist), a missing block above LOD 0 is itself
+     * stitched from its children, and a block with nothing resident below it stays uncovered.
      */
     private void stitchDescendants(
         final TileKey block,
@@ -197,6 +199,9 @@ public final class FramePlanner {
                     ops.add(new DrawOp(plane, child, 0f, 0f, 1f, 1f,
                         (long) child.tileX() * childBlocks, (long) child.tileZ() * childBlocks,
                         childBlocks));
+                    if (!textures.complete(child) && childLod > 0) {
+                        stitchDescendants(child, plane, textures, ops);
+                    }
                 } else if (childLod > 0) {
                     stitchDescendants(child, plane, textures, ops);
                 }

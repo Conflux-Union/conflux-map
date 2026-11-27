@@ -212,6 +212,58 @@ class FramePlannerTest {
     }
 
     @Test
+    void incompleteResidentChildDrawsItselfThenItsResidentGrandchildren() {
+        final TileKey slot = real(2, 1, 1);
+        final Lookup lookup = new Lookup();
+        // The north-west child is resident with holes that must not hide the finer grandchild.
+        lookup.resident.add(real(1, 2, 2));
+        lookup.resident.add(real(0, 4, 4));
+        lookup.complete.add(real(0, 4, 4));
+
+        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+
+        assertEquals(2, plan.real().size());
+        assertChildOp(plan.real().get(0), real(1, 2, 2), 1024, 1024, 512);
+        assertChildOp(plan.real().get(1), real(0, 4, 4), 1024, 1024, 256);
+        assertEquals(List.of(slot), plan.requests());
+    }
+
+    @Test
+    void incompleteLodZeroChildDrawsItselfOnce() {
+        final TileKey slot = real(1, 2, 2);
+        final Lookup lookup = new Lookup();
+        lookup.resident.add(real(0, 4, 4));
+
+        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+
+        assertEquals(1, plan.real().size());
+        assertChildOp(plan.real().get(0), real(0, 4, 4), 1024, 1024, 256);
+        assertEquals(List.of(slot), plan.requests());
+    }
+
+    @Test
+    void completeChildrenAreNeverSubdivided() {
+        final TileKey slot = real(2, 1, 1);
+        final Lookup lookup = new Lookup();
+        for (int quadrantZ = 0; quadrantZ <= 1; quadrantZ++) {
+            for (int quadrantX = 0; quadrantX <= 1; quadrantX++) {
+                final TileKey child = real(1, 2 + quadrantX, 2 + quadrantZ);
+                lookup.resident.add(child);
+                lookup.complete.add(child);
+            }
+        }
+
+        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+
+        assertEquals(4, plan.real().size());
+        assertChildOp(plan.real().get(0), real(1, 2, 2), 1024, 1024, 512);
+        assertChildOp(plan.real().get(1), real(1, 3, 2), 1536, 1024, 512);
+        assertChildOp(plan.real().get(2), real(1, 2, 3), 1024, 1536, 512);
+        assertChildOp(plan.real().get(3), real(1, 3, 3), 1536, 1536, 512);
+        assertEquals(List.of(slot), plan.requests());
+    }
+
+    @Test
     void incompleteRealTextureIsDrawnOverChildren() {
         final TileKey slot = real(1, 2, 2);
         final Lookup lookup = new Lookup();
