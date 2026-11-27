@@ -248,26 +248,36 @@ public final class PredictionTileService {
             || !realKey.dimension().equals(session.dimension())) {
             return;
         }
+        final List<TileKey> rework = new ArrayList<>();
         synchronized (this) {
             if (PredictedTileSource.isLowerNetherLayer(realKey.dimension(), layer)) {
-                queueRealCoverageRefresh(PredictedTileKeys.toPredicted(BiomeTileKeys.toBiome(realKey)));
+                queueRealCoverageRefresh(PredictedTileKeys.toPredicted(BiomeTileKeys.toBiome(realKey)), rework);
             } else if (layer.equals(PredictionDimensions.layer(session.dimension()))) {
-                queueRealCoverageRefresh(PredictedTileKeys.toPredicted(realKey));
-                queueRealCoverageRefresh(PredictedTileKeys.toPredicted(BiomeTileKeys.toBiome(realKey)));
+                queueRealCoverageRefresh(PredictedTileKeys.toPredicted(realKey), rework);
+                queueRealCoverageRefresh(
+                    PredictedTileKeys.toPredicted(BiomeTileKeys.toBiome(realKey)), rework
+                );
             }
+        }
+        // Outside this monitor: markStale dispatches through the pyramid, as in setViewMode.
+        for (final TileKey key : rework) {
+            pyramid.markStale(key);
         }
     }
 
     /**
      * Caller must hold the monitor. Marks stale only - a real-coverage event never deletes a
-     * plane (§3.5); the recompose re-shades through the cached planes instead.
+     * plane (§3.5); the recompose re-shades through the cached planes instead. A key inside the
+     * viewport is appended to {@code rework} for the caller to {@code markStale} outside the
+     * monitor.
      */
-    private void queueRealCoverageRefresh(final TileKey key) {
-        if (requestedTiles.contains(key)) {
-            source.markRealCoverageStale(key);
-            if (viewport != null && viewport.contains(key)) {
-                pyramid.markStale(key);
-            }
+    private void queueRealCoverageRefresh(final TileKey key, final List<TileKey> rework) {
+        if (!requestedTiles.contains(key)) {
+            return;
+        }
+        source.markRealCoverageStale(key);
+        if (viewport != null && viewport.contains(key)) {
+            rework.add(key);
         }
     }
 
@@ -666,6 +676,7 @@ public final class PredictionTileService {
             return;
         }
         final List<TileKey> refresh = new ArrayList<>();
+        final List<TileKey> rework = new ArrayList<>();
         synchronized (this) {
             for (final TileKey key : requestedTiles) {
                 if (key.world().equals(session.world())
@@ -679,9 +690,13 @@ public final class PredictionTileService {
                 }
                 source.markRealCoverageStale(key);
                 if (viewport != null && viewport.contains(key)) {
-                    pyramid.markStale(key);
+                    rework.add(key);
                 }
             }
+        }
+        // Outside this monitor: markStale dispatches through the pyramid, as in setViewMode.
+        for (final TileKey key : rework) {
+            pyramid.markStale(key);
         }
     }
 
