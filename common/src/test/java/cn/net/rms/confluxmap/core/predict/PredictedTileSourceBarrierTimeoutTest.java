@@ -16,15 +16,18 @@ import cn.net.rms.confluxmap.core.pyramid.PredictedTileSource;
 import cn.net.rms.confluxmap.core.pyramid.TileNode;
 import cn.net.rms.confluxmap.core.pyramid.TilePyramid;
 import cn.net.rms.confluxmap.core.pyramid.TileScheduler;
+import cn.net.rms.confluxmap.core.pyramid.UploadMailbox;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.TileService;
+import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -40,6 +43,12 @@ import org.junit.jupiter.api.Test;
  * workers would park forever. The net releases them: they time out, dissolve,
  * their keys compose again as singles, the dissolution lands on the wave-observation list, and
  * the dead registration leaves the table so the keys re-stage cleanly.
+ *
+ * <p>The other way a party goes wrong: two composes of one member. A refresh can requeue a
+ * node while an earlier task of the same node is still queued, and a later wave then takes
+ * the node as a member - so one key reaches the same registration twice. The second compose
+ * must not take a second seat at the barrier: two threads arriving for one member unbalance
+ * the party and park a member until the net fires.
  */
 class PredictedTileSourceBarrierTimeoutTest {
     private static final DimensionId DIM = DimensionId.OVERWORLD;
@@ -65,6 +74,7 @@ class PredictedTileSourceBarrierTimeoutTest {
         final TilePyramid pyramid;
         final TileScheduler scheduler;
         final PredictedTileSource source;
+        final TileService uploads;
         final List<TileKey> keys = new ArrayList<>();
         final Set<TileKey> settledKeys = ConcurrentHashMap.newKeySet();
         final Map<TileKey, PredictedTileSource.Composition> settledResults = new ConcurrentHashMap<>();
@@ -77,7 +87,7 @@ class PredictedTileSourceBarrierTimeoutTest {
         Harness() {
             final SessionGuard sessionGuard = new SessionGuard();
             sessionGuard.begin(WORLD, DIM);
-            final TileService uploads = new TileService(
+            uploads = new TileService(
                 new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
             );
             final PredictionState state = new PredictionState();
@@ -368,5 +378,75 @@ class PredictedTileSourceBarrierTimeoutTest {
             assertTrue(awaitTrue(() -> h.settledKeys.size() >= 6, 5_000),
                 "the dissolve must release the parked mates at once");
         }
+    }
+
+    /**
+     * Two composes of one member of a live wave. The first takes the member's seat; the second
+     * must compose the tile solo, leaving the barrier's party at one thread per member and the
+     * registration's member count to the seated composes. A second seat makes one member arrive
+     * twice for every stage; the party then never assembles again, and the net's timeout
+     * dissolves the wave and throws away every member's composition.
+     */
+    @Test
+    void aSecondComposeOfAMemberTakesNoSecondSeatAtTheWaveBarrier() throws Exception {
+        try (Harness h = new Harness()) {
+            final List<TileNode> members = new ArrayList<>();
+            for (int i = 0; i < 3; i++) {
+                members.add(new TileNode(h.keys.get(i)));
+            }
+            // A full upload queue keeps the scheduler from dispatching: the wave is registered
+            // with the scheduler, and the test drives the member composes itself. The queue
+            // merges per key, so every filler needs a key of its own.
+            final UploadMailbox queue = h.uploads.uploadQueue();
+            for (int i = 0; i < UploadMailbox.CAPACITY; i++) {
+                queue.submit(TileUpdate.fullTile(fillerKey(i), new int[0]));
+            }
+            assertEquals(UploadMailbox.CAPACITY, queue.pending(), "the upload queue is full");
+            h.source.stageWave(members);
+            assertTrue(h.scheduler.requestWave(members), "the wave is accepted and registered");
+
+            final ConcurrentLinkedQueue<TileUpdate> results =
+                new ConcurrentLinkedQueue<>();
+            final List<Thread> seated = new ArrayList<>();
+            for (final TileNode member : members) {
+                seated.add(composing(h, member, results));
+            }
+            for (final Thread thread : seated) {
+                thread.start();
+            }
+            assertTrue(awaitTrue(() -> h.started.size() >= 3, 5_000),
+                "the three members must reach their composes");
+
+            final Thread second = composing(h, members.get(2), results);
+            second.start();
+            second.join(10_000);
+            for (final Thread thread : seated) {
+                thread.join(10_000);
+            }
+
+            assertEquals(List.of(3), h.admitted,
+                "every member reached the barrier once, so the party assembled without the net:"
+                    + " a second seat parks a thread until the barrier times out (-3)");
+            assertEquals(4, results.size(), "every compose settled: three seated, one solo");
+            for (final TileUpdate composition : results) {
+                assertTrue(composition != null,
+                    "no compose may come back empty - an empty one is a thread the barrier"
+                        + " released without running its tile's last stage");
+            }
+        }
+    }
+
+    /** A tile outside every wave of this class, for filling the shared upload queue. */
+    private static TileKey fillerKey(final int i) {
+        return new TileKey(WORLD, DIM, "surface!pred", 1, 100 + i, 7);
+    }
+
+    /** A thread that composes {@code member} through the source and records what it returns. */
+    private static Thread composing(
+        final Harness h,
+        final TileNode member,
+        final ConcurrentLinkedQueue<TileUpdate> results
+    ) {
+        return new Thread(() -> results.add(h.source.compose(member)));
     }
 }

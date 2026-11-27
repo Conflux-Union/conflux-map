@@ -239,11 +239,14 @@ public final class PredictedTileSource implements TileSource {
     /** One registered wave group: ordered member keys, the lazily built composer, finishing members. */
     private static final class StagedWave {
         final List<TileKey> members;
+        /** Guarded by the source: the members whose seat a compose has already taken. */
+        private final boolean[] seated;
         WaveComposer composer;
         int remaining;
 
         StagedWave(final List<TileKey> members) {
             this.members = members;
+            this.seated = new boolean[members.size()];
             this.remaining = members.size();
         }
     }
@@ -334,23 +337,27 @@ public final class PredictedTileSource implements TileSource {
         final int netherY = netherBiomeY;
         host.compositionStarted(key);
         Composition composition;
+        StagedWave seated = null;
         try {
-            if (staged == null) {
+            // The later of two composes of one member finds its seat taken and composes solo.
+            seated = staged == null ? null : seat(staged, index, key.lod(), generation, token);
+            if (seated == null) {
                 composition = composeTile(key, token, requestedMode, netherY);
             } else {
-                final WaveComposer wave = waveFor(staged, generation, token, key.lod());
-                composition = composeStagedMember(wave, index, key, token, requestedMode, netherY);
+                composition = composeStagedMember(
+                    seated.composer, index, key, token, requestedMode, netherY
+                );
             }
         } catch (final Throwable fault) {
             // Anything failing around a member's stages must free its wave-mates; the dissolve
             // entry is package-private to core.predict, so the host does it.
-            if (staged != null) {
-                host.waveMemberFaulted(staged.composer);
+            if (seated != null) {
+                host.waveMemberFaulted(seated.composer);
             }
             composition = null;
         } finally {
-            if (staged != null) {
-                stagedFinished(staged);
+            if (seated != null) {
+                stagedFinished(seated);
             }
         }
         // Identity gate: a composition
@@ -486,37 +493,46 @@ public final class PredictedTileSource implements TileSource {
     }
 
     /**
-     * The group's composer, built by the first member to compose from the registered group -
-     * the exact party count the batch seam and the barrier protocol need. The expiry supplier
-     * carries the building member's identity snapshot, read on the composing thread like every
-     * other compose input, not captured at admission time on the dispatching thread. The sampler
-     * and batch resolution live host-side: the batch-dispatch seam is package-private to
-     * core.predict.
+     * Takes member {@code index}'s seat in the registered group and returns the group with its
+     * composer, built by the first seated member - the exact party count the batch seam and the
+     * barrier protocol need. Null when the seat is taken. A node can reach one registration
+     * twice: a refresh requeues it while an earlier compose of the same node is still queued,
+     * the scheduler then reads the node idle again, and a later wave takes it as a member. The
+     * later thread would arrive twice at every barrier and the party would never assemble again,
+     * so it composes solo and leaves the registration's member count to the seated one. The
+     * expiry supplier carries the building member's identity snapshot, read on the composing
+     * thread like every other compose input, not captured at admission time on the dispatching
+     * thread. The sampler and batch resolution live host-side: the batch-dispatch seam is
+     * package-private to core.predict.
      */
-    private synchronized WaveComposer waveFor(
+    private synchronized StagedWave seat(
         final StagedWave staged,
+        final int index,
+        final int lod,
         final long generation,
-        final long token,
-        final int lod
+        final long token
     ) {
-        if (staged.composer != null) {
-            return staged.composer;
+        if (staged.seated[index]) {
+            return null;
         }
-        final int size = staged.members.size();
-        final int[] originX = new int[size];
-        final int[] originZ = new int[size];
-        for (int i = 0; i < size; i++) {
-            final TileKey member = staged.members.get(i);
-            originX[i] = member.originBlockX();
-            originZ[i] = member.originBlockZ();
+        staged.seated[index] = true;
+        if (staged.composer == null) {
+            final int size = staged.members.size();
+            final int[] originX = new int[size];
+            final int[] originZ = new int[size];
+            for (int i = 0; i < size; i++) {
+                final TileKey member = staged.members.get(i);
+                originX[i] = member.originBlockX();
+                originZ[i] = member.originBlockZ();
+            }
+            staged.composer = host.buildWave(
+                size, () -> !isCompositionCurrent(generation, token), lod, originX, originZ
+            );
+            // The safety net's dissolution reports the group's negated size onto the observation
+            // list, so a test can watch the group die beside its staging.
+            staged.composer.onDissolve(() -> host.noteWaveAdmissionForTest(-size));
         }
-        staged.composer = host.buildWave(
-            size, () -> !isCompositionCurrent(generation, token), lod, originX, originZ
-        );
-        // The safety net's dissolution reports the group's negated size onto the observation
-        // list, so a test can watch the group die beside its staging.
-        staged.composer.onDissolve(() -> host.noteWaveAdmissionForTest(-size));
-        return staged.composer;
+        return staged;
     }
 
     /** Whether a composition started at {@code generation}/{@code token} may still land. */
