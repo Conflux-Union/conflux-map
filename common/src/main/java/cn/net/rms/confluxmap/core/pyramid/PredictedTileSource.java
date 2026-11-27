@@ -373,17 +373,18 @@ public final class PredictedTileSource implements TileSource {
 
     /**
      * Deviation 3: a mip/baseline hit needs only shade and mask. The decision runs the same
-     * precheck the compose itself will run, under the same live snapshot the compose would
-     * read, so a hit admitted through the cheap channel is the same hit the composition would
-     * land. Consulted by the scheduler's cheap channel on every request.
+     * cache-plane lookup the compose itself will run, under the same live snapshot the compose
+     * would read, so a hit admitted through the cheap channel is the same hit the composition
+     * would land. None of the lookup's materialisation runs here: the probe only reads the
+     * caches. Consulted by the scheduler's cheap channel on every request, on the calling thread.
      */
     @Override
     public boolean cheapFor(final TileNode node) {
         final long token = sessionGuard.current().token();
-        final CompositionPlan plan = precheckTile(
+        final PrecheckLookup lookup = precheckLookup(
             node.key, token, effectiveViewMode(), netherBiomeY
         );
-        return plan != null && (plan.cached() != null || plan.servedGrid() != null);
+        return lookup != null && lookup.cacheServed();
     }
 
     /**
@@ -1154,12 +1155,112 @@ public final class PredictedTileSource implements TileSource {
     }
 
     /**
-     * The pre-sampling section of every composition: session/layer gates plus the two cache
-     * planes. Returns null when the tile must not compose at all, a plan whose {@link
-     * CompositionPlan#cached()} composition is already complete on a cache hit, and otherwise
-     * the plan the sampling branches and the fresh tail consume.
+     * The pre-sampling section of every composition: the shared cache-plane lookup ({@link
+     * #precheckLookup}) plus, only when a composition is actually requested, the materialisation
+     * of whatever the lookup found - a mip hit rebuilds its grids and re-shades into a complete
+     * composition, a baseline hit reconstructs its served grids. Returns null when the tile must
+     * not compose at all, and otherwise the plan the sampling branches and the fresh tail consume.
      */
     private CompositionPlan precheckTile(
+        final TileKey key,
+        final long token,
+        final PredictionViewMode requestedMode,
+        final int currentNetherY
+    ) {
+        final PrecheckLookup lookup = precheckLookup(key, token, requestedMode, currentNetherY);
+        if (lookup == null) {
+            return null;
+        }
+        if (lookup.reusable() != null) {
+            return cachedTilePlan(lookup);
+        }
+        if (lookup.baseline() != null) {
+            return servedBaselinePlan(lookup);
+        }
+        return new CompositionPlan(lookup, null, null, null, null, null);
+    }
+
+    /** A mip-plane hit, materialised into the composition the plan carries. */
+    private CompositionPlan cachedTilePlan(final PrecheckLookup lookup) {
+        final PredictionMipCache.Tile reusable = lookup.reusable();
+        final TileKey key = lookup.key();
+        final CorrectionTile directCorrections = lookup.directCorrections();
+        final MapColorStyle style = lookup.style();
+        // The cached tile carries derived planes, not pixels: rebuild the grids it encodes
+        // and re-run the fresh path's own composer seam (shade), so the hit is bit-identical
+        // to a fresh composition and tracks the live styling instead of the composing-time
+        // one.
+        final DerivedGrid cachedDerived = new DerivedGrid();
+        final BaselineGrid cachedGrid =
+            new BaselineGrid(lookup.lod(), lookup.tileOriginX(), lookup.tileOriginZ());
+        reconstructGrids(reusable, cachedGrid, cachedDerived);
+        final QuadrantLayout.Mask quadrantMask = reapplyCachedLayering(key, cachedGrid, cachedDerived);
+        final int[] pixels = shade(
+            key, cachedDerived, cachedGrid, directCorrections, lookup.compositionMode(), quadrantMask
+        );
+        // Live corrections win; the cached planes are the no-corrections fallback - the same
+        // expressions the fresh path derives these planes with.
+        final byte[] syncEvaluated = directCorrections == null
+            ? reusable.syncEvaluated() : directCorrections.copyEvaluated();
+        final long[] syncChunkSourceRevisions = directCorrections == null
+            ? reusable.syncChunkSourceRevisions() : directCorrections.copyChunkSourceRevisions();
+        final byte[] blockLight = directCorrections == null
+            ? reusable.blockLight() : directCorrections.copyBlockLight();
+        pixelMask.maskPredictedPixels(
+            realKey(key), pixels, syncEvaluated, syncChunkSourceRevisions,
+            directCorrections == null
+                ? reusable.correctionProfile() : directCorrections.correctionProfile()
+        );
+        final PredictionTileShading.AppliedLighting appliedLighting =
+            PredictionTileShading.applyLayerLighting(
+                key, pixels, blockLight, style, daylightModel
+            );
+        return new CompositionPlan(
+            lookup,
+            new Composition(
+                PredictionTileShading.tileUpdate(
+                    key, pixels, blockLight, appliedLighting.daylight(), appliedLighting.gamma(),
+                    style
+                ),
+                new TileMetadata(
+                    biomeIds(cachedGrid, directCorrections, cachedGrid),
+                    surfaceYs(cachedDerived, directCorrections, cachedDerived)
+                ),
+                reusable,
+                0L,
+                0L,
+                null,
+                null
+            ),
+            null, null, null, null
+        );
+    }
+
+    /**
+     * A baseline hit, reconstructed into the grids the fresh tail consumes; the plan keeps the
+     * hit's planes so {@code publishBaseline} sees the entry as already owned.
+     */
+    private CompositionPlan servedBaselinePlan(final PrecheckLookup lookup) {
+        final BaselineGrid servedGrid =
+            new BaselineGrid(lookup.lod(), lookup.tileOriginX(), lookup.tileOriginZ());
+        final DerivedGrid servedDerived = new DerivedGrid();
+        lookup.baseline().reconstruct(servedGrid, servedDerived);
+        final QuadrantLayout.Mask servedQuadrantMask =
+            reapplyCachedLayering(lookup.key(), servedGrid, servedDerived);
+        return new CompositionPlan(
+            lookup, null, servedGrid, servedDerived, servedQuadrantMask, lookup.baseline()
+        );
+    }
+
+    /**
+     * The lookup part of {@link #precheckTile}, shared by the scheduler's cheap-channel probe
+     * ({@link #cheapFor}) and by every composition: the session/layer gates, the reusable
+     * derived-tile decision over both mip planes, and the sampled-baseline lookup. It only reads
+     * the caches - no grid reconstruction, shading, masking, or pixel allocation - so the probe's
+     * answer costs two cache reads instead of a composition. Returns null when the tile must not
+     * compose at all.
+     */
+    private PrecheckLookup precheckLookup(
         final TileKey key,
         final long token,
         final PredictionViewMode requestedMode,
@@ -1226,55 +1327,10 @@ public final class PredictedTileSource implements TileSource {
             exact, lower, nowMillis, directHasServerState, directValidatedAt
         );
         if (reusable != null) {
-            // The cached tile carries derived planes, not pixels: rebuild the grids it encodes
-            // and re-run the fresh path's own composer seam (shade), so the hit is bit-identical
-            // to a fresh composition and tracks the live styling instead of the composing-time
-            // one.
-            final DerivedGrid cachedDerived = new DerivedGrid();
-            final BaselineGrid cachedGrid = new BaselineGrid(lod, tileOriginX, tileOriginZ);
-            reconstructGrids(reusable, cachedGrid, cachedDerived);
-            final QuadrantLayout.Mask quadrantMask =
-                reapplyCachedLayering(key, cachedGrid, cachedDerived);
-            final int[] pixels = shade(
-                key, cachedDerived, cachedGrid, directCorrections, compositionMode, quadrantMask
-            );
-            // Live corrections win; the cached planes are the no-corrections fallback - the same
-            // expressions the fresh path derives these planes with.
-            final byte[] syncEvaluated = directCorrections == null
-                ? reusable.syncEvaluated() : directCorrections.copyEvaluated();
-            final long[] syncChunkSourceRevisions = directCorrections == null
-                ? reusable.syncChunkSourceRevisions() : directCorrections.copyChunkSourceRevisions();
-            final byte[] blockLight = directCorrections == null
-                ? reusable.blockLight() : directCorrections.copyBlockLight();
-            pixelMask.maskPredictedPixels(
-                realKey(key), pixels, syncEvaluated, syncChunkSourceRevisions,
-                directCorrections == null
-                    ? reusable.correctionProfile() : directCorrections.correctionProfile()
-            );
-            final PredictionTileShading.AppliedLighting appliedLighting =
-                PredictionTileShading.applyLayerLighting(
-                    key, pixels, blockLight, style, daylightModel
-                );
-            return new CompositionPlan(
+            return new PrecheckLookup(
                 key, token, compositionMode, style, lowerNetherBiome, netherY, lod, tileOriginX,
                 tileOriginZ, state.seed(), nativeDim, directCorrections, directHasServerState,
-                directValidatedAt,
-                new Composition(
-                    PredictionTileShading.tileUpdate(
-                        key, pixels, blockLight, appliedLighting.daylight(), appliedLighting.gamma(),
-                        style
-                    ),
-                    new TileMetadata(
-                        biomeIds(cachedGrid, directCorrections, cachedGrid),
-                        surfaceYs(cachedDerived, directCorrections, cachedDerived)
-                    ),
-                    reusable,
-                    0L,
-                    0L,
-                    null,
-                    null
-                ),
-                null, null, null, null, null
+                directValidatedAt, reusable, null, null
             );
         }
         // Third cache plane, behind the mip tiles: directly sampled baselines. Independent of
@@ -1289,24 +1345,10 @@ public final class PredictedTileSource implements TileSource {
         final PredictionBaselineCache.Planes baseline = baselineKey == null
             ? null
             : baselineCache.get(baselineKey);
-        final BaselineGrid servedGrid;
-        final DerivedGrid servedDerived;
-        final QuadrantLayout.Mask servedQuadrantMask;
-        if (baseline != null) {
-            servedGrid = new BaselineGrid(lod, tileOriginX, tileOriginZ);
-            servedDerived = new DerivedGrid();
-            baseline.reconstruct(servedGrid, servedDerived);
-            servedQuadrantMask = reapplyCachedLayering(key, servedGrid, servedDerived);
-        } else {
-            servedGrid = null;
-            servedDerived = null;
-            servedQuadrantMask = null;
-        }
-        return new CompositionPlan(
+        return new PrecheckLookup(
             key, token, compositionMode, style, lowerNetherBiome, netherY, lod, tileOriginX,
             tileOriginZ, state.seed(), nativeDim, directCorrections, directHasServerState,
-            directValidatedAt, null, servedGrid, servedDerived, servedQuadrantMask,
-            baseline, baselineKey
+            directValidatedAt, null, baseline, baselineKey
         );
     }
 
@@ -2166,14 +2208,12 @@ public final class PredictedTileSource implements TileSource {
 
 
     /**
-     * Everything the sampling branches and the fresh tail need from the pre-sampling section:
-     * identity and styling snapshots, correction references, and - on a cache hit - the already
-     * complete {@link #cached()} composition. A baseline hit instead fills the {@code served*}
-     * grids (reconstructed planes plus the re-applied quadrant layering) and leaves {@code
-     * cached()} null, so both composition shapes run the same fresh tail; {@code baselineKey}
-     * stays set on every baseline-eligible tile (hit or miss) and drives publication.
+     * The cache-plane lookup {@link #precheckLookup} returns: everything the sampling branches
+     * and the fresh tail need from the pre-sampling section, plus which cache plane - if any -
+     * would serve the tile. {@link #cheapFor} reads only {@code cacheServed()}; {@link
+     * #precheckTile} wraps the lookup in a {@link CompositionPlan} and materialises the hit.
      */
-    private record CompositionPlan(
+    private record PrecheckLookup(
         TileKey key,
         long token,
         PredictionViewMode compositionMode,
@@ -2188,15 +2228,94 @@ public final class PredictedTileSource implements TileSource {
         CorrectionTile directCorrections,
         boolean directHasServerState,
         long directValidatedAt,
+        PredictionMipCache.Tile reusable,
+        PredictionBaselineCache.Planes baseline,
+        PredictionBaselineCache.Key baselineKey
+    ) {
+        /** Whether a composition of this tile would be served by a cache plane. */
+        boolean cacheServed() {
+            return reusable != null || baseline != null;
+        }
+    }
+
+    /**
+     * What one composition runs on: the {@link PrecheckLookup} plus what {@link #precheckTile}
+     * materialised from the cache plane it found. A mip hit fills {@link #cached()} with the
+     * already complete composition; a baseline hit instead fills the {@code served*} grids
+     * (reconstructed planes plus the re-applied quadrant layering) and leaves {@code cached()}
+     * null, so both composition shapes run the same fresh tail. {@code baselineKey} stays set
+     * on every baseline-eligible tile (hit or miss) and drives publication.
+     */
+    private record CompositionPlan(
+        PrecheckLookup lookup,
         Composition cached,
         BaselineGrid servedGrid,
         DerivedGrid servedDerived,
         QuadrantLayout.Mask servedQuadrantMask,
-        PredictionBaselineCache.Planes servedBaseline,
-        PredictionBaselineCache.Key baselineKey
+        PredictionBaselineCache.Planes servedBaseline
     ) {
+        TileKey key() {
+            return lookup.key();
+        }
+
+        long token() {
+            return lookup.token();
+        }
+
+        PredictionViewMode compositionMode() {
+            return lookup.compositionMode();
+        }
+
+        MapColorStyle style() {
+            return lookup.style();
+        }
+
+        boolean lowerNetherBiome() {
+            return lookup.lowerNetherBiome();
+        }
+
+        int netherY() {
+            return lookup.netherY();
+        }
+
+        int lod() {
+            return lookup.lod();
+        }
+
+        int tileOriginX() {
+            return lookup.tileOriginX();
+        }
+
+        int tileOriginZ() {
+            return lookup.tileOriginZ();
+        }
+
+        long seed() {
+            return lookup.seed();
+        }
+
+        int nativeDim() {
+            return lookup.nativeDim();
+        }
+
+        CorrectionTile directCorrections() {
+            return lookup.directCorrections();
+        }
+
+        boolean directHasServerState() {
+            return lookup.directHasServerState();
+        }
+
+        long directValidatedAt() {
+            return lookup.directValidatedAt();
+        }
+
+        PredictionBaselineCache.Key baselineKey() {
+            return lookup.baselineKey();
+        }
+
         boolean end() {
-            return PredictionDimensions.isEnd(key.dimension());
+            return PredictionDimensions.isEnd(key().dimension());
         }
     }
 
