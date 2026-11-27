@@ -127,7 +127,8 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
      * call reaches this manager (the HUD layer draws before any screen; while browsing, this
      * screen's {@code renderContents} opens the browser manager's frame the same way). The
      * owner rolls the drawn-set guard forward, uploads, evicts and relights, so a frame whose
-     * joiners never arrive still does the full frame work.
+     * joiners never arrive still does the full frame work. On 26.1+ the HUD owner is skipped
+     * while the GUI is hidden; the frames of a map screen opened then are served by its joiner.
      */
     public void beginFrame() {
         assert RenderSystem.isOnRenderThread() : "TileTextureManager.beginFrame() must run on the render thread";
@@ -141,12 +142,11 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
 
     /**
      * Render thread: the joiner entry, for a render surface that is not the frame owner (see
-     * {@link #beginFrame}). It only uploads and evicts, leaving the frame's single roll and
-     * relight to the owner call that opened the frame; a surface may call this more than once
-     * per frame (the split-map screens join twice: the embedded map render plus the blurred
-     * backdrop), and none of those repeats rolls or relights. When no owner opened the frame
-     * (the HUD callback never fired), the first joiner takes the frame work over instead, so
-     * a screen's frame never depends on the HUD having rendered.
+     * {@link #beginFrame}). Called exactly once per frame, before the surface's first tile draw;
+     * a later call in the same frame goes through {@link #syncUploads}, because two joins in one
+     * frame would either roll it twice or leave it unrolled (see {@link TileFrameGate}). Always
+     * uploads and evicts; the roll and relight belong to the owner call whenever one served
+     * the frame, and to this call otherwise.
      */
     public void joinFrame() {
         assert RenderSystem.isOnRenderThread() : "TileTextureManager.joinFrame() must run on the render thread";
@@ -154,6 +154,16 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             rollDrawSets();
             relightStale();
         }
+        uploadAndEvict();
+    }
+
+    /**
+     * Render thread: a later call within a frame that already joined - the split-map screens
+     * draw their blurred backdrop after the embedded map. Drains uploads and evicts only; the
+     * frame's roll and relight stay with the call that joined the frame.
+     */
+    public void syncUploads() {
+        assert RenderSystem.isOnRenderThread() : "TileTextureManager.syncUploads() must run on the render thread";
         uploadAndEvict();
     }
 

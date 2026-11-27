@@ -134,11 +134,10 @@ import net.minecraft.util.math.MathHelper;
  * scale ({@link #currentLod()}) so zooming out smoothly walks up the tile
  * pyramid {@link TileService} composes in core/.
  *
- * <p>Never calls {@link TileTextureManager#beginFrame()} itself - that owner call belongs to the
- * HUD's {@code MinimapTilePainter.beginFrame} (or, while browsing, to this screen's
- * {@code renderContents} for the browser's manager). {@link #drawTiles} joins the owner's frame
- * through {@link TileTextureManager#joinFrame()} instead, so uploads no longer depend on whether
- * the HUD callback ran.
+ * <p>Never calls {@link TileTextureManager#beginFrame()} on the live manager - that owner call
+ * belongs to the HUD's {@code MinimapTilePainter.beginFrame}. {@link #renderContents} joins the
+ * owner's frame through {@link TileTextureManager#joinFrame()} exactly once per frame, and in a
+ * frame the HUD owner was skipped the join carries the frame work itself.
  */
 public final class FullscreenMapScreen extends ConfluxScreen {
 
@@ -1796,6 +1795,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         centerX = layout.renderCenterX(centerX, scale);
         try {
             GuiShapes.fillRect(matrices, 0, 0, width, height, BACKGROUND_COLOR);
+            // Same frame as the embedded map's join, so uploads only - never a second roll.
+            viewTextures().syncUploads();
             drawTiles(matrices, false);
         } finally {
             centerX = previousCenterX;
@@ -1829,6 +1830,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (mapBrowser.browsing()) {
             mapBrowser.textures().beginFrame();
         }
+        // Once per frame; where the HUD owner is skipped (a hidden GUI on 26.1+) this call rolls and relights.
+        viewTextures().joinFrame();
         visibleTiles.setViewpoint((int) Math.floor(centerX), (int) Math.floor(centerZ));
         predictionTiles.setViewpoint((int) Math.floor(centerX), (int) Math.floor(centerZ));
         // This screen owns radarViewRange while it's open (MinimapHudRenderer stops writing it -
@@ -2488,7 +2491,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     private void drawTiles(final MatrixStack matrices, final boolean updateViewport) {
-        viewTextures().joinFrame();
         final int lod = currentLod();
         final double pxPerBlock = 1.0 / scale;
         final TileViewport viewport = TileViewport.covering(centerX, centerZ, width, height, scale, lod);

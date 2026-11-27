@@ -54,7 +54,9 @@ final class MinimapTilePainter {
      * before the screen layer, it just ends up covered). That makes this the <b>owner</b>
      * call of {@link TileTextureManager#beginFrame()}'s per-frame protocol; a screen open
      * this frame joins it through {@link TileTextureManager#joinFrame()} instead of rolling
-     * the frame a second time - see that method for the exact contract.
+     * the frame a second time, and carries the frame work itself in the frames this call is
+     * skipped (a hidden GUI on 26.1+) - see {@link TileTextureManager#joinFrame()} for the
+     * exact contract.
      */
     void beginFrame() {
         textures.beginFrame();

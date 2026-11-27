@@ -6,15 +6,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 /**
- * Pins the per-frame protocol decision: the owner call opens the frame and always carries the
- * frame work; a joiner carries it only when no owner opened the frame, and no joiner repeats
- * it after that - the split-map screens join twice per frame (the embedded map render plus the
- * blurred backdrop), and a doubled roll would age the eviction guard mid-frame.
+ * Pins the per-frame protocol decision: the frame work (the drawn-set roll and the relight
+ * pass) runs exactly once per frame. The owner call always carries it; a joiner carries it in
+ * every frame the owner missed - on 26.1+ the HUD element that owns the frame is not rendered
+ * while the GUI is hidden, so a map screen opened then joins alone. No frame counter exists to
+ * tell those frames apart, so the gate relies on the call order instead: the owner runs at most
+ * once per frame and before any joiner, and the joiner runs at most once per frame.
  */
 class TileFrameGateTest {
 
     @Test
-    void joinAfterBeginLeavesTheFrameWorkToTheOwner() {
+    void aJoinerLeavesTheFrameWorkToTheOwnerOfThatFrame() {
         final TileFrameGate gate = new TileFrameGate();
 
         gate.beginFrame();
@@ -23,31 +25,32 @@ class TileFrameGateTest {
     }
 
     @Test
-    void bothSplitScreenJoinsRunWithoutRepeatingTheFrameWork() {
+    void aJoinerTakesOverEveryFrameTheOwnerMissed() {
         final TileFrameGate gate = new TileFrameGate();
 
         gate.beginFrame();
-
         assertFalse(gate.joinFrame());
+
+        assertTrue(gate.joinFrame());
+        assertTrue(gate.joinFrame());
+    }
+
+    @Test
+    void theOwnerTakesTheFrameBackAfterAMissedStretch() {
+        final TileFrameGate gate = new TileFrameGate();
+
+        gate.beginFrame();
+        assertFalse(gate.joinFrame());
+        assertTrue(gate.joinFrame());
+
+        gate.beginFrame();
         assertFalse(gate.joinFrame());
     }
 
     @Test
-    void aFrameWithoutOwnerLetsItsFirstJoinTakeOver() {
+    void aFreshManagerHandsItsFirstFrameToAJoiner() {
         final TileFrameGate gate = new TileFrameGate();
 
         assertTrue(gate.joinFrame());
-        assertFalse(gate.joinFrame());
-    }
-
-    @Test
-    void eachBeginOpensAFreshFrame() {
-        final TileFrameGate gate = new TileFrameGate();
-
-        gate.beginFrame();
-        assertFalse(gate.joinFrame());
-
-        gate.beginFrame();
-        assertFalse(gate.joinFrame());
     }
 }
