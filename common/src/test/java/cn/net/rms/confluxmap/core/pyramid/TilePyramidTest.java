@@ -25,15 +25,14 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
 /**
- * The pyramid's node lifecycle under demand, driven end to end through
- * {@link FakeTileSource}: invariants I1, I2, I3, I4 and I7, the identity-versus-presentation
- * split, the upload back-pressure, and the demand-lifetime surface. I5's coverage mask lives
- * on the texture entry and has its own suite ({@code RegionCoverageMaskTest}); it is not
- * exercised here. {@code setDemand} is pure anchoring: it creates no nodes
- * and queues no work; work enters through the per-slot entries ({@code demandTiles} /
- * {@code demandUrgent} / {@code requestTile}), which create nodes with no {@code serves()}
- * gate and grant their tier by entry point. The GPU residency flags ({@code gpu}
- * / {@code uploadQueued}) are produced by the facade's texture callbacks; the tests
+ * The pyramid's node lifecycle under demand, driven end to end through {@link FakeTileSource}:
+ * invariants I1, I2, I3, I4 and I7, the identity-versus-presentation split, the upload
+ * back-pressure, and the demand-lifetime surface. I5's coverage mask lives on the texture entry and
+ * has its own suite ({@code RegionCoverageMaskTest}); it is not exercised here. {@code setDemand}
+ * is pure anchoring: it creates no nodes and queues no work; work enters through the per-slot
+ * entries ({@code demandTiles} / {@code demandUrgent} / {@code requestTile}), which create nodes
+ * with no {@code serves()} gate and grant their tier by entry point. The GPU residency flags
+ * ({@code gpu} / {@code uploadQueued}) are produced by the facade's texture callbacks; the tests
  * write them directly to simulate an upload landing and an eviction.
  */
 class TilePyramidTest {
@@ -707,11 +706,10 @@ class TilePyramidTest {
     }
 
     /**
-     * The lock rule behind the assembly pass: the pyramid
-     * classifies the dispatch candidates through the source's {@code stageable} outside its
-     * own monitor. A source that took a lock of its own inside the query would otherwise
-     * invert the one-way order against the worker path (source monitor → pyramid monitor in
-     * {@code beginCompose}).
+     * The lock rule behind the assembly pass: the pyramid classifies the dispatch candidates
+     * through the source's {@code stageable} outside its own monitor. A source that took a lock of
+     * its own inside the query would otherwise invert the one-way order against the worker path
+     * (source monitor → pyramid monitor in {@code beginCompose}).
      */
     @Test
     void theAssemblyPassQueriesStageableOutsideThePyramidMonitor() throws Exception {

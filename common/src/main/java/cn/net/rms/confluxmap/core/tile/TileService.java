@@ -133,11 +133,11 @@ public final class TileService {
     }
 
     /**
-     * Registers the prediction plane's drain notification, on the {@link
-     * #bindPredictedUploadReloader} precedent: fired after every
-     * {@link #drainUploads}, so the plane's pyramid learns which of its queued updates
-     * became render-thread work (the texture-landed half) and that freed upload room exists
-     * (the scheduler's back-pressure release).
+     * Registers the prediction plane's drain notification, on the
+     * {@link #bindPredictedUploadReloader} precedent: fired after every {@link #drainUploads}, so
+     * the plane's pyramid learns which of its queued updates became render-thread work (the
+     * texture-landed half) and that freed upload room exists (the scheduler's back-pressure
+     * release).
      */
     public void bindPredictedDrainListener(final Consumer<List<TileUpdate>> listener) {
         predictedDrainListener = listener == null ? ignored -> { } : listener;

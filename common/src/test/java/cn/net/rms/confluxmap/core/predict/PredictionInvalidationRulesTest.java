@@ -35,10 +35,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The per-event invalidation contract: real-coverage and authority
- * events mark stale without deleting any plane, a correction invalidates exactly its tile and
- * ancestors, the lower-LOD reduce writes the derived plane only and never enqueues an update
- * (I6), and a presentation bump leaves both caches byte-identical while requeueing shading.
+ * The per-event invalidation contract: real-coverage and authority events mark stale without
+ * deleting any plane, a correction invalidates exactly its tile and ancestors, the lower-LOD reduce
+ * writes the derived plane only and never enqueues an update (I6), and a presentation bump leaves
+ * both caches byte-identical while requeueing shading.
  */
 class PredictionInvalidationRulesTest {
     private static final DimensionId DIM = DimensionId.OVERWORLD;
@@ -436,9 +436,9 @@ class PredictionInvalidationRulesTest {
     }
 
     /**
-     * The composition root's reload surface: the manual reload path bumps the
-     * style epoch even when the style value itself did not change - a re-shade, not an
-     * identity clear - while a style write that reports no change must not reshade at all.
+     * The composition root's reload surface: the manual reload path bumps the style epoch even when
+     * the style value itself did not change - a re-shade, not an identity clear - while a style
+     * write that reports no change must not reshade at all.
      */
     @Test
     void reloadPathBumpReshadesWithoutAValueChange() throws InterruptedException {

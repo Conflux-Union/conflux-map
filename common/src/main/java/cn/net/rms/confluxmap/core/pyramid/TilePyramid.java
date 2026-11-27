@@ -61,18 +61,17 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * reclaimed until that change. {@link #demanded(TileKey)} is a query seam over the demand
  * lifetime - today only tests read it.
  *
- * <p>Demand entry points. {@link #setDemand} is pure anchoring: it
- * records the consumer's rect, releases what left it, and creates no nodes and queues no
- * work - the geometric window feeds only {@link #demanded} and the RING band of
- * {@link DemandRegistry#demandLevel}. Work is triggered by the per-slot entries: they create
- * nodes for their keys with no {@code serves()} gate (the unseeded-state tests demand it),
- * grant their tier bits by entry point ({@link #requestTile} and the setViewport population
- * → VIEWPORT, the preload ring → RING, {@link #demandUrgent} (the FramePlan.misses channel)
- * → URGENT), and expire with the next anchoring call, so I2/I7 pruning stays
- * geometry-driven. {@link #requestTile} and {@link #demandUrgent} additionally rework idle
- * nodes: the screen publishes demand per non-EXACT slot, so a re-published
- * resident tile is a deliberate rework request, not per-frame noise; queued and in-flight
- * nodes see both entries as idempotent.
+ * <p>Demand entry points. {@link #setDemand} is pure anchoring: it records the consumer's rect,
+ * releases what left it, and creates no nodes and queues no work - the geometric window feeds only
+ * {@link #demanded} and the RING band of {@link DemandRegistry#demandLevel}. Work is triggered by
+ * the per-slot entries: they create nodes for their keys with no {@code serves()} gate (the
+ * unseeded-state tests demand it), grant their tier bits by entry point ({@link #requestTile} and
+ * the setViewport population → VIEWPORT, the preload ring → RING, {@link #demandUrgent} (the
+ * FramePlan.misses channel) → URGENT), and expire with the next anchoring call, so I2/I7 pruning
+ * stays geometry-driven. {@link #requestTile} and {@link #demandUrgent} additionally rework idle
+ * nodes: the screen publishes demand per non-EXACT slot, so a re-published resident tile is a
+ * deliberate rework request, not per-frame noise; queued and in-flight nodes see both entries as
+ * idempotent.
  */
 public final class TilePyramid {
 
@@ -178,11 +177,10 @@ public final class TilePyramid {
     }
 
     /**
-     * Pure anchoring: records the consumer's rect, releases what left it, and
-     * creates no nodes and queues no work. Also expires the per-slot demand entries - the
-     * plane owner re-publishes its population right after.
-     * The I3 re-check over the surviving nodes still runs every call, even for an unchanged
-     * rect - a late upload eviction or a manual reload therefore self-heals.
+     * Pure anchoring: records the consumer's rect, releases what left it, and creates no nodes and
+     * queues no work. Also expires the per-slot demand entries - the plane owner re-publishes its
+     * population right after. The I3 re-check over the surviving nodes still runs every call, even
+     * for an unchanged rect - a late upload eviction or a manual reload therefore self-heals.
      */
     public void setDemand(final String consumerId, final ViewportRect rect) {
         final List<TileNode> requested;
@@ -205,15 +203,14 @@ public final class TilePyramid {
     }
 
     /**
-     * Session teardown's demand half: drops every node
-     * of every world other than {@code current}, with its per-slot demand bits and staged
-     * parking. A dead session's node must not survive as tracked or demanded work: its
-     * composition can never land (the source's own session precheck rejects the dead world's
-     * key), so I3's no-usable-texture judgment would re-dispatch it on every demand refresh -
-     * a compose that can never serve, re-requested forever, holding the plane's idle judgment
-     * (and the viewport-load window) open. Queued members are cancelled through the
-     * scheduler; in-flight work is untouched, and its commit already drops results whose
-     * node no longer sits in the table.
+     * Session teardown's demand half: drops every node of every world other than {@code current},
+     * with its per-slot demand bits and staged parking. A dead session's node must not survive as
+     * tracked or demanded work: its composition can never land (the source's own session precheck
+     * rejects the dead world's key), so I3's no-usable-texture judgment would re-dispatch it on
+     * every demand refresh - a compose that can never serve, re-requested forever, holding the
+     * plane's idle judgment (and the viewport-load window) open. Queued members are cancelled
+     * through the scheduler; in-flight work is untouched, and its commit already drops results
+     * whose node no longer sits in the table.
      */
     public void forgetWorldsOtherThan(final WorldIdentity current) {
         synchronized (this) {
@@ -235,12 +232,12 @@ public final class TilePyramid {
     }
 
     /**
-     * Per-slot demand entry: creates nodes for the keys with no {@code serves()}
-     * gate, grants the given {@link DemandRegistry} level bits, and anchors them to the next
-     * {@link #setDemand}/{@link #clearDemand}. No rework: an idle node with a usable texture
-     * stays untouched (I3); the tier bits land in {@link TileNode#demand} and expire with the
-     * anchoring. The setViewport population and the preload ring publish through this, as one
-     * batch - its staged members assemble into waves directly.
+     * Per-slot demand entry: creates nodes for the keys with no {@code serves()} gate, grants the
+     * given {@link DemandRegistry} level bits, and anchors them to the next
+     * {@link #setDemand}/{@link #clearDemand}. No rework: an idle node with a usable texture stays
+     * untouched (I3); the tier bits land in {@link TileNode#demand} and expire with the anchoring.
+     * The setViewport population and the preload ring publish through this, as one batch - its
+     * staged members assemble into waves directly.
      */
     public void demandTiles(final Collection<TileKey> keys, final int level) {
         if (keys.isEmpty()) {
@@ -467,8 +464,8 @@ public final class TilePyramid {
     }
 
     /**
-     * Test seam: the nodes currently queued for a
-     * dispatch slot - not yet running, not yet committed.
+     * Test seam: the nodes currently queued for a dispatch slot - not yet running, not yet
+     * committed.
      */
     public Set<TileKey> queuedKeysForTest() {
         synchronized (this) {
@@ -483,8 +480,8 @@ public final class TilePyramid {
     }
 
     /**
-     * Test seam: every node with work in
-     * the pipeline - queued, running, composing, or with an upload still queued.
+     * Test seam: every node with work in the pipeline - queued, running, composing, or with an
+     * upload still queued.
      */
     public Set<TileKey> workKeysForTest() {
         synchronized (this) {

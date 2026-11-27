@@ -6,11 +6,10 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * The real plane's incremental recompose payload: the session token the compose must match,
- * the fine regions that changed ({@code null} = full recompose), and the LOD-0 sub-rect a
- * stored chunk claims ({@code null} = the full tile). Capture events merge fine-region sets
- * per tile with {@link #merge}; the payload rides
- * {@link TileNode#pendingWork}.
+ * The real plane's incremental recompose payload: the session token the compose must match, the
+ * fine regions that changed ({@code null} = full recompose), and the LOD-0 sub-rect a stored chunk
+ * claims ({@code null} = the full tile). Capture events merge fine-region sets per tile with
+ * {@link #merge}; the payload rides {@link TileNode#pendingWork}.
  */
 public record DirtyWork(long token, Set<Long> regions, TileUpdate.Rect lod0Rect) {
 

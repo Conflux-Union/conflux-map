@@ -240,14 +240,14 @@ class PredictionTileServiceTest {
     }
 
     /**
-     * The demand-driven rework loop's dead-world re-dispatch, pinned: an ended
-     * session's in-flight node survives the session change (the teardown's demand half only
-     * cancels QUEUED work and drops IDLE nodes), its compose settles null on the dead world's
-     * precheck, and it is left idle with no usable texture. The geometric demand rect still
-     * matches it - the rect carries no world - so the very next demand refresh re-dispatches a
-     * compose that can never land, forever, holding the plane's idle judgment (and the
-     * viewport-load window) open. Blocking the pool holds the wrong re-dispatch in the QUEUED
-     * state, so the assertion is deterministic instead of racing a null compose to finish.
+     * The demand-driven rework loop's dead-world re-dispatch, pinned: an ended session's in-flight
+     * node survives the session change (the teardown's demand half only cancels QUEUED work and
+     * drops IDLE nodes), its compose settles null on the dead world's precheck, and it is left idle
+     * with no usable texture. The geometric demand rect still matches it - the rect carries no
+     * world - so the very next demand refresh re-dispatches a compose that can never land, forever,
+     * holding the plane's idle judgment (and the viewport-load window) open. Blocking the pool
+     * holds the wrong re-dispatch in the QUEUED state, so the assertion is deterministic instead of
+     * racing a null compose to finish.
      */
     @Test
     void sessionChangeForgetsTheDeadWorldsNodesSoTheyStopBeingDemandWork()
@@ -2138,11 +2138,11 @@ class PredictionTileServiceTest {
     }
 
     /**
-     * A reload while workers run keeps the tile's pending work alive and
-     * re-runs it exactly once after it finishes. The reload bumps the identity epochs, so the
-     * pending pass's result is discarded at commit; the next demand refresh recomposes the
-     * tile and exactly one upload lands. A reload that dropped queued work outright would
-     * let the tile vanish from the pending set instead of being re-run.
+     * A reload while workers run keeps the tile's pending work alive and re-runs it exactly once
+     * after it finishes. The reload bumps the identity epochs, so the pending pass's result is
+     * discarded at commit; the next demand refresh recomposes the tile and exactly one upload
+     * lands. A reload that dropped queued work outright would let the tile vanish from the pending
+     * set instead of being re-run.
      */
     @Test
     void reloadRequeuesInFlightTilesWithoutSchedulingDuplicates() throws InterruptedException {
@@ -2194,11 +2194,10 @@ class PredictionTileServiceTest {
     }
 
     /**
-     * A demand refresh requeues a stale resident tile. After a reload the
-     * composed tile reads stale (its input snapshot mismatches the bumped epochs), and the
-     * viewport's demand publication recomposes and re-uploads it - even though the reduction
-     * caches are gone. A reload that cleared the tracked-stale sets would leave the tile
-     * reading current until its LOD was swept.
+     * A demand refresh requeues a stale resident tile. After a reload the composed tile reads stale
+     * (its input snapshot mismatches the bumped epochs), and the viewport's demand publication
+     * recomposes and re-uploads it - even though the reduction caches are gone. A reload that
+     * cleared the tracked-stale sets would leave the tile reading current until its LOD was swept.
      */
     @Test
     void reloadResweepsTheNextViewportEvenWithoutReductionCaches() throws InterruptedException {
@@ -2768,10 +2767,9 @@ class PredictionTileServiceTest {
     }
 
     /**
-     * The composition runs under the view mode as of compose
-     * start. The tile is admitted (queued behind a blocked worker pool), the mode changes
-     * while it waits, and the composition that then runs must use the new mode - not a mode
-     * captured at request time.
+     * The composition runs under the view mode as of compose start. The tile is admitted (queued
+     * behind a blocked worker pool), the mode changes while it waits, and the composition that then
+     * runs must use the new mode - not a mode captured at request time.
      */
     @Test
     void composeUsesTheViewModeAsOfComposeStart() throws InterruptedException {

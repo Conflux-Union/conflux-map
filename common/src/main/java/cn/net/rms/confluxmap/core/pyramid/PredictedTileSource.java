@@ -68,12 +68,11 @@ import org.apache.logging.log4j.Logger;
 
 /**
  * The predicted plane's {@link TileSource}: it owns the compose machinery -
- * composeTile/precheckTile/shade, cubiomes sampling, staged wave membership and its assembly
- * seam, lower-LOD reduce, correction ingest, and the cursor metadata plane.
- * The scheduling state lives in {@link TilePyramid} and
- * {@link TileScheduler}: the facade {@code PredictionTileService} publishes demand into the
- * pyramid, and this source answers the scheduler's inquiries ({@code serves}, {@code cheapFor},
- * {@code stageable}, {@link #admission()}) and composes the nodes it is handed.
+ * composeTile/precheckTile/shade, cubiomes sampling, staged wave membership and its assembly seam,
+ * lower-LOD reduce, correction ingest, and the cursor metadata plane. The scheduling state lives in
+ * {@link TilePyramid} and {@link TileScheduler}: the facade {@code PredictionTileService} publishes
+ * demand into the pyramid, and this source answers the scheduler's inquiries ({@code serves},
+ * {@code cheapFor}, {@code stageable}, {@link #admission()}) and composes the nodes it is handed.
  *
  * <p>Lock order: {@code PredictionTileService}'s monitor first, this instance's second - this
  * class never calls back into the host while holding its own monitor. Correction ingest hands
@@ -97,12 +96,12 @@ public final class PredictedTileSource implements TileSource {
     }
 
     /**
-     * The scheduling host this source composes for: the stale-event entry points correction
-     * ingest and reduce need, the reload generation the baseline cache key carries, the
-     * composition lifecycle callbacks the facade's debug timing and
-     * requested-tile tracking ride on, and the wave-fault dissolve seam (WaveComposer's
-     * dissolve is package-private to core.predict, so a member fault around the stages hands
-     * the composer back to the host instead of dissolving it here).
+     * The scheduling host this source composes for: the stale-event entry points correction ingest
+     * and reduce need, the reload generation the baseline cache key carries, the composition
+     * lifecycle callbacks the facade's debug timing and requested-tile tracking ride on, and the
+     * wave-fault dissolve seam (WaveComposer's dissolve is package-private to core.predict, so a
+     * member fault around the stages hands the composer back to the host instead of dissolving it
+     * here).
      */
     public interface Host {
         void markDirty(TileKey key);
@@ -360,9 +359,9 @@ public final class PredictedTileSource implements TileSource {
                 stagedFinished(seated);
             }
         }
-        // Identity gate: a composition
-        // whose reload generation or Nether pivot moved underneath it is dropped - nothing is
-        // committed, cached, or uploaded, and the node's next demand refresh recomposes it.
+        // Identity gate: a composition whose reload generation or Nether pivot moved underneath it
+        // is dropped - nothing is committed, cached, or uploaded, and the node's next demand
+        // refresh recomposes it.
         final boolean identityHolds = composition != null
             && generation == host.reloadGeneration()
             && (!isCurrentNetherBiomeKey(key) || netherGeneration == netherBiomeGeneration());
@@ -748,14 +747,13 @@ public final class PredictedTileSource implements TileSource {
             baselineCache.clear();
             lowerCoverageQueue.clear();
             missingLowerCoverage.clear();
-            // Dissolve every live wave composer before the registration table clears.
-            // The reclaim releases the dead session's slots, but a composer left standing
-            // parks its arrived members on the barrier until the safety net's cap fires.
-            // dissolve is idempotent; the mates leave through
-            // the ordinary null-settle path, and a member task still queued past this point
-            // runs solo off the vanished registration. The host calls themselves run outside
-            // the monitor (this class's own lock rule): the composers are snapshotted here
-            // and dissolved right after the block.
+            // Dissolve every live wave composer before the registration table clears. The reclaim
+            // releases the dead session's slots, but a composer left standing parks its arrived
+            // members on the barrier until the safety net's cap fires. dissolve is idempotent; the
+            // mates leave through the ordinary null-settle path, and a member task still queued
+            // past this point runs solo off the vanished registration. The host calls themselves
+            // run outside the monitor (this class's own lock rule): the composers are snapshotted
+            // here and dissolved right after the block.
             dissolve = new ArrayList<>();
             for (final StagedWave staged : stagedWaves) {
                 if (staged.composer != null) {

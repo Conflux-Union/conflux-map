@@ -614,11 +614,11 @@ public final class PredictionTileService {
     }
 
     /**
-     * Drops every queued/uploaded prediction and invalidates native contexts. A seed-source
-     * event (a session change or a local seed setting): presentation inputs bump their epochs
-     * instead. The bump is an identity bump: in-flight results are discarded at
-     * commit, every node's snapshot mismatches, and the next demand refresh recomposes what is
-     * still demanded. Real-map tiles and persisted server corrections are untouched.
+     * Drops every queued/uploaded prediction and invalidates native contexts. A seed-source event
+     * (a session change or a local seed setting): presentation inputs bump their epochs instead.
+     * The bump is an identity bump: in-flight results are discarded at commit, every node's
+     * snapshot mismatches, and the next demand refresh recomposes what is still demanded. Real-map
+     * tiles and persisted server corrections are untouched.
      */
     public void reloadAll() {
         synchronized (this) {
@@ -710,12 +710,11 @@ public final class PredictionTileService {
 
     /**
      * Called once per frame by the fullscreen map with the exact range of predicted tiles it's
-     * about to draw. The pyramid call is pure anchoring: the rect records demand
-     * geometry, releases what left it, and expires the per-slot entries - then this facade
-     * republishes per-slot demand only for the stale populations (a reload
-     * resweep, the lower-coverage resweep set, and the real-coverage stale set; view-mode
-     * staleness rides the presentation epoch the anchoring's own re-check compares). Metadata
-     * pruning rides along.
+     * about to draw. The pyramid call is pure anchoring: the rect records demand geometry, releases
+     * what left it, and expires the per-slot entries - then this facade republishes per-slot demand
+     * only for the stale populations (a reload resweep, the lower-coverage resweep set, and the
+     * real-coverage stale set; view-mode staleness rides the presentation epoch the anchoring's own
+     * re-check compares). Metadata pruning rides along.
      */
     public void setViewport(
         final DimensionId dimension, final int lod, final int minTileX, final int maxTileX, final int minTileZ, final int maxTileZ
@@ -963,14 +962,13 @@ public final class PredictionTileService {
 
     /**
      * The per-slot demand refresh for a predicted tile the renderer asked for: publishes the
-     * VIEWPORT tier and reworks an idle node (the pyramid's {@code requestTile}),
-     * while the queued/in-flight cases stay idempotent. The authoritative availability gate
-     * (native library loaded, seed known, dimension supported) lives in the composition
-     * precheck rather than here - {@link cn.net.rms.confluxmap.mc.render.TileTextureManager}
-     * only ever routes here for a key {@code FullscreenMapScreen} already decided prediction is
-     * active for, and keeping this method's own check to just the session match makes the
-     * demand-entry behavior independently testable without a loaded native library (see
-     * {@code PredictionTileServiceTest}).
+     * VIEWPORT tier and reworks an idle node (the pyramid's {@code requestTile}), while the
+     * queued/in-flight cases stay idempotent. The authoritative availability gate (native library
+     * loaded, seed known, dimension supported) lives in the composition precheck rather than here -
+     * {@link cn.net.rms.confluxmap.mc.render.TileTextureManager} only ever routes here for a key
+     * {@code FullscreenMapScreen} already decided prediction is active for, and keeping this
+     * method's own check to just the session match makes the demand-entry behavior independently
+     * testable without a loaded native library (see {@code PredictionTileServiceTest}).
      */
     public void requestTile(final TileKey key) {
         final SessionGuard.Session session = sessionGuard.current();
@@ -1050,11 +1048,11 @@ public final class PredictionTileService {
     }
 
     /**
-     * Worker thread, from the source's compose end: the cache products
-     * already landed in the source (it commits them before this runs), the pyramid's commit
-     * owns the upload enqueue, and this records the requested tile, refreshes the visible
-     * ancestors, and feeds the debug-timing aggregation. {@code composition} is null when the
-     * composition was abandoned or its identity moved underneath it - nothing uploaded.
+     * Worker thread, from the source's compose end: the cache products already landed in the source
+     * (it commits them before this runs), the pyramid's commit owns the upload enqueue, and this
+     * records the requested tile, refreshes the visible ancestors, and feeds the debug-timing
+     * aggregation. {@code composition} is null when the composition was abandoned or its identity
+     * moved underneath it - nothing uploaded.
      */
     private void compositionSettled(
         final TileKey key,

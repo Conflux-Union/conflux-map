@@ -31,21 +31,20 @@ package cn.net.rms.confluxmap.gametest;
  * {@code [tile-exposure] <scenario>: frames=<n> cells=<n> exposedCells=<n> violations=<n>}.
  *
  * <p>Each scenario asserts zero violations. A violation is an exposed cell whose own chain - its
- * LOD 0 tile, its parent, any coarser ancestor of the same plane - holds a resident texture at
- * any level: that cell has something that could draw it and must never be left uncovered. A
- * resident texture elsewhere in the slot does not count for the cell; a cell with nothing
- * resident anywhere in its chain is counted in {@code exposedCells} only. The jump scenario also
- * forces its window: with the LOD 0 working set resident it drops every coarser texture
- * ({@code TileTextureManager#releaseAboveLod0ForTest} - coarser levels such as the blur
- * backdrop's LOD 1 or the prediction plane's mip parents otherwise cover the same cells a
- * one-level stitch would) and holds the uploads ({@code TileTextureManager#holdUploadsForTest})
- * across the first {@code HOLD_FRAMES} sampled frames, so the composed LOD 2 tiles stay queued
- * and those frames see non-EXACT LOD 2 slots whose deepest resident level is LOD 0 - a state
- * only the descendant stitching can cover. At least one such
- * frame must be sampled, so a run that missed the window fails instead of passing on nothing.
- * With the planner's level-by-level descendant stitching in place both scenarios hold; reverting
- * the stitching fails the jump scenario's assertion again - the red that shows the metric
- * discriminates.
+ * LOD 0 tile, its parent, any coarser ancestor of the same plane - holds a resident texture at any
+ * level: that cell has something that could draw it and must never be left uncovered. A resident
+ * texture elsewhere in the slot does not count for the cell; a cell with nothing resident anywhere
+ * in its chain is counted in {@code exposedCells} only. The jump scenario also forces its window:
+ * with the LOD 0 working set resident it drops every coarser texture
+ * ({@code TileTextureManager#releaseAboveLod0ForTest} - coarser levels such as the blur backdrop's
+ * LOD 1 or the prediction plane's mip parents otherwise cover the same cells a one-level stitch
+ * would) and holds the uploads ({@code TileTextureManager#holdUploadsForTest}) across the first
+ * {@code HOLD_FRAMES} sampled frames, so the composed LOD 2 tiles stay queued and those frames see
+ * non-EXACT LOD 2 slots whose deepest resident level is LOD 0 - a state only the descendant
+ * stitching can cover. At least one such frame must be sampled, so a run that missed the window
+ * fails instead of passing on nothing. With the planner's level-by-level descendant stitching in
+ * place both scenarios hold; reverting the stitching fails the jump scenario's assertion again -
+ * the red that shows the metric discriminates.
  */
 //#if MC>=12104
 //$$ @SuppressWarnings("UnstableApiUsage")

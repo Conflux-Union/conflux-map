@@ -2573,12 +2573,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             realSlots, predictedSlots, drawTextures, predictionTiles::compositionCurrent
         );
         lastPlanForTest = plan;
-        // Every non-EXACT slot the plan drew from is published as demand. Predicted
-        // requests go out unconditionally; real requests keep the caller-side !resident filter:
-        // requestTile force-reworks an idle node without consulting uploadQueued,
-        // so an unfiltered resident-but-incomplete tile would be full-recomposed at frame rate
-        // while its backing regions arrive from disk. A miss is URGENT demand on the predicted
-        // plane; a real-plane miss keeps the plain request.
+        // Every non-EXACT slot the plan drew from is published as demand. Predicted requests go out
+        // unconditionally; real requests keep the caller-side !resident filter: requestTile
+        // force-reworks an idle node without consulting uploadQueued, so an unfiltered
+        // resident-but-incomplete tile would be full-recomposed at frame rate while its backing
+        // regions arrive from disk. A miss is URGENT demand on the predicted plane; a real-plane
+        // miss keeps the plain request.
         for (final TileKey key : plan.requests()) {
             if (PredictedTileKeys.isPredicted(key) || !drawTextures.resident(key)) {
                 drawTextures.request(key);
