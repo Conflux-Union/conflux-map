@@ -121,14 +121,19 @@ public final class RealTileSource implements TileSource {
     }
 
     /**
-     * The pyramid-driven compose. The parked incremental payload, if a capture left one, rides
-     * {@link TileNode#pendingWork} from here on - commit reads it as the incremental flag and
-     * clears it on the incremental path (the I1 drop-and-refetch). Without one the tile
-     * recomposes in full for the current session.
+     * The pyramid-driven compose. A node with a resident texture composes the parked incremental
+     * payload a capture may have left, which rides {@link TileNode#pendingWork} into commit as
+     * the incremental flag. A node without one accepts only full results (I1), so the parked
+     * payload is discarded and the tile composes in full at once instead of an incremental pass
+     * that commit drops and refetches.
      */
     @Override
     public TileUpdate compose(final TileNode node) {
         final DirtyWork parked = popIncremental(node.key);
+        if (!node.gpu) {
+            node.pendingWork = null;
+            return composeTile(node.key, DirtyWork.full(currentSessionToken()));
+        }
         node.pendingWork = parked;
         return composeTile(node.key, parked != null ? parked : DirtyWork.full(currentSessionToken()));
     }

@@ -28,9 +28,10 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * The seams {@link RealTileSource} adds for the pyramid (serves/isCurrent/admission) plus the
- * demand-free direct compose path; the pixel-level behavior behind {@code composeDirect} stays
- * pinned by the eleven {@code TileService*Test} classes through the facade.
+ * The seams {@link RealTileSource} adds for the pyramid (serves/isCurrent/admission), the
+ * demand-free direct compose path, and which payload the pyramid-driven compose picks; the
+ * pixel-level behavior behind {@code composeDirect} stays pinned by the
+ * {@code TileService*Test} classes through the facade.
  */
 class RealTileSourceTest {
 
@@ -115,6 +116,62 @@ class RealTileSourceTest {
                 ),
                 "a stale token fails the session guard"
             );
+        } finally {
+            fx.shutdown();
+        }
+    }
+
+    @Test
+    void composeWithoutATextureComposesFullAndLeavesNoParkedPayload() {
+        final Fixture fx = new Fixture();
+        try {
+            fx.world.put(MapLayer.SURFACE, fx.snapshot(0, 0), SampleSource.REAL_LIVE);
+            final TileNode node = new TileNode(fx.key(MapLayer.SURFACE.cacheId()));
+            node.gpu = false;
+            fx.source.parkIncremental(
+                node.key, DirtyWork.chunk(fx.session.token(), 0, 0, 0, 0)
+            );
+            final TileUpdate update = fx.source.compose(node);
+            assertNull(
+                update.payloadBounds(),
+                "a textureless node accepts only a full compose, never a patch"
+            );
+            assertEquals(
+                List.of(new TileUpdate.Rect(0, 0, RegionColumns.SIZE, RegionColumns.SIZE)),
+                update.changed(),
+                "the full tile is claimed"
+            );
+            assertNull(node.pendingWork, "the node must not reach commit as an incremental one");
+            node.gpu = true;
+            assertNull(
+                fx.source.compose(node).payloadBounds(),
+                "no parked payload survives the full compose for the next pass"
+            );
+        } finally {
+            fx.shutdown();
+        }
+    }
+
+    @Test
+    void composeWithAResidentTextureStillUsesTheParkedPayload() {
+        final Fixture fx = new Fixture();
+        try {
+            fx.world.put(MapLayer.SURFACE, fx.snapshot(0, 0), SampleSource.REAL_LIVE);
+            final TileNode node = new TileNode(fx.key(MapLayer.SURFACE.cacheId()));
+            node.gpu = true;
+            final DirtyWork parked = DirtyWork.chunk(fx.session.token(), 0, 0, 0, 0);
+            fx.source.parkIncremental(node.key, parked);
+            final TileUpdate update = fx.source.compose(node);
+            assertNotNull(
+                update.payloadBounds(), "a resident texture composes the parked patch"
+            );
+            assertEquals(
+                List.of(new TileUpdate.Rect(0, 0, 17, 17)),
+                update.changed(),
+                "the parked chunk claim drives the composed rect"
+            );
+            assertEquals(17 * 17, update.argbPixels().length, "the patch plane is packed");
+            assertSame(parked, node.pendingWork, "the payload rides the node into commit");
         } finally {
             fx.shutdown();
         }
