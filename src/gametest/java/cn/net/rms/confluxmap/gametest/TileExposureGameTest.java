@@ -3,19 +3,14 @@ package cn.net.rms.confluxmap.gametest;
 //#if MC>=12104
 //$$ import cn.net.rms.confluxmap.ConfluxMapClient;
 //$$ import cn.net.rms.confluxmap.ConfluxMapMod;
-//$$ import cn.net.rms.confluxmap.compat.Keys;
 //$$ import cn.net.rms.confluxmap.compat.MinecraftAccess;
-//$$ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 //$$ import cn.net.rms.confluxmap.core.model.TileKey;
-//$$ import cn.net.rms.confluxmap.core.predict.PredictedTileKeys;
 //$$ import cn.net.rms.confluxmap.core.predict.PredictionTileService;
-//$$ import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 //$$ import cn.net.rms.confluxmap.core.pyramid.FramePlanner;
 //$$ import cn.net.rms.confluxmap.core.util.TileMath;
 //$$ import cn.net.rms.confluxmap.mc.render.TileTextureManager;
 //$$ import cn.net.rms.confluxmap.mc.ui.screen.FullscreenMapScreen;
 //$$ import java.util.ArrayList;
-//$$ import java.util.HashSet;
 //$$ import java.util.LinkedHashSet;
 //$$ import java.util.List;
 //$$ import java.util.Set;
@@ -56,8 +51,6 @@ package cn.net.rms.confluxmap.gametest;
 //#if MC>=12104
 //$$ @SuppressWarnings("UnstableApiUsage")
 //$$ public final class TileExposureGameTest implements FabricClientGameTest {
-//$$     private static final int WORLD_TICKS = 600;
-//$$     private static final int LOAD_TICKS = 1200;
 //$$     /** Cap on one scenario's sampling window; the jump exposure is structural, not a race. */
 //$$     private static final int SAMPLE_TICKS = 400;
 //$$     /** Stop sampling once every sampled frame has been fully exact and unexposed this long. */
@@ -67,9 +60,6 @@ package cn.net.rms.confluxmap.gametest;
 //$$      * ticks instead of racing inside one.
 //$$      */
 //$$     private static final int HOLD_FRAMES = 5;
-//$$     /** BALANCED slope 1.0 makes scale 2^lod pin the displayed LOD exactly. */
-//$$     private static final double LOD0_SCALE = 1.0;
-//$$     private static final double LOD2_SCALE = 4.0;
 //$$
 //$$     @Override
 //$$     public void runTest(final ClientGameTestContext context) {
@@ -89,38 +79,22 @@ package cn.net.rms.confluxmap.gametest;
 //$$     private static void runScenarios(
 //$$         final ClientGameTestContext context, final TestSingleplayerContext world
 //$$     ) {
-//$$         final ConfluxMapClient client = ConfluxMapClient.get();
-//$$         client.config().predictionEnabled = true;
-//$$         client.config().predictionViewMode = PredictionViewMode.EVERYWHERE;
-//$$         client.config().minimapEnabled = false;
-//$$         client.config().mapQuality = ConfluxConfig.MapQuality.BALANCED;
+//$$         final ConfluxMapClient client = TileGametestSupport.configureClient();
 //$$         final PredictionTileService prediction = client.predictionTileService();
 //$$         final TileTextureManager textures = client.tileTextureManager();
-//$$         context.waitFor(waitClient -> waitClient.world != null, WORLD_TICKS);
-//$$         context.waitFor(waitClient -> MinecraftAccess.screen(waitClient) == null, WORLD_TICKS);
-//$$         context.waitTicks(20);
-//$$         // Freeze random ticks so real-tile recompositions are never mistaken for churn.
-//$$         world.getServer().runCommand("gamerule randomTickSpeed 0");
+//$$         TileGametestSupport.awaitWorldSettled(context, world);
 //$$         // The small test window at GUI scale 1 keeps the viewport a known, fixed slot grid.
-//$$         context.runOnClient(minecraft -> {
-//$$             final var options = minecraft.options;
-//$$             options.getGuiScale().setValue(1);
-            //#if MC>=260100
-//$$             minecraft.resizeGui();
-            //#else
-//$$             minecraft.onResolutionChanged();
-            //#endif
-//$$         });
-//$$         openMap(context);
+//$$         TileGametestSupport.pinGuiScale(context);
+//$$         TileGametestSupport.openMap(context);
 //$$         final int defaultLimit = client.config().gpuTileCacheLimit;
 //$$
 //$$         // Jump: a cold texture cache, the LOD 0 working set resident, then the straight
 //$$         // switch to LOD 2. A LOD 2 slot whose LOD 0 grandchildren are resident must draw
 //$$         // from them, not sit exposed.
-//$$         resetCache(context, client, textures, defaultLimit);
-//$$         setScale(context, prediction, LOD0_SCALE, 0);
-//$$         final Set<TileKey> lod0Keys = viewportKeys(prediction);
-//$$         if (!awaitFullResidency(context, lod0Keys, textures)) {
+//$$         TileGametestSupport.resetCache(context, client, textures, defaultLimit);
+//$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD0_SCALE, 0);
+//$$         final Set<TileKey> lod0Keys = TileGametestSupport.viewportKeys(prediction);
+//$$         if (!TileGametestSupport.awaitFullResidency(context, lod0Keys, textures)) {
 //$$             throw new AssertionError(
 //$$                 "jump: LOD0 working set never became fully resident (tiles="
 //$$                     + lod0Keys.size() + " limit=" + defaultLimit + ")"
@@ -135,13 +109,13 @@ package cn.net.rms.confluxmap.gametest;
 //$$             textures.releaseAboveLod0ForTest();
 //$$             textures.holdUploadsForTest(true);
 //$$         });
-//$$         setScale(context, prediction, LOD2_SCALE, 2);
+//$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD2_SCALE, 2);
 //$$         final Sample jump = sampleScenario(context, prediction, textures, 2, HOLD_FRAMES);
 //$$
 //$$         // Return: back to LOD 0, whose textures the release kept; wait for the working
 //$$         // set as a guard, then expect fully exact.
-//$$         setScale(context, prediction, LOD0_SCALE, 0);
-//$$         if (!awaitFullResidency(context, lod0Keys, textures)) {
+//$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD0_SCALE, 0);
+//$$         if (!TileGametestSupport.awaitFullResidency(context, lod0Keys, textures)) {
 //$$             throw new AssertionError(
 //$$                 "return: LOD0 working set never became resident again (tiles=" + lod0Keys.size() + ")"
 //$$             );
@@ -166,47 +140,6 @@ package cn.net.rms.confluxmap.gametest;
 //$$         }
 //$$         assertNoExposedResidentCells(jump, "jump");
 //$$         assertNoExposedResidentCells(returnSample, "return");
-//$$     }
-//$$
-//$$     /** Empties the texture cache and applies the phase's cache limit. */
-//$$     private static void resetCache(
-//$$         final ClientGameTestContext context,
-//$$         final ConfluxMapClient client,
-//$$         final TileTextureManager textures,
-//$$         final int limit
-//$$     ) {
-//$$         context.runOnClient(minecraft -> {
-//$$             textures.releaseAll();
-//$$             client.config().gpuTileCacheLimit = limit;
-//$$         });
-//$$         context.waitTicks(5);
-//$$     }
-//$$
-//$$     private static void openMap(final ClientGameTestContext context) {
-//$$         context.getInput().pressKey(Keys.M);
-//$$         context.waitForScreen(FullscreenMapScreen.class);
-//$$     }
-//$$
-//$$     /** Publishes the scale and waits until the prediction viewport reports the matching LOD. */
-//$$     private static void setScale(
-//$$         final ClientGameTestContext context,
-//$$         final PredictionTileService prediction,
-//$$         final double scale,
-//$$         final int lod
-//$$     ) {
-//$$         context.runOnClient(minecraft -> {
-//$$             if (MinecraftAccess.screen(minecraft) instanceof FullscreenMapScreen map) {
-//$$                 map.setScaleForTest(scale);
-//$$             }
-//$$         });
-//$$         for (int waited = 0; waited < 100; waited++) {
-//$$             final Set<TileKey> keys = prediction.viewportTilesForTest();
-//$$             if (!keys.isEmpty() && keys.iterator().next().lod() == lod) {
-//$$                 return;
-//$$             }
-//$$             context.waitTick();
-//$$         }
-//$$         throw new AssertionError("prediction viewport never reported lod " + lod);
 //$$     }
 //$$
 //$$     private static FullscreenMapScreen fullscreenScreen(final ClientGameTestContext context) {
@@ -268,7 +201,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$         final Set<TileKey> resident = textures.residentTexturesForTest();
 //$$         for (final TileKey predicted : prediction.viewportTilesForTest()) {
 //$$             countSlot(plan, predicted, resident, sample);
-//$$             countSlot(plan, realTwin(predicted), resident, sample);
+//$$             countSlot(plan, TileGametestSupport.realTwin(predicted), resident, sample);
 //$$         }
 //$$     }
 //$$
@@ -306,8 +239,8 @@ package cn.net.rms.confluxmap.gametest;
 //$$                 }
 //$$                 sample.exposedCells++;
 //$$                 sample.exposedCellsThisFrame++;
-//$$                 final TileKey cellKey = samePlane(slot, 0, baseTileX + cx, baseTileZ + cz);
-//$$                 if (coveredByChain(cellKey, resident)) {
+//$$                 final TileKey cellKey = TileGametestSupport.samePlane(slot, 0, baseTileX + cx, baseTileZ + cz);
+//$$                 if (TileGametestSupport.coveredByChain(cellKey, resident)) {
 //$$                     sample.violations++;
 //$$                     sample.exposedResidentCells.add(cellKey);
 //$$                 }
@@ -407,37 +340,6 @@ package cn.net.rms.confluxmap.gametest;
 //$$         return (long) slot.tileZ() * TileMath.blocksPerTile(slot.lod());
 //$$     }
 //$$
-//$$     /** The key itself, any coarser ancestor, or any finer descendant of the same plane. */
-//$$     private static boolean coveredByChain(final TileKey key, final Set<TileKey> resident) {
-//$$         if (resident.contains(key)) {
-//$$             return true;
-//$$         }
-//$$         for (int lod = key.lod() + 1; lod <= TileMath.MAX_LOD; lod++) {
-//$$             final int shift = lod - key.lod();
-//$$             if (resident.contains(samePlane(key, lod, key.tileX() >> shift, key.tileZ() >> shift))) {
-//$$                 return true;
-//$$             }
-//$$         }
-//$$         for (int shift = 1; shift <= key.lod(); shift++) {
-//$$             final int lod = key.lod() - shift;
-//$$             final int span = 1 << shift;
-//$$             for (int dx = 0; dx < span; dx++) {
-//$$                 for (int dz = 0; dz < span; dz++) {
-//$$                     if (resident.contains(samePlane(
-//$$                         key, lod, (key.tileX() << shift) + dx, (key.tileZ() << shift) + dz
-//$$                     ))) {
-//$$                         return true;
-//$$                     }
-//$$                 }
-//$$             }
-//$$         }
-//$$         return false;
-//$$     }
-//$$
-//$$     private static TileKey samePlane(final TileKey key, final int lod, final int tileX, final int tileZ) {
-//$$         return new TileKey(key.world(), key.dimension(), key.layerId(), lod, tileX, tileZ);
-//$$     }
-//$$
 //$$     /** Any LOD0 tile of {@code slot}'s rectangle that holds a resident texture, or null. */
 //$$     private static TileKey residentLod0CellUnder(final TileKey slot, final Set<TileKey> resident) {
 //$$         final int shift = slot.lod();
@@ -445,45 +347,13 @@ package cn.net.rms.confluxmap.gametest;
 //$$         final int baseZ = slot.tileZ() << shift;
 //$$         for (int dx = 0; dx < 1 << shift; dx++) {
 //$$             for (int dz = 0; dz < 1 << shift; dz++) {
-//$$                 final TileKey cell = samePlane(slot, 0, baseX + dx, baseZ + dz);
+//$$                 final TileKey cell = TileGametestSupport.samePlane(slot, 0, baseX + dx, baseZ + dz);
 //$$                 if (resident.contains(cell)) {
 //$$                     return cell;
 //$$                 }
 //$$             }
 //$$         }
 //$$         return null;
-//$$     }
-//$$
-//$$     /** The tiles the fullscreen map binds every frame: each drawn real tile and its predicted twin. */
-//$$     private static Set<TileKey> viewportKeys(final PredictionTileService prediction) {
-//$$         final Set<TileKey> keys = new HashSet<>();
-//$$         for (final TileKey predicted : prediction.viewportTilesForTest()) {
-//$$             keys.add(predicted);
-//$$             keys.add(realTwin(predicted));
-//$$         }
-//$$         return keys;
-//$$     }
-//$$
-//$$     private static TileKey realTwin(final TileKey predicted) {
-//$$         return new TileKey(
-//$$             predicted.world(), predicted.dimension(),
-//$$             PredictedTileKeys.realLayerId(predicted.layerId()),
-//$$             predicted.lod(), predicted.tileX(), predicted.tileZ()
-//$$         );
-//$$     }
-//$$
-//$$     private static boolean awaitFullResidency(
-//$$         final ClientGameTestContext context,
-//$$         final Set<TileKey> keys,
-//$$         final TileTextureManager textures
-//$$     ) {
-//$$         for (int waited = 0; waited < LOAD_TICKS; waited++) {
-//$$             if (context.computeOnClient(minecraft -> textures.residentTexturesForTest().containsAll(keys))) {
-//$$                 return true;
-//$$             }
-//$$             context.waitTick();
-//$$         }
-//$$         return false;
 //$$     }
 //$$ }
 //#else
