@@ -20,6 +20,7 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,6 +58,8 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
      * wide GUIs on the finest tiers - evicts drawn tiles again.
      */
     private static final int HARD_CACHE_LIMIT = 2048;
+    /** Tracks empty real tiles so frames avoid re-requesting without allocating GPU textures. */
+    private static final int EMPTY_TILE_TRACK_LIMIT = HARD_CACHE_LIMIT * 4;
 
     private final ConfluxConfig config;
     private final TileService tiles;
@@ -68,6 +71,8 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
      * path and is the only way a texture moves to the fresh end.
      */
     private final AccessOrderLru<TileTexture> textures = new AccessOrderLru<>();
+    /** Access-order LRU of real tiles that composed completely transparent; holds zero GPU textures. */
+    private final LinkedHashMap<TileKey, Boolean> emptyRealTiles = new LinkedHashMap<>(64, 0.75f, true);
     /**
      * Keys bound by a draw this frame and last frame, across every bind path (fullscreen real,
      * predicted, minimap, fallbacks): eviction skips them, so the cap limits tiles nothing is
@@ -75,6 +80,8 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
      */
     private final Set<TileKey> drawnThisFrame = new HashSet<>();
     private final Set<TileKey> drawnLastFrame = new HashSet<>();
+    private final Set<TileKey> emptyProbedThisFrame = new HashSet<>();
+    private final Set<TileKey> emptyProbedLastFrame = new HashSet<>();
     /** Set once per hard-cap excursion so the warning can't spam every frame. */
     private boolean hardCapLogged;
     /** Decides which protocol call runs the frame's one roll and relight (see {@link TileFrameGate}). */
@@ -172,6 +179,9 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
         drawnLastFrame.clear();
         drawnLastFrame.addAll(drawnThisFrame);
         drawnThisFrame.clear();
+        emptyProbedLastFrame.clear();
+        emptyProbedLastFrame.addAll(emptyProbedThisFrame);
+        emptyProbedThisFrame.clear();
     }
 
     /** The per-call work: drain freshly composed tiles into the GPU, then evict over the cap. */
@@ -187,25 +197,42 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
     }
 
     private void upload(final TileUpdate update) {
+        final TileKey key = update.key();
+        final boolean predicted = PredictedTileKeys.isPredicted(key);
         // Debug-gated e2e accounting: the completion report closes the prediction viewport
         // window's "displayed" half, so it must fire only when the texture actually uploaded.
-        final boolean timed = PredictedTileKeys.isPredicted(update.key())
-            && PredictionTileService.debugTimingEnabled();
+        final boolean timed = predicted && PredictionTileService.debugTimingEnabled();
         final long uploadStartNanos = timed ? System.nanoTime() : 0L;
-        TileTexture entry = textures.get(update.key());
+        TileTexture entry = textures.get(key);
         final boolean fresh = entry == null;
+        final boolean wasTrackedEmpty = !predicted && emptyRealTiles.remove(key) != null;
+        if (fresh && !predicted) {
+            if (!update.fullComposition() && !wasTrackedEmpty) {
+                if (emptyProbedThisFrame.contains(key) || emptyProbedLastFrame.contains(key)
+                    || drawnThisFrame.contains(key) || drawnLastFrame.contains(key)) {
+                    tiles.requestTile(key);
+                }
+                return;
+            }
+            if (!update.hasVisiblePixels()) {
+                emptyRealTiles.put(key, Boolean.TRUE);
+                emptyProbedThisFrame.add(key);
+                tiles.retainTile(key);
+                return;
+            }
+        }
         if (fresh) {
             //#if MC>=12105
             //$$ entry = new TileTexture(new NativeImageBackedTexture("Conflux Map tile", TILE_SIZE, TILE_SIZE, false), update.key().lod());
             //#else
             entry = new TileTexture(new NativeImageBackedTexture(TILE_SIZE, TILE_SIZE, false), update.key().lod());
             //#endif
-            textures.put(update.key(), entry);
+            textures.put(key, entry);
             // Guard the fresh texture against same-frame eviction; tiles nothing draws lose
             // the guard on the next frame's roll.
-            drawnThisFrame.add(update.key());
-            if (!PredictedTileKeys.isPredicted(update.key())) {
-                tiles.retainTile(update.key());
+            drawnThisFrame.add(key);
+            if (!predicted) {
+                tiles.retainTile(key);
             }
         }
         final NativeImage image = entry.texture.getImage();
@@ -368,6 +395,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
      * regardless of drawing to keep the VRAM use bounded.
      */
     private void evictOverLimit() {
+        trimEmptyRealTiles();
         final int limit = config.gpuTileCacheLimit;
         int over = textures.size() - limit;
         if (over <= 0) {
@@ -407,6 +435,23 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
         }
     }
 
+    private void trimEmptyRealTiles() {
+        int over = emptyRealTiles.size() - EMPTY_TILE_TRACK_LIMIT;
+        if (over <= 0) {
+            return;
+        }
+        final Iterator<Map.Entry<TileKey, Boolean>> it = emptyRealTiles.entrySet().iterator();
+        while (over > 0 && it.hasNext()) {
+            final TileKey oldest = it.next().getKey();
+            if (emptyProbedThisFrame.contains(oldest) || emptyProbedLastFrame.contains(oldest)) {
+                continue;
+            }
+            it.remove();
+            tiles.forgetTile(oldest);
+            over--;
+        }
+    }
+
     /**
      * Binds the tile's texture for drawing; returns false (and requests it through
      * {@link #request}) if not yet cached.
@@ -424,10 +469,14 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
      * {@link #bind}. A {@link PredictedTileKeys#isPredicted predicted} key is routed to {@link
      * PredictionTileService} instead of {@link TileService} - {@code TileService.requestTile}
      * would throw on a {@code "!pred"} layer id, since {@code MapLayer.parse} doesn't know it.
+     * A real tile tracked as composing to zero alpha is only probed: it has no texture to
+     * upload and nothing new to compose until a capture event reaches it.
      */
     public void request(final TileKey key) {
         if (PredictedTileKeys.isPredicted(key)) {
             predictionTiles.requestTile(key);
+        } else if (emptyRealTiles.get(key) != null) {
+            emptyProbedThisFrame.add(key);
         } else {
             tiles.requestTile(key);
         }
@@ -480,8 +529,14 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             it.remove();
         }
         textures.clear();
+        for (final TileKey emptyKey : emptyRealTiles.keySet()) {
+            tiles.forgetTile(emptyKey);
+        }
+        emptyRealTiles.clear();
         drawnThisFrame.clear();
         drawnLastFrame.clear();
+        emptyProbedThisFrame.clear();
+        emptyProbedLastFrame.clear();
         hardCapLogged = false;
         ConfluxMapMod.LOGGER.debug("TileTextureManager: released all tile textures");
     }
@@ -550,5 +605,10 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
         }
         drawnThisFrame.clear();
         drawnLastFrame.clear();
+    }
+
+    /** Test-support only: snapshot of real-tile keys currently tracked as empty (monitor-guarded). */
+    public synchronized Set<TileKey> emptyTrackedTilesForTest() {
+        return new HashSet<>(emptyRealTiles.keySet());
     }
 }

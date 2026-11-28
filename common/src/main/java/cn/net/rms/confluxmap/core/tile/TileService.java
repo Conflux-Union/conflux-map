@@ -77,6 +77,11 @@ public final class TileService {
      * each published viewport to it and clears it with the session state.
      */
     private final ViewportRegionPrefetch viewportRegionPrefetch;
+    /**
+     * The fullscreen map's last published viewport; the disk cache's sweep keeps the regions it
+     * covers resident. Volatile: the sweep reads it from its I/O thread.
+     */
+    private volatile LayerViewportRect fullscreenViewport;
     private volatile Consumer<TileKey> realCoverageListener = ignored -> { };
     private volatile Consumer<TileKey> predictedUploadReloader = ignored -> { };
     /** The prediction plane's drain notification: the keys freed from the queue, per drain. */
@@ -192,6 +197,7 @@ public final class TileService {
         source.resetIncremental();
         uploads.clear();
         viewportRegionPrefetch.reset();
+        fullscreenViewport = null;
         realCoverageMask.clearLocalAuthorityViewport();
     }
 
@@ -215,6 +221,20 @@ public final class TileService {
         setViewport(DemandRegistry.FULLSCREEN, layer, lod, minTileX, maxTileX, minTileZ, maxTileZ);
     }
 
+    /** True when {@code (type, regionX, regionZ)} feeds any tile in the open fullscreen viewport. */
+    public boolean isRegionInActiveViewport(
+        final MapLayer.Type type, final int regionX, final int regionZ
+    ) {
+        final LayerViewportRect active = fullscreenViewport;
+        if (active == null || active.layerType() != type) {
+            return false;
+        }
+        final int tileX = regionX >> active.lod();
+        final int tileZ = regionZ >> active.lod();
+        return tileX >= active.minTileX() && tileX <= active.maxTileX()
+            && tileZ >= active.minTileZ() && tileZ <= active.maxTileZ();
+    }
+
     /**
      * Publishes one rendering surface's viewport as a demand consumer: the rect anchors
      * that consumer's geometric demand - pure anchoring, no node is created and no work is
@@ -231,9 +251,12 @@ public final class TileService {
         final int minTileZ,
         final int maxTileZ
     ) {
-        viewportRegionPrefetch.offer(
-            new LayerViewportRect(layer.type(), lod, minTileX, maxTileX, minTileZ, maxTileZ)
-        );
+        final LayerViewportRect rect =
+            new LayerViewportRect(layer.type(), lod, minTileX, maxTileX, minTileZ, maxTileZ);
+        if (DemandRegistry.FULLSCREEN.equals(consumerId)) {
+            fullscreenViewport = rect;
+        }
+        viewportRegionPrefetch.offer(rect);
         pyramid.setDemand(
             consumerId,
             new cn.net.rms.confluxmap.core.pyramid.ViewportRect(
@@ -249,6 +272,9 @@ public final class TileService {
 
     /** Ends one consumer's demand; the anchoring re-check cancels its queued work and prunes its nodes. */
     public void clearViewport(final String consumerId) {
+        if (DemandRegistry.FULLSCREEN.equals(consumerId)) {
+            fullscreenViewport = null;
+        }
         pyramid.clearDemand(consumerId);
     }
 
@@ -578,6 +604,16 @@ public final class TileService {
     /** Drops queued uploads matching a cache-plane predicate before that plane is rebuilt. */
     public void discardUploads(final Predicate<TileKey> predicate) {
         uploads.discard(predicate);
+    }
+
+    /** Pending uploads waiting for the render thread to drain them. */
+    public int pendingUploadCount() {
+        return uploads.pending();
+    }
+
+    /** Hard bound on the upload queue before enqueueing a new update evicts the oldest one. */
+    public int uploadQueueCapacity() {
+        return UploadMailbox.CAPACITY;
     }
 
     /**

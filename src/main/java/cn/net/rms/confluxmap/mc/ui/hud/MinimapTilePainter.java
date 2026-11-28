@@ -27,6 +27,8 @@ import net.minecraft.client.util.math.MatrixStack;
  * the minimap shows, and the tile quads themselves.
  */
 final class MinimapTilePainter {
+    static final int MAX_MINIMAP_TILE_LOD = 2;
+
     private final TileService tiles;
     private final TileTextureManager textures;
     private final GameBridge gameBridge;
@@ -78,11 +80,11 @@ final class MinimapTilePainter {
     }
 
     /**
-     * Tiles are drawn as full 256-block quads positioned relative to the player,
-     * in a coordinate space whose origin is the minimap center (the caller has
-     * already translated/rotated the matrix). Clipping crops the excess. {@code alpha}
-     * carries the HUD fade; the circle caller passes 1 and lets the canvas composite's
-     * disk tint fade the tiles once, instead of twice.
+     * Tiles are drawn as full LOD-scaled tile quads ({@code 256 << lod} blocks per edge)
+     * positioned relative to the player, in a coordinate space whose origin is the minimap
+     * center (the caller has already translated/rotated the matrix). Clipping crops the
+     * excess. {@code alpha} carries the HUD fade; the circle caller passes 1 and lets the
+     * canvas composite's disk tint fade the tiles once, instead of twice.
      */
     void drawTiles(
         final MatrixStack matrices,
@@ -91,6 +93,7 @@ final class MinimapTilePainter {
         final float mapAngle,
         final PlayerView player,
         final float blocksPerPixel,
+        final double windowScaleFactor,
         final float alpha
     ) {
         final float pxPerBlock = 1f / blocksPerPixel;
@@ -109,14 +112,15 @@ final class MinimapTilePainter {
             mapAngle
         ));
 
-        final int firstTileX = TileMath.blockToTile((int) Math.floor(player.x() - coverRadius));
-        final int lastTileX = TileMath.blockToTile((int) Math.ceil(player.x() + coverRadius));
-        final int firstTileZ = TileMath.blockToTile((int) Math.floor(player.z() - coverRadius));
-        final int lastTileZ = TileMath.blockToTile((int) Math.ceil(player.z() + coverRadius));
+        final int lod = minimapTileLod(blocksPerPixel, windowScaleFactor);
+        final int firstTileX = TileMath.blockToTile((int) Math.floor(player.x() - coverRadius), lod);
+        final int lastTileX = TileMath.blockToTile((int) Math.ceil(player.x() + coverRadius), lod);
+        final int firstTileZ = TileMath.blockToTile((int) Math.floor(player.z() - coverRadius), lod);
+        final int lastTileZ = TileMath.blockToTile((int) Math.ceil(player.z() + coverRadius), lod);
         final MapLayer layer = layerSelector.current().layer();
         final String layerId = layer.cacheId();
         tiles.setViewport(
-            DemandRegistry.MINIMAP, layer, 0, firstTileX, lastTileX, firstTileZ, lastTileZ
+            DemandRegistry.MINIMAP, layer, lod, firstTileX, lastTileX, firstTileZ, lastTileZ
         );
 
         final List<TileKey> realSlots = new ArrayList<>();
@@ -124,7 +128,7 @@ final class MinimapTilePainter {
             for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
                 realSlots.add(new TileKey(
                     gameBridge.session().world(), gameBridge.session().dimension(),
-                    layerId, 0, tileX, tileZ
+                    layerId, lod, tileX, tileZ
                 ));
             }
         }
@@ -152,6 +156,14 @@ final class MinimapTilePainter {
                 op.u0(), op.v0(), op.u1(), op.v1(), tint
             );
         });
+    }
+
+    static int minimapTileLod(final float blocksPerPixel, final double windowScaleFactor) {
+        if (blocksPerPixel <= 4f) {
+            return 0;
+        }
+        final double physicalBlocksPerPixel = blocksPerPixel / Math.max(1.0, windowScaleFactor);
+        return Math.min(MAX_MINIMAP_TILE_LOD, TileMath.lodForScale(physicalBlocksPerPixel));
     }
 
     static ChunkViewport captureViewport(

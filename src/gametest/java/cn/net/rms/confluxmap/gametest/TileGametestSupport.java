@@ -127,13 +127,24 @@ package cn.net.rms.confluxmap.gametest;
 //$$         );
 //$$     }
 //$$
-//$$     static boolean awaitFullResidency(
+//$$     /**
+//$$      * Every resident texture plus the real tiles tracked as composing to zero alpha, which
+//$$      * are served without a texture and never become resident.
+//$$      */
+//$$     static Set<TileKey> servedTextures(final TileTextureManager textures) {
+//$$         final Set<TileKey> served = textures.residentTexturesForTest();
+//$$         served.addAll(textures.emptyTrackedTilesForTest());
+//$$         return served;
+//$$     }
+//$$
+//$$     /** Waits until every key holds a texture or is tracked as empty. */
+//$$     static boolean awaitAllServed(
 //$$         final ClientGameTestContext context,
 //$$         final Set<TileKey> keys,
 //$$         final TileTextureManager textures
 //$$     ) {
 //$$         for (int waited = 0; waited < LOAD_TICKS; waited++) {
-//$$             if (context.computeOnClient(minecraft -> textures.residentTexturesForTest().containsAll(keys))) {
+//$$             if (context.computeOnClient(minecraft -> servedTextures(textures).containsAll(keys))) {
 //$$                 return true;
 //$$             }
 //$$             context.waitTick();

@@ -30,6 +30,8 @@ public final class ViewportRegionPrefetch {
 
     /** Next LOD-0 region in the current viewport to offer to the bounded disk-load queue. Guarded by {@code this}. */
     private long cursor;
+    /** The eviction epoch the last offer saw; a sweep since then makes the traversal stale. Guarded by {@code this}. */
+    private long observedEvictionEpoch;
 
     public ViewportRegionPrefetch(final Supplier<RegionDiskCache> cache) {
         this.cache = cache;
@@ -40,15 +42,17 @@ public final class ViewportRegionPrefetch {
         synchronized (this) {
             active = null;
             cursor = 0L;
+            observedEvictionEpoch = 0L;
         }
     }
 
     /**
      * Offers a bounded row-major slice of the coarse viewport's LOD-0 regions to the disk cache.
-     * A rect different from the one the cursor is traversing restarts the traversal from the
-     * first region; re-offering the same rect continues past what previous offers covered. The
-     * cache has its own pending-read cap; when full, the cursor stays put and the next rendered
-     * frame retries. Already accepted regions are session-deduped by {@link RegionDiskCache}.
+     * A rect different from the one the cursor is traversing, or a sweep that evicted since the
+     * last offer, restarts the traversal from the first region; otherwise re-offering the same
+     * rect continues past what previous offers covered. The cache has its own pending-read cap;
+     * when full, the cursor stays put and the next rendered frame retries. Already accepted
+     * regions are session-deduped by {@link RegionDiskCache}.
      */
     public void offer(final LayerViewportRect active) {
         if (!active.layerType().persistent()) {
@@ -58,6 +62,7 @@ public final class ViewportRegionPrefetch {
         if (diskCache == null) {
             return;
         }
+        final long evictionEpoch = diskCache.evictionEpoch();
         final long tileWidth = (long) active.maxTileX() - active.minTileX() + 1L;
         final long tileHeight = (long) active.maxTileZ() - active.minTileZ() + 1L;
         if (tileWidth <= 0L || tileHeight <= 0L) {
@@ -68,11 +73,12 @@ public final class ViewportRegionPrefetch {
         final long total = tileWidth * tileHeight * regionsPerTileSquared;
         final long cursorAtRead;
         synchronized (this) {
-            // A new rect, or a reset-nulled traversal, restarts the cursor.
-            if (!active.equals(this.active)) {
+            // A different rect (a reset nulls the recorded one) or a sweep since the last offer.
+            if (!active.equals(this.active) || evictionEpoch != observedEvictionEpoch) {
                 cursor = 0L;
             }
             this.active = active;
+            this.observedEvictionEpoch = evictionEpoch;
             if (cursor >= total) {
                 return;
             }

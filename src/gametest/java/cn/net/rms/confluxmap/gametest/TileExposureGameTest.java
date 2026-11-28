@@ -34,7 +34,9 @@ package cn.net.rms.confluxmap.gametest;
  * LOD 0 tile, its parent, any coarser ancestor of the same plane - holds a resident texture at any
  * level: that cell has something that could draw it and must never be left uncovered. A resident
  * texture elsewhere in the slot does not count for the cell; a cell with nothing resident anywhere
- * in its chain is counted in {@code exposedCells} only. The jump scenario also forces its window:
+ * in its chain is counted in {@code exposedCells} only. A real tile that composed to zero alpha is
+ * served without a texture: it counts as exact and never as a violation, since it has nothing
+ * that could draw. The jump scenario also forces its window:
  * with the LOD 0 working set resident it drops every coarser texture
  * ({@code TileTextureManager#releaseAboveLod0ForTest} - coarser levels such as the blur backdrop's
  * LOD 1 or the prediction plane's mip parents otherwise cover the same cells a one-level stitch
@@ -92,9 +94,9 @@ package cn.net.rms.confluxmap.gametest;
 //$$         TileGametestSupport.resetCache(context, client, textures, defaultLimit);
 //$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD0_SCALE, 0);
 //$$         final Set<TileKey> lod0Keys = TileGametestSupport.viewportKeys(prediction);
-//$$         if (!TileGametestSupport.awaitFullResidency(context, lod0Keys, textures)) {
+//$$         if (!TileGametestSupport.awaitAllServed(context, lod0Keys, textures)) {
 //$$             throw new AssertionError(
-//$$                 "jump: LOD0 working set never became fully resident (tiles="
+//$$                 "jump: LOD0 working set was never fully served (tiles="
 //$$                     + lod0Keys.size() + " limit=" + defaultLimit + ")"
 //$$             );
 //$$         }
@@ -113,9 +115,9 @@ package cn.net.rms.confluxmap.gametest;
 //$$         // Return: back to LOD 0, whose textures the release kept; wait for the working
 //$$         // set as a guard, then expect fully exact.
 //$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD0_SCALE, 0);
-//$$         if (!TileGametestSupport.awaitFullResidency(context, lod0Keys, textures)) {
+//$$         if (!TileGametestSupport.awaitAllServed(context, lod0Keys, textures)) {
 //$$             throw new AssertionError(
-//$$                 "return: LOD0 working set never became resident again (tiles=" + lod0Keys.size() + ")"
+//$$                 "return: LOD0 working set was never served again (tiles=" + lod0Keys.size() + ")"
 //$$             );
 //$$         }
 //$$         final Sample returnSample = sampleScenario(context, prediction, textures, 0, 0);
@@ -197,23 +199,26 @@ package cn.net.rms.confluxmap.gametest;
 //$$         sample.allExactThisFrame = true;
 //$$         sample.frames++;
 //$$         final Set<TileKey> resident = textures.residentTexturesForTest();
+//$$         final Set<TileKey> empty = textures.emptyTrackedTilesForTest();
 //$$         for (final TileKey predicted : prediction.viewportTilesForTest()) {
-//$$             countSlot(plan, predicted, resident, sample);
-//$$             countSlot(plan, TileGametestSupport.realTwin(predicted), resident, sample);
+//$$             countSlot(plan, predicted, resident, empty, sample);
+//$$             countSlot(plan, TileGametestSupport.realTwin(predicted), resident, empty, sample);
 //$$         }
 //$$     }
 //$$
 //$$     /**
 //$$      * Samples one slot: a cell is covered when an op rectangle covers it, exposed otherwise,
-//$$      * and a violation when its own chain also holds a resident texture.
+//$$      * and a violation when its own chain also holds a resident texture. A slot tracked as
+//$$      * empty composed to zero alpha: nothing is left for an op to draw, so it counts as exact.
 //$$      */
 //$$     private static void countSlot(
 //$$         final FramePlanner.FramePlan plan,
 //$$         final TileKey slot,
 //$$         final Set<TileKey> resident,
+//$$         final Set<TileKey> empty,
 //$$         final Sample sample
 //$$     ) {
-//$$         final boolean exact = hasExactOp(plan, slot);
+//$$         final boolean exact = hasExactOp(plan, slot) || empty.contains(slot);
 //$$         if (!exact) {
 //$$             sample.sawNonExact = true;
 //$$             sample.allExactThisFrame = false;

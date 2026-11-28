@@ -18,8 +18,9 @@ package cn.net.rms.confluxmap.gametest;
  * Regression guard for the zoom round trip, running ungated in the standard gametest lane:
  * a zoom must never show the bare map background. The metric: for every viewport tile - the
  * predicted key and its real twin separately - a frame is exposed when the tile's own plane
- * has nothing resident for it: not its own key, not any coarser ancestor, not any finer
- * descendant.
+ * has nothing served for it: not its own key, not any coarser ancestor, not any finer
+ * descendant. A real tile that composed to zero alpha is served without a texture, so it
+ * covers its cell the way its transparent texture used to.
  *
  * <p>Scenario A pins LOD 1, fires {@code refreshLiveCoverage}, zooms to LOD 2 under a cache
  * limit below the LOD 1 working set, then zooms back, and keeps its {@code == 0} assertion.
@@ -81,15 +82,15 @@ package cn.net.rms.confluxmap.gametest;
 //$$         final Set<TileKey> lod1Keys = TileGametestSupport.viewportKeys(prediction);
 //$$         final int fineLimit = Math.max(16, prediction.viewportTilesForTest().size());
 //$$         TileGametestSupport.resetCache(context, client, textures, fineLimit);
-//$$         if (!TileGametestSupport.awaitFullResidency(context, lod1Keys, textures)) {
+//$$         if (!TileGametestSupport.awaitAllServed(context, lod1Keys, textures)) {
 //$$             throw new AssertionError(
-//$$                 "scenario A: LOD1 working set never became fully resident (tiles="
+//$$                 "scenario A: LOD1 working set was never fully served (tiles="
 //$$                     + lod1Keys.size() + " limit=" + fineLimit + ")"
 //$$             );
 //$$         }
 //$$         prediction.refreshLiveCoverage();
 //$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD2_SCALE, 2);
-//$$         final boolean lod2Loaded = TileGametestSupport.awaitFullResidency(
+//$$         final boolean lod2Loaded = TileGametestSupport.awaitAllServed(
 //$$             context, TileGametestSupport.viewportKeys(prediction), textures
 //$$         );
 //$$         TileGametestSupport.setScale(context, prediction, LOD1_SCALE, 1);
@@ -103,9 +104,9 @@ package cn.net.rms.confluxmap.gametest;
 //$$         TileGametestSupport.resetCache(context, client, textures, defaultLimit);
 //$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD0_SCALE, 0);
 //$$         final Set<TileKey> lod0Keys = TileGametestSupport.viewportKeys(prediction);
-//$$         if (!TileGametestSupport.awaitFullResidency(context, lod0Keys, textures)) {
+//$$         if (!TileGametestSupport.awaitAllServed(context, lod0Keys, textures)) {
 //$$             throw new AssertionError(
-//$$                 "scenario B: LOD0 working set never became fully resident (tiles="
+//$$                 "scenario B: LOD0 working set was never fully served (tiles="
 //$$                     + lod0Keys.size() + ")"
 //$$             );
 //$$         }
@@ -146,7 +147,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$         );
 //$$     }
 //$$
-//$$     /** Counts ticks where some viewport tile's own-plane chain has no resident texture. */
+//$$     /** Counts ticks where some viewport tile's own plane holds nothing served for it. */
 //$$     private static int countExposedFrames(
 //$$         final ClientGameTestContext context,
 //$$         final PredictionTileService prediction,
@@ -159,13 +160,13 @@ package cn.net.rms.confluxmap.gametest;
 //$$             if (viewport.isEmpty()) {
 //$$                 return ++ticks[0] >= SETTLE_TICKS;
 //$$             }
-//$$             final Set<TileKey> resident = textures.residentTexturesForTest();
+//$$             final Set<TileKey> served = TileGametestSupport.servedTextures(textures);
 //$$             boolean allCovered = true;
 //$$             boolean anyExposed = false;
 //$$             for (final TileKey predicted : viewport) {
-//$$                 if (!TileGametestSupport.coveredByChain(predicted, resident)
+//$$                 if (!TileGametestSupport.coveredByChain(predicted, served)
 //$$                     || !TileGametestSupport.coveredByChain(
-//$$                         TileGametestSupport.realTwin(predicted), resident)) {
+//$$                         TileGametestSupport.realTwin(predicted), served)) {
 //$$                     allCovered = false;
 //$$                     anyExposed = true;
 //$$                 }

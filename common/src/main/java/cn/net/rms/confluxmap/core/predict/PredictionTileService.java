@@ -811,6 +811,9 @@ public final class PredictionTileService {
      * targeting the specified layer namespace (or the dimension's default predicted layer when null).
      */
     public void preloadViewportPaddedRing(final String targetLayerId) {
+        if (uploads.pendingUploadCount() >= uploads.uploadQueueCapacity() / 2) {
+            return;
+        }
         final SessionGuard.Session session = sessionGuard.current();
         final List<TileKey> publish = new ArrayList<>();
         synchronized (this) {

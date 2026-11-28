@@ -539,8 +539,8 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         var search = context.computeOnClient(client -> (net.minecraft.client.gui.components.EditBox)
 //$$             field(MinecraftAccess.screen(client), "searchField"));
 //$$         var minInput = findZoomLimitInput(context, search, "最小缩放倍率", "Minimum Zoom");
-//$$         context.runOnClient(client -> minInput.setValue("20"));
-//$$         context.waitFor(client -> app.config().fullscreenMinZoomPercent == 20, 100);
+//$$         context.runOnClient(client -> minInput.setValue("80"));
+//$$         context.waitFor(client -> app.config().fullscreenMinZoomPercent == 80, 100);
 //$$         int[] at = context.computeOnClient(client -> {
 //$$             int gui = client.getWindow().getGuiScale();
 //$$             return new int[]{(minInput.getX() + minInput.getWidth() / 2) * gui,
@@ -548,15 +548,15 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         });
 //$$         context.getInput().setCursorPos(at[0], at[1]);
 //$$         context.getInput().scroll(1);
-//$$         context.waitFor(client -> app.config().fullscreenMinZoomPercent == 21, 100);
+//$$         context.waitFor(client -> app.config().fullscreenMinZoomPercent == 81, 100);
 //$$         context.getInput().scroll(-1);
-//$$         context.waitFor(client -> app.config().fullscreenMinZoomPercent == 20, 100);
+//$$         context.waitFor(client -> app.config().fullscreenMinZoomPercent == 80, 100);
 //$$         context.takeScreenshot("fullscreen-zoom-limits-tooltip");
 //$$         var maxInput = findZoomLimitInput(context, search, "最大缩放倍率", "Maximum Zoom");
 //$$         context.runOnClient(client -> maxInput.setValue("200"));
 //$$         context.waitFor(client -> app.config().fullscreenMaxZoomPercent == 200, 100);
 //$$         var saved = app.configIo().load();
-//$$         if (saved.fullscreenMinZoomPercent != 20 || saved.fullscreenMaxZoomPercent != 200) {
+//$$         if (saved.fullscreenMinZoomPercent != 80 || saved.fullscreenMaxZoomPercent != 200) {
 //$$             throw new AssertionError("Fullscreen zoom limits were not saved");
 //$$         }
 //$$         context.clickScreenButton("confluxmap.screen.waypoint.done");
@@ -647,9 +647,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         context.takeScreenshot("map-screenshot-thumbnail");
 //$$         int[] marker = context.computeOnClient(client -> {
 //$$             var markers = (java.util.List<?>) field(field(MinecraftAccess.screen(client), "screenshotOverlay"), "markers");
-//$$             var bounds = (MapPhotoMarkers.Bounds) field(markers.get(0), "bounds");
-//$$             int scale = client.getWindow().getGuiScale();
-//$$             return new int[]{(bounds.x() + bounds.w()/2) * scale, (bounds.y() + bounds.h()/2) * scale};
+//$$             return pointerAt((MapPhotoMarkers.Bounds) field(markers.get(0), "bounds"), client.getWindow().getGuiScale());
 //$$         });
 //$$         context.getInput().setCursorPos(marker[0], marker[1]);
 //$$         context.getInput().pressMouse(cn.net.rms.confluxmap.compat.MouseButtons.LEFT);
@@ -852,7 +850,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         } finally { context.getInput().releaseControl(); }
 //$$     }
 //$$     private static int[] pointerAt(MapPhotoMarkers.Bounds bounds, int scale) {
-//$$         return new int[]{(bounds.x() + bounds.w() / 2) * scale, (bounds.y() + bounds.h() / 2) * scale};
+//$$         return new int[]{Math.round((bounds.x() + bounds.w() / 2f) * scale), Math.round((bounds.y() + bounds.h() / 2f) * scale)};
 //$$     }
 //$$     private static boolean hoverReady(Object screen) {
 //$$         return field(field(screen, "mapPhotoMarkers"), "hoveredIcon") != null && thumbnailReady(screen);

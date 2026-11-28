@@ -340,8 +340,12 @@ public final class RealTileSource implements TileSource {
         final TileUpdate.Relight relight = lightPlane == null
             ? null
             : new TileUpdate.Relight(daylightFactor, gamma, lightPlane, mapColorStyle);
+        // A full pass claims only the regions it found in memory, so its rect list alone cannot
+        // tell it from an incremental one: whether it covered the whole tile rides explicitly.
         return payloadBounds == null
-            ? new TileUpdate(key, pixels, List.copyOf(changed), relight)
+            ? TileUpdate.composed(
+                key, pixels, List.copyOf(changed), relight, work.regions() == null
+            )
             : TileUpdate.patch(key, pixels, payloadBounds, relight);
     }
 
