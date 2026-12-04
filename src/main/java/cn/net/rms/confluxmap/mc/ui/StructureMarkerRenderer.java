@@ -21,22 +21,49 @@ public final class StructureMarkerRenderer {
         final float y,
         final boolean hovered
     ) {
-        final float left = x - SIZE * 0.5f;
-        final float top = y - SIZE * 0.5f;
-        final int border = borderColor(marker.state(), hovered);
-        GuiShapes.fillRect(draw.matrices(), left, top, SIZE, SIZE, 0xE0101010);
-        GuiShapes.fillRect(draw.matrices(), left + 1f, top + 1f, SIZE - 2f, SIZE - 2f, border);
-        GuiShapes.fillRect(draw.matrices(), left + 3f, top + 3f, SIZE - 6f, SIZE - 6f, 0xE0101010);
-        final float iconSize = SIZE - 6f;
+        draw(draw, marker, x, y, hovered, SIZE, true, 2, CANDIDATE_BORDER, VERIFIED_BORDER);
+    }
+
+    public static void draw(
+        final GuiDraw draw,
+        final StructureIndex.Marker marker,
+        final float x,
+        final float y,
+        final boolean hovered,
+        final float size,
+        final boolean borderEnabled,
+        final int borderThickness,
+        final int candidateBorderArgb,
+        final int verifiedBorderArgb
+    ) {
+        final float left = x - size * 0.5f;
+        final float top = y - size * 0.5f;
+        final float inset = iconInset(borderEnabled, borderThickness);
+        if (borderEnabled) {
+            final int border = borderColor(marker.state(), hovered, candidateBorderArgb, verifiedBorderArgb);
+            GuiShapes.fillRect(draw.matrices(), left, top, size, size, 0xE0101010);
+            GuiShapes.fillRect(draw.matrices(), left + 1f, top + 1f, size - 2f, size - 2f, border);
+            final float innerSize = Math.max(4f, size - 2f * inset);
+            GuiShapes.fillRect(draw.matrices(), left + inset, top + inset, innerSize, innerSize, 0xE0101010);
+        }
+        final float iconSize = borderEnabled ? Math.max(4f, size - 2f * inset) : size;
         StructureIconCatalog.draw(
             draw,
             marker.type(),
             marker.variant(),
-            left + 3f,
-            top + 3f,
+            left + inset,
+            top + inset,
             iconSize,
             (hovered || marker.state() == StructureIndex.State.VERIFIED) ? 0xFFFFFFFF : 0xD9FFFFFF
         );
+    }
+
+    static float iconInset(final boolean borderEnabled, final int borderThickness) {
+        if (!borderEnabled) {
+            return 0f;
+        }
+        final int clamped = Math.max(1, Math.min(3, borderThickness));
+        return 1f + clamped;
     }
 
     static int borderColor(final StructureIndex.State state) {
@@ -44,7 +71,16 @@ public final class StructureMarkerRenderer {
     }
 
     static int borderColor(final StructureIndex.State state, final boolean hovered) {
-        final int base = borderColor(state);
+        return borderColor(state, hovered, CANDIDATE_BORDER, VERIFIED_BORDER);
+    }
+
+    static int borderColor(
+        final StructureIndex.State state,
+        final boolean hovered,
+        final int candidateArgb,
+        final int verifiedArgb
+    ) {
+        final int base = state == StructureIndex.State.VERIFIED ? verifiedArgb : candidateArgb;
         return hovered ? Argb.blendOver(0xFF000000 | base, HOVER_TINT) : base;
     }
 }
