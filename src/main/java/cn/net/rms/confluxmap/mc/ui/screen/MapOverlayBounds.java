@@ -10,7 +10,15 @@ record MapOverlayBounds(float left, float top, float right, float bottom) {
         final float centerX,
         final float centerY
     ) {
-        final float half = StructureMarkerRenderer.SIZE * 0.5f;
+        return structureIcon(centerX, centerY, StructureMarkerRenderer.SIZE);
+    }
+
+    static MapOverlayBounds structureIcon(
+        final float centerX,
+        final float centerY,
+        final float size
+    ) {
+        final float half = size * 0.5f;
         return new MapOverlayBounds(centerX - half, centerY - half, centerX + half, centerY + half);
     }
 

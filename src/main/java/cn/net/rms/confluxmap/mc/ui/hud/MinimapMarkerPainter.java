@@ -197,8 +197,9 @@ final class MinimapMarkerPainter {
         final double rad = Math.toRadians(mapAngle);
         final float cos = (float) Math.cos(rad);
         final float sin = (float) Math.sin(rad);
+        final float markerHalfSize = waypointMarkerHalfSize();
         // Keep the marker plate and its one-pixel outline inside the minimap frame.
-        final float limit = size / 2f - WAYPOINT_MARKER_HALF_SIZE - 4f;
+        final float limit = size / 2f - markerHalfSize - 4f;
         final boolean circleFrame = config.minimapShape == ConfluxConfig.Shape.CIRCLE;
         final DimensionId currentDimension = gameBridge.session().dimension();
 
@@ -220,7 +221,7 @@ final class MinimapMarkerPainter {
             WaypointMarkerRenderer.draw(
                 draw, client.textRenderer, waypoint,
                 centerX + offset.x(), centerY + offset.y(),
-                WAYPOINT_MARKER_HALF_SIZE, alpha, false,
+                markerHalfSize, alpha, false,
                 WaypointVerticalRelation.between(waypoint.y(), player.y())
             );
         }
@@ -376,7 +377,8 @@ final class MinimapMarkerPainter {
         final double rad = Math.toRadians(mapAngle);
         final float cos = (float) Math.cos(rad);
         final float sin = (float) Math.sin(rad);
-        final float limit = size / 2f - WAYPOINT_MARKER_HALF_SIZE - 4f;
+        final float markerHalfSize = waypointMarkerHalfSize();
+        final float limit = size / 2f - markerHalfSize - 4f;
 
         for (final WaypointRenderEntry marker : entries) {
             final float rawX = (float) ((marker.x() - player.x()) * pxPerBlock);
@@ -389,9 +391,13 @@ final class MinimapMarkerPainter {
             WaypointMarkerRenderer.draw(
                 draw, client.textRenderer, marker,
                 centerX + screenOffX, centerY + screenOffY,
-                WAYPOINT_MARKER_HALF_SIZE, alpha, false,
+                markerHalfSize, alpha, false,
                 WaypointVerticalRelation.between(marker.y(), player.y())
             );
         }
+    }
+
+    private float waypointMarkerHalfSize() {
+        return config.waypointMapIconSize * (WAYPOINT_MARKER_HALF_SIZE / 4.5f) * 0.5f;
     }
 }
