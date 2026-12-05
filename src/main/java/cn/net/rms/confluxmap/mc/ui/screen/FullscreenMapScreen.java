@@ -295,7 +295,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private boolean reliefAvailable() {
         //#if MC==260300
         //$$ return embeddedLayout == null && !exportControls.selecting() && viewingLiveSession()
-        //$$     && DimensionId.OVERWORLD.equals(viewSession().dimension()) && MapLayer.SURFACE.equals(viewLayer())
         //$$     && companion.worldMapAllowed();
         //#else
         return false;
@@ -331,6 +330,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         rebuildWaypointControls();
     }
 
+    private void toggleReliefCaves() {
+        config.reliefCaves = !config.reliefCaves;
+        ConfluxMapClient.get().configIo().save(config);
+        rebuildWaypointControls();
+    }
+
     private void closeRelief() {
         if (relief == null) return;
         relief.close();
@@ -340,7 +345,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     ReliefMap.Camera reliefCamera() {
-        return new ReliefMap.Camera(centerX, centerZ, reliefReferenceY, scale, width, height);
+        double y = switch (viewLayer().type()) {
+            case CAVE_SLICE, NETHER_SLICE -> viewLayer().param();
+            case CAVE_AUTO, NETHER_CURRENT -> gameBridge.viewpoint().map(PlayerView::blockY).orElse((int) reliefReferenceY);
+            default -> config.reliefCaves ? gameBridge.viewpoint().map(PlayerView::blockY).orElse((int) reliefReferenceY) : reliefReferenceY;
+        };
+        return new ReliefMap.Camera(centerX, centerZ, y, scale, width, height);
     }
 
     ReliefMap.Point reliefPoint(double x, double y) {
@@ -973,6 +983,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
 
         if (relief != null) {
+            if (viewLayer().type() == MapLayer.Type.SURFACE || viewLayer().type() == MapLayer.Type.END_SURFACE
+                || viewLayer().type() == MapLayer.Type.NETHER_CEILING) {
+                addViewToggle(x, top, Ids.of("minecraft", "textures/block/pointed_dripstone_down_tip.png"),
+                    "confluxmap.map.relief.caves", config.reliefCaves, "confluxmap.map.relief.caves", this::toggleReliefCaves);
+            }
             layoutExpandedControls(x, top);
             return;
         }
@@ -3371,7 +3386,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         MapWorld world = viewMapWorlds().current();
         if (world == null || this.client.world == null || !reliefAvailable()) return;
         relief.draw(draw, reliefCamera(), world.store(MapLayer.SURFACE),
-            viewTiles(), this.client.world.getBottomY(), this.client.world.getTopY(), config);
+            viewTiles(), this.client.world.getBottomY(), this.client.world.getTopY(), config, viewLayer());
         mapPhotoMarkers.beginFrame(width, height);
         waypointPhotoOverlay.beginFrame(viewSession().world());
         drawWaypoints(draw, mouseX, mouseY, observer);

@@ -5,7 +5,9 @@
 // preprocessor's injected mcVersion because the plugin choice has to happen before it applies.
 final int mcVersion = rootProject.mcVersionOf(project.name)
 final boolean reliefSmoke = mcVersion == 260300 && project.hasProperty('reliefSmoke')
-final String clientTestDir = reliefSmoke ? 'build/relief-client-gametest' : 'build/client-gametest'
+final String reliefBench = mcVersion == 260300 ? findProperty('reliefBench') : null
+final boolean reliefNatural = reliefBench && project.hasProperty('reliefNatural')
+final String clientTestDir = reliefBench ? "build/relief-benchmark-${reliefBench}${reliefNatural ? '-natural' : ''}" : reliefSmoke ? 'build/relief-client-gametest' : 'build/client-gametest'
 final boolean unobfuscated = mcVersion >= 260100
 apply plugin: unobfuscated ? 'net.fabricmc.fabric-loom' : 'net.fabricmc.fabric-loom-remap'
 apply plugin: 'com.replaymod.preprocess'
@@ -176,7 +178,15 @@ loom {
                 vmArg "-Dfabric.client.gametest.disableNetworkSynchronizer=true"
                 vmArg "-Xms256m"
                 // The fullscreen UI smoke opens the lowest zoom with prediction active, like the 26.3 test instance.
-                vmArg(reliefSmoke || (mcVersion >= 12104 && project.hasProperty('waypointSmoke')) ? "-Xmx4G" : "-Xmx1G")
+                vmArg(reliefBench || reliefSmoke || (mcVersion >= 12104 && project.hasProperty('waypointSmoke')) ? "-Xmx4G" : "-Xmx1G")
+                if (reliefBench) {
+                    def oracle = rootProject.file(project.property('reliefOracle'))
+                    if (!oracle.isFile() || !(reliefBench in ['port', 'upstream'])) throw new GradleException('Specify port or upstream and the path to the Diorama 26.3 reference jar')
+                    if (reliefNatural) vmArg "-Dconfluxmap.relief.natural=true"
+                    programArgs '--width', '2560', '--height', '1494'
+                    vmArg "-Dfabric.addMods=${oracle.absolutePath}"
+                    vmArg "-Dconfluxmap.relief.bench=${reliefBench}"
+                }
                 if (project.hasProperty('xaeroOracle') && mcVersion == 12111) {
                     vmArg "-Dconfluxmap.xaero.oracle=true"
                 }
@@ -237,7 +247,13 @@ final String fabricApiId = mcVersion >= 260100 ? 'fabric-api' : 'fabric'
 final String minecraftDependency = oldestMinecraftVersion == newestMinecraftVersion
         ? oldestMinecraftVersion
         : ">=$oldestMinecraftVersion <=$newestMinecraftVersion"
+if (mcVersion == 260300) {
+    tasks.named('compileJava') { source file('relief/java') }
+    tasks.named('compileGametestJava') { source file('relief/gametest') }
+    tasks.matching { it.name == 'sourcesJar' }.configureEach { from file('relief/java'); from file('relief/resources') }
+}
 processResources {
+    if (mcVersion == 260300) from file('relief/resources')
     inputs.property 'modId', id
     inputs.property 'modVersion', project.version.toString()
     inputs.property 'minecraftDependency', minecraftDependency
@@ -245,7 +261,10 @@ processResources {
     inputs.property 'fabricApiId', fabricApiId
     inputs.property 'javaVersion', javaCompatibility.getMajorVersion()
     from "${id}.accesswidener"
-    filesMatching('fabric.mod.json') { expand id: id, version: version, minecraft_dependency: minecraftDependency, loader_version: loader_version, fabric_api_id: fabricApiId }
+    filesMatching('fabric.mod.json') {
+        expand id: id, version: version, minecraft_dependency: minecraftDependency, loader_version: loader_version, fabric_api_id: fabricApiId
+        if (mcVersion == 260300) filter { line -> line.replace('"confluxmap.mixins.json"', '"confluxmap.mixins.json", {"config":"confluxmap-relief.mixins.json","environment":"client"}') }
+    }
     filesMatching("${id}.mixins.json") { expand java_version: javaCompatibility.getMajorVersion() }
     // Bundles the committed native/prebuilt/<target>/ binaries into the jar (and dev classpath)
     // as natives/<target>/<libname>, so NativeLib can find them without any extra toolchain.
@@ -386,7 +405,8 @@ tasks.named('processGametestResources') {
     if (mcVersion >= 12104 && !project.hasProperty('waypointSmoke')) {
         clientTests.add('cn.net.rms.confluxmap.gametest.TileTextureEvictionGuardGameTest')
     }
-    if (reliefSmoke) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefMapClientGameTest']
+    if (reliefSmoke) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefMapClientGameTest', 'cn.net.rms.confluxmap.mc.ui.screen.ReliefModesTest']
+    if (reliefBench) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefBenchmark']
     inputs.property 'clientTestEntrypoints', clientTests
     def legacyClientTests = mcVersion < 12104 && project.hasProperty('legacyWaypointSmoke')
         ? ['cn.net.rms.confluxmap.mc.ui.screen.LegacyWaypointPortClientTest'] : []

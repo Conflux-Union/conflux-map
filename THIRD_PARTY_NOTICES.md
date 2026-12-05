@@ -8,11 +8,9 @@ Dynmap, BlueMap, VoxelMap, or Xaero's mods have been copied into this project.
 cubiomes is used deliberately, under its own MIT license, as the seed-prediction
 native library (see "Native code" below).
 
-## Diorama surface rendering
+## Diorama 2.5D renderer
 
-The 26.3 angled world map uses a modified port of [Diorama by Dara Adedeji](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224), distributed under MIT. The pinned sources under `src/main/java/dev/diorama/` include `Projection.java`, `MapStyle.java`, `bake/Lighting.java`, `bake/TileBaker.java`, `Settings.java` and `render/ExportFog.java`. Conflux adapts the default camera and daylight style, voxel shadow traversal, sky visibility, corner occlusion, depth outlines and linear-light colour grading to its own chunk snapshots and textured block models. The fullscreen map settings expose Fancy and Fast lighting, outlines and rounded exploration edges. The edge mask adapts `ExportFog.roundOff` to projected pixels and block picking. The full [copyright and permission notice](common/src/main/resources/META-INF/licenses/diorama.txt) ships in the mod.
-
-The clear-water pass adapts `TileBaker.mixWater` to use the material and distance of the visible floor beneath a water face.
+Minecraft 26.3 includes a modified port of [Diorama by Dara Adedeji](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224), licensed under MIT. The Java sources in `versions/26.3/relief/java` and shaders in `versions/26.3/relief/resources` adapt the upstream projection, model sampling, chunk snapshots, tile scheduler, CPU tracer, GPU mesher, texture and disk caches, cave visibility, and fog renderer. Conflux integrates its own world identity, input, map layers, explored-column preview and settings. The [upstream MIT notice](common/src/main/resources/META-INF/licenses/diorama.txt) is included in the mod jar.
 
 ## Build-time dependencies
 

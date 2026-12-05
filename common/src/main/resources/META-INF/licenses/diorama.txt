@@ -1,6 +1,6 @@
 Diorama (https://github.com/SunkenInTime/diorama)
 Adapted from commit 06f49d38c57a32531b15d2a8ca944658e3593224, by Dara Adedeji.
-Conflux Map changes include chunk access, face sampling, ARGB output and overlay integration.
+Conflux Map ports the 26.3 snapshot, tile, GPU, cave and fog renderers into its own map lifecycle, viewport, cache and settings.
 
 MIT License
 

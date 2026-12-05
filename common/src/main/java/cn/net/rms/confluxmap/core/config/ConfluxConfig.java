@@ -283,6 +283,10 @@ public final class ConfluxConfig {
     public boolean reliefAutoRange = true;
     public int reliefRadius = 12;
     public boolean reliefFancy = true;
+    public boolean reliefCaves = false;
+    public boolean reliefGpuBaking = true;
+    public boolean reliefFog = true;
+    public boolean reliefFogOfWar = false;
     public boolean reliefOutlines = true;
     public boolean reliefRoundedFog = true;
     public LoadedRangeStyle fullscreenLoadedRangeStyle = LoadedRangeStyle.DIM;
@@ -514,6 +518,10 @@ public final class ConfluxConfig {
         c.reliefAutoRange = reliefAutoRange;
         c.reliefRadius = reliefRadius;
         c.reliefFancy = reliefFancy;
+        c.reliefCaves = reliefCaves;
+        c.reliefGpuBaking = reliefGpuBaking;
+        c.reliefFog = reliefFog;
+        c.reliefFogOfWar = reliefFogOfWar;
         c.reliefOutlines = reliefOutlines;
         c.reliefRoundedFog = reliefRoundedFog;
         c.fullscreenLoadedRangeStyle = fullscreenLoadedRangeStyle;

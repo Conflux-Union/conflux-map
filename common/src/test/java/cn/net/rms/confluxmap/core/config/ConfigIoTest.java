@@ -48,6 +48,12 @@ class ConfigIoTest {
 
         config.reliefDefaultView = true;
         config.reliefAutoRange = false;
+        assertTrue(config.reliefGpuBaking && config.reliefFog);
+        assertFalse(config.reliefCaves || config.reliefFogOfWar);
+        config.reliefCaves = true;
+        config.reliefFogOfWar = true;
+        config.reliefGpuBaking = false;
+        config.reliefFog = false;
         config.reliefFancy = false;
         config.reliefOutlines = false;
         config.reliefRoundedFog = false;
@@ -56,6 +62,8 @@ class ConfigIoTest {
         var saved = io.load();
         assertTrue(saved.reliefDefaultView);
         assertFalse(saved.reliefAutoRange);
+        assertTrue(saved.reliefCaves && saved.reliefFogOfWar);
+        assertFalse(saved.reliefGpuBaking || saved.reliefFog);
         assertFalse(saved.reliefFancy);
         assertFalse(saved.reliefOutlines);
         assertFalse(saved.reliefRoundedFog);

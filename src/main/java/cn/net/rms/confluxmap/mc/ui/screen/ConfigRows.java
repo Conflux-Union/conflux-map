@@ -408,7 +408,11 @@ final class ConfigRows {
                     y = addEnumRow(y, "confluxmap.config.relief.quality", new Boolean[]{true, false},
                         () -> config.reliefFancy, v -> config.reliefFancy = v,
                         v -> v ? "confluxmap.value.relief.fancy" : "confluxmap.value.relief.fast");
-                    y = addToggleRow(y, "confluxmap.config.relief.outlines", () -> config.reliefOutlines, v -> config.reliefOutlines = v);
+                    y = addToggleRow(y, "confluxmap.config.relief.caves", () -> config.reliefCaves, v -> config.reliefCaves = v);
+            y = addToggleRow(y, "confluxmap.config.relief.gpu", () -> config.reliefGpuBaking, v -> config.reliefGpuBaking = v);
+            y = addToggleRow(y, "confluxmap.config.relief.fog", () -> config.reliefFog, v -> config.reliefFog = v);
+            y = addToggleRow(y, "confluxmap.config.relief.fog_of_war", () -> config.reliefFogOfWar, v -> config.reliefFogOfWar = v);
+            y = addToggleRow(y, "confluxmap.config.relief.outlines", () -> config.reliefOutlines, v -> config.reliefOutlines = v);
                     y = addToggleRow(y, "confluxmap.config.relief.rounded_fog", () -> config.reliefRoundedFog, v -> config.reliefRoundedFog = v);
                 }
                 y = addSectionRow(y, "confluxmap.screen.config.section.fullscreen_zoom");

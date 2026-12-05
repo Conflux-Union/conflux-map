@@ -1,0 +1,193 @@
+package cn.net.rms.confluxmap.relief;
+
+import cn.net.rms.confluxmap.ConfluxMapClient;
+import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.store.MapWorld;
+import cn.net.rms.confluxmap.relief.bake.BlockLooks;
+import cn.net.rms.confluxmap.relief.bake.TileBaker;
+import cn.net.rms.confluxmap.relief.bake.TileKey;
+import cn.net.rms.confluxmap.relief.data.ChunkSnapshot;
+import cn.net.rms.confluxmap.relief.render.MapLevel;
+import cn.net.rms.confluxmap.relief.render.gpu.GpuBakeCheck;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+
+/** Conflux session lifecycle around Diorama's MapLevel, snapshot queue and cave visibility. */
+public final class ReliefSession {
+    private static ReliefSession current;
+    private static final int SWEEP_TICKS = 40;
+    private final ClientLevel level;
+    private final MapWorld owner;
+    private final MapLevel map;
+    private final CaveSight sight;
+    private final LinkedHashMap<Long, int[]> changes = new LinkedHashMap<>();
+    private int ticks;
+    private BlockPos lastEye;
+    private boolean fancy, outlines, rounded, gpu;
+
+    private ReliefSession(ClientLevel level, MapWorld owner, ConfluxConfig config) {
+        this.level = level;
+        this.owner = owner;
+        var session = owner.session();
+        Path dir = FabricLoader.getInstance().getGameDir().resolve("confluxmap/cache")
+            .resolve(session.world().serverId()).resolve(session.world().worldId())
+            .resolve(session.dimension().fileName()).resolve("relief");
+        var roof = level.dimensionType().hasCeiling() ? level.getMinY() + level.dimensionType().logicalHeight() : MapLevel.NO_ROOF;
+        this.map = new MapLevel(level.getMinY(), level.getMaxY() + 1, roof, dir);
+        this.sight = new CaveSight(level);
+        configure(config, true);
+    }
+
+    public static void initialize() {
+        cn.net.rms.confluxmap.relief.render.DioramaPipelines.init();
+        net.fabricmc.fabric.api.event.registry.RegistryIdRemapCallback.event(net.minecraft.core.registries.BuiltInRegistries.BLOCK)
+            .register(state -> BlockLooks.invalidate());
+    }
+
+    public static MapLevel map() { return current == null ? null : current.map; }
+
+    public static void close() {
+        if (current != null) {
+            current.map.saveSeen();
+            current.map.close();
+            current = null;
+        }
+    }
+
+    public static void dirty(int x, int z) {
+        if (current != null) current.changes.put(key(x, z), null);
+    }
+
+    public static void dirty(int x, int y, int z) {
+        if (current != null) current.merge(x, y, z, x, y, z, MapLevel.CHANGED_SURFACE | MapLevel.CHANGED_BLOCK_LIGHT);
+    }
+
+    private void merge(int x0, int y0, int z0, int x1, int y1, int z1, int flags) {
+        long key = key(x0 >> 4, z0 >> 4);
+        int[] box = changes.get(key);
+        if (box == null) {
+            if (!changes.containsKey(key)) changes.put(key, new int[]{x0, y0, z0, x1, y1, z1, flags});
+            return;
+        }
+        box[0] = Math.min(box[0], x0);
+        box[1] = Math.min(box[1], y0);
+        box[2] = Math.min(box[2], z0);
+        box[3] = Math.max(box[3], x1);
+        box[4] = Math.max(box[4], y1);
+        box[5] = Math.max(box[5], z1);
+        box[6] |= flags;
+    }
+
+    public static void lightApplied(ClientLevel level, int cx, int cz, int highest) {
+        if (current == null || current.level != level) return;
+        var chunk = current.map.worldChunk(cx, cz);
+        if (chunk == null) return; // The initial snapshot takes the complete light data.
+        int flags = current.map.roofless() ? MapLevel.CHANGED_SURFACE_LIGHT : 0;
+        if (highest >= 0 && ((level.getMinSectionY() + highest) * 16 - 1) >= chunk.floorY) flags |= MapLevel.CHANGED_BLOCK_LIGHT;
+        int x = cx << 4, z = cz << 4;
+        current.merge(x, level.getMinY(), z, x+15, level.getMaxY(), z+15, flags);
+    }
+
+    public static int caveLayer(int feet) {
+        return Math.floorDiv(feet + 7, 4) * 4;
+    }
+
+    private static long key(int x, int z) { return ((long)x << 32) | (z & 0xffffffffL); }
+
+    public static void tick(Minecraft mc) {
+        var mod = ConfluxMapClient.get();
+        MapWorld owner = mod.mapWorlds().current();
+        if (current != null && (current.owner != owner || current.level != mc.level || !mod.companionSession().worldMapAllowed())) close();
+        if (owner == null || mc.player == null || mc.level == null || !mod.companionSession().worldMapAllowed() || mc.gui.overlay() != null) return;
+        if (current == null) current = new ReliefSession(mc.level, owner, mod.config());
+        current.update(mc, mod.config());
+    }
+
+    private void configure(ConfluxConfig config, boolean initial) {
+        if (initial || fancy != config.reliefFancy || outlines != config.reliefOutlines || rounded != config.reliefRoundedFog) {
+            fancy = config.reliefFancy;
+            outlines = config.reliefOutlines;
+            rounded = config.reliefRoundedFog;
+            TileBaker.setFast(!fancy);
+            MapStyle.set(MapStyle.DEFAULT.withOutline(outlines ? MapStyle.DEFAULT.outline() : 0).withRoundedFog(rounded));
+            map.colorsChanged();
+        }
+        if (!initial && !gpu && config.reliefGpuBaking && GpuBakeCheck.failed()) GpuBakeCheck.retry();
+        gpu = config.reliefGpuBaking;
+        map.setFogOfWar(config.reliefFogOfWar);
+        map.setDepthCaves(true);
+    }
+
+    private void update(Minecraft mc, ConfluxConfig config) {
+        configure(config, false);
+        if (BlockLooks.get() == null || BlockLooks.isStale()) {
+            boolean reloaded = BlockLooks.get() != null;
+            BlockLooks.build();
+            map.colorsChanged();
+            if (reloaded) {
+                for (var chunk : map.chunksNow().values()) dirty(chunk.chunkX, chunk.chunkZ);
+            }
+        }
+        int cx = mc.player.blockPosition().getX() >> 4;
+        int cz = mc.player.blockPosition().getZ() >> 4;
+        int radius = mc.options.renderDistance().get() + 1;
+        if (ticks % SWEEP_TICKS == 0) {
+            for (int ring = 0; ring <= radius; ring++) {
+                for (int dz = -ring; dz <= ring; dz++) {
+                    for (int dx = -ring; dx <= ring; dx++) {
+                        if (Math.max(Math.abs(dx), Math.abs(dz)) != ring) continue;
+                        int x = cx + dx, z = cz + dz;
+                        long key = key(x,z);
+                        if (!changes.containsKey(key) && map.worldChunk(x,z) == null && level.getChunkSource().hasChunk(x,z)) changes.put(key, null);
+                    }
+                }
+            }
+            map.packFar(cx, cz, radius + 2);
+        }
+        long stop = System.nanoTime() + 4_000_000;
+        var it = changes.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            long key = entry.getKey();
+            int x = (int)(key >> 32), z = (int)key;
+            int[] changed = entry.getValue();
+            it.remove();
+            LevelChunk chunk = level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false);
+            if (chunk != null) map.put(ChunkSnapshot.take(chunk, level), map.worldChunk(x,z) == null ? null : changed, cx, cz);
+            if (System.nanoTime() >= stop) break;
+        }
+        var eye = BlockPos.containing(mc.player.getEyePosition());
+        if ((config.reliefFogOfWar || !level.canSeeSky(eye)) && (!eye.equals(lastEye) || ticks % SWEEP_TICKS == 0)) {
+            lastEye = eye;
+            int[] box = sight.spread(BlockLooks.get(), mc.player.getEyePosition(), map.seen());
+            if (box[0] != Integer.MAX_VALUE) map.revealed(box[0],box[1],box[2],box[3],box[4],box[5]);
+        }
+        if (mc.gui.screen() == null) warmOpeningView(mc, config);
+        map.update();
+        if (++ticks % 600 == 0) map.saveSeen();
+    }
+
+    /** Warm only the known 1x opening viewport. Visible requests always outrank these tiles. */
+    private void warmOpeningView(Minecraft mc, ConfluxConfig config) {
+        double u = mc.player.getX();
+        double v = Projection.v(mc.player.getY(), mc.player.getZ());
+        int chunkRadius = config.reliefAutoRange ? mc.options.renderDistance().get() : config.reliefRadius;
+        double halfWidth = Math.min(chunkRadius * 16.0, mc.getWindow().getGuiScaledWidth() * 0.5);
+        double halfHeight = Math.min(chunkRadius * 16.0 * Projection.sin(), mc.getWindow().getGuiScaledHeight() * 0.5);
+        int layer = config.reliefCaves ? caveLayer(mc.player.getBlockY()) : TileKey.SURFACE;
+        int span = Projection.TILE_UNITS;
+        for (int z = (int)Math.floor((v - halfHeight) / span); z <= Math.floor((v + halfHeight) / span); z++) {
+            for (int x = (int)Math.floor((u - halfWidth) / span); x <= Math.floor((u + halfWidth) / span); x++) {
+                var tile = new TileKey(layer, x, z);
+                double distance = Math.hypot(tile.minU() + span * 0.5 - u, tile.minV() + span * 0.5 - v);
+                map.want(tile, MapLevel.OUTSIDE_VIEW + distance);
+            }
+        }
+    }
+}
