@@ -6,9 +6,11 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$ import cn.net.rms.confluxmap.core.tile.ReliefGeometry;
 //$$ import cn.net.rms.confluxmap.core.tile.ReliefGeometry.*;
 //$$ import cn.net.rms.confluxmap.core.tile.ReliefMap;
+//$$ import cn.net.rms.confluxmap.core.tile.ReliefCoverage;
 //$$ import cn.net.rms.confluxmap.mc.color.BiomeTintResolver;
 //$$ import java.util.*;
 //$$ import java.util.concurrent.ConcurrentHashMap;
+//$$ import java.util.concurrent.ConcurrentLinkedQueue;
 //$$ import net.minecraft.client.Minecraft;
 //$$ import net.minecraft.client.model.geom.builders.UVPair;
 //$$ import net.minecraft.client.multiplayer.ClientLevel;
@@ -28,24 +30,25 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$
 //$$ /** Reads only client-loaded chunks. Publish whole immutable tiles to the background painter. */
 //$$ public final class ReliefChunkCapture implements AutoCloseable {
-//$$     private static final int RADIUS = 4;
+//$$
 //$$     private static final long BUDGET_NANOS = 3_000_000L;
 //$$     private static volatile ReliefChunkCapture active;
 //$$     private final Minecraft client = Minecraft.getInstance();
 //$$     private final BiomeTintResolver tint = new BiomeTintResolver(client);
 //$$     private final Map<Long, Tile> tiles = new HashMap<>();
 //$$     private final Map<Long, Boolean> watched = new ConcurrentHashMap<>();
+//$$     private final Queue<Long> changes = new ConcurrentLinkedQueue<>();
 //$$     private final Map<BlockState, Model> models = new IdentityHashMap<>();
 //$$     private final Map<TextureAtlasSprite, Texture> textures = new IdentityHashMap<>();
 //$$     private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 //$$     private ClientLevel level;
 //$$     private Object modelSet;
 //$$     private long revision;
-//$$     private int cx, cz, centerX, centerZ;
+//$$     private int cx, cz;
 //$$     private LevelChunk chunk, south;
 //$$     private final ArrayList<Column> columns = new ArrayList<>(256);
-//$$     private List<Long> candidates = List.of();
-//$$     private int next;
+//$$     private ReliefCoverage bounds;
+//$$     private ReliefCoverage.Scan scan;
 //$$     private long retryAt;
 //$$
 //$$     ReliefChunkCapture() { active = this; }
@@ -55,12 +58,16 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$     public static void dirty(int x, int z) {
 //$$         var capture = active;
 //$$         if (capture != null) {
-//$$             capture.watched.replace(ReliefGeometry.key(x, z), true);
-//$$             capture.watched.replace(ReliefGeometry.key(x, z - 1), true);
+//$$             capture.markChanged(ReliefGeometry.key(x, z));
+//$$             capture.markChanged(ReliefGeometry.key(x, z - 1));
 //$$         }
 //$$     }
 //$$
-//$$     void update(ReliefMap.Camera camera) {
+//$$     private void markChanged(long key) {
+//$$         if (watched.replace(key, false, true)) changes.add(key);
+//$$     }
+//$$
+//$$     void update(ReliefMap.Camera camera, boolean autoRange, int radius) {
 //$$         var nowLevel = client.level;
 //$$         var nowModels = client.getModelManager().getBlockStateModelSet();
 //$$         if (level != nowLevel || modelSet != nowModels) {
@@ -68,40 +75,39 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             modelSet = nowModels;
 //$$             tiles.clear();
 //$$             watched.clear();
+//$$             changes.clear();
 //$$             models.clear();
 //$$             textures.clear();
 //$$             chunk = null;
-//$$             candidates = List.of();
+//$$             bounds = null;
 //$$             revision++;
 //$$         }
 //$$         if (level == null) return;
-//$$         int fx = (int) Math.floor(camera.x()) >> 4, fz = (int) Math.floor(camera.z()) >> 4;
-//$$         if (candidates.isEmpty() || fx != centerX || fz != centerZ) {
-//$$             centerX = fx;
-//$$             centerZ = fz;
-//$$             var keys = new ArrayList<Long>();
-//$$             for (int dz = -RADIUS; dz <= RADIUS; dz++) for (int dx = -RADIUS; dx <= RADIUS; dx++)
-//$$                 keys.add(ReliefGeometry.key(fx + dx, fz + dz));
-//$$             keys.sort(Comparator.comparingDouble(k -> Math.hypot((int)(k >> 32) - fx, k.intValue() - fz)));
-//$$             var keep = new HashSet<>(keys);
-//$$             watched.keySet().retainAll(keep);
-//$$             if (tiles.keySet().retainAll(keep)) revision++;
-//$$             if (!keep.contains(ReliefGeometry.key(cx, cz))) chunk = null;
-//$$             candidates = keys;
-//$$             next = 0;
+//$$         var wanted = ReliefCoverage.forView(camera, level.getMinY(), level.getMaxY(), autoRange, radius);
+//$$         if (!wanted.equals(bounds)) {
+//$$             bounds = wanted;
+//$$             watched.keySet().removeIf(k -> !wanted.contains(k));
+//$$             if (tiles.keySet().removeIf(k -> !wanted.contains(k))) revision++;
+//$$             if (!wanted.contains(ReliefGeometry.key(cx, cz))) chunk = null;
+//$$             scan = new ReliefCoverage.Scan(wanted);
 //$$             retryAt = 0;
 //$$         }
 //$$         long now = System.nanoTime();
 //$$         long deadline = now + BUDGET_NANOS;
 //$$         do {
 //$$             if (chunk == null) {
-//$$                 if (now < retryAt) return;
-//$$                 if (next == candidates.size()) {
-//$$                     next = 0;
-//$$                     retryAt = now + 150_000_000L;
-//$$                     return;
+//$$                 // Apply live edits before continuing exploration of a large viewport.
+//$$                 Long changed = changes.poll();
+//$$                 if (changed == null) {
+//$$                     if (now < retryAt) return;
+//$$                     if (scan.done()) {
+//$$                         scan = new ReliefCoverage.Scan(bounds);
+//$$                         retryAt = now + 150_000_000L;
+//$$                         return;
+//$$                     }
 //$$                 }
-//$$                 long key = candidates.get(next++);
+//$$                 long key = changed == null ? scan.next() : changed;
+//$$                 if (!bounds.contains(key)) continue;
 //$$                 cx = (int)(key >> 32);
 //$$                 cz = (int) key;
 //$$                 LevelChunk available = level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);

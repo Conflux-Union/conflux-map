@@ -63,6 +63,7 @@ final class UiResourceThemeTest {
             "map_biome.png",
             "map_biome_off.png",
             "map_terrain.png",
+            "map_relief.png",
             "map_import.png",
             "measure.png",
             "structure_search.png",

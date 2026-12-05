@@ -29,6 +29,8 @@ public final class ConfluxConfig {
     public static final int MIN_FULLSCREEN_MIN_ZOOM_LIMIT_PERCENT = 80;
     public static final int MAX_FULLSCREEN_ZOOM_LIMIT_PERCENT = 200;
     public static final int DEFAULT_FULLSCREEN_ZOOM_LIMIT_PERCENT = 100;
+    public static final int MIN_RELIEF_RADIUS = 4;
+    public static final int MAX_RELIEF_RADIUS = 24;
     public static final double ORIGINAL_FULLSCREEN_MIN_ZOOM = 0.015625;
     public static final double ORIGINAL_FULLSCREEN_MAX_ZOOM = 8.0;
     public static final int MIN_MINIMAP_BACKGROUND_OPACITY = 0;
@@ -277,6 +279,12 @@ public final class ConfluxConfig {
     public int fullscreenMinZoomPercent = DEFAULT_FULLSCREEN_ZOOM_LIMIT_PERCENT;
     public int fullscreenMaxZoomPercent = DEFAULT_FULLSCREEN_ZOOM_LIMIT_PERCENT;
     public boolean fullscreenLoadedRangeVisible = false;
+    public boolean reliefDefaultView = false;
+    public boolean reliefAutoRange = true;
+    public int reliefRadius = 12;
+    public boolean reliefFancy = true;
+    public boolean reliefOutlines = true;
+    public boolean reliefRoundedFog = true;
     public LoadedRangeStyle fullscreenLoadedRangeStyle = LoadedRangeStyle.DIM;
     public int fullscreenUnloadedBrightnessPercent = 50;
 
@@ -502,6 +510,12 @@ public final class ConfluxConfig {
         c.fullscreenMinZoomPercent = fullscreenMinZoomPercent;
         c.fullscreenMaxZoomPercent = fullscreenMaxZoomPercent;
         c.fullscreenLoadedRangeVisible = fullscreenLoadedRangeVisible;
+        c.reliefDefaultView = reliefDefaultView;
+        c.reliefAutoRange = reliefAutoRange;
+        c.reliefRadius = reliefRadius;
+        c.reliefFancy = reliefFancy;
+        c.reliefOutlines = reliefOutlines;
+        c.reliefRoundedFog = reliefRoundedFog;
         c.fullscreenLoadedRangeStyle = fullscreenLoadedRangeStyle;
         c.fullscreenUnloadedBrightnessPercent = fullscreenUnloadedBrightnessPercent;
         c.snapshotBudgetPerTick = snapshotBudgetPerTick;
@@ -733,6 +747,7 @@ public final class ConfluxConfig {
 
     /** Clamp out-of-range values loaded from a hand-edited file. */
     public void normalize() {
+        reliefRadius = Math.max(MIN_RELIEF_RADIUS, Math.min(MAX_RELIEF_RADIUS, reliefRadius));
         fullscreenMinZoomPercent = normalizedFullscreenZoomPercent(
             fullscreenMinZoomPercent,
             MIN_FULLSCREEN_MIN_ZOOM_LIMIT_PERCENT

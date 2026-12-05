@@ -26,6 +26,7 @@ final class MonochromeUiIconTest {
         "map_settings.png",
         "world_profile.png",
         "map_terrain.png",
+        "map_relief.png",
         "map_biome.png",
         "map_biome_off.png",
         "chunk_load_state.png",

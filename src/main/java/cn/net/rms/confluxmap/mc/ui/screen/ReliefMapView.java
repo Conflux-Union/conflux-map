@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.compat.NativeImages;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
 import cn.net.rms.confluxmap.core.tile.ReliefMap;
@@ -20,7 +21,8 @@ import net.minecraft.client.texture.NativeImageBackedTexture;
 /** Screen-owned CPU baker. Only the client thread uploads or retires the texture. */
 final class ReliefMapView implements AutoCloseable {
     private record Revision(RegionColumns region, int version) {}
-    private record Request(ReliefMap.Camera camera, List<Revision> regions, int minY, int maxY, long detailRevision) {}
+    private record Request(ReliefMap.Camera camera, List<Revision> regions, int minY, int maxY, long detailRevision,
+                           ReliefMap.Style style) {}
     //#if MC==260300
     //$$ private final ReliefChunkCapture capture = new ReliefChunkCapture();
     //#endif
@@ -38,7 +40,7 @@ final class ReliefMapView implements AutoCloseable {
     private ReliefMap.Camera display;
 
     void draw(GuiDraw draw, ReliefMap.Camera camera, ColumnStore store,
-              TileService tiles, int minY, int maxY) {
+              TileService tiles, int minY, int maxY, ConfluxConfig config) {
         display = camera;
         if (store != source) {
             if (pending != null) pending.cancel(false);
@@ -56,7 +58,7 @@ final class ReliefMapView implements AutoCloseable {
         long detailRevision = 0;
         double guiScale = 1;
         //#if MC==260300
-        //$$ capture.update(camera);
+        //$$ capture.update(camera, config.reliefAutoRange, config.reliefRadius);
         //$$ detailRevision = capture.revision();
         //$$ guiScale = net.minecraft.client.Minecraft.getInstance().getWindow().getGuiScale();
         //#endif
@@ -78,7 +80,8 @@ final class ReliefMapView implements AutoCloseable {
                     if (region != null) versions.add(new Revision(region, region.version()));
                 }
             }
-            Request request = new Request(raster, versions, minY, maxY, detailRevision);
+            var style = new ReliefMap.Style(config.reliefFancy, config.reliefOutlines, config.reliefRoundedFog);
+            Request request = new Request(raster, versions, minY, maxY, detailRevision, style);
             if (!request.equals(last)) {
                 last = request;
                 //#if MC==260300
@@ -86,7 +89,7 @@ final class ReliefMapView implements AutoCloseable {
                 //#else
                 Map<Long, ReliefGeometry.Tile> geometry = Map.of();
                 //#endif
-                pending = CompletableFuture.supplyAsync(() -> ReliefMap.render(raster, store, minY, maxY, geometry), worker);
+                pending = CompletableFuture.supplyAsync(() -> ReliefMap.render(raster, store, minY, maxY, geometry, style), worker);
             }
         }
         if (frame == null) return;

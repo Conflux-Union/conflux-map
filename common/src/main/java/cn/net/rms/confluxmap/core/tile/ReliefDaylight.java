@@ -60,27 +60,34 @@ final class ReliefDaylight {
     }
 
 
-    private final long[] keys = new long[256];
-    private final Tile[] tiles = new Tile[256];
+    private final Map<Long, Tile> tiles;
+    private final boolean fancy;
+    // Rays repeatedly cross nearby chunk boundaries. Cache by grid cell and tag each entry
+    // with its full coordinates so a distant tile can never cast a local shadow.
+    private static final int CACHE_SIDE = 16;
+    private final long[] cachedKeys = new long[CACHE_SIDE * CACHE_SIDE];
+    private final Tile[] cachedTiles = new Tile[cachedKeys.length];
     private int highest = Integer.MIN_VALUE;
     private final float[][] light = new float[4][3];
 
-    ReliefDaylight(Map<Long, Tile> detail) {
-        // The live capture is a 9x9 neighborhood. Use direct lookup for every DDA step.
-        detail.forEach((key, tile) -> {
-            int slot = slot((int)(key >> 32), key.intValue());
-            keys[slot] = key;
-            tiles[slot] = tile;
+    ReliefDaylight(Map<Long, Tile> detail, boolean fancy) {
+        this.tiles = detail;
+        this.fancy = fancy;
+        java.util.Arrays.fill(cachedKeys, Long.MIN_VALUE);
+        for (var tile : detail.values())
             for (var column : tile.columns()) highest = Math.max(highest, column.highest());
-        });
     }
 
-    private static int slot(int cx, int cz) { return (cx & 15) | ((cz & 15) << 4); }
-
     private boolean occludes(int x, int y, int z) {
-        int slot = slot(x >> 4, z >> 4);
-        var tile = tiles[slot];
-        return tile != null && keys[slot] == ReliefGeometry.key(x >> 4, z >> 4) && tile.at(x, z).occludes(y);
+        int cx = x >> 4, cz = z >> 4;
+        int slot = (cz & (CACHE_SIDE - 1)) * CACHE_SIDE + (cx & (CACHE_SIDE - 1));
+        long key = ReliefGeometry.key(cx, cz);
+        if (cachedKeys[slot] != key) {
+            cachedTiles[slot] = tiles.get(key);
+            cachedKeys[slot] = key;
+        }
+        Tile tile = cachedTiles[slot];
+        return tile != null && tile.at(x, z).occludes(y);
     }
 
     // TileBaker.blocked, specialized to an upward ray in a loaded surface snapshot.
@@ -178,6 +185,12 @@ final class ReliefDaylight {
             total += SKY_WEIGHTS[i];
         }
         float sky = (float)(open / total);
+        if (!fancy) {
+            boolean shadow = blocked(ox, oy, oz, SUN_X, SUN_Y, SUN_Z, 40, 96);
+            surface(shadow ? 0 : side ? SUN_Z / SUN_Y : 1, 1, sky, emissionLevel / 15F, side ? 0.82F : 1, oy, light[0]);
+            for (int i = 1; i < 4; i++) System.arraycopy(light[0], 0, light[i], 0, 3);
+            return;
+        }
         for (int i = 0; i < 4; i++) {
             double s = (i & 1) == 0 ? 0.01 : 0.99;
             double t = (i & 2) == 0 ? 0.01 : 0.99;

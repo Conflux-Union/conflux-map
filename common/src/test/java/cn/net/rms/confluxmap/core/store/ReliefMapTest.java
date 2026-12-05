@@ -24,7 +24,12 @@ class ReliefMapTest {
         var store = new ColumnStore();
         var lit = ReliefMap.render(camera, store, 0, 8, Map.of(0L, new Tile(List.copyOf(tileColumns))));
         tileColumns.set(5*16+3, new Column(5, List.of(), 0, new long[]{0b111111}));
-        var shadow = ReliefMap.render(camera, store, 0, 8, Map.of(0L, new Tile(List.copyOf(tileColumns))));
+        var detailed = new java.util.LinkedHashMap<Long, Tile>();
+        detailed.put(0L, new Tile(List.copyOf(tileColumns)));
+        var shadow = ReliefMap.render(camera, store, 0, 8, detailed);
+        // Both tiles occupy the same cell in a modulo-16 lookup, but only the local one casts here.
+        detailed.put(ReliefGeometry.key(16, -16), new Tile(Collections.nCopies(256, new Column(0, List.of()))));
+        assertArrayEquals(shadow.colors, ReliefMap.render(camera, store, 0, 8, detailed).colors);
         int center = 16 * 32 + 16;
         assertEquals(lit.pick(16,16), shadow.pick(16,16));
         assertTrue((lit.colors[center] >> 16 & 255) - (shadow.colors[center] >> 16 & 255) > 35);
@@ -79,6 +84,20 @@ class ReliefMapTest {
         store.put(chunk(0, 71, 0xFF995522), SampleSource.REAL_LIVE);
         var updated = ReliefMap.render(camera, store, -64, 320);
         assertTrue(updated.pick(x, camera.screenY(-0.5, 67)).z() >= 0);
+    }
+
+    @Test void roundedExplorationEdgesPreserveKnownInteriorAndKeepUnknownPixelsUnpickable() {
+        var store = new ColumnStore();
+        store.put(chunk(-1, 60, 0xff559933), SampleSource.REAL_CACHED);
+        var camera = new ReliefMap.Camera(-8, -8, 61, 0.25, 128, 128);
+        var square = ReliefMap.render(camera, store, -64, 319);
+        var rounded = ReliefMap.render(camera, store, -64, 319, Map.of(), new ReliefMap.Style(true, true, true));
+        assertEquals(square.colors[64 * 128 + 64], rounded.colors[64 * 128 + 64]);
+        assertEquals(square.pick(64, 64), rounded.pick(64, 64));
+        assertFalse(Arrays.equals(square.colors, rounded.colors));
+        for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
+            if ((rounded.colors[y * 128 + x] >>> 24) == 0) assertNull(rounded.pick(x, y));
+        }
     }
 
     @Test void unknownEdgeAndPredictionProduceNoWallOrHit() {

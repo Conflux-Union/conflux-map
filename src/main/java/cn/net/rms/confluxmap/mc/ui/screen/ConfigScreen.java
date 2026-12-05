@@ -137,6 +137,7 @@ public final class ConfigScreen extends ConfluxScreen {
     public ConfigScreen(final Screen parent) {
         super(Texts.translatable("confluxmap.screen.config.title"));
         this.parent = parent;
+        if (parent instanceof FullscreenMapScreen && FullscreenMapScreen.supportsRelief()) category = Category.MAP;
         final ConfluxMapClient app = ConfluxMapClient.get();
         this.config = app.config();
         this.configIo = app.configIo();

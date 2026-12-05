@@ -176,7 +176,7 @@ loom {
                 vmArg "-Dfabric.client.gametest.disableNetworkSynchronizer=true"
                 vmArg "-Xms256m"
                 // The fullscreen UI smoke opens the lowest zoom with prediction active, like the 26.3 test instance.
-                vmArg(mcVersion >= 12104 && project.hasProperty('waypointSmoke') ? "-Xmx4G" : "-Xmx1G")
+                vmArg(reliefSmoke || (mcVersion >= 12104 && project.hasProperty('waypointSmoke')) ? "-Xmx4G" : "-Xmx1G")
                 if (project.hasProperty('xaeroOracle') && mcVersion == 12111) {
                     vmArg "-Dconfluxmap.xaero.oracle=true"
                 }

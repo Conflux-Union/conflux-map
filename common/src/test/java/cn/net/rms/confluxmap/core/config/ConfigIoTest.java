@@ -37,6 +37,39 @@ class ConfigIoTest {
     }
 
     @Test
+    void reliefSettingsUpgradeCopyAndRoundTrip(@TempDir final Path tmp) throws IOException {
+        var file = tmp.resolve("config.json");
+        Files.writeString(file, "{}");
+        var io = new ConfigIo(file, LOGGER);
+        var config = io.load();
+        assertTrue(config.reliefAutoRange && config.reliefFancy && config.reliefOutlines && config.reliefRoundedFog);
+        assertFalse(config.reliefDefaultView);
+        assertEquals(12, config.reliefRadius);
+
+        config.reliefDefaultView = true;
+        config.reliefAutoRange = false;
+        config.reliefFancy = false;
+        config.reliefOutlines = false;
+        config.reliefRoundedFog = false;
+        config.reliefRadius = 18;
+        io.save(config.copy());
+        var saved = io.load();
+        assertTrue(saved.reliefDefaultView);
+        assertFalse(saved.reliefAutoRange);
+        assertFalse(saved.reliefFancy);
+        assertFalse(saved.reliefOutlines);
+        assertFalse(saved.reliefRoundedFog);
+        assertEquals(18, saved.reliefRadius);
+
+        config.reliefRadius = Integer.MAX_VALUE;
+        io.save(config);
+        assertEquals(24, io.load().reliefRadius);
+        config.reliefRadius = Integer.MIN_VALUE;
+        io.save(config);
+        assertEquals(4, io.load().reliefRadius);
+    }
+
+    @Test
     void predictionBackendDefaultsToAutoAndRoundTrips(@TempDir final Path tmp)
         throws IOException {
         final Path file = tmp.resolve("config.json");

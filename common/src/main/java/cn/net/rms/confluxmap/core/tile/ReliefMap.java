@@ -74,9 +74,15 @@ public final class ReliefMap {
         return render(camera, store, minY, maxY, Map.of());
     }
 
+    public record Style(boolean fancy, boolean outlines, boolean roundedFog) {}
+
     public static Frame render(Camera camera, ColumnStore store, int minY, int maxY, Map<Long, Tile> detail) {
+        return render(camera, store, minY, maxY, detail, new Style(true, true, false));
+    }
+
+    public static Frame render(Camera camera, ColumnStore store, int minY, int maxY, Map<Long, Tile> detail, Style style) {
         Frame frame = new Frame(camera);
-        ReliefDaylight light = new ReliefDaylight(detail);
+        ReliefDaylight light = new ReliefDaylight(detail, style.fancy());
         int minZ = (int) Math.floor(camera.worldZ(0, minY)) - 1;
         int maxZ = (int) Math.ceil(camera.worldZ(camera.height, maxY + 1.0)) + 1;
         // Keep the full north/south silhouette even when multiple columns share one screen pixel.
@@ -129,8 +135,43 @@ public final class ReliefMap {
             }
             px = endX;
         }
-        if (!detail.isEmpty()) outline(frame);
+        if (!detail.isEmpty() && style.outlines()) outline(frame);
+        if (style.roundedFog()) roundCoverage(frame);
         return frame;
+    }
+
+    /** Diorama ExportFog.roundOff, adapted to the projected coverage buffer. */
+    private static void roundCoverage(Frame frame) {
+        int width = frame.camera.width, height = frame.camera.height;
+        int known = 0;
+        for (int z : frame.hitZ) if (z != EMPTY) known++;
+        if (known == 0 || known == frame.colors.length) return;
+        float[] mask = new float[frame.colors.length], scratch = new float[mask.length];
+        for (int i = 0; i < mask.length; i++) if (frame.hitZ[i] != EMPTY) mask[i] = 1;
+        int radius = Math.max(1, (int)Math.round(2 / frame.camera.scale));
+        for (int pass = 0; pass < 2; pass++) {
+            blur(mask, scratch, width, height, 1, width, radius);
+            blur(scratch, mask, height, width, width, 1, radius);
+        }
+        for (int i = 0; i < mask.length; i++) {
+            if (mask[i] >= 0.85f || frame.hitZ[i] == EMPTY) continue;
+            float t = Math.max(0, (mask[i] - 0.5f) / 0.35f);
+            int alpha = Math.round((frame.colors[i] >>> 24) * t * t * (3 - 2 * t));
+            frame.colors[i] = (frame.colors[i] & 0xffffff) | alpha << 24;
+            if (alpha == 0) frame.hitZ[i] = EMPTY;
+        }
+    }
+
+    private static void blur(float[] src, float[] dst, int length, int lines, int step, int stride, int radius) {
+        for (int line = 0; line < lines; line++) {
+            int base = line * stride;
+            float sum = 0;
+            for (int k = -radius; k <= radius; k++) sum += src[base + Math.max(0, Math.min(length-1,k))*step];
+            for (int k = 0; k < length; k++) {
+                dst[base + k*step] = sum / (2*radius + 1);
+                sum += src[base + Math.min(length-1, k+radius+1)*step] - src[base + Math.max(0,k-radius)*step];
+            }
+        }
     }
 
     private static int edge(double screen) {

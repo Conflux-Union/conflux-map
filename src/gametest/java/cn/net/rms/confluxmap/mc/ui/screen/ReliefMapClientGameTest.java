@@ -24,13 +24,24 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         }
 //$$         return true;
 //$$     }
+//$$     private static boolean fullscreenDetailed(FullscreenMapScreen map) {
+//$$         for (int x : new int[]{1, map.width - 2}) for (int y : new int[]{1, map.height - 2}) {
+//$$             var point = map.reliefPoint(x, y);
+//$$             if (point == null || !point.hasFaceY()) return false;
+//$$         }
+//$$         return true;
+//$$     }
 //$$     @Override
 //$$     public void runTest(ClientGameTestContext context) {
+//$$         context.runOnClient(client -> client.options.renderDistance().set(18));
 //$$         try (var fixture = context.worldBuilder().create()) {
 //$$             var server = fixture.getServer();
 //$$             server.runCommand("gamemode creative @p");
 //$$             server.runCommand("tp @p 0.5 132 0.5");
-//$$             server.runCommand("fill -68 109 -68 68 109 68 minecraft:grass_block");
+//$$             server.runOnServer(s -> s.getPlayerList().setViewDistance(18));
+//$$             server.waitFor(s -> s.overworld().hasChunk(14, 12) && s.overworld().hasChunk(-14, -12), 1800);
+//$$             for (int z = -192; z < 192; z += 48)
+//$$                 server.runCommand("fill -224 109 " + z + " 224 109 " + (z+47) + " minecraft:grass_block");
 //$$             server.runCommand("fill -68 110 -28 -24 110 -17 minecraft:water");
 //$$             server.runCommand("fill 19 110 -55 23 110 42 minecraft:gravel");
 //$$             for (int[] tree : new int[][]{{-35, -30}, {-30, -38}, {-25, -33}, {32, -32}, {39, -27}, {30, 11}}) {
@@ -57,17 +68,31 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$                 map.jumpToCoordinates(0, 0);
 //$$                 map.setScaleForTest(0.25);
 //$$             });
-//$$             context.getInput().pressKey(InputConstants.KEY_V);
+//$$             context.clickScreenButton("confluxmap.map.tools.view");
+//$$             context.clickScreenButton("confluxmap.map.display_mode.biome");
+//$$             context.waitFor(client -> map.biomeMode());
+//$$             context.takeScreenshot("conflux-biome-view-menu");
+//$$             context.clickScreenButton("confluxmap.map.relief.title");
+//$$             context.waitFor(client -> map.showingRelief() && map.scale == 1.0);
+//$$             context.waitFor(client -> fullscreenDetailed(map), 3600);
+//$$             context.takeScreenshot("conflux-relief-1x-fullscreen");
+//$$             context.runOnClient(client -> map.setScaleForTest(0.25));
 //$$             context.waitFor(client -> map.showingRelief() && seesFace(map, 0.5, 6, 127.5, 127)
 //$$                 && seesFace(map, -14.5, -8, 132.5, 132)
 //$$                 && seesFace(map, 21.5, 19.5, 111, 110) && cornersDetailed(map), 900);
 //$$             context.takeScreenshot("conflux-relief-26-3");
 //$$             // Open a window under an unchanged roof. Its projected ray now hits a block further north.
 //$$             server.runCommand("fill -3 125 -7 3 129 5 minecraft:air");
-//$$             context.waitFor(client -> {
-//$$                 var p = hit(map, 0.5, 6, 127.5);
-//$$                 return p != null && p.hasFaceY() && p.z() < 5;
-//$$             }, 600);
+//$$             context.waitFor(client -> client.level.getBlockState(new net.minecraft.core.BlockPos(0, 127, 5)).isAir(), 600);
+//$$             var windowHit = new cn.net.rms.confluxmap.core.tile.ReliefMap.Point[1];
+//$$             try {
+//$$                 context.waitFor(client -> {
+//$$                     windowHit[0] = hit(map, 0.5, 6, 127.5);
+//$$                     return windowHit[0] != null && windowHit[0].hasFaceY() && windowHit[0].z() < 5;
+//$$                 }, 600);
+//$$             } catch (AssertionError timeout) {
+//$$                 throw new AssertionError("Expected to see through the open window, last hit " + windowHit[0], timeout);
+//$$             }
 //$$             context.takeScreenshot("conflux-relief-window-26-3");
 //$$             // Articulated roof, crenellations and a raised bridge for the visual comparison scene.
 //$$             server.runCommand("tp @p 0.5 139 0.5");
@@ -117,14 +142,51 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             context.waitForScreen(WaypointEditScreen.class);
 //$$             context.clickScreenButton("confluxmap.screen.waypoint.cancel");
 //$$             context.waitFor(client -> MinecraftAccess.screen(client) == map && map.showingRelief());
-//$$             context.clickScreenButton("confluxmap.map.relief.back");
+//$$             context.clickScreenButton("confluxmap.screen.config.title");
+//$$             context.waitForScreen(ConfigScreen.class);
+//$$             context.runOnClient(client -> {
+//$$                 if (((ConfigScreen)MinecraftAccess.screen(client)).category != ConfigScreen.Category.MAP)
+//$$                     throw new AssertionError("Expected map settings");
+//$$             });
+//$$             context.takeScreenshot("conflux-relief-map-settings");
+//$$             String autoRange = "confluxmap.config.relief.auto_range";
+//$$             context.clickScreenButton(context.computeOnClient(client -> ConfigValueLabels.boolLabel(autoRange, true).getString()));
+//$$             context.waitFor(client -> !ConfluxMapClient.get().config().reliefAutoRange);
+//$$             context.runOnClient(client -> {
+//$$                 var label = cn.net.rms.confluxmap.compat.Texts.translatable("confluxmap.config.relief.radius", "12 (25×25)").getString();
+//$$                 var radius = MinecraftAccess.screen(client).children().stream()
+//$$                     .filter(net.minecraft.client.gui.components.EditBox.class::isInstance)
+//$$                     .map(net.minecraft.client.gui.components.EditBox.class::cast)
+//$$                     .filter(field -> field.active && field.getMessage().getString().equals(label)).findFirst().orElseThrow();
+//$$                 radius.setValue("18");
+//$$             });
+//$$             context.waitFor(client -> ConfluxMapClient.get().config().reliefRadius == 18);
+//$$             context.clickScreenButton(context.computeOnClient(client -> ConfigValueLabels.boolLabel(autoRange, false).getString()));
+//$$             context.waitFor(client -> ConfluxMapClient.get().config().reliefAutoRange);
+//$$             context.getInput().pressKey(InputConstants.KEY_ESCAPE);
+//$$             context.waitFor(client -> MinecraftAccess.screen(client) == map && map.showingRelief());
+//$$             context.clickScreenButton("confluxmap.map.tools.view");
+//$$             context.clickScreenButton("confluxmap.map.display_mode.terrain");
 //$$             context.waitFor(client -> !map.showingRelief());
 //$$             context.takeScreenshot("conflux-flat-26-3");
-//$$             context.clickScreenButton("confluxmap.map.tools.view");
-//$$             context.clickScreenButton("2.5D");
+//$$             context.clickScreenButton("confluxmap.map.relief.title");
 //$$             context.waitFor(client -> map.showingRelief());
 //$$             context.getInput().pressKey(InputConstants.KEY_V);
 //$$             context.waitFor(client -> !map.showingRelief());
+//$$         }
+//$$         // A normal seed exercises the same 1x acceptance check across hills, trees and water.
+//$$         try (var terrain = context.worldBuilder().setUseConsistentSettings(false).adjustSettings(creator -> {
+//$$             creator.setSeed("146008555");
+//$$             creator.setWorldType(creator.getNormalPresetList().get(0));
+//$$         }).create()) {
+//$$             terrain.getServer().runOnServer(s -> s.getPlayerList().setViewDistance(18));
+//$$             context.waitFor(client -> ConfluxMapClient.get().mapWorlds().current() != null);
+//$$             context.runOnClient(client -> ConfluxMapClient.get().config().reliefDefaultView = true);
+//$$             context.setScreen(() -> new FullscreenMapScreen(null));
+//$$             var map = context.computeOnClient(client -> (FullscreenMapScreen) MinecraftAccess.screen(client));
+//$$             context.waitFor(client -> map.showingRelief() && map.scale == 1.0 && fullscreenDetailed(map), 6000);
+//$$             context.takeScreenshot("conflux-relief-natural-1x");
+//$$             context.runOnClient(client -> ConfluxMapClient.get().config().reliefDefaultView = false);
 //$$         }
 //$$     }
 //$$ }

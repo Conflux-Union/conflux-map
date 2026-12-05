@@ -278,6 +278,16 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     double scale;
     private ReliefMapView relief;
     private boolean resumeRelief;
+    private boolean checkedDefaultRelief;
+    private static final Identifier RELIEF_ICON = Ids.of("confluxmap", "textures/gui/map_relief.png");
+
+    static boolean supportsRelief() {
+        //#if MC==260300
+        //$$ return true;
+        //#else
+        return false;
+        //#endif
+    }
     private double reliefReferenceY;
     private double previousFlatScale;
     private ButtonWidget reliefButton;
@@ -286,7 +296,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         //#if MC==260300
         //$$ return embeddedLayout == null && !exportControls.selecting() && viewingLiveSession()
         //$$     && DimensionId.OVERWORLD.equals(viewSession().dimension()) && MapLayer.SURFACE.equals(viewLayer())
-        //$$     && displayMode() == FullscreenDisplayMode.TERRAIN && companion.worldMapAllowed();
+        //$$     && companion.worldMapAllowed();
         //#else
         return false;
         //#endif
@@ -296,7 +306,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (relief == null && !reliefAvailable()) return;
         if (relief == null) {
             previousFlatScale = scale;
-            scale = Math.min(scale, MAX_RELIEF_BLOCKS_PER_PIXEL);
+            scale = config.clampFullscreenMapScale(1.0);
+            chunkLoadStates.deactivate();
             reliefReferenceY = capturedGroundAt(centerBlockX(), centerBlockZ()).surfaceY()
                 .orElseGet(() -> gameBridge.viewpoint().map(PlayerView::blockY).orElse(64)) + 1.0;
             relief = new ReliefMapView();
@@ -541,6 +552,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             exportControls.rebuildExportSelectionControls();
             return;
         }
+        if (!checkedDefaultRelief) {
+            checkedDefaultRelief = true;
+            if (config.reliefDefaultView && reliefAvailable()) {
+                toggleRelief();
+                return;
+            }
+        }
         if (resumeRelief) {
             resumeRelief = false;
             if (reliefAvailable()) relief = new ReliefMapView();
@@ -574,14 +592,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         drawingGroupButton = null;
         actionsGroupButton = null;
         reliefButton = null;
-        if (relief != null) {
-            reliefButton = addDrawableChild(Widgets.button(width - MARGIN - 64, MARGIN, 64, CONTROL_SIZE,
-                Texts.translatable("confluxmap.map.relief.back"), button -> toggleRelief()));
-            if (locationMenu.isOpen()) locationMenu.addLocationMenuButtons();
-            return;
-        }
-
-        if (displayMode() == FullscreenDisplayMode.TERRAIN) {
+        if (relief == null && displayMode() == FullscreenDisplayMode.TERRAIN) {
             selectors.addTargetSelectors();
         } else {
             selectors.closeDropdown();
@@ -614,6 +625,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             FullscreenMapToolPanel.Group.ACTIONS
         );
         y += CONTROL_SIZE + CONTROL_GAP;
+        if (relief != null) {
+            drawingGroupButton.active = false;
+            actionsGroupButton.active = false;
+            waypointGroupButton.active = false;
+        }
         final MapIconButton settingsButton = addDrawableChild(new MapIconButton(
             x,
             y,
@@ -927,11 +943,16 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     private void rebuildViewControls(final int top) {
         final int x = secondaryControlsX();
-        if (reliefAvailable()) {
-            reliefButton = addDrawableChild(Widgets.button(x, top, CONTROL_SIZE, CONTROL_SIZE,
-                Texts.literal("2.5D"), button -> toggleRelief()));
-            trackExpansionButton(reliefButton);
-            setHoverTooltip(reliefButton, "confluxmap.map.relief.title");
+        if (supportsRelief()) {
+            var angled = addDrawableChild(new MapIconButton(x, top, RELIEF_ICON,
+                Texts.translatable("confluxmap.map.relief.title"), button -> {
+                    if (relief == null) toggleRelief();
+                }));
+            angled.setSelected(relief != null);
+            angled.active = relief != null || reliefAvailable();
+            reliefButton = angled;
+            trackExpansionButton(angled);
+            setHoverTooltip(angled, angled.active ? "confluxmap.map.relief.title" : "confluxmap.map.relief.unavailable");
         }
         for (final FullscreenDisplayMode mode : FullscreenDisplayMode.values()) {
             final boolean available = displayModeAvailable(mode);
@@ -943,14 +964,18 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 ignored -> setDisplayMode(mode)
             ));
             trackExpansionButton(button);
-            button.setSelected(displayMode() == mode);
+            button.setSelected(relief == null && displayMode() == mode);
             button.active = available;
             annotationTooltips.put(button, displayModeValueKey(mode));
-            if (displayMode() == mode) {
+            if (relief == null && displayMode() == mode) {
                 displayModeButton = button;
             }
         }
 
+        if (relief != null) {
+            layoutExpandedControls(x, top);
+            return;
+        }
         final boolean loadedRangeVisible = config.fullscreenLoadedRangeVisible;
         addViewToggle(x, top, MAP_LOADED_RANGE_ICON, "confluxmap.map.loaded_range", loadedRangeVisible,
             loadedRangeVisible ? "confluxmap.map.loaded_range.on" : "confluxmap.map.loaded_range.off",
@@ -1173,6 +1198,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (!displayModeAvailable(mode)) {
             return;
         }
+        if (relief != null) closeRelief();
         final FullscreenDisplayMode current = displayMode();
         config.fullscreenDisplayMode = mode;
         if (current == FullscreenDisplayMode.CHUNK_LOAD_STATE
@@ -1215,7 +1241,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             if (!reliefAvailable()) toggleRelief();
             return;
         }
-        if (toolPanel.isOpen(FullscreenMapToolPanel.Group.VIEW) && (reliefButton != null) != reliefAvailable()) {
+        if (reliefButton != null && reliefButton.active != reliefAvailable()) {
             rebuildWaypointControls();
         }
         if (!chunkLoadStates.available() && chunkLoadStates.snapshot().active()) {
@@ -1763,7 +1789,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     boolean isOverMapControls(final double mouseX, final double mouseY) {
-        if (relief != null) return reliefButton != null && reliefButton.isMouseOver(mouseX, mouseY);
         final int left = width - MARGIN - CONTROL_SIZE;
         final int top = MARGIN + this.textRenderer.fontHeight + 5;
         final boolean waypointControls = mouseX >= left && mouseX <= width - MARGIN
@@ -2097,6 +2122,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
 
     FullscreenDisplayMode displayMode() {
+        if (relief != null) return FullscreenDisplayMode.TERRAIN;
         if (config.fullscreenDisplayMode == FullscreenDisplayMode.CHUNK_LOAD_STATE
             && (!viewingLiveSession() || !chunkLoadStates.available())) {
             return FullscreenDisplayMode.TERRAIN;
@@ -3345,11 +3371,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         MapWorld world = viewMapWorlds().current();
         if (world == null || this.client.world == null || !reliefAvailable()) return;
         relief.draw(draw, reliefCamera(), world.store(MapLayer.SURFACE),
-            viewTiles(), this.client.world.getBottomY(), this.client.world.getTopY());
+            viewTiles(), this.client.world.getBottomY(), this.client.world.getTopY(), config);
         mapPhotoMarkers.beginFrame(width, height);
         waypointPhotoOverlay.beginFrame(viewSession().world());
         drawWaypoints(draw, mouseX, mouseY, observer);
         drawPlayerMarker(draw.matrices(), tickDelta);
+        infoLabels.drawScaleLabel(draw);
         ReliefMap.Point hit = reliefPoint(mouseX, mouseY);
         if (hit != null) {
             draw.drawTextWithShadow(this.textRenderer, "X " + hit.x() + "   Z " + hit.z(), MARGIN, height - 16, 0xFFFFFFFF);

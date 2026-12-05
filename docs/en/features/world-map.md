@@ -6,7 +6,9 @@ title: World map
 
 Press `M` to open the fullscreen world map for browsing explored terrain, predicted terrain, and map markers.
 
-On Fabric 26.3, open **View → 2.5D** on the live Overworld surface map, or press `V`. Up to 9×9 loaded chunks around the map center progressively show block models and resource-pack textures, including walls under eaves, trunks, and openings under bridges. Distant and unloaded explored areas use saved surface heights. Drag to pan, scroll to zoom, and right-click a visible block to set a waypoint. Press `V` again or click **2D map** to return.
+On Fabric 26.3, open **View → 2.5D** from any display mode on the live Overworld surface map, or press `V`. Each switch into 2.5D starts at **1×**. The detail range follows the window size, zoom and projected terrain heights. Loaded chunks progressively show block models and resource-pack textures from the map center outwards. Previously mapped, unloaded areas use saved surface heights. Unexplored areas remain blank. Drag to pan, scroll to zoom, and right-click a visible block to set a waypoint. Press `V` to restore the previous view and zoom, or choose a different view from the menu.
+
+Under **Settings → Map → 2.5D view**, you can make this the default view, choose Fancy or Fast shading, and toggle terrain outlines and rounded exploration edges. Turn off automatic detail range to choose a radius of 4–24 chunks around the map center. The initial manual radius is 12 chunks, covering 25×25 chunks.
 
 The 2.5D surface projection, daylight, shadows, and outlines are adapted from Diorama by Dara Adedeji under the MIT license. [Diorama source revision](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224)
 

@@ -394,6 +394,23 @@ final class ConfigRows {
                 y = addToggleRow(y, "confluxmap.config.minimap.show_layer_label", () -> config.showLayerIndicator, v -> config.showLayerIndicator = v);
                 break;
             case MAP:
+                if (FullscreenMapScreen.supportsRelief()) {
+                    y = addSectionRow(y, "confluxmap.screen.config.section.relief");
+                    y = addToggleRow(y, "confluxmap.config.relief.default", () -> config.reliefDefaultView, v -> config.reliefDefaultView = v);
+                    y = addToggleRow(y, "confluxmap.config.relief.auto_range", () -> config.reliefAutoRange, v -> {
+                        config.reliefAutoRange = v;
+                        screen.rebuild();
+                    });
+                    y = addIntSliderRow(y, "confluxmap.config.relief.radius",
+                        ConfluxConfig.MIN_RELIEF_RADIUS, ConfluxConfig.MAX_RELIEF_RADIUS, () -> config.reliefRadius,
+                        v -> config.reliefRadius = v, v -> v + " (" + (2 * v + 1) + "×" + (2 * v + 1) + ")",
+                        !config.reliefAutoRange, "confluxmap.config.relief.radius.auto");
+                    y = addEnumRow(y, "confluxmap.config.relief.quality", new Boolean[]{true, false},
+                        () -> config.reliefFancy, v -> config.reliefFancy = v,
+                        v -> v ? "confluxmap.value.relief.fancy" : "confluxmap.value.relief.fast");
+                    y = addToggleRow(y, "confluxmap.config.relief.outlines", () -> config.reliefOutlines, v -> config.reliefOutlines = v);
+                    y = addToggleRow(y, "confluxmap.config.relief.rounded_fog", () -> config.reliefRoundedFog, v -> config.reliefRoundedFog = v);
+                }
                 y = addSectionRow(y, "confluxmap.screen.config.section.fullscreen_zoom");
                 y = addFullscreenZoomLimit(
                     y, "confluxmap.config.map.min_zoom",
