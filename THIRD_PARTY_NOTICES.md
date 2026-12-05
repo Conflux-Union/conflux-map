@@ -8,6 +8,12 @@ Dynmap, BlueMap, VoxelMap, or Xaero's mods have been copied into this project.
 cubiomes is used deliberately, under its own MIT license, as the seed-prediction
 native library (see "Native code" below).
 
+## Diorama surface rendering
+
+The 26.3 angled world map uses a modified port of [Diorama by Dara Adedeji](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224), distributed under MIT. The pinned sources are `Projection.java`, `MapStyle.java`, `bake/Lighting.java` and `bake/TileBaker.java` in `src/main/java/dev/diorama/`. Conflux adapts the default camera and daylight style, voxel shadow traversal, sky visibility, corner occlusion, depth outlines and linear-light colour grading to its own chunk snapshots, textured block models, hit buffer and fullscreen UI. The surface pass samples the sky at each face center and interpolates sunlight and contact shade across the face. The full [copyright and permission notice](common/src/main/resources/META-INF/licenses/diorama.txt) ships in the mod.
+
+The clear-water pass adapts `TileBaker.mixWater` to use the material and distance of the visible floor beneath a water face.
+
 ## Build-time dependencies
 
 Fetched by Gradle during the build; neither is bundled inside the output jar.

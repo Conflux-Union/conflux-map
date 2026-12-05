@@ -6,6 +6,10 @@ title: World map
 
 Press `M` to open the fullscreen world map for browsing explored terrain, predicted terrain, and map markers.
 
+On Fabric 26.3, open **View → 2.5D** on the live Overworld surface map, or press `V`. Up to 9×9 loaded chunks around the map center progressively show block models and resource-pack textures, including walls under eaves, trunks, and openings under bridges. Distant and unloaded explored areas use saved surface heights. Drag to pan, scroll to zoom, and right-click a visible block to set a waypoint. Press `V` again or click **2D map** to return.
+
+The 2.5D surface projection, daylight, shadows, and outlines are adapted from Diorama by Dara Adedeji under the MIT license. [Diorama source revision](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224)
+
 ## Navigation & Interaction
 
 - **Zoom & Pan**: Continuous zoom centered on the cursor, smooth panning, and an adjustable zoom range — the minimum zoom limit can be set between 80% and 200% of its 0.015625x default, and the maximum zoom limit between 20% and 200% of its 8x default (hover either slider to see the original limit).

@@ -51,6 +51,8 @@
   "confluxmap.map.load_state.unknown": "Waiting for server",
   "confluxmap.map.load_state.chunk": "Chunk %s, %s",
   "confluxmap.map.tools.view": "View",
+  "confluxmap.map.relief.title": "2.5D surface view (V)",
+  "confluxmap.map.relief.back": "2D map",
   "confluxmap.map.tools.waypoints": "Waypoints & Structures",
   "confluxmap.map.tools.drawing": "Drawing",
   "confluxmap.map.tools.actions": "Actions",

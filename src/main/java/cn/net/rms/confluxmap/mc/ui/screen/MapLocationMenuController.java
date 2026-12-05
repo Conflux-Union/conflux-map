@@ -316,6 +316,11 @@ final class MapLocationMenuController {
         );
     }
     void openLocationMenu(final double mouseX, final double mouseY) {
+        final var hit = screen.reliefPoint(mouseX, mouseY);
+        if (screen.showingRelief() && hit == null && screen.hoveredWaypoint == null) {
+            if (isOpen()) dismissLocationMenu();
+            return;
+        }
         screen.annotations.closeColorMenu();
         final boolean closingDrawing = screen.toolPanel.isOpen(FullscreenMapToolPanel.Group.DRAWING);
         screen.toolPanel.close();
@@ -324,7 +329,7 @@ final class MapLocationMenuController {
         }
         final FullscreenMapLocationMenu.Capture capture = captureLocationMenu(
             mouseX, mouseY, screen.width / 2.0, screen.height / 2.0,
-            screen.width - MARGIN - CONTROL_SIZE - CONTROL_GAP, screen.height
+            screen.width - MARGIN - CONTROL_SIZE - CONTROL_GAP, screen.height, hit
         );
         locationMenuBounds = capture.bounds();
         locationMenuTarget = capture.target();
@@ -345,10 +350,18 @@ final class MapLocationMenuController {
         final int viewportWidth,
         final int viewportHeight
     ) {
+        return captureLocationMenu(mouseX, mouseY, mapCenterX, mapCenterY, viewportWidth, viewportHeight, null);
+    }
+
+    private FullscreenMapLocationMenu.Capture captureLocationMenu(
+        final double mouseX, final double mouseY, final double mapCenterX, final double mapCenterY,
+        final int viewportWidth, final int viewportHeight, final cn.net.rms.confluxmap.core.tile.ReliefMap.Point hit
+    ) {
         final ServerPlayerRadarState.PlayerView playerTarget = screen.hoveredRadarPlayer;
-        final double worldX = playerTarget == null
+        final var pin = screen.showingRelief() ? screen.hoveredWaypoint : null;
+        final double worldX = pin != null ? pin.x() : hit != null ? hit.x() : playerTarget == null
             ? screen.centerX + (mouseX - mapCenterX) * screen.scale : playerTarget.x();
-        final double worldZ = playerTarget == null
+        final double worldZ = pin != null ? pin.z() : hit != null ? hit.z() : playerTarget == null
             ? screen.centerZ + (mouseY - mapCenterY) * screen.scale : playerTarget.z();
         final StructureIndex.Marker structure = playerTarget == null
             ? screen.hoveredStructure : null;
@@ -378,7 +391,9 @@ final class MapLocationMenuController {
         final FullscreenMapLocationMenu.Target target = FullscreenMapLocationMenu.targetAt(
             blockX,
             playerTarget == null
-                ? screen.groundAt(blockX, blockZ)
+                ? hit != null && hit.hasFaceY() && pin == null
+                    ? new ColumnStore.SurfaceLookup(true, OptionalInt.of(hit.faceY()))
+                    : screen.groundAt(blockX, blockZ)
                 : new ColumnStore.SurfaceLookup(
                     true, OptionalInt.of((int) Math.floor(playerTarget.y()) - 1)
                 ),

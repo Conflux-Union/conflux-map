@@ -4,6 +4,8 @@
 // same fabric-loom artifact (settings.gradle). Derived from the project name rather than the
 // preprocessor's injected mcVersion because the plugin choice has to happen before it applies.
 final int mcVersion = rootProject.mcVersionOf(project.name)
+final boolean reliefSmoke = mcVersion == 260300 && project.hasProperty('reliefSmoke')
+final String clientTestDir = reliefSmoke ? 'build/relief-client-gametest' : 'build/client-gametest'
 final boolean unobfuscated = mcVersion >= 260100
 apply plugin: unobfuscated ? 'net.fabricmc.fabric-loom' : 'net.fabricmc.fabric-loom-remap'
 apply plugin: 'com.replaymod.preprocess'
@@ -186,7 +188,7 @@ loom {
                 if (project.hasProperty('e2eBackend')) {
                     vmArg "-Dconfluxmap.e2e.backend=${project.property('e2eBackend')}"
                 }
-                runDir "build/client-gametest"
+                runDir clientTestDir
             }
         }
         gametest {
@@ -282,6 +284,9 @@ tasks.withType(JavaExec).configureEach {
     }
 }
 jar { from '../../LICENSE' }
+if (mcVersion == 260300) {
+    jar { from(rootProject.file('common/src/main/resources/META-INF/licenses/diorama.txt')) { into 'META-INF/licenses' } }
+}
 tasks.register('checkCoreIsolation') {
     group = 'verification'
     description = 'Checks the platform-neutral common module.'
@@ -336,7 +341,7 @@ if (project.hasProperty('connectionSmoke') && mcVersion >= 12001) {
 if (mcVersion >= 12104) {
     tasks.named('runClientGameTest') {
         doFirst {
-            final File runDirectory = project.file("${project.buildDir}/client-gametest")
+            final File runDirectory = project.file(clientTestDir)
             delete runDirectory
             runDirectory.mkdirs()
             new File(runDirectory, 'eula.txt').text = 'eula=true\n'
@@ -365,7 +370,8 @@ def checkGametestReflection = tasks.register('checkGametestReflection', Exec) {
     inputs.dir gametestView
     inputs.dir mainView
     outputs.upToDateWhen { false }
-    commandLine 'python3', rootProject.file('tools/check_gametest_reflection.py'),
+    def pythonCommand = System.getProperty('os.name').startsWith('Windows') ? 'python' : 'python3'
+    commandLine pythonCommand, rootProject.file('tools/check_gametest_reflection.py'),
         '--gametest', gametestView, '--main', mainView
 }
 tasks.named('compileGametestJava') {
@@ -380,6 +386,7 @@ tasks.named('processGametestResources') {
     if (mcVersion >= 12104 && !project.hasProperty('waypointSmoke')) {
         clientTests.add('cn.net.rms.confluxmap.gametest.TileTextureEvictionGuardGameTest')
     }
+    if (reliefSmoke) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefMapClientGameTest']
     inputs.property 'clientTestEntrypoints', clientTests
     def legacyClientTests = mcVersion < 12104 && project.hasProperty('legacyWaypointSmoke')
         ? ['cn.net.rms.confluxmap.mc.ui.screen.LegacyWaypointPortClientTest'] : []

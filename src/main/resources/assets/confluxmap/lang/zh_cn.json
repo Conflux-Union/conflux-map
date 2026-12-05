@@ -51,6 +51,8 @@
   "confluxmap.map.load_state.unknown": "等待服务器数据",
   "confluxmap.map.load_state.chunk": "区块 %s, %s",
   "confluxmap.map.tools.view": "视图",
+  "confluxmap.map.relief.title": "2.5D 地表视图（V）",
+  "confluxmap.map.relief.back": "二维地图",
   "confluxmap.map.tools.waypoints": "路径点与结构",
   "confluxmap.map.tools.drawing": "绘图",
   "confluxmap.map.tools.actions": "操作",

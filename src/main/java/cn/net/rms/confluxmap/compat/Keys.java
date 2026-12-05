@@ -39,6 +39,7 @@ public final class Keys {
     //$$ public static final int RIGHT = InputConstants.KEY_RIGHT;
     //$$ public static final int RIGHT_BRACKET = InputConstants.KEY_RBRACKET;
     //$$ public static final int U = InputConstants.KEY_U;
+    //$$ public static final int V = InputConstants.KEY_V;
     //$$ public static final int UP = InputConstants.KEY_UP;
     //$$ public static final int Y = InputConstants.KEY_Y;
     //$$ public static final int Z = InputConstants.KEY_Z;
@@ -70,6 +71,7 @@ public final class Keys {
     public static final int RIGHT = org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT;
     public static final int RIGHT_BRACKET = org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_BRACKET;
     public static final int U = org.lwjgl.glfw.GLFW.GLFW_KEY_U;
+    public static final int V = org.lwjgl.glfw.GLFW.GLFW_KEY_V;
     public static final int UP = org.lwjgl.glfw.GLFW.GLFW_KEY_UP;
     public static final int Y = org.lwjgl.glfw.GLFW.GLFW_KEY_Y;
     public static final int Z = org.lwjgl.glfw.GLFW.GLFW_KEY_Z;
