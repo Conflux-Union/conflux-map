@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.server.web;
 
+import cn.net.rms.confluxmap.core.util.AtomicFiles;
 import java.io.*;
 import java.net.*;
 import java.nio.channels.*;
@@ -12,6 +13,10 @@ import java.util.function.Supplier;
 
 /** Same-user, same-host registry and elected HTTP/WS relay. Only loopback agents are routable. */
 public final class WebMapGateway implements AutoCloseable {
+    private static final long HEADER_READ_TIMEOUT_MS = 10_000L;
+    private static final int MAX_HEADER_LINE_BYTES = 8192;
+    private static final int MAX_HEADER_TOTAL_BYTES = 32768;
+
     private record Agent(UUID id, int port, String name, String gameMode, long expires, String token) {}
 
     private final Path dir, own;
@@ -109,8 +114,7 @@ public final class WebMapGateway implements AutoCloseable {
             try (OutputStream out = Files.newOutputStream(tmp)) {
                 p.store(out, null);
             }
-            Files.move(
-                    tmp, own, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            AtomicFiles.moveReplacing(tmp, own);
         } finally {
             Files.deleteIfExists(tmp);
         }
@@ -183,25 +187,38 @@ public final class WebMapGateway implements AutoCloseable {
                     continue;
                 }
                 sockets.add(client);
-                workers.execute(
-                        () -> {
-                            try (client) {
-                                relay(client);
-                            } catch (IOException | RuntimeException ignored) {
-                            } finally {
-                                sockets.remove(client);
-                                slots.release();
-                            }
-                        });
-            } catch (IOException | RejectedExecutionException e) {
+                try {
+                    workers.execute(
+                            () -> {
+                                try (client) {
+                                    relay(client);
+                                } catch (IOException | RuntimeException ignored) {
+                                } finally {
+                                    sockets.remove(client);
+                                    slots.release();
+                                }
+                            });
+                } catch (RejectedExecutionException rejected) {
+                    sockets.remove(client);
+                    slots.release();
+                    try {
+                        client.close();
+                    } catch (IOException ignored) {
+                    }
+                    break;
+                }
+            } catch (IOException e) {
                 break;
             }
     }
 
-    private static String readLine(InputStream in, int max) throws IOException {
+    static String readLine(InputStream in, int max, long deadlineNanos) throws IOException {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         int b;
         while ((b = in.read()) != -1) {
+            if (System.nanoTime() - deadlineNanos >= 0L) {
+                throw new SocketTimeoutException("header read timed out");
+            }
             if (b == 10) {
                 byte[] data = buf.toByteArray();
                 if (data.length == 0 || data[data.length - 1] != 13)
@@ -212,6 +229,43 @@ public final class WebMapGateway implements AutoCloseable {
             buf.write(b);
         }
         throw new EOFException();
+    }
+
+    private static void applyRemainingTimeout(Socket socket, long deadlineNanos) throws IOException {
+        final long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0L) {
+            throw new SocketTimeoutException("header read timed out");
+        }
+        final int remainingMs = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
+        socket.setSoTimeout(remainingMs);
+    }
+
+    static boolean isWebSocketUpgradeRequest(String path, Map<String, String> headers) {
+        if (!"/api/v1/map".equals(path)) {
+            return false;
+        }
+        if (!"websocket".equalsIgnoreCase(headers.get("upgrade"))) {
+            return false;
+        }
+        final String key = headers.get("sec-websocket-key");
+        if (key == null || key.isBlank()) {
+            return false;
+        }
+        final String connection = headers.get("connection");
+        if (connection == null) {
+            return false;
+        }
+        for (final String token : connection.split(",")) {
+            if ("upgrade".equalsIgnoreCase(token.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean isSwitchingProtocolsStatusLine(String statusLine) {
+        return statusLine != null
+                && (statusLine.equals("HTTP/1.1 101") || statusLine.startsWith("HTTP/1.1 101 "));
     }
 
     private static String quote(String s) {
@@ -248,9 +302,11 @@ public final class WebMapGateway implements AutoCloseable {
     }
 
     private void relay(Socket client) throws IOException {
-        client.setSoTimeout(10000);
-        InputStream in = client.getInputStream();
-        String first = readLine(in, 8192);
+        final long headerDeadlineNanos =
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(HEADER_READ_TIMEOUT_MS);
+        applyRemainingTimeout(client, headerDeadlineNanos);
+        InputStream in = new BufferedInputStream(client.getInputStream(), MAX_HEADER_LINE_BYTES);
+        String first = readLine(in, MAX_HEADER_LINE_BYTES, headerDeadlineNanos);
         String[] words = first.split(" ");
         if (words.length != 3
                 || !words[0].equals("GET")
@@ -264,10 +320,11 @@ public final class WebMapGateway implements AutoCloseable {
         Map<String, String> headers = new LinkedHashMap<>();
         int size = first.length();
         for (; ; ) {
-            String line = readLine(in, 8192);
+            applyRemainingTimeout(client, headerDeadlineNanos);
+            String line = readLine(in, MAX_HEADER_LINE_BYTES, headerDeadlineNanos);
             if (line.isEmpty()) break;
             size += line.length();
-            if (size > 32768) throw new IOException("headers too large");
+            if (size > MAX_HEADER_TOTAL_BYTES) throw new IOException("headers too large");
             int colon = line.indexOf(':');
             if (colon <= 0) throw new IOException("bad header");
             String k = line.substring(0, colon).toLowerCase(Locale.ROOT);
@@ -304,7 +361,7 @@ public final class WebMapGateway implements AutoCloseable {
             response(client, 503, "Service Unavailable", "text/plain", "Server unavailable");
             return;
         }
-        boolean ws = "websocket".equalsIgnoreCase(headers.get("upgrade"));
+        boolean ws = isWebSocketUpgradeRequest(target.getPath(), headers);
         try (Socket backend = new Socket()) {
             sockets.add(backend);
             try {
@@ -349,18 +406,34 @@ public final class WebMapGateway implements AutoCloseable {
                 backend.getOutputStream()
                         .write(request.toString().getBytes(StandardCharsets.ISO_8859_1));
                 backend.getOutputStream().flush();
+                final InputStream backendIn =
+                        new BufferedInputStream(backend.getInputStream(), MAX_HEADER_LINE_BYTES);
+                final OutputStream clientOut = client.getOutputStream();
                 if (ws) {
-                    client.setSoTimeout(90000);
-                    backend.setSoTimeout(90000);
-                    workers.execute(
-                            () -> {
-                                try (backend) {
-                                    in.transferTo(backend.getOutputStream());
-                                } catch (IOException ignored) {
-                                }
-                            });
+                    final long upgradeDeadlineNanos =
+                            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(HEADER_READ_TIMEOUT_MS);
+                    final String statusLine =
+                            readLine(backendIn, MAX_HEADER_LINE_BYTES, upgradeDeadlineNanos);
+                    clientOut.write((statusLine + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                    clientOut.flush();
+                    if (isSwitchingProtocolsStatusLine(statusLine)) {
+                        client.setSoTimeout(90000);
+                        backend.setSoTimeout(90000);
+                        workers.execute(
+                                () -> {
+                                    try {
+                                        in.transferTo(backend.getOutputStream());
+                                    } catch (IOException ignored) {
+                                    } finally {
+                                        try {
+                                            backend.shutdownOutput();
+                                        } catch (IOException ignored) {
+                                        }
+                                    }
+                                });
+                    }
                 }
-                backend.getInputStream().transferTo(client.getOutputStream());
+                backendIn.transferTo(clientOut);
             } finally {
                 sockets.remove(backend);
             }
