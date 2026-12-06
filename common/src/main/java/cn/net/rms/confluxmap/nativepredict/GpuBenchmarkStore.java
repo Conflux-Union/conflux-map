@@ -24,7 +24,7 @@ public final class GpuBenchmarkStore {
      * Bump when the benchmark load or leg orchestration changes in a way that invalidates
      * old numbers; every cache written by a previous version then misses.
      */
-    public static final int WORKLOAD_VERSION = 1;
+    public static final int WORKLOAD_VERSION = 2;
 
     /**
      * The identity a verdict is cached under; a hit needs every field equal. Plain
