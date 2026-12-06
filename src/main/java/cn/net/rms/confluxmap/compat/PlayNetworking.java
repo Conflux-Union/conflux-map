@@ -67,6 +67,14 @@ public final class PlayNetworking {
         //#endif
     }
 
+    public static boolean canSendServer(final ServerPlayerEntity player, final Identifier id) {
+        //#if MC>=12005
+        //$$ return ServerPlayNetworking.canSend(player, channel(id).type);
+        //#else
+        return ServerPlayNetworking.canSend(player, id);
+        //#endif
+    }
+
     public static void sendServer(
         final ServerPlayerEntity player,
         final Identifier id,
