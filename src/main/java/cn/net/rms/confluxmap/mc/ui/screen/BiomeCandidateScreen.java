@@ -81,7 +81,7 @@ final class BiomeCandidateScreen extends CandidateQueryScreen<BiomeCandidateSear
         rebuild();
         try {
             final MapExecutors executors = ConfluxMapClient.get().executors();
-            executors.workers().execute(() -> {
+            executors.scans().execute(() -> {
                 final List<BiomeCandidateSearch.Candidate> found = BiomeSearchService.search(
                     store,
                     biome.toString(),
@@ -93,9 +93,9 @@ final class BiomeCandidateScreen extends CandidateQueryScreen<BiomeCandidateSear
                     queryLimit,
                     queryOrder,
                     executors.workers(),
-                    // The search already occupies one worker and runs the first row band
-                    // itself, so workerCount-1 bands still leave a worker for tile compositing.
-                    Math.max(1, executors.workerCount() - 1)
+                    // Leave one worker thread free for live tile compositing while row bands run.
+                    Math.max(1, executors.workerCount() - 1),
+                    () -> generation != queryGeneration
                 );
                 MinecraftClient.getInstance().execute(() -> acceptResults(
                     generation, found, sampler != null

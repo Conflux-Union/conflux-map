@@ -390,6 +390,12 @@ abstract class CandidateQueryScreen<R> extends SplitMapScreen {
     }
 
     @Override
+    public void removed() {
+        queryGeneration++;
+        super.removed();
+    }
+
+    @Override
     protected void renderContents(
         final GuiDraw draw,
         final int mouseX,
