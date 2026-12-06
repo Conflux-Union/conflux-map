@@ -2639,6 +2639,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     predictedKey,
                     preferFiner,
                     textures::isUnderlayFallbackUsable,
+                    textures::hasResidentDescendants,
                     textures::bindUnderlayFallback,
                     tileScreenX(key, pxPerBlock),
                     tileScreenY(key, pxPerBlock),
@@ -2677,6 +2678,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     key,
                     preferFiner,
                     realTextures::isFallbackUsable,
+                    realTextures::hasResidentDescendants,
                     realTextures::bindFallback,
                     tileScreenX(key, pxPerBlock),
                     tileScreenY(key, pxPerBlock),
@@ -2753,13 +2755,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final TileKey key,
         final boolean preferFiner,
         final Predicate<TileKey> usable,
+        final Predicate<TileKey> hasDescendants,
         final Predicate<TileKey> binder,
         final float screenX,
         final float screenY,
         final float quadSize,
         final boolean tinted
     ) {
-        if (!LodFallbackResolver.resolve(key, preferFiner, usable, fallbackQuads)) {
+        if (!LodFallbackResolver.resolve(key, preferFiner, usable, hasDescendants, fallbackQuads)) {
             return;
         }
         for (final LodFallbackResolver.FallbackQuad quad : fallbackQuads) {

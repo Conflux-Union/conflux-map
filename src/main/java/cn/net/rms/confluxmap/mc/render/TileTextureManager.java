@@ -9,6 +9,7 @@ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.predict.PredictedTileKeys;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
+import cn.net.rms.confluxmap.core.tile.ResidentTileHierarchy;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import cn.net.rms.confluxmap.core.util.Argb;
@@ -63,6 +64,7 @@ public final class TileTextureManager {
     private final DaylightModel daylightModel;
     /** Access-order so the least-recently-bound tile is always first (LRU eviction). */
     private final LinkedHashMap<TileKey, TileTexture> textures = new LinkedHashMap<>(64, 0.75f, true);
+    private final ResidentTileHierarchy residentHierarchy = new ResidentTileHierarchy();
     /** Access-order LRU of real tiles that composed completely transparent; holds zero GPU textures. */
     private final LinkedHashMap<TileKey, Boolean> emptyRealTiles = new LinkedHashMap<>(64, 0.75f, true);
     /**
@@ -157,6 +159,7 @@ public final class TileTextureManager {
             entry = new TileTexture(new NativeImageBackedTexture(TILE_SIZE, TILE_SIZE, false));
             //#endif
             textures.put(key, entry);
+            residentHierarchy.onAdded(key);
             // Guard the fresh texture against same-frame eviction; tiles nothing draws lose
             // the guard on the next frame's roll.
             drawnThisFrame.add(key);
@@ -335,6 +338,7 @@ public final class TileTextureManager {
                 continue;
             }
             it.remove();
+            residentHierarchy.onRemoved(oldest.getKey());
             oldest.getValue().texture.close();
             // Nothing holds this tile's pixels any more, so the composer must stop refreshing it
             // and go back to composing it in full when bind() next asks for it.
@@ -428,6 +432,11 @@ public final class TileTextureManager {
         }
     }
 
+    /** Whether any finer tile beneath {@code key} currently has a resident GPU texture. */
+    public boolean hasResidentDescendants(final TileKey key) {
+        return residentHierarchy.hasResidentDescendants(key);
+    }
+
     /**
      * Whether {@code key} has a resident GPU texture valid as a cross-LOD underlay (rejecting
      * predicted tiles whose {@link cn.net.rms.confluxmap.core.predict.PredictionViewMode} is
@@ -501,6 +510,7 @@ public final class TileTextureManager {
             forgetResidentTile(entry.getKey());
         }
         textures.clear();
+        residentHierarchy.clear();
         for (final TileKey emptyKey : emptyRealTiles.keySet()) {
             tiles.forgetTile(emptyKey);
         }
@@ -523,14 +533,16 @@ public final class TileTextureManager {
             if (PredictedTileKeys.isPredicted(entry.getKey())) {
                 entry.getValue().texture.close();
                 it.remove();
+                residentHierarchy.onRemoved(entry.getKey());
+                forgetResidentTile(entry.getKey());
                 released++;
             }
         }
         if (released > 0) {
             ConfluxMapMod.LOGGER.info("TileTextureManager: released {} predicted tile textures", released);
         }
-        drawnThisFrame.clear();
-        drawnLastFrame.clear();
+        drawnThisFrame.removeIf(PredictedTileKeys::isPredicted);
+        drawnLastFrame.removeIf(PredictedTileKeys::isPredicted);
     }
 
     private void forgetResidentTile(final TileKey key) {

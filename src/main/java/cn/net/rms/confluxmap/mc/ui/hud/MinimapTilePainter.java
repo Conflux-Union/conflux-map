@@ -130,7 +130,8 @@ final class MinimapTilePainter {
                         matrices, screenX, screenY, quadSize, quadSize, 0f, 0f, 1f, 1f, tint
                     );
                 } else if (LodFallbackResolver.resolve(
-                    key, preferFinerFallback(lod), textures::isFallbackUsable, fallbackQuads
+                    key, preferFinerFallback(lod), textures::isFallbackUsable,
+                    textures::hasResidentDescendants, fallbackQuads
                 )) {
                     for (final LodFallbackResolver.FallbackQuad quad : fallbackQuads) {
                         if (!textures.bindFallback(quad.key())) {

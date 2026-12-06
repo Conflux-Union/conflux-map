@@ -42,11 +42,28 @@ public final class LodFallbackResolver {
         final Predicate<TileKey> usable,
         final List<FallbackQuad> out
     ) {
+        return resolve(target, preferFiner, usable, ignored -> true, out);
+    }
+
+    /**
+     * Populates {@code out} with the fallback quads covering {@code target}, pruning finer
+     * child subtrees in {@code O(1)} whenever {@code hasDescendants} reports that no finer
+     * tile is resident beneath a node.
+     *
+     * @return {@code true} if at least one resident fallback quad was found.
+     */
+    public static boolean resolve(
+        final TileKey target,
+        final boolean preferFiner,
+        final Predicate<TileKey> usable,
+        final Predicate<TileKey> hasDescendants,
+        final List<FallbackQuad> out
+    ) {
         out.clear();
         if (preferFiner) {
             final int beforeChildren = out.size();
             final boolean fullFinerCover = target.lod() > 0
-                && collectFinerChildren(target, target, 0f, 0f, 1f, usable, out);
+                && collectFinerChildren(target, target, 0f, 0f, 1f, usable, hasDescendants, out);
             if (!fullFinerCover) {
                 final FallbackQuad ancestor = findNearestAncestor(target, usable);
                 if (ancestor != null) {
@@ -67,7 +84,7 @@ public final class LodFallbackResolver {
             return true;
         }
         if (target.lod() > 0) {
-            collectFinerChildren(target, target, 0f, 0f, 1f, usable, out);
+            collectFinerChildren(target, target, 0f, 0f, 1f, usable, hasDescendants, out);
         }
         return !out.isEmpty();
     }
@@ -102,9 +119,10 @@ public final class LodFallbackResolver {
         final float relY,
         final float relSize,
         final Predicate<TileKey> usable,
+        final Predicate<TileKey> hasDescendants,
         final List<FallbackQuad> out
     ) {
-        if (node.lod() <= 0) {
+        if (node.lod() <= 0 || !hasDescendants.test(node)) {
             return false;
         }
         final int childLod = node.lod() - 1;
@@ -125,7 +143,9 @@ public final class LodFallbackResolver {
                 if (usable.test(child)) {
                     out.add(new FallbackQuad(child, childX, childY, half, 0f, 0f, 1f, 1f));
                 } else {
-                    allCovered &= collectFinerChildren(root, child, childX, childY, half, usable, out);
+                    allCovered &= collectFinerChildren(
+                        root, child, childX, childY, half, usable, hasDescendants, out
+                    );
                 }
             }
         }
