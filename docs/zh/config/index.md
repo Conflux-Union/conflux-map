@@ -117,7 +117,12 @@ title: 配置参考
 | 配置本地种子 | `confluxmap.config.prediction.manual_seed` | — |
 | 使用服务器地图改善补全 | `confluxmap.config.prediction.network_sync` | — |
 | 显示可能存在的结构 | `confluxmap.config.prediction.show_structures` | — |
+| 结构图标边框 | `confluxmap.config.prediction.structure_border_enabled` | — |
+| 结构边框粗细 | `confluxmap.config.prediction.structure_border_thickness` | — |
+| 候选结构边框颜色 | `confluxmap.config.prediction.structure_candidate_border_color` | — |
 | 缩放到 %s 以下时隐藏结构图标 | `confluxmap.config.prediction.structure_icon_detail_limit` | — |
+| 结构图标大小 | `confluxmap.config.prediction.structure_icon_size` | — |
+| 已确认结构边框颜色 | `confluxmap.config.prediction.structure_verified_border_color` | — |
 | 补全显示范围 | `confluxmap.config.prediction.view_mode` | Values: 全部区域, 仅已生成区域, 关闭（仅已探索区域）. |
 
 ## radar
@@ -153,6 +158,7 @@ title: 配置参考
 | 路径点标签 | `confluxmap.config.waypoints.labels_enabled` | — |
 | 路径点列表显示维度 | `confluxmap.config.waypoints.list_default_dimension` | — |
 | 路径点列表初始标签页 | `confluxmap.config.waypoints.list_default_tab` | — |
+| 路径点地图图标大小 | `confluxmap.config.waypoints.map_icon_size` | — |
 | 路径点显示距离 | `confluxmap.config.waypoints.render_distance` | — |
 | 显示同种子世界路径点 | `confluxmap.config.waypoints.show_cross_world` | — |
 | 显示本地路径点 | `confluxmap.config.waypoints.show_local` | — |

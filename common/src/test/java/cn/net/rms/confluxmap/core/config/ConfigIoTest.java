@@ -677,6 +677,33 @@ class ConfigIoTest {
         assertEquals(futureJson, Files.readString(file, StandardCharsets.UTF_8));
     }
 
+    @Test
+    void structureAndWaypointMapIconSettingsRoundTrip(@TempDir final Path tmp) throws IOException {
+        final ConfigIo io = new ConfigIo(tmp.resolve("config.json"), LOGGER);
+        final ConfluxConfig config = new ConfluxConfig();
+        config.waypointMapIconSize = 14;
+        config.predictionStructureIconSize = 26;
+        config.predictionStructureBorderEnabled = false;
+        config.predictionStructureBorderThickness = 1;
+        config.predictionStructureCandidateBorderColor = ConfluxConfig.StructureBorderColor.RED;
+        config.predictionStructureVerifiedBorderColor = ConfluxConfig.StructureBorderColor.WHITE;
+
+        io.save(config);
+        final ConfluxConfig loaded = io.load();
+        assertEquals(14, loaded.waypointMapIconSize);
+        assertEquals(26, loaded.predictionStructureIconSize);
+        assertFalse(loaded.predictionStructureBorderEnabled);
+        assertEquals(1, loaded.predictionStructureBorderThickness);
+        assertEquals(
+            ConfluxConfig.StructureBorderColor.RED,
+            loaded.predictionStructureCandidateBorderColor
+        );
+        assertEquals(
+            ConfluxConfig.StructureBorderColor.WHITE,
+            loaded.predictionStructureVerifiedBorderColor
+        );
+    }
+
     private static void assertLegacyCornerMigration(
         final Path file,
         final String corner,

@@ -117,7 +117,12 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | Configure Local Seed | `confluxmap.config.prediction.manual_seed` | — |
 | Improve Autofill with Server Map | `confluxmap.config.prediction.network_sync` | — |
 | Show Possible Structures | `confluxmap.config.prediction.show_structures` | — |
+| Structure Icon Border | `confluxmap.config.prediction.structure_border_enabled` | — |
+| Structure Border Thickness | `confluxmap.config.prediction.structure_border_thickness` | — |
+| Candidate Structure Border Color | `confluxmap.config.prediction.structure_candidate_border_color` | — |
 | Hide Structure Icons Below Zoom | `confluxmap.config.prediction.structure_icon_detail_limit` | — |
+| Structure Icon Size | `confluxmap.config.prediction.structure_icon_size` | — |
+| Verified Structure Border Color | `confluxmap.config.prediction.structure_verified_border_color` | — |
 | Autofill Area | `confluxmap.config.prediction.view_mode` | Values: Everywhere, Generated Only, Off (Explored Only). |
 
 ## radar
@@ -153,6 +158,7 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | Waypoint Labels | `confluxmap.config.waypoints.labels_enabled` | — |
 | Waypoint List Dimensions | `confluxmap.config.waypoints.list_default_dimension` | — |
 | Waypoint List Opening Tab | `confluxmap.config.waypoints.list_default_tab` | — |
+| Waypoint Map Icon Size | `confluxmap.config.waypoints.map_icon_size` | — |
 | Waypoint Visibility Distance | `confluxmap.config.waypoints.render_distance` | — |
 | Show Same-Seed World Waypoints | `confluxmap.config.waypoints.show_cross_world` | — |
 | Show Local Waypoints | `confluxmap.config.waypoints.show_local` | — |
