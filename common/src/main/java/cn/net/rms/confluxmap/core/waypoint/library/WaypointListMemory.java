@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.waypoint.library;
 
+import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import com.google.gson.*;
 import java.io.IOException;
@@ -16,8 +17,26 @@ public final class WaypointListMemory {
         public State {
             tab = "PUBLIC".equals(tab) ? "PUBLIC" : "LOCAL";
             dimensionMode = "ALL".equals(dimensionMode) || "ONLY".equals(dimensionMode) ? dimensionMode : "CURRENT";
+            if ("ONLY".equals(dimensionMode)) {
+                dimension = validDimensionId(dimension);
+                if (dimension == null) {
+                    dimensionMode = "CURRENT";
+                }
+            } else {
+                dimension = null;
+            }
             search = search == null ? "" : search.substring(0, Math.min(64, search.length()));
             nativeScroll = Math.max(0, nativeScroll); compactScroll = Math.max(0, compactScroll);
+        }
+
+        private static final java.util.regex.Pattern DIMENSION_ID =
+            java.util.regex.Pattern.compile("^(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+$");
+
+        private static String validDimensionId(final String raw) {
+            if (raw == null || !DIMENSION_ID.matcher(raw).matches()) {
+                return null;
+            }
+            return DimensionId.parse(raw).toString();
         }
     }
     public enum MapPhotoMode { OFF, ICON, THUMBNAIL }

@@ -95,6 +95,8 @@ final class MapWaypointHover {
         int nameWidth = w - 2 * PADDING - (camera == null ? 0 : CAMERA_WIDTH + 3);
         draw.drawTextWithShadow(font, font.trimToWidth(point.name(), nameWidth), x + PADDING, y + 7, 0xFFFFFFFF);
         if (camera != null) {
+            // Buffered card fills on 1.21.3-1.21.5 must flush before immediate camera rects.
+            draw.flushGui();
             boolean hovered = camera.contains(mx, my);
             GuiShapes.fillRect(draw.matrices(), camera.x(), camera.y(), camera.w(), camera.h(),
                 hovered ? 0xFF535353 : 0xFF383838);
