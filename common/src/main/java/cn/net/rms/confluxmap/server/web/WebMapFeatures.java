@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.server.web;
 
+import cn.net.rms.confluxmap.core.util.AtomicFiles;
 import com.google.gson.*;
 
 import java.io.*;
@@ -30,28 +31,11 @@ public final class WebMapFeatures implements AutoCloseable {
                         return t;
                     });
     private final Map<UUID, Upload> uploads = new HashMap<>();
-    private final Map<UUID, long[]> packetWindows = new HashMap<>();
-    private long packetWindow;
-    private int packetCount;
+    private final WebMapPacketRateLimiter packetLimiter = new WebMapPacketRateLimiter();
 
-    public synchronized boolean allowPacket(UUID id) {
+    public boolean allowPacket(UUID id) {
         if (closed) return false;
-        long now = System.nanoTime() / 1_000_000_000L;
-        if (packetWindow != now) {
-            packetWindow = now;
-            packetCount = 0;
-            packetWindows.entrySet().removeIf(e -> e.getValue()[0] < now - 60);
-        }
-        if (packetCount >= 1024) return false;
-        long[] entry = packetWindows.computeIfAbsent(id, k -> new long[] {now, 0});
-        if (entry[0] != now) {
-            entry[0] = now;
-            entry[1] = 0;
-        }
-        if (entry[1] >= 64) return false;
-        entry[1]++;
-        packetCount++;
-        return true;
+        return packetLimiter.allow(id);
     }
 
     private final Set<UUID> processing = new HashSet<>();
@@ -60,8 +44,38 @@ public final class WebMapFeatures implements AutoCloseable {
     private final Map<UUID, URI> skins = new HashMap<>();
     private final LinkedHashMap<String, Long> rate = new LinkedHashMap<>();
     private long chatRevision, imageRevision;
+    private long policyRenderRevision, chatRenderRevision, imageRenderRevision;
+    private PolicyRenderKey cachedPolicyKey;
+    private String cachedPolicyJson;
+    private ChatRenderKey cachedChatKey;
+    private String cachedChatJson;
+    private ImagesRenderKey cachedImagesKey;
+    private String cachedImagesJson;
     private long lastWebMessage;
     private volatile boolean closed;
+
+    /** Revision-tagged serialized feature frames shared across all connected WebSocket clients. */
+    public record FeatureSnapshot(
+            long policyRevision,
+            String policyJson,
+            long chatRevision,
+            String chatJson,
+            long imageRevision,
+            String imagesJson) {}
+
+    private record PolicyRenderKey(
+            WebMapManifest.Limits limits,
+            WebMapConfig.DefaultMode defaultMode,
+            boolean enableChat,
+            boolean allowWebChat,
+            boolean showWaypointImages,
+            boolean sharePlayers,
+            boolean allowPlayerSearch,
+            boolean allowWaypointSearch) {}
+
+    private record ChatRenderKey(long revision, boolean enableChat, boolean showGameChat) {}
+
+    private record ImagesRenderKey(long revision, boolean showWaypointImages) {}
 
     private record Chat(
             long id,
@@ -197,7 +211,24 @@ public final class WebMapFeatures implements AutoCloseable {
         return "";
     }
 
+    public synchronized FeatureSnapshot featureSnapshot(final WebMapManifest.Limits limits) {
+        final String policy = policyJson(limits);
+        final String chat = chatJson();
+        final String imagesPayload = imagesJson();
+        return new FeatureSnapshot(
+                policyRenderRevision,
+                policy,
+                chatRenderRevision,
+                chat,
+                imageRenderRevision,
+                imagesPayload);
+    }
+
     public synchronized String chatJson() {
+        final ChatRenderKey key = new ChatRenderKey(chatRevision, cfg.enableChat, cfg.showGameChat);
+        if (cachedChatJson != null && key.equals(cachedChatKey)) {
+            return cachedChatJson;
+        }
         JsonObject o = new JsonObject();
         o.addProperty("type", "chat-history");
         o.addProperty("revision", chatRevision);
@@ -209,10 +240,25 @@ public final class WebMapFeatures implements AutoCloseable {
                                         .filter(c -> cfg.showGameChat || !c.source.equals("game"))
                                         .toList()
                                 : List.of()));
-        return JSON.toJson(o);
+        cachedChatKey = key;
+        cachedChatJson = JSON.toJson(o);
+        chatRenderRevision++;
+        return cachedChatJson;
     }
 
     public synchronized String policyJson(final WebMapManifest.Limits limits) {
+        final PolicyRenderKey key = new PolicyRenderKey(
+                limits,
+                cfg.defaultMode,
+                cfg.enableChat,
+                cfg.allowWebChat,
+                cfg.showWaypointImages,
+                cfg.sharePlayers,
+                cfg.allowPlayerSearch,
+                cfg.allowWaypointSearch);
+        if (cachedPolicyJson != null && key.equals(cachedPolicyKey)) {
+            return cachedPolicyJson;
+        }
         JsonObject o = new JsonObject();
         o.addProperty("type", "web-policy");
         final JsonObject requestLimits = new JsonObject();
@@ -226,10 +272,18 @@ public final class WebMapFeatures implements AutoCloseable {
         o.addProperty("allowPlayerSearch", cfg.sharePlayers && cfg.allowPlayerSearch);
         o.addProperty("allowWaypointSearch", cfg.allowWaypointSearch);
         o.addProperty("sharePlayers", cfg.sharePlayers);
-        return JSON.toJson(o);
+        cachedPolicyKey = key;
+        cachedPolicyJson = JSON.toJson(o);
+        policyRenderRevision++;
+        return cachedPolicyJson;
     }
 
     public synchronized String imagesJson() {
+        pruneOrphans();
+        final ImagesRenderKey key = new ImagesRenderKey(imageRevision, cfg.showWaypointImages);
+        if (cachedImagesJson != null && key.equals(cachedImagesKey)) {
+            return cachedImagesJson;
+        }
         JsonObject o = new JsonObject();
         o.addProperty("type", "waypoint-images");
         JsonArray a = new JsonArray();
@@ -243,18 +297,69 @@ public final class WebMapFeatures implements AutoCloseable {
                 }
         o.add("images", a);
         o.addProperty("revision", imageRevision);
-        return JSON.toJson(o);
+        cachedImagesKey = key;
+        cachedImagesJson = JSON.toJson(o);
+        imageRenderRevision++;
+        return cachedImagesJson;
     }
 
-    public synchronized byte[] image(UUID id) {
-        Image im = images.get(id);
+    /** Removes stored image records and backing files whose parent shared waypoint no longer exists. */
+    public synchronized void pruneOrphans() {
+        if (closed || images.isEmpty()) {
+            return;
+        }
+        boolean removed = false;
+        final Iterator<Map.Entry<UUID, Image>> it = images.entrySet().iterator();
+        while (it.hasNext()) {
+            final Image im = it.next().getValue();
+            if (!exists.test(im.waypoint)) {
+                it.remove();
+                deleteImageFiles(im.id);
+                removed = true;
+            }
+        }
+        if (removed) {
+            imageRevision++;
+        }
+    }
+
+    private void deleteImageFiles(final UUID id) {
+        try {
+            Files.deleteIfExists(dir.resolve(id + ".json"));
+        } catch (IOException ignored) {
+        }
+        try {
+            Files.deleteIfExists(file(id));
+        } catch (IOException ignored) {
+        }
+    }
+
+    public synchronized boolean isImageAvailable(final UUID id) {
+        return approvedImagePath(id) != null;
+    }
+
+    private synchronized Path approvedImagePath(final UUID id) {
+        final Image im = images.get(id);
         if (closed
                 || !cfg.showWaypointImages
                 || im == null
                 || !im.approved
-                || !exists.test(im.waypoint)) return null;
+                || !exists.test(im.waypoint)) {
+            return null;
+        }
+        return file(id);
+    }
+
+    /**
+     * Reads an approved waypoint image from disk without holding the {@code WebMapFeatures}
+     * monitor so concurrent HTTP image downloads cannot stall game-thread operations.
+     */
+    public byte[] image(UUID id) {
+        final Path p = approvedImagePath(id);
+        if (p == null) {
+            return null;
+        }
         try {
-            Path p = file(id);
             if (Files.size(p) > 8L * 1024 * 1024) return null;
             return Files.readAllBytes(p);
         } catch (IOException e) {
@@ -311,7 +416,7 @@ public final class WebMapFeatures implements AutoCloseable {
 
     public synchronized void disconnect(UUID id) {
         uploads.remove(id);
-        packetWindows.remove(id);
+        packetLimiter.disconnect(id);
     }
 
     public synchronized void handle(
@@ -354,6 +459,7 @@ public final class WebMapFeatures implements AutoCloseable {
                     status(reply, admin);
                 }
                 case "image-start" -> {
+                    pruneOrphans();
                     UUID w = UUID.fromString(o.get("waypoint").getAsString());
                     int n = o.get("length").getAsInt();
                     if (!canUpload(admin)
@@ -394,28 +500,39 @@ public final class WebMapFeatures implements AutoCloseable {
                     }
                     processing.add(actor);
                     byte[] data = u.bytes.toByteArray();
-                    imageWorker.execute(
-                            () -> {
-                                byte[] png = null;
-                                try {
-                                    png = WaypointImageCodec.decode(data);
-                                } catch (Exception ignored) {
-                                }
-                                final byte[] ready = png;
-                                gameThread.accept(
-                                        () ->
-                                                finish(
-                                                        actor,
-                                                        actorName,
-                                                        u.waypoint,
-                                                        ready,
-                                                        op,
-                                                        active,
-                                                        reply,
-                                                        notifyOps));
-                            });
+                    try {
+                        imageWorker.execute(
+                                () -> {
+                                    byte[] png = null;
+                                    try {
+                                        png = WaypointImageCodec.decode(data);
+                                    } catch (Throwable ignored) {
+                                        // Including OOM on oversized/corrupt inputs: fall through
+                                        // with null so finish() always releases the slot.
+                                    }
+                                    final byte[] ready = png;
+                                    try {
+                                        gameThread.accept(
+                                                () ->
+                                                        finish(
+                                                                actor,
+                                                                actorName,
+                                                                u.waypoint,
+                                                                ready,
+                                                                op,
+                                                                active,
+                                                                reply,
+                                                                notifyOps));
+                                    } catch (Throwable ignored) {
+                                        releaseProcessing(actor);
+                                    }
+                                });
+                    } catch (RejectedExecutionException rejected) {
+                        processing.remove(actor);
+                        result(reply, "Server busy");
+                    }
                 }
-                case "image-review" -> sendReview(o.get("index").getAsInt(), admin, reply);
+                case "image-review" -> sendReview(o.get("index").getAsInt(), admin, op, active, reply);
                 case "image-approve", "image-reject", "image-delete" -> {
                     if (!admin) {
                         result(reply, "Forbidden");
@@ -435,25 +552,65 @@ public final class WebMapFeatures implements AutoCloseable {
         }
     }
 
-    private void sendReview(int index, boolean operator, Consumer<byte[]> reply) throws IOException {
-        final JsonObject review = new JsonObject();
-        review.addProperty("type", "image-review");
-        if (operator) {
-            List<Image> pending = images.values().stream()
+    private synchronized void releaseProcessing(final UUID actor) {
+        processing.remove(actor);
+    }
+
+    private void sendReview(
+            int index,
+            boolean operator,
+            BooleanSupplier op,
+            BooleanSupplier active,
+            Consumer<byte[]> reply) {
+        if (!operator) {
+            final JsonObject empty = new JsonObject();
+            empty.addProperty("type", "image-review");
+            reply.accept(JSON.toJson(empty).getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        pruneOrphans();
+        final List<Image> pending = images.values().stream()
                 .filter(image -> !image.approved && exists.test(image.waypoint)).toList();
-            review.addProperty("count", pending.size());
-            if (!pending.isEmpty()) {
-                int selected = Math.floorMod(index, pending.size());
-                Image image = pending.get(selected);
+        if (pending.isEmpty()) {
+            final JsonObject empty = new JsonObject();
+            empty.addProperty("type", "image-review");
+            empty.addProperty("count", 0);
+            reply.accept(JSON.toJson(empty).getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        final int count = pending.size();
+        final int selected = Math.floorMod(index, count);
+        final Image image = pending.get(selected);
+        final Path imageFile = file(image.id);
+        try {
+            imageWorker.execute(() -> {
+                final byte[] thumbnail;
+                try {
+                    thumbnail = WaypointImageCodec.reviewThumbnail(imageFile);
+                } catch (Throwable ignored) {
+                    return;
+                }
+                final JsonObject review = new JsonObject();
+                review.addProperty("type", "image-review");
+                review.addProperty("count", count);
                 review.addProperty("index", selected);
                 review.addProperty("id", image.id.toString());
                 review.addProperty("waypoint", image.waypoint.toString());
                 review.addProperty("author", image.authorName);
-                review.addProperty("preview",
-                    Base64.getEncoder().encodeToString(WaypointImageCodec.reviewThumbnail(file(image.id))));
-            }
+                review.addProperty("preview", Base64.getEncoder().encodeToString(thumbnail));
+                final byte[] encoded = JSON.toJson(review).getBytes(StandardCharsets.UTF_8);
+                try {
+                    gameThread.accept(() -> {
+                        if (!closed && active.getAsBoolean() && op.getAsBoolean()) {
+                            reply.accept(encoded);
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            result(reply, "Server busy");
         }
-        reply.accept(JSON.toJson(review).getBytes(StandardCharsets.UTF_8));
     }
 
     private synchronized void finish(
@@ -467,6 +624,7 @@ public final class WebMapFeatures implements AutoCloseable {
             Consumer<String> notifyOps) {
         processing.remove(actor);
         if (closed || !active.getAsBoolean()) return;
+        pruneOrphans();
         boolean admin = op.getAsBoolean();
         if (png == null
                 || !canUpload(admin)
@@ -522,11 +680,7 @@ public final class WebMapFeatures implements AutoCloseable {
         Path tmp = Files.createTempFile(target.getParent(), "image-", ".tmp");
         try {
             Files.write(tmp, data);
-            Files.move(
-                    tmp,
-                    target,
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
+            AtomicFiles.moveReplacing(tmp, target);
         } finally {
             Files.deleteIfExists(tmp);
         }
@@ -557,6 +711,7 @@ public final class WebMapFeatures implements AutoCloseable {
     }
 
     public synchronized List<String> pending() {
+        pruneOrphans();
         return images.values().stream()
                 .filter(i -> !i.approved)
                 .map(i -> i.id + " " + i.authorName + " waypoint=" + i.waypoint)
@@ -567,6 +722,7 @@ public final class WebMapFeatures implements AutoCloseable {
     public synchronized void close() {
         closed = true;
         uploads.clear();
+        packetLimiter.clear();
         history.clear();
         skins.clear();
         imageWorker.shutdownNow();

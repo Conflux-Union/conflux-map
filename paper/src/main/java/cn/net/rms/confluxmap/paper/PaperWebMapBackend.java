@@ -124,7 +124,11 @@ final class PaperWebMapBackend extends AbstractWebMapBackend {
 
     void gameChat(Player player,String text){
         if(!companion.config().webMap.enableChat||!companion.config().webMap.showGameChat)return;
-        URI skin=null;try{java.net.URL url=player.getPlayerProfile().getTextures().getSkin();if(url!=null)skin=url.toURI();}catch(Exception ignored){}
+        URI skin = null;
+        final java.net.URL url = player.getPlayerProfile().getTextures().getSkin();
+        if (url != null) {
+            skin = cn.net.rms.confluxmap.server.web.WebSkinTexture.officialUri(url.toExternalForm());
+        }
         features.gameChat(player.getUniqueId(),player.getName(),text,skin);
     }
 

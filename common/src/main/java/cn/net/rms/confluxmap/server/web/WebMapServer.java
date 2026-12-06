@@ -6,6 +6,7 @@ import cn.net.rms.confluxmap.core.net.Message;
 import cn.net.rms.confluxmap.core.net.MsgCodec;
 import cn.net.rms.confluxmap.core.net.Proto;
 import cn.net.rms.confluxmap.core.net.ProtoException;
+import cn.net.rms.confluxmap.core.net.TokenBucket;
 import cn.net.rms.confluxmap.server.PlayerBudget;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoWSD;
@@ -105,6 +106,7 @@ public final class WebMapServer implements AutoCloseable {
 
     private static final class AddressBudget {
         final PlayerBudget budget;
+        final TokenBucket imageRequests = new TokenBucket(32, 8);
         volatile long lastSeen;
 
         AddressBudget(final WebMapConfig config, final long now) {
@@ -180,15 +182,7 @@ public final class WebMapServer implements AutoCloseable {
                 ));
             }
             if (path.startsWith("/api/v1/waypoint-images/")) {
-                if (session.getMethod() != Method.GET) return methodNotAllowed("GET");
-                try {
-                    String name=path.substring("/api/v1/waypoint-images/".length());
-                    UUID id=UUID.fromString(name.endsWith(".png")?name.substring(0,name.length()-4):name);
-                    WebMapFeatures features=backend.features();
-                    byte[] data=features==null?null:features.image(id);
-                    if(data!=null){Response result=bytes(Response.Status.OK,"image/png",data);result.addHeader("Cache-Control","no-store");return secure(result);}
-                }catch(IllegalArgumentException ignored){}
-                return secure(text(Response.Status.NOT_FOUND,NanoHTTPD.MIME_PLAINTEXT,"image unavailable"));
+                return waypointImage(session, path);
             }
             if (path.startsWith("/api/v1/avatars/")) {
                 return avatar(session, path);
@@ -242,6 +236,44 @@ public final class WebMapServer implements AutoCloseable {
         private static int effectivePort(final URI uri) {
             if (uri.getPort() >= 0) return uri.getPort();
             return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+        }
+
+        private Response waypointImage(final IHTTPSession session, final String path) {
+            if (session.getMethod() != Method.GET) return methodNotAllowed("GET");
+            final String name = path.substring("/api/v1/waypoint-images/".length());
+            final UUID id;
+            try {
+                id = UUID.fromString(name.endsWith(".png") ? name.substring(0, name.length() - 4) : name);
+            } catch (final IllegalArgumentException ignored) {
+                return secure(text(Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "image unavailable"));
+            }
+            final WebMapFeatures features = backend.features();
+            if (features == null || !features.isImageAvailable(id)) {
+                return secure(text(Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "image unavailable"));
+            }
+            final String tag = "\"" + id + "\"";
+            if (tag.equals(header(session, "if-none-match"))) {
+                final Response notModified = text(Response.Status.NOT_MODIFIED, "image/png", "");
+                notModified.addHeader("Cache-Control", "no-cache");
+                notModified.addHeader("ETag", tag);
+                return secure(notModified);
+            }
+            final AddressBudget addr = addressBudget(clientAddress(session));
+            if (!addr.imageRequests.tryConsume(1, System.nanoTime())) {
+                return secure(text(
+                    Response.Status.TOO_MANY_REQUESTS,
+                    NanoHTTPD.MIME_PLAINTEXT,
+                    "too many image requests"
+                ));
+            }
+            final byte[] data = features.image(id);
+            if (data == null) {
+                return secure(text(Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "image unavailable"));
+            }
+            final Response result = bytes(Response.Status.OK, "image/png", data);
+            result.addHeader("Cache-Control", "no-cache");
+            result.addHeader("ETag", tag);
+            return secure(result);
         }
 
         private Response avatar(final IHTTPSession session, final String path) {
@@ -388,9 +420,14 @@ public final class WebMapServer implements AutoCloseable {
 
         private void publishPlayers() {
             final WebMapSnapshot snapshot = backend.snapshot();
+            final WebMapFeatures features = backend.features();
+            final WebMapFeatures.FeatureSnapshot featureSnapshot =
+                features == null ? null : features.featureSnapshot(backend.manifest().limits());
             for (final MapSocket socket : sockets.values()) {
                 socket.sendMapState(snapshot);
-                socket.sendFeatures();
+                if (featureSnapshot != null) {
+                    socket.sendFeatures(featureSnapshot);
+                }
             }
         }
 
@@ -433,7 +470,9 @@ public final class WebMapServer implements AutoCloseable {
             private volatile long playerRevision = Long.MIN_VALUE;
             private volatile long waypointRevision = Long.MIN_VALUE;
             private final String address;
-            private String lastPolicy="", lastChat="", lastImages="";
+            private long lastPolicyRevision = Long.MIN_VALUE;
+            private long lastChatRevision = Long.MIN_VALUE;
+            private long lastImageRevision = Long.MIN_VALUE;
 
             MapSocket(final IHTTPSession handshakeRequest) {
                 super(handshakeRequest);
@@ -450,7 +489,10 @@ public final class WebMapServer implements AutoCloseable {
                 registered.set(true);
                 sockets.put(clientId, this);
                 sendMapState(backend.snapshot());
-                sendFeatures();
+                final WebMapFeatures features = backend.features();
+                if (features != null) {
+                    sendFeatures(features.featureSnapshot(backend.manifest().limits()));
+                }
             }
 
             @Override
@@ -556,12 +598,20 @@ public final class WebMapServer implements AutoCloseable {
                 }
             }
 
-            private synchronized void sendFeatures(){
-                WebMapFeatures f=backend.features();if(f==null||!isOpen())return;
-                String policy=f.policyJson(backend.manifest().limits()),chat=f.chatJson(),images=f.imagesJson();
-                if(!policy.equals(lastPolicy)&&sendStatePayload(policy))lastPolicy=policy;
-                if(!chat.equals(lastChat)&&sendStatePayload(chat))lastChat=chat;
-                if(!images.equals(lastImages)&&sendStatePayload(images))lastImages=images;
+            private synchronized void sendFeatures(final WebMapFeatures.FeatureSnapshot featureSnapshot) {
+                if (featureSnapshot == null || !isOpen()) return;
+                if (featureSnapshot.policyRevision() != lastPolicyRevision
+                    && sendStatePayload(featureSnapshot.policyJson())) {
+                    lastPolicyRevision = featureSnapshot.policyRevision();
+                }
+                if (featureSnapshot.chatRevision() != lastChatRevision
+                    && sendStatePayload(featureSnapshot.chatJson())) {
+                    lastChatRevision = featureSnapshot.chatRevision();
+                }
+                if (featureSnapshot.imageRevision() != lastImageRevision
+                    && sendStatePayload(featureSnapshot.imagesJson())) {
+                    lastImageRevision = featureSnapshot.imageRevision();
+                }
             }
 
             private boolean sendStatePayload(final String payload) {
