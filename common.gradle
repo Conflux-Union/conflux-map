@@ -179,6 +179,7 @@ loom {
                 vmArg "-Xms256m"
                 // The fullscreen UI smoke opens the lowest zoom with prediction active, like the 26.3 test instance.
                 vmArg(reliefBench || reliefSmoke || (mcVersion >= 12104 && project.hasProperty('waypointSmoke')) ? "-Xmx4G" : "-Xmx1G")
+                if (reliefSmoke && project.hasProperty('reliefZoomTest')) programArgs '--width', '1920', '--height', '1080'
                 if (reliefBench) {
                     def oracle = rootProject.file(project.property('reliefOracle'))
                     if (!oracle.isFile() || !(reliefBench in ['port', 'upstream'])) throw new GradleException('Specify port or upstream and the path to the Diorama 26.3 reference jar')
@@ -406,6 +407,7 @@ tasks.named('processGametestResources') {
         clientTests.add('cn.net.rms.confluxmap.gametest.TileTextureEvictionGuardGameTest')
     }
     if (reliefSmoke) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefMapClientGameTest', 'cn.net.rms.confluxmap.mc.ui.screen.ReliefModesTest', 'cn.net.rms.confluxmap.mc.ui.screen.ReliefSavedTerrainTest']
+    if (reliefSmoke && project.hasProperty('reliefZoomTest')) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefZoomContinuityTest']
     if (reliefBench) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefBenchmark']
     if ((reliefBench || reliefSmoke) && project.hasProperty('reliefSaveTest')) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefSavedTerrainTest']
     inputs.property 'clientTestEntrypoints', clientTests

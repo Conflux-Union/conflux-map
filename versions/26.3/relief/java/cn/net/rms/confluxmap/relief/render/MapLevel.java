@@ -840,6 +840,32 @@ public final class MapLevel implements ChunkSource {
 		return this.tiles.get(key);
 	}
 
+	private long surfaceIndexVersion = -1;
+	private final List<TileKey> drawableSurface = new ArrayList<>();
+	private int drawableLevels;
+
+	/** Resident surface textures, coarse first. Reuse the index while coverage stays the same. */
+	List<TileKey> drawableSurface() {
+		if (this.surfaceIndexVersion != this.coverageVersion) {
+			this.drawableSurface.clear();
+			this.drawableLevels = 0;
+			this.tiles.forEach((key, tile) -> {
+				if (!key.isCave() && tile.texture() != null) {
+					this.drawableSurface.add(key);
+					this.drawableLevels |= 1 << key.lod();
+				}
+			});
+			this.drawableSurface.sort(Comparator.comparingInt(TileKey::lod).reversed());
+			this.surfaceIndexVersion = this.coverageVersion;
+		}
+		return this.drawableSurface;
+	}
+
+	int drawableSurfaceLevels() {
+		this.drawableSurface();
+		return this.drawableLevels;
+	}
+
 	/** The surfaces of the {@code layer} tiles under map pixels (pu0, pv0) to (pu1, pv1); see {@link #surface}. Render thread. */
 	public SurfaceArea surfaces(int layer, int pu0, int pv0, int pu1, int pv1) {
 		return this.surfaces(layer, pu0, pv0, pu1, pv1, 0, 0);

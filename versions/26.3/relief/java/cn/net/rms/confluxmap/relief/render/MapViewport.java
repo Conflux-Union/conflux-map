@@ -403,10 +403,8 @@ public final class MapViewport {
 				boolean detailed = Math.abs(du) - units * 0.5 <= detailRadius
                     && Math.abs(dv) - units * 0.5 <= detailRadius * Projection.sin();
                 MapTile tile = detailed ? level.want(key, Math.sqrt(du * du + dv * dv) + (visible ? 0 : MapLevel.OUTSIDE_VIEW)) : null;
-				if (visible && (tile == null || tile.texture() == null)) {
-					// Not loaded yet, as after zooming to another level: show what's loaded of the same ground.
+				if (visible && detailed && !key.isCave() && (tile == null || !tile.fullyCovered())) {
 					drawStandIn(level, key, canvas, tiles, circle, sx, sy, size, tint, night);
-					continue;
 				}
 				if (!visible || tile == null || tile.texture() == null) {
 					continue;
@@ -451,49 +449,24 @@ public final class MapViewport {
 	}
 
 	/**
-	 * Draws a tile that hasn't loaded from one that has: the coarser tile over the same ground,
-	 * magnified, else the finer tiles under it, shrunk, from up to {@link #FINER_STAND_INS} levels
-	 * down. Blurry or rough, but the ground doesn't vanish while the right tile loads, which on a big
-	 * map takes a while. Draws nothing if none is in memory.
+	 * Keep previously drawn ground under holes in the requested LOD. An overview may contain
+	 * just one of its four children, even though it already has a valid texture.
 	 */
 	private static void drawStandIn(MapLevel level, TileKey key, MapCanvas canvas, Sampling sampling, @Nullable Circle circle, float sx, float sy, float size, int tint, float night) {
-		TileKey above = key;
-		for (int up = 1; key.lod() + up <= TileKey.MAX_LOD; up++) {
-			above = above.parent();
-			MapTile tile = level.standIn(above);
-			if (tile != null && tile.texture() != null) {
-				int span = 1 << up;
-				float u0 = Math.floorMod(key.tileU(), span) / (float) span;
-				float v0 = Math.floorMod(key.tileV(), span) / (float) span;
-				drawPart(canvas, tile, sampling, circle, sx, sy, size, u0, v0, u0 + 1F / span, v0 + 1F / span, tint, night);
-				return;
-			}
-		}
-		drawFiner(level, key, canvas, sampling, circle, sx, sy, size, tint, night, FINER_STAND_INS);
-	}
-
-	/**
-	 * How many levels finer a stand-in can come from. One notch of the wheel zooms 1.25 times and a
-	 * level is twice the zoom, so a quick scroll crosses two levels before the one between has loaded,
-	 * and the tiles last drawn are then two levels finer.
-	 */
-	private static final int FINER_STAND_INS = 2;
-
-	/** Draws the four tiles one level finer than {@code key}, and in place of any not in memory, theirs. */
-	private static void drawFiner(MapLevel level, TileKey key, MapCanvas canvas, Sampling sampling, @Nullable Circle circle, float sx, float sy, float size, int tint, float night, int levels) {
-		if (key.lod() == 0 || levels == 0) {
-			return;
-		}
-		float half = size / 2;
-		for (int dv = 0; dv < 2; dv++) {
-			for (int du = 0; du < 2; du++) {
-				TileKey child = new TileKey(key.layer(), key.tileU() * 2 + du, key.tileV() * 2 + dv, key.lod() - 1);
-				MapTile tile = level.standIn(child);
-				if (tile != null && tile.texture() != null) {
-					drawPart(canvas, tile, sampling, circle, sx + du * half, sy + dv * half, half, 0, 0, 1, 1, tint, night);
-				} else if (tile == null) {
-					drawFiner(level, child, canvas, sampling, circle, sx + du * half, sy + dv * half, half, tint, night, levels - 1);
-				}
+		if ((level.drawableSurfaceLevels() & ~(1 << key.lod())) == 0) return;
+		for (TileKey candidate : level.drawableSurface()) {
+			int difference = candidate.lod() - key.lod();
+			if (difference > 0 && (key.tileU() >> difference) == candidate.tileU() && (key.tileV() >> difference) == candidate.tileV()) {
+				int span = 1 << difference;
+				float u = Math.floorMod(key.tileU(), span) / (float) span;
+				float v = Math.floorMod(key.tileV(), span) / (float) span;
+				drawPart(canvas, level.standIn(candidate), sampling, circle, sx, sy, size, u, v, u + 1F / span, v + 1F / span, tint, night);
+			} else if (difference < 0 && (candidate.tileU() >> -difference) == key.tileU() && (candidate.tileV() >> -difference) == key.tileV()) {
+				int span = 1 << -difference;
+				float part = size / span;
+				float x = sx + Math.floorMod(candidate.tileU(), span) * part;
+				float y = sy + Math.floorMod(candidate.tileV(), span) * part;
+				drawPart(canvas, level.standIn(candidate), sampling, circle, x, y, part, 0, 0, 1, 1, tint, night);
 			}
 		}
 	}
@@ -593,11 +566,6 @@ public final class MapViewport {
 
 	/** Every viewport's mask builds look tiles up through this; they all run on the render thread. */
 	private static final MaskTiles MASK_TILES = new MaskTiles();
-	/** Where {@link #buildMask} keeps the finer tiles under the last point it read, emptied after each build. */
-	private final @Nullable MapTile[] finer = new MapTile[FINER_STAND_INS];
-	private final int[] lastFinerTu = new int[FINER_STAND_INS];
-	private final int[] lastFinerTv = new int[FINER_STAND_INS];
-
 	public static void watchMasksForTests(@Nullable MaskWatch watch) {
 		maskWatch = watch;
 	}
@@ -792,24 +760,7 @@ public final class MapViewport {
 		int layer = view.layer();
 		MaskTiles tiles = MASK_TILES;
 		tiles.start(level);
-		double units = (double) Projection.TILE_UNITS * (1 << lod);
-		double cellUnits = units / Projection.COVERAGE_CELLS;
-		int lastTu = Integer.MIN_VALUE;
-		int lastTv = Integer.MIN_VALUE;
-		MapTile tile = null;
-		MapTile above = null;
-		int aboveTu = 0;
-		int aboveTv = 0;
-		int aboveLod = 0;
-		// The finer tiles under the last point read, one level down and the next, as drawTiles stands them in.
-		MapTile[] finer = this.finer;
-		int[] lastFinerTu = this.lastFinerTu;
-		int[] lastFinerTv = this.lastFinerTv;
-		Arrays.fill(lastFinerTu, Integer.MIN_VALUE);
-		Arrays.fill(lastFinerTv, Integer.MIN_VALUE);
-		int lastNearTu = Integer.MIN_VALUE;
-		int lastNearTv = Integer.MIN_VALUE;
-		MapTile nearTile = null;
+		int otherLevels = view.layer() == TileKey.SURFACE ? level.drawableSurfaceLevels() & ~(1 << lod) : 0;
 		// Zoomed far out a texel is hundreds of blocks: anything mapped in it makes it known, so the
 		// fog doesn't close over a trail or a small map that fills only part of it.
 		boolean coarse = view.layer() == TileKey.SURFACE && texel >= COARSE_TEXEL;
@@ -822,84 +773,10 @@ public final class MapViewport {
 					for (int spot = 0; spot < spots.length && most < 1; spot += 2) {
 						double u = originU + (i + spots[spot]) * texel;
 						double v = originV + (j + spots[spot + 1]) * texel;
-						int tv = (int) Math.floor(v / units);
-						int cellY = Math.min(Projection.COVERAGE_CELLS - 1, (int) ((v - tv * units) / cellUnits));
-						int tu = (int) Math.floor(u / units);
-						if (tu != lastTu || tv != lastTv) {
-							tile = tiles.get(layer, tu, tv, lod);
-							lastTu = tu;
-							lastTv = tv;
-							above = null;
-							if (tile == null || !tile.hasCoverage()) {
-								// As drawTiles stands a coarser tile in for one that hasn't loaded: it knows as much.
-								int upTu = tu;
-								int upTv = tv;
-								for (int l = lod + 1; l <= TileKey.MAX_LOD && above == null; l++) {
-									// As TileKey.parent() goes up a level.
-									upTu = Math.floorDiv(upTu, 2);
-									upTv = Math.floorDiv(upTv, 2);
-									MapTile candidate = tiles.get(layer, upTu, upTv, l);
-									if (candidate != null && candidate.hasCoverage()) {
-										above = candidate;
-										aboveTu = upTu;
-										aboveTv = upTv;
-										aboveLod = l;
-									}
-								}
-							}
-						}
-						float known = 0;
-						if (tile != null && tile.hasCoverage()) {
-							int cellX = Math.min(Projection.COVERAGE_CELLS - 1, (int) ((u - tu * units) / cellUnits));
-							known = tile.coverage(cellX, cellY);
-						} else if (above != null) {
-							// As TileKey.units() works it out.
-							double aboveSpan = (double) Projection.TILE_UNITS * (1 << aboveLod);
-							double aboveCell = aboveSpan / Projection.COVERAGE_CELLS;
-							int cellX = Math.max(0, Math.min(Projection.COVERAGE_CELLS - 1, (int) ((u - aboveTu * aboveSpan) / aboveCell)));
-							int aboveY = Math.max(0, Math.min(Projection.COVERAGE_CELLS - 1, (int) ((v - aboveTv * aboveSpan) / aboveCell)));
-							known = above.coverage(cellX, aboveY);
-						} else {
-							// Or a finer tile under this spot, as drawTiles shrinks it in: the next level down
-							// if it's in memory, else the one below that.
-							for (int down = 1; down <= FINER_STAND_INS && lod - down >= 0; down++) {
-								double span = units / (1 << down);
-								int finerTu = (int) Math.floor(u / span);
-								int finerTv = (int) Math.floor(v / span);
-								if (finerTu != lastFinerTu[down - 1] || finerTv != lastFinerTv[down - 1]) {
-									finer[down - 1] = tiles.get(layer, finerTu, finerTv, lod - down);
-									lastFinerTu[down - 1] = finerTu;
-									lastFinerTv[down - 1] = finerTv;
-								}
-								MapTile under = finer[down - 1];
-								if (under != null) {
-									if (under.hasCoverage()) {
-										double finerCell = span / Projection.COVERAGE_CELLS;
-										int cellX = Math.max(0, Math.min(Projection.COVERAGE_CELLS - 1, (int) ((u - finerTu * span) / finerCell)));
-										int finerY = Math.max(0, Math.min(Projection.COVERAGE_CELLS - 1, (int) ((v - finerTv * span) / finerCell)));
-										known = under.coverage(cellX, finerY);
-									}
-									break;
-								}
-							}
-						}
-						// Ground the overviews don't have yet can be on a detailed tile drawn over them.
-						if (drawsNear && known < 1) {
-							int nearTu = (int) Math.floor(u / Projection.TILE_UNITS);
-							int nearTv = (int) Math.floor(v / Projection.TILE_UNITS);
-							if (Math.abs(nearTu - nearU) <= NEAR_TILES && Math.abs(nearTv - nearV) <= NEAR_TILES) {
-								if (nearTu != lastNearTu || nearTv != lastNearTv) {
-									nearTile = tiles.get(layer, nearTu, nearTv, 0);
-									lastNearTu = nearTu;
-									lastNearTv = nearTv;
-								}
-								if (nearTile != null && nearTile.hasCoverage()) {
-									double cell = (double) Projection.TILE_UNITS / Projection.COVERAGE_CELLS;
-									int nearX = Math.min(Projection.COVERAGE_CELLS - 1, (int) ((u - nearTu * (double) Projection.TILE_UNITS) / cell));
-									int nearY = Math.min(Projection.COVERAGE_CELLS - 1, (int) ((v - nearTv * (double) Projection.TILE_UNITS) / cell));
-									known = Math.max(known, nearTile.coverage(nearX, nearY));
-								}
-							}
+						float known = tiles.coverageAt(layer, lod, u, v);
+						// Sample the same resident levels drawn underneath this tile, including partial parents.
+						for (int remaining = otherLevels; known < 1 && remaining != 0; remaining &= remaining - 1) {
+							known = Math.max(known, tiles.coverageAt(layer, Integer.numberOfTrailingZeros(remaining), u, v));
 						}
 						most = layer == TileKey.SURFACE && known < 1 && preview != null && preview.known(u,v) ? 1 : Math.max(most, known);
 					}
@@ -911,7 +788,6 @@ public final class MapViewport {
 			}
 		} finally {
 			tiles.end();
-			Arrays.fill(finer, null);
 		}
 		if (watch != null) {
 			watch.sampled(level, layer, lod, originU, originV, texel, coarse, drawsNear, nearU, nearV, this.maskPixels);

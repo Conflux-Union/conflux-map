@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.relief.render;
 
+import cn.net.rms.confluxmap.relief.Projection;
 import cn.net.rms.confluxmap.relief.bake.TileKey;
 import java.util.Arrays;
 import org.jspecify.annotations.Nullable;
@@ -50,8 +51,31 @@ final class MaskTiles {
 	private int build;
 	private @Nullable MapLevel level;
 
+	// Consecutive fog samples usually read the same tile at each scale.
+	private final int[] lastU = new int[TileKey.MAX_LOD + 1];
+	private final int[] lastV = new int[TileKey.MAX_LOD + 1];
+	private final MapTile[] lastTile = new MapTile[TileKey.MAX_LOD + 1];
+
+	float coverageAt(int layer, int lod, double u, double v) {
+		double units = (double) Projection.TILE_UNITS * (1 << lod);
+		int tu = (int) Math.floor(u / units);
+		int tv = (int) Math.floor(v / units);
+		if (this.lastU[lod] != tu || this.lastV[lod] != tv) {
+			this.lastU[lod] = tu;
+			this.lastV[lod] = tv;
+			this.lastTile[lod] = this.get(layer, tu, tv, lod);
+		}
+		MapTile tile = this.lastTile[lod];
+		if (tile == null || tile.texture() == null) return 0;
+		double cell = units / Projection.COVERAGE_CELLS;
+		int x = Math.clamp((int)((u - tu * units) / cell), 0, Projection.COVERAGE_CELLS - 1);
+		int y = Math.clamp((int)((v - tv * units) / cell), 0, Projection.COVERAGE_CELLS - 1);
+		return tile.coverage(x, y);
+	}
+
 	/** A build of the mask from {@code level} starts: every tile is looked up afresh. */
 	void start(MapLevel level) {
+		Arrays.fill(this.lastU, Integer.MIN_VALUE);
 		this.level = level;
 		this.build++;
 		if (this.build == 0) {
@@ -63,6 +87,7 @@ final class MaskTiles {
 
 	/** The build is done, or stopped partway: the tiles it found are let go, and keys no recent build read are dropped if the table is filling. */
 	void end() {
+		Arrays.fill(this.lastTile, null);
 		this.level = null;
 		Arrays.fill(this.found, null);
 		if (this.count >= this.keys.length / 8 * SWEEP_AT) {
