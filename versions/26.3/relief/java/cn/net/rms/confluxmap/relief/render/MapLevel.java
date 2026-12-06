@@ -1194,9 +1194,7 @@ public final class MapLevel implements ChunkSource {
 		MapTile tile = this.tiles.get(key);
 		SavedTileWatcher watcher = this.savedTileWatcher;
 		if (asSaved) {
-			if (spotsMoved) {
-
-			}
+			if (spotsMoved && tile != null) tile.forgetSavedSpots();
 			// The store writes nothing if the spots aren't news either.
 			store.baked(image);
 			if (watcher != null && tile != null) {

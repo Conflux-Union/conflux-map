@@ -10,7 +10,7 @@ native library (see "Native code" below).
 
 ## Diorama 2.5D renderer
 
-Minecraft 26.3 includes a modified port of [Diorama by Dara Adedeji](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224), licensed under MIT. The Java sources in `versions/26.3/relief/java` and shaders in `versions/26.3/relief/resources` adapt the upstream projection, model sampling, chunk snapshots, tile scheduler, CPU tracer, GPU mesher, texture and disk caches, cave visibility, and fog renderer. Conflux integrates its own world identity, input, map layers, explored-column preview and settings. The [upstream MIT notice](common/src/main/resources/META-INF/licenses/diorama.txt) is included in the mod jar.
+Minecraft 26.3 includes a modified port of [Diorama by Dara Adedeji](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224), licensed under MIT. The Java sources in `versions/26.3/relief/java` and shaders in `versions/26.3/relief/resources` adapt the upstream projection, model sampling, chunk snapshots, tile scheduler, CPU tracer, GPU mesher, texture and disk caches, cave visibility, and fog renderer. The singleplayer full-map pass ports Diorama’s `SavedChunkImport`, `SavedChunks`, `SavedChunkSource` and chunk data upgrader. Live biome edge invalidation follows `MapSession.chunkLoaded`. Conflux integrates its own world identity, input, map layers, explored-column preview and settings. The [upstream MIT notice](common/src/main/resources/META-INF/licenses/diorama.txt) is included in the mod jar.
 
 ## Build-time dependencies
 

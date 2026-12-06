@@ -43,11 +43,13 @@ class ConfigIoTest {
         var io = new ConfigIo(file, LOGGER);
         var config = io.load();
         assertTrue(config.reliefAutoRange && config.reliefFancy && config.reliefOutlines && config.reliefRoundedFog);
+        assertTrue(config.reliefFillFromSave);
         assertFalse(config.reliefDefaultView);
         assertEquals(12, config.reliefRadius);
 
         config.reliefDefaultView = true;
         config.reliefAutoRange = false;
+        config.reliefFillFromSave = false;
         assertTrue(config.reliefGpuBaking && config.reliefFog);
         assertFalse(config.reliefCaves || config.reliefFogOfWar);
         config.reliefCaves = true;
@@ -62,6 +64,7 @@ class ConfigIoTest {
         var saved = io.load();
         assertTrue(saved.reliefDefaultView);
         assertFalse(saved.reliefAutoRange);
+        assertFalse(saved.reliefFillFromSave);
         assertTrue(saved.reliefCaves && saved.reliefFogOfWar);
         assertFalse(saved.reliefGpuBaking || saved.reliefFog);
         assertFalse(saved.reliefFancy);

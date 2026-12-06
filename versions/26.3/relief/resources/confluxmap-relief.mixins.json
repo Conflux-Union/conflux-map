@@ -2,6 +2,6 @@
   "required": true,
   "package": "cn.net.rms.confluxmap.relief.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["BiomeManagerAccessor", "SpriteContentsMixin", "ReliefFrameMixin", "ReliefLightMixin"],
+  "client": ["BiomeManagerAccessor", "SpriteContentsMixin", "ReliefFrameMixin", "ReliefLightMixin", "ChunkMapInvoker"],
   "injectors": {"defaultRequire": 1}
 }

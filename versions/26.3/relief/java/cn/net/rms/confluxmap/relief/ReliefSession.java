@@ -8,6 +8,7 @@ import cn.net.rms.confluxmap.relief.bake.TileBaker;
 import cn.net.rms.confluxmap.relief.bake.TileKey;
 import cn.net.rms.confluxmap.relief.data.ChunkSnapshot;
 import cn.net.rms.confluxmap.relief.render.MapLevel;
+import cn.net.rms.confluxmap.relief.render.SavedChunkImport;
 import cn.net.rms.confluxmap.relief.render.gpu.GpuBakeCheck;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -27,6 +28,7 @@ public final class ReliefSession {
     private final MapLevel map;
     private final CaveSight sight;
     private final LinkedHashMap<Long, int[]> changes = new LinkedHashMap<>();
+    private SavedChunkImport savedChunks;
     private int ticks;
     private BlockPos lastEye;
     private boolean fancy, outlines, rounded, gpu;
@@ -54,6 +56,7 @@ public final class ReliefSession {
 
     public static void close() {
         if (current != null) {
+            if (current.savedChunks != null) current.savedChunks.stop();
             current.map.saveSeen();
             current.map.close();
             current = null;
@@ -62,6 +65,40 @@ public final class ReliefSession {
 
     public static void dirty(int x, int z) {
         if (current != null) current.changes.put(key(x, z), null);
+    }
+
+    /** Mirrors Diorama MapSession.chunkLoaded. The eight older snapshots may lack this neighbour's biome palette. */
+    public static void chunkLoaded(int cx, int cz) {
+        if (current == null) return;
+        dirty(cx, cz);
+        current.refreshTintBorders(cx, cz, false);
+    }
+
+    public static void biomesChanged(int cx, int cz) {
+        if (current == null || !current.level.getChunkSource().hasChunk(cx, cz)) return;
+        dirty(cx, cz);
+        current.refreshTintBorders(cx, cz, true);
+    }
+
+    private void refreshTintBorders(int cx, int cz, boolean replaced) {
+        int reach = ChunkSnapshot.BIOME_REACH;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                var neighbour = map.worldChunk(cx + dx, cz + dz);
+                if (neighbour == null || (!replaced && neighbour.hasBiomesAround(-dx, -dz))) continue;
+                int x = neighbour.chunkX << 4;
+                int z = neighbour.chunkZ << 4;
+                merge(dx < 0 ? x + 16 - reach : x, level.getMinY(), dz < 0 ? z + 16 - reach : z,
+                    dx > 0 ? x + reach - 1 : x + 15, level.getMaxY(), dz > 0 ? z + reach - 1 : z + 15,
+                    MapLevel.CHANGED_SURFACE);
+            }
+        }
+    }
+
+    public static int fillProgress() {
+        var job = current == null ? null : current.savedChunks;
+        return job == null || job.chunksLeft() == 0 ? -1 : job.percentDone();
     }
 
     public static void dirty(int x, int y, int z) {
@@ -133,6 +170,13 @@ public final class ReliefSession {
             if (reloaded) {
                 for (var chunk : map.chunksNow().values()) dirty(chunk.chunkX, chunk.chunkZ);
             }
+        }
+        boolean fill = config.reliefFillFromSave && mc.getSingleplayerServer() != null && map.importFolder() != null;
+        if (fill && savedChunks == null) {
+            savedChunks = SavedChunkImport.start(map, level);
+        } else if (!fill && savedChunks != null) {
+            savedChunks.stop();
+            savedChunks = null;
         }
         int cx = mc.player.blockPosition().getX() >> 4;
         int cz = mc.player.blockPosition().getZ() >> 4;

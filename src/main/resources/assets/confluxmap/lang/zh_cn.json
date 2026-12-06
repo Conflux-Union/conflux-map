@@ -1,4 +1,6 @@
 {
+  "confluxmap.config.relief.fill_from_save": "单人存档全图高清（已生成地形）：%s",
+  "confluxmap.map.relief.fill_progress": "正在加载存档高清地形 %s%%",
   "confluxmap.map.relief.caves": "洞穴视图（玩家高度）",
   "confluxmap.config.relief.caves": "跟随玩家高度显示洞穴：%s",
   "confluxmap.config.relief.gpu": "GPU 瓦片烘焙：%s",

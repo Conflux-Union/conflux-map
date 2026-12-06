@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.relief.render.gpu;
 
 import cn.net.rms.confluxmap.relief.Diorama;
+import cn.net.rms.confluxmap.relief.render.SavedChunkImport;
 import cn.net.rms.confluxmap.relief.MapStyle;
 import cn.net.rms.confluxmap.relief.Projection;
 import cn.net.rms.confluxmap.relief.bake.GpuMesher;
@@ -275,7 +276,7 @@ public final class GpuTileBaker {
 		if (lastFrame != 0) {
 			// Never more than a few bakes' worth saved up, so a long pause doesn't buy a burst.
 			budget = Math.min(budget + SHARE * (now - lastFrame), 3 * cost());
-			double backgroundShare = net.minecraft.client.Minecraft.getInstance().gui.screen() == null ? BACKGROUND_SHARE : SHARE;
+			double backgroundShare = SavedChunkImport.playing() ? BACKGROUND_SHARE : SHARE;
 			backgroundBudget = Math.min(backgroundBudget + backgroundShare * (now - lastFrame), cost());
 		}
 		lastFrame = now;

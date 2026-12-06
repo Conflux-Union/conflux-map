@@ -38,7 +38,7 @@ public final class ChunkCaptureHandler {
     /** A whole chunk arrived from the server; its already-captured neighbours go stale with it. */
     public static void chunkLoaded(final int chunkX, final int chunkZ) {
         //#if MC==260300
-        //$$ cn.net.rms.confluxmap.relief.ReliefSession.dirty(chunkX, chunkZ);
+        //$$ cn.net.rms.confluxmap.relief.ReliefSession.chunkLoaded(chunkX, chunkZ);
         //#endif
         final ChunkCaptureService s = service;
         if (s == null || disabledForSession) {

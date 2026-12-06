@@ -405,8 +405,9 @@ tasks.named('processGametestResources') {
     if (mcVersion >= 12104 && !project.hasProperty('waypointSmoke')) {
         clientTests.add('cn.net.rms.confluxmap.gametest.TileTextureEvictionGuardGameTest')
     }
-    if (reliefSmoke) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefMapClientGameTest', 'cn.net.rms.confluxmap.mc.ui.screen.ReliefModesTest']
+    if (reliefSmoke) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefMapClientGameTest', 'cn.net.rms.confluxmap.mc.ui.screen.ReliefModesTest', 'cn.net.rms.confluxmap.mc.ui.screen.ReliefSavedTerrainTest']
     if (reliefBench) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefBenchmark']
+    if ((reliefBench || reliefSmoke) && project.hasProperty('reliefSaveTest')) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefSavedTerrainTest']
     inputs.property 'clientTestEntrypoints', clientTests
     def legacyClientTests = mcVersion < 12104 && project.hasProperty('legacyWaypointSmoke')
         ? ['cn.net.rms.confluxmap.mc.ui.screen.LegacyWaypointPortClientTest'] : []

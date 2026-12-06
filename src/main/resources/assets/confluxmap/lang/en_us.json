@@ -1,4 +1,6 @@
 {
+  "confluxmap.config.relief.fill_from_save": "Full HD map from generated singleplayer chunks: %s",
+  "confluxmap.map.relief.fill_progress": "Drawing saved terrain in HD: %s%%",
   "confluxmap.map.relief.caves": "Cave view at player height",
   "confluxmap.config.relief.caves": "Show caves at player height: %s",
   "confluxmap.config.relief.gpu": "GPU tile baking: %s",

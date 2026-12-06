@@ -58,6 +58,13 @@ public final class ReliefViewport implements AutoCloseable {
         if (Math.abs(u-view.centerU()) <= renderer.detailRadius && Math.abs(v-view.centerV()) <= renderer.detailRadius*Projection.sin()
                 && tile != null && tile.coverage((int)((u-key.minU()) / key.units()*cells),(int)((v-key.minV())/key.units()*cells)) > 0) {
             var pos = MapPick.standingSpot(map.world(),BlockLooks.get(),u,v,view.layer(),map.fogOfWar());
+            if (pos == null && view.layer() == TileKey.SURFACE) {
+                var store = map.savedMap();
+                if (store != null) {
+                    var spot = tile.savedSpot(store, key, u, v);
+                    if (spot != null) pos = Projection.facing().worldPos(spot);
+                }
+            }
             if (pos != null) return new ReliefMap.Point(pos.getX(),pos.getZ(),pos.getY()-1);
         }
         return view.layer() == TileKey.SURFACE ? preview.pick(u,v) : null;

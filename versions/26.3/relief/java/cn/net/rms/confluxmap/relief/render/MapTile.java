@@ -1,6 +1,10 @@
 package cn.net.rms.confluxmap.relief.render;
 
 import cn.net.rms.confluxmap.relief.Projection;
+import cn.net.rms.confluxmap.relief.bake.TileKey;
+import cn.net.rms.confluxmap.relief.bake.TileSpots;
+import cn.net.rms.confluxmap.relief.data.TileStore;
+import net.minecraft.core.BlockPos;
 import cn.net.rms.confluxmap.relief.bake.BlockLight;
 import cn.net.rms.confluxmap.relief.bake.Mipmaps;
 import cn.net.rms.confluxmap.relief.bake.Overlays;
@@ -27,6 +31,20 @@ public final class MapTile {
 	private boolean empty = true;
 	private boolean fullyCovered;
 	long lastDrawn;
+	private @Nullable CompletableFuture<int[]> savedSpots;
+
+	/** Read the picking grid off-thread once for the displayed image, even when the mouse keeps moving. */
+	public @Nullable BlockPos savedSpot(TileStore store, TileKey key, double u, double v) {
+		if (this.savedSpots == null) {
+			this.savedSpots = CompletableFuture.supplyAsync(() -> store.spots(key));
+		}
+		return TileSpots.spot(key, this.savedSpots.getNow(null), u, v);
+	}
+
+	void forgetSavedSpots() {
+		this.savedSpots = null;
+	}
+
 	/** The ground under the tile's pixels, for lights and crafts; see {@link MapLevel#surface}. */
 	@Nullable TileSurface surface;
 	@Nullable CompletableFuture<@Nullable TileSurface> surfacePending;
@@ -65,6 +83,7 @@ public final class MapTile {
 	 * after a block or the light changed, leave it as it was, and a fog mask built from it stays right.
 	 */
 	boolean upload(TileImage image) {
+		this.forgetSavedSpots();
 		this.surfaceChanged(image);
 		if (image.isFull()) {
 			boolean changed = !Arrays.equals(this.coverage, image.coverage());
@@ -280,6 +299,7 @@ public final class MapTile {
 	}
 
 	void close() {
+		this.forgetSavedSpots();
 		if (this.surfacePending != null) {
 			this.surfacePending.cancel(false);
 			this.surfacePending = null;

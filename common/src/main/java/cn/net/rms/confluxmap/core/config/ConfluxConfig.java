@@ -284,6 +284,7 @@ public final class ConfluxConfig {
     public int reliefRadius = 12;
     public boolean reliefFancy = true;
     public boolean reliefCaves = false;
+    public boolean reliefFillFromSave = true;
     public boolean reliefGpuBaking = true;
     public boolean reliefFog = true;
     public boolean reliefFogOfWar = false;
@@ -519,6 +520,7 @@ public final class ConfluxConfig {
         c.reliefRadius = reliefRadius;
         c.reliefFancy = reliefFancy;
         c.reliefCaves = reliefCaves;
+        c.reliefFillFromSave = reliefFillFromSave;
         c.reliefGpuBaking = reliefGpuBaking;
         c.reliefFog = reliefFog;
         c.reliefFogOfWar = reliefFogOfWar;

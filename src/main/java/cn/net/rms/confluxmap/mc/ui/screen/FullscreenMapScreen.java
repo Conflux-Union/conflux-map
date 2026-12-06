@@ -3392,6 +3392,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         drawWaypoints(draw, mouseX, mouseY, observer);
         drawPlayerMarker(draw.matrices(), tickDelta);
         infoLabels.drawScaleLabel(draw);
+        //#if MC==260300
+        //$$ int progress = cn.net.rms.confluxmap.relief.ReliefSession.fillProgress();
+        //$$ if (progress >= 0) draw.drawTextWithShadow(this.font,
+        //$$     Texts.translatable("confluxmap.map.relief.fill_progress", progress).getString(), MARGIN, MARGIN, 0xFFFFFFFF);
+        //#endif
         ReliefMap.Point hit = reliefPoint(mouseX, mouseY);
         if (hit != null) {
             draw.drawTextWithShadow(this.textRenderer, "X " + hit.x() + "   Z " + hit.z(), MARGIN, height - 16, 0xFFFFFFFF);
