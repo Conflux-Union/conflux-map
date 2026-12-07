@@ -292,11 +292,73 @@ jobs:
             versions/*/build/client-gametest/crash-reports/
           if-no-files-found: warn
           retention-days: 7
+      - name: Stop Gradle daemon
+        if: always()
+        run: ./gradlew --stop
+      - name: Save unified Gradle cache
+        if: always() && contains(matrix.shard, needs.Get-Versions.outputs.latest)
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+  GameTest-Matrix:
+    runs-on: ubuntu-24.04
+    needs: Get-Versions
+    name: Gametest (${{ join(matrix.shard, ', ') }})
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: ${{ fromJson(needs.Get-Versions.outputs.shards) }}
+    env:
+      SHARD_VERSIONS: ${{ toJson(matrix.shard) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: true
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v5
+      - name: Setup JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: '22'
+          distribution: 'temurin'
+      - name: Cache Gradle packages
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-unified-
+            ${{ runner.os }}-gradle-
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+      # The GPU prediction engine needs a live OpenCL device to exercise its
+      # kernel paths; PoCL provides a CPU one so CI coverage is real.
+      - name: Install PoCL OpenCL CPU driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pocl-opencl-icd
+      - name: Run gametests for shard
+        id: gametest
+        run: |
+          # Gametest servers all bind the default port, so the shard's versions must run
+          # one at a time; separate shards still parallelize across jobs.
+          for v in $(echo "$SHARD_VERSIONS" | jq -r '.[]'); do
+            echo "::group::Gametest $v"
+            ./gradlew ":$v:runGametest" --console=plain
+            echo "::endgroup::"
+          done
       - name: Publish prediction quality summary
         if: always()
         env:
           ARTIFACT_NAME: prediction-quality-shard-${{ strategy.job-index }}
-          CHECK_OUTCOME: ${{ steps.check.outcome }}
+          CHECK_OUTCOME: ${{ steps.gametest.outcome }}
         run: |
           for v in $(echo "$SHARD_VERSIONS" | jq -r '.[]'); do
             export MINECRAFT_VERSION="$v"
@@ -306,12 +368,12 @@ jobs:
               {
                 echo "## Prediction quality - Minecraft $v"
                 echo
-                echo "> The check finished with \`$CHECK_OUTCOME\`, but no prediction quality report was generated."
+                echo "> The gametest finished with \`$CHECK_OUTCOME\`, but no prediction quality report was generated."
               } >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
 
-            python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
           import os
 
@@ -333,7 +395,7 @@ jobs:
           print(f"## Prediction quality - Minecraft {version}")
           print()
           print(
-              f"Check: **{outcome}** · World seed: `{report['worldSeed']}` · "
+              f"Gametest: **{outcome}** · World seed: `{report['worldSeed']}` · "
               f"Corpus seed: `{report['corpusSeed']}` · Samples: **{report['sampleCount']}**"
           )
           print()
@@ -393,67 +455,6 @@ jobs:
           name: prediction-quality-shard-${{ strategy.job-index }}
           path: versions/*/build/reports/prediction-quality/
           if-no-files-found: warn
-      - name: Stop Gradle daemon
-        if: always()
-        run: ./gradlew --stop
-      - name: Save unified Gradle cache
-        if: always() && contains(matrix.shard, needs.Get-Versions.outputs.latest)
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-  GameTest-Matrix:
-    runs-on: ubuntu-24.04
-    needs: Get-Versions
-    name: Gametest (${{ join(matrix.shard, ', ') }})
-    strategy:
-      fail-fast: true
-      matrix:
-        shard: ${{ fromJson(needs.Get-Versions.outputs.shards) }}
-    env:
-      SHARD_VERSIONS: ${{ toJson(matrix.shard) }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          submodules: true
-      - name: Validate Gradle wrapper
-        uses: gradle/actions/wrapper-validation@v5
-      - name: Setup JDK
-        uses: actions/setup-java@v5
-        with:
-          java-version: '22'
-          distribution: 'temurin'
-      - name: Cache Gradle packages
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-unified-
-            ${{ runner.os }}-gradle-
-      - name: Make Gradle wrapper executable
-        run: chmod +x ./gradlew
-      # The GPU prediction engine needs a live OpenCL device to exercise its
-      # kernel paths; PoCL provides a CPU one so CI coverage is real.
-      - name: Install PoCL OpenCL CPU driver
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pocl-opencl-icd
-      - name: Run gametests for shard
-        run: |
-          # Gametest servers all bind the default port, so the shard's versions must run
-          # one at a time; separate shards still parallelize across jobs.
-          for v in $(echo "$SHARD_VERSIONS" | jq -r '.[]'); do
-            echo "::group::Gametest $v"
-            ./gradlew ":$v:runGametest" --console=plain
-            echo "::endgroup::"
-          done
       - name: Upload gametest logs for shard
         if: failure()
         uses: actions/upload-artifact@v5
@@ -537,6 +538,10 @@ jobs:
         run: ./gradlew -Pversion="$BUILD_VERSION" testNativeLegacy
       - name: Check api module
         run: ./gradlew -Pversion="$BUILD_VERSION" :api:check
+      - name: Check tooling scripts and config reference freshness
+        run: |
+          python3 -m unittest discover -s tools -p 'test_*.py'
+          python3 tools/gen_config_ref.py --check
       - name: Stop Gradle daemon
         if: always()
         run: ./gradlew --stop

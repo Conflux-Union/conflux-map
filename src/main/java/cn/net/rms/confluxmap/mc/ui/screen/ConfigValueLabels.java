@@ -75,6 +75,11 @@ final class ConfigValueLabels {
         return "confluxmap.value.portal.highlight_color." + color.name().toLowerCase(java.util.Locale.ROOT);
     }
 
+    static String structureBorderColorKey(final ConfluxConfig.StructureBorderColor color) {
+        return "confluxmap.value.prediction.structure_border_color."
+            + color.name().toLowerCase(java.util.Locale.ROOT);
+    }
+
     static String uiTransitionSpeedKey(final ConfluxConfig.UiTransitionSpeed speed) {
         return "confluxmap.value.ui_transition_speed." + speed.name().toLowerCase(java.util.Locale.ROOT);
     }

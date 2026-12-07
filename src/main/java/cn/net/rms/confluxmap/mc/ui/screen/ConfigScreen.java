@@ -203,7 +203,7 @@ public final class ConfigScreen extends ConfluxScreen {
         );
         if (currentRadarAccess != radarAccess) {
             radarAccess = currentRadarAccess;
-            if (category == Category.RADAR || searching()) {
+            if (category == Category.RADAR || category == Category.MARKERS || searching()) {
                 rebuild();
             }
         }
@@ -213,7 +213,7 @@ public final class ConfigScreen extends ConfluxScreen {
             || currentManualSeedAvailable != manualSeedAvailable) {
             predictionAccess = currentPredictionAccess;
             manualSeedAvailable = currentManualSeedAvailable;
-            if (category == Category.PREDICTION || searching()) {
+            if (category == Category.PREDICTION || category == Category.MARKERS || searching()) {
                 rebuild();
             }
         }
@@ -289,14 +289,16 @@ public final class ConfigScreen extends ConfluxScreen {
             return true;
         }
         if (rows.scrollSizeInput(mouseX, mouseY, amount)) return true;
-        // Scrolling rebuilds the rows and would destroy a text field mid-edit.
-        if (pane.blocksScroll(getFocused()) && getFocused() != searchField) {
-            return false;
-        }
         if (pane.consumesScroll(
             mouseX, mouseY, amount, rowX(), rowWidth, rowsTop(), height - BOTTOM_MARGIN
         )) {
             if (pane.scrollBy(amount, contentHeight, viewportHeight())) {
+                // Rebuilding rows replaces row text fields, so exit edit mode and persist
+                // any accepted edits instead of blocking scroll or leaving a stale focus ref.
+                if (pane.shouldBlurOnScroll(getFocused(), searchField)) {
+                    setFocused(null);
+                    configIo.save(config);
+                }
                 rebuild();
             }
             return true;

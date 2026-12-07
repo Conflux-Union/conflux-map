@@ -486,6 +486,34 @@ final class ConfigRows {
                 );
                 break;
             case MARKERS:
+                y = addSectionRow(y, "confluxmap.screen.config.section.icon_sizes");
+                if (!search.active()) {
+                    y = addWaypointMapIconSizeRow(y);
+                    final String markerStructureReason = screen.predictionAccess.disabledReasonKey(
+                        PredictionControl.STRUCTURES
+                    );
+                    y = addStructureIconSizeRow(y, markerStructureReason);
+                }
+                y = addIntSliderRow(
+                    y, "confluxmap.config.portals.icon_size",
+                    ConfluxConfig.MIN_PORTAL_ICON_SIZE, ConfluxConfig.MAX_PORTAL_ICON_SIZE,
+                    () -> config.portalIconSize, v -> config.portalIconSize = v,
+                    ConfigValueLabels::pxText
+                );
+                if (!search.active()) {
+                    y = addRadarIconSizeRow(
+                        y, screen.radarAccess.controlsActive(), screen.radarAccess.tooltipKey()
+                    );
+                }
+                y = addIntSliderRow(
+                    y, "confluxmap.config.player_trail.dot_size",
+                    ConfluxConfig.MIN_PLAYER_TRAIL_DOT_SIZE,
+                    ConfluxConfig.MAX_PLAYER_TRAIL_DOT_SIZE,
+                    () -> config.playerTrailDotSize,
+                    v -> config.playerTrailDotSize = v,
+                    ConfigValueLabels::pxText
+                );
+                y = addSectionRow(y, "confluxmap.screen.config.section.portals");
                 y = addToggleRow(
                     y, "confluxmap.config.portals.enabled",
                     () -> config.portalMarkersEnabled,
@@ -514,12 +542,6 @@ final class ConfigRows {
                 );
                 y = addIconTextureRow(
                     y, "confluxmap.config.portals.icon_texture.gateway", PortalKind.END_GATEWAY
-                );
-                y = addIntSliderRow(
-                    y, "confluxmap.config.portals.icon_size",
-                    ConfluxConfig.MIN_PORTAL_ICON_SIZE, ConfluxConfig.MAX_PORTAL_ICON_SIZE,
-                    () -> config.portalIconSize, v -> config.portalIconSize = v,
-                    ConfigValueLabels::pxText
                 );
                 y = addIntSliderRow(
                     y, "confluxmap.config.portals.icon_opacity",
@@ -555,14 +577,6 @@ final class ConfigRows {
                     () -> config.playerTrailDurationSeconds,
                     v -> config.playerTrailDurationSeconds = v,
                     ConfigValueLabels::secondsText
-                );
-                y = addIntSliderRow(
-                    y, "confluxmap.config.player_trail.dot_size",
-                    ConfluxConfig.MIN_PLAYER_TRAIL_DOT_SIZE,
-                    ConfluxConfig.MAX_PLAYER_TRAIL_DOT_SIZE,
-                    () -> config.playerTrailDotSize,
-                    v -> config.playerTrailDotSize = v,
-                    ConfigValueLabels::pxText
                 );
                 y = addToggleRow(
                     y, "confluxmap.config.minimap.annotations",
@@ -644,12 +658,7 @@ final class ConfigRows {
                     v -> config.radarIconOutlineThickness = v,
                     ConfigValueLabels::pxText, radarControlsActive, radarTooltipKey
                 );
-                y = addIntSliderRow(
-                    y, "confluxmap.config.radar.icon_size",
-                    ConfluxConfig.MIN_RADAR_ICON_SIZE, ConfluxConfig.MAX_RADAR_ICON_SIZE,
-                    () -> config.radarIconSize, v -> config.radarIconSize = v,
-                    ConfigValueLabels::pxText, radarControlsActive, radarTooltipKey
-                );
+                y = addRadarIconSizeRow(y, radarControlsActive, radarTooltipKey);
                 y = addIntSliderRow(
                     y, "confluxmap.config.radar.player_highlight_ghost_duration",
                     ConfluxConfig.MIN_RADAR_PLAYER_HIGHLIGHT_GHOST_SECONDS,
@@ -698,6 +707,7 @@ final class ConfigRows {
                             : waypointsTooltip
                     );
                 }
+                y = addWaypointMapIconSizeRow(y);
                 y = addSectionRow(y, "confluxmap.screen.config.section.waypoint_list");
                 y = addEnumRow(
                     y, "confluxmap.config.waypoints.list_default_tab",
@@ -803,6 +813,38 @@ final class ConfigRows {
                     () -> config.predictionStructureIconHideZoom,
                     v -> config.predictionStructureIconHideZoom = v,
                     ConfigValueLabels::structureIconDetailLimitText,
+                    structureReason == null, structureReason
+                );
+                y = addStructureIconSizeRow(y, structureReason);
+                y = addToggleRow(
+                    y, "confluxmap.config.prediction.structure_border_enabled",
+                    () -> config.predictionStructureBorderEnabled,
+                    v -> config.predictionStructureBorderEnabled = v,
+                    structureReason == null, structureReason
+                );
+                y = addIntSliderRow(
+                    y, "confluxmap.config.prediction.structure_border_thickness",
+                    ConfluxConfig.MIN_STRUCTURE_BORDER_THICKNESS,
+                    ConfluxConfig.MAX_STRUCTURE_BORDER_THICKNESS,
+                    () -> config.predictionStructureBorderThickness,
+                    v -> config.predictionStructureBorderThickness = v,
+                    ConfigValueLabels::pxText,
+                    structureReason == null, structureReason
+                );
+                y = addEnumRow(
+                    y, "confluxmap.config.prediction.structure_candidate_border_color",
+                    ConfluxConfig.StructureBorderColor.values(),
+                    () -> config.predictionStructureCandidateBorderColor,
+                    v -> config.predictionStructureCandidateBorderColor = v,
+                    ConfigValueLabels::structureBorderColorKey,
+                    structureReason == null, structureReason
+                );
+                y = addEnumRow(
+                    y, "confluxmap.config.prediction.structure_verified_border_color",
+                    ConfluxConfig.StructureBorderColor.values(),
+                    () -> config.predictionStructureVerifiedBorderColor,
+                    v -> config.predictionStructureVerifiedBorderColor = v,
+                    ConfigValueLabels::structureBorderColorKey,
                     structureReason == null, structureReason
                 );
                 y = addEnumRow(
@@ -1153,20 +1195,22 @@ final class ConfigRows {
                 Math.max(80, screen.rowWidth - labelWidth), ConfigScreen.ROW_HEIGHT - 2, Texts.literal("")
             );
             field.setMaxLength(256);
+            final String initialTexture = config.portalIconTexture(kind);
+            Widgets.setText(field, initialTexture);
             //#if MC>=260100
-            //$$ final String[] lastValid = {config.portalIconTexture(kind)};
+            //$$ final String[] lastValid = {validIconTextureInput(initialTexture) ? initialTexture : ""};
             //$$ field.setResponder(text -> {
             //$$     if (validIconTextureInput(text)) {
             //$$         lastValid[0] = text;
+            //$$         config.setPortalIconTexture(kind, text);
             //$$     } else {
             //$$         field.setValue(lastValid[0]);
             //$$     }
             //$$ });
             //#else
             field.setTextPredicate(ConfigRows::validIconTextureInput);
-            //#endif
-            Widgets.setText(field, config.portalIconTexture(kind));
             Widgets.setChangedListener(field, text -> config.setPortalIconTexture(kind, text));
+            //#endif
             screen.addRowWidget(field);
             screen.setHoverTooltip(field, "confluxmap.config.portals.icon_texture.tooltip");
             textFields.add(field);
@@ -1401,6 +1445,37 @@ final class ConfigRows {
             rowSlots.add(new RowSlot(y, null, List.of(sliderInput.slider(), sliderInput.input())));
         }
         return y + ConfigScreen.ROW_HEIGHT;
+    }
+
+    private int addWaypointMapIconSizeRow(final int y) {
+        return addIntSliderRow(
+            y, "confluxmap.config.waypoints.map_icon_size",
+            ConfluxConfig.MIN_WAYPOINT_MAP_ICON_SIZE, ConfluxConfig.MAX_WAYPOINT_MAP_ICON_SIZE,
+            () -> config.waypointMapIconSize, v -> config.waypointMapIconSize = v,
+            ConfigValueLabels::pxText
+        );
+    }
+
+    private int addStructureIconSizeRow(final int y, final String structureReason) {
+        return addIntSliderRow(
+            y, "confluxmap.config.prediction.structure_icon_size",
+            ConfluxConfig.MIN_STRUCTURE_ICON_SIZE, ConfluxConfig.MAX_STRUCTURE_ICON_SIZE,
+            () -> config.predictionStructureIconSize, v -> config.predictionStructureIconSize = v,
+            ConfigValueLabels::pxText, structureReason == null, structureReason
+        );
+    }
+
+    private int addRadarIconSizeRow(
+        final int y,
+        final boolean radarControlsActive,
+        final String radarTooltipKey
+    ) {
+        return addIntSliderRow(
+            y, "confluxmap.config.radar.icon_size",
+            ConfluxConfig.MIN_RADAR_ICON_SIZE, ConfluxConfig.MAX_RADAR_ICON_SIZE,
+            () -> config.radarIconSize, v -> config.radarIconSize = v,
+            ConfigValueLabels::pxText, radarControlsActive, radarTooltipKey
+        );
     }
 
     private static <T> T nextValue(final T[] values, final T current) {

@@ -107,6 +107,14 @@ public final class TileMath {
     }
 
     /**
+     * Ancestor tile coordinate {@code lodDelta} levels coarser than {@code childTile}. Uses
+     * arithmetic right shift so negative tiles floor into the enclosing coarser tile consistently.
+     */
+    public static int ancestorTile(final int childTile, final int lodDelta) {
+        return lodDelta <= 0 ? childTile : childTile >> lodDelta;
+    }
+
+    /**
      * UV rectangle of a descendant tile inside this tile's texture, written into {@code uvOut} as
      * {@code [u0, v0, u1, v1]}. {@code levels} is the LOD difference, so one axis of this tile
      * holds {@code 2^levels} descendant tiles and {@code (relativeTileX, relativeTileZ)} is the

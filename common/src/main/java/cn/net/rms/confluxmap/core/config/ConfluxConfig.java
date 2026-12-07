@@ -65,12 +65,21 @@ public final class ConfluxConfig {
     public static final int MIN_WAYPOINT_LABEL_SCALE_PERCENT = 33;
     public static final int MAX_WAYPOINT_LABEL_SCALE_PERCENT = 300;
     public static final int DEFAULT_WAYPOINT_LABEL_SCALE_PERCENT = 100;
+    public static final int MIN_WAYPOINT_MAP_ICON_SIZE = 6;
+    public static final int MAX_WAYPOINT_MAP_ICON_SIZE = 20;
+    public static final int DEFAULT_WAYPOINT_MAP_ICON_SIZE = 9;
     /** Always hide structure icons at the furthest fullscreen-map zoom. */
     public static final double MIN_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM = 0.0625;
     /** Largest fullscreen-map zoom multiplier the renderer can display. */
     public static final double MAX_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM = 4.0;
     /** Preserve the old default: hide only at the furthest 0.0625x zoom. */
     public static final double DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM = 0.0625;
+    public static final int MIN_STRUCTURE_ICON_SIZE = 12;
+    public static final int MAX_STRUCTURE_ICON_SIZE = 28;
+    public static final int DEFAULT_STRUCTURE_ICON_SIZE = 18;
+    public static final int MIN_STRUCTURE_BORDER_THICKNESS = 1;
+    public static final int MAX_STRUCTURE_BORDER_THICKNESS = 3;
+    public static final int DEFAULT_STRUCTURE_BORDER_THICKNESS = 2;
     public static final int MIN_PORTAL_ICON_SIZE = 8;
     public static final int MAX_PORTAL_ICON_SIZE = 32;
     public static final int DEFAULT_PORTAL_ICON_SIZE = 14;
@@ -157,6 +166,27 @@ public final class ConfluxConfig {
         private final int argb;
 
         PortalHighlightColor(final int argb) {
+            this.argb = argb;
+        }
+
+        public int argb() {
+            return argb;
+        }
+    }
+
+    /** Preset border colors for predicted and verified structure icons on the map. */
+    public enum StructureBorderColor {
+        BLUE(0xB34FA3FF),
+        GREEN(0xFF55D6A5),
+        GOLD(0xFFE5A02B),
+        RED(0xFFE05252),
+        PURPLE(0xFF9B6BFF),
+        CYAN(0xFF37C9D6),
+        WHITE(0xFFE6E6E6);
+
+        private final int argb;
+
+        StructureBorderColor(final int argb) {
             this.argb = argb;
         }
 
@@ -389,6 +419,8 @@ public final class ConfluxConfig {
      * default. Scales the icon plate, background panel, and both text lines together.
      */
     public int waypointLabelScalePercent = DEFAULT_WAYPOINT_LABEL_SCALE_PERCENT;
+    /** Waypoint icon plate size on the fullscreen map in pixels; the minimap scales proportionally. */
+    public int waypointMapIconSize = DEFAULT_WAYPOINT_MAP_ICON_SIZE;
 
     /** Master toggle for activated-portal markers (nether/end portals, end gateways) on both map surfaces. */
     public boolean portalMarkersEnabled = true;
@@ -435,6 +467,16 @@ public final class ConfluxConfig {
     public boolean predictionShowStructures = true;
     /** Hide fullscreen-map structure markers at or below this displayed zoom multiplier. */
     public double predictionStructureIconHideZoom = DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM;
+    /** Structure marker icon size on the fullscreen map in screen pixels. */
+    public int predictionStructureIconSize = DEFAULT_STRUCTURE_ICON_SIZE;
+    /** Draw the framed border around structure icons on the fullscreen map. */
+    public boolean predictionStructureBorderEnabled = true;
+    /** Colored ring thickness of the structure icon border in screen pixels. */
+    public int predictionStructureBorderThickness = DEFAULT_STRUCTURE_BORDER_THICKNESS;
+    /** Preset border color for candidate (unverified) structure markers. */
+    public StructureBorderColor predictionStructureCandidateBorderColor = StructureBorderColor.BLUE;
+    /** Preset border color for verified structure markers. */
+    public StructureBorderColor predictionStructureVerifiedBorderColor = StructureBorderColor.GREEN;
     /** Schema-v4 setting retained solely to migrate the incorrectly exposed blocks-per-pixel value. */
     @Deprecated
     public Double predictionStructureIconHideScale;
@@ -574,12 +616,18 @@ public final class ConfluxConfig {
         c.waypointListDefaultTab = waypointListDefaultTab;
         c.waypointListDefaultDimension = waypointListDefaultDimension;
         c.waypointLabelScalePercent = waypointLabelScalePercent;
+        c.waypointMapIconSize = waypointMapIconSize;
         c.predictionEnabled = predictionEnabled;
         c.predictionBackend = predictionBackend;
         c.predictionNetworkSync = predictionNetworkSync;
         c.predictionViewMode = predictionViewMode;
         c.predictionShowStructures = predictionShowStructures;
         c.predictionStructureIconHideZoom = predictionStructureIconHideZoom;
+        c.predictionStructureIconSize = predictionStructureIconSize;
+        c.predictionStructureBorderEnabled = predictionStructureBorderEnabled;
+        c.predictionStructureBorderThickness = predictionStructureBorderThickness;
+        c.predictionStructureCandidateBorderColor = predictionStructureCandidateBorderColor;
+        c.predictionStructureVerifiedBorderColor = predictionStructureVerifiedBorderColor;
         c.predictionStructureVisibility = predictionStructureVisibility == null
             ? new StructureVisibilityConfig()
             : predictionStructureVisibility.copy();
@@ -865,6 +913,10 @@ public final class ConfluxConfig {
             waypointLabelScalePercent,
             MIN_WAYPOINT_LABEL_SCALE_PERCENT, MAX_WAYPOINT_LABEL_SCALE_PERCENT
         );
+        waypointMapIconSize = clamp(
+            waypointMapIconSize,
+            MIN_WAYPOINT_MAP_ICON_SIZE, MAX_WAYPOINT_MAP_ICON_SIZE
+        );
         if (schemaVersion < 11 && LEGACY_TELEPORT_COMMAND.equals(teleportCommand)) {
             // Schema v10 shipped "tp {x} {y} {z}" as the default; only that exact value
             // upgrades to the cross-dimension default, so a deliberate copy stays put.
@@ -925,6 +977,22 @@ public final class ConfluxConfig {
             MIN_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM,
             MAX_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM
         );
+        predictionStructureIconSize = clamp(
+            predictionStructureIconSize,
+            MIN_STRUCTURE_ICON_SIZE,
+            MAX_STRUCTURE_ICON_SIZE
+        );
+        predictionStructureBorderThickness = clamp(
+            predictionStructureBorderThickness,
+            MIN_STRUCTURE_BORDER_THICKNESS,
+            MAX_STRUCTURE_BORDER_THICKNESS
+        );
+        if (predictionStructureCandidateBorderColor == null) {
+            predictionStructureCandidateBorderColor = StructureBorderColor.BLUE;
+        }
+        if (predictionStructureVerifiedBorderColor == null) {
+            predictionStructureVerifiedBorderColor = StructureBorderColor.GREEN;
+        }
         if (predictionStructureVisibility == null) {
             predictionStructureVisibility = new StructureVisibilityConfig();
         } else {

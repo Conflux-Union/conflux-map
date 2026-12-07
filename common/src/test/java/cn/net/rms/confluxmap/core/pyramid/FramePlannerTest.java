@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.tile.ResidentTileHierarchy;
 
 /**
  * Plan rules per viewport slot: a complete tile draws itself; a missing one falls back to the
@@ -37,7 +38,7 @@ class FramePlannerTest {
     void exactResidentTileDrawsItself() {
         final TileKey slot = real(1, 2, 2);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(slot);
+        lookup.add(slot);
         lookup.complete.add(slot);
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
@@ -57,7 +58,7 @@ class FramePlannerTest {
     void missingTileUsesNearestResidentAncestor() {
         final TileKey slot = real(1, 2, 2);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(real(3, 0, 0));
+        lookup.add(real(3, 0, 0));
         lookup.complete.add(real(3, 0, 0));
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
@@ -75,9 +76,9 @@ class FramePlannerTest {
     void missingTileStitchesResidentChildren() {
         final TileKey slot = real(2, 1, 1);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(real(1, 2, 2));
-        lookup.resident.add(real(1, 3, 2));
-        lookup.resident.add(real(1, 2, 3));
+        lookup.add(real(1, 2, 2));
+        lookup.add(real(1, 3, 2));
+        lookup.add(real(1, 2, 3));
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
 
@@ -94,7 +95,7 @@ class FramePlannerTest {
         final Lookup lookup = new Lookup();
         for (int tileZ = 4; tileZ <= 7; tileZ++) {
             for (int tileX = 4; tileX <= 7; tileX++) {
-                lookup.resident.add(real(0, tileX, tileZ));
+                lookup.add(real(0, tileX, tileZ));
             }
         }
 
@@ -131,7 +132,7 @@ class FramePlannerTest {
                 final TileKey grandchild = pred(0, tileX, tileZ);
                 grandchildren.add(grandchild);
                 // Resident without ever being complete, and stale: still drawable, still below real.
-                lookup.resident.add(grandchild);
+                lookup.add(grandchild);
                 freshness.stale.add(grandchild);
             }
         }
@@ -155,12 +156,12 @@ class FramePlannerTest {
     void partialDescendantLevelFillsMissingBlocksFromTheirChildren() {
         final TileKey slot = real(2, 1, 1);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(real(1, 2, 2));
-        lookup.resident.add(real(0, 6, 4));
-        lookup.resident.add(real(0, 7, 4));
-        lookup.resident.add(real(0, 6, 5));
-        lookup.resident.add(real(0, 7, 5));
-        lookup.resident.add(real(0, 4, 6));
+        lookup.add(real(1, 2, 2));
+        lookup.add(real(0, 6, 4));
+        lookup.add(real(0, 7, 4));
+        lookup.add(real(0, 6, 5));
+        lookup.add(real(0, 7, 5));
+        lookup.add(real(0, 4, 6));
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
 
@@ -178,11 +179,11 @@ class FramePlannerTest {
     void missingSubtreeStaysUncoveredWhileSlotIsRequested() {
         final TileKey slot = real(2, 1, 1);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(real(1, 2, 2));
-        lookup.resident.add(real(0, 6, 4));
-        lookup.resident.add(real(0, 7, 4));
-        lookup.resident.add(real(0, 6, 5));
-        lookup.resident.add(real(0, 7, 5));
+        lookup.add(real(1, 2, 2));
+        lookup.add(real(0, 6, 4));
+        lookup.add(real(0, 7, 4));
+        lookup.add(real(0, 6, 5));
+        lookup.add(real(0, 7, 5));
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
 
@@ -199,8 +200,8 @@ class FramePlannerTest {
     void stitchingStopsAtLodZero() {
         final TileKey slot = real(1, 2, 2);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(real(0, 4, 4));
-        lookup.resident.add(real(0, 5, 4));
+        lookup.add(real(0, 4, 4));
+        lookup.add(real(0, 5, 4));
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
 
@@ -216,8 +217,8 @@ class FramePlannerTest {
         final TileKey slot = real(2, 1, 1);
         final Lookup lookup = new Lookup();
         // The north-west child is resident with holes that must not hide the finer grandchild.
-        lookup.resident.add(real(1, 2, 2));
-        lookup.resident.add(real(0, 4, 4));
+        lookup.add(real(1, 2, 2));
+        lookup.add(real(0, 4, 4));
         lookup.complete.add(real(0, 4, 4));
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
@@ -232,7 +233,7 @@ class FramePlannerTest {
     void incompleteLodZeroChildDrawsItselfOnce() {
         final TileKey slot = real(1, 2, 2);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(real(0, 4, 4));
+        lookup.add(real(0, 4, 4));
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
 
@@ -248,7 +249,7 @@ class FramePlannerTest {
         for (int quadrantZ = 0; quadrantZ <= 1; quadrantZ++) {
             for (int quadrantX = 0; quadrantX <= 1; quadrantX++) {
                 final TileKey child = real(1, 2 + quadrantX, 2 + quadrantZ);
-                lookup.resident.add(child);
+                lookup.add(child);
                 lookup.complete.add(child);
             }
         }
@@ -267,11 +268,11 @@ class FramePlannerTest {
     void incompleteRealTextureIsDrawnOverChildren() {
         final TileKey slot = real(1, 2, 2);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(slot);
-        lookup.resident.add(real(0, 4, 4));
-        lookup.resident.add(real(0, 5, 4));
-        lookup.resident.add(real(0, 4, 5));
-        lookup.resident.add(real(0, 5, 5));
+        lookup.add(slot);
+        lookup.add(real(0, 4, 4));
+        lookup.add(real(0, 5, 4));
+        lookup.add(real(0, 4, 5));
+        lookup.add(real(0, 5, 5));
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
 
@@ -291,7 +292,7 @@ class FramePlannerTest {
     void stalePredictedTextureDrawsBelowReal() {
         final TileKey slot = pred(1, 2, 2);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(slot);
+        lookup.add(slot);
         lookup.complete.add(slot);
         final Fresh freshness = new Fresh();
         freshness.stale.add(slot);
@@ -312,7 +313,7 @@ class FramePlannerTest {
     void currentPredictedTextureDrawsAboveReal() {
         final TileKey slot = pred(1, 2, 2);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(slot);
+        lookup.add(slot);
         lookup.complete.add(slot);
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(), List.of(slot), lookup, new Fresh());
@@ -331,11 +332,11 @@ class FramePlannerTest {
     void incompletePredictedTextureDrawsBelowRealEvenWhenFresh() {
         final TileKey slot = pred(1, 2, 2);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(slot);
-        lookup.resident.add(pred(0, 4, 4));
-        lookup.resident.add(pred(0, 5, 4));
-        lookup.resident.add(pred(0, 4, 5));
-        lookup.resident.add(pred(0, 5, 5));
+        lookup.add(slot);
+        lookup.add(pred(0, 4, 4));
+        lookup.add(pred(0, 5, 4));
+        lookup.add(pred(0, 4, 5));
+        lookup.add(pred(0, 5, 5));
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(), List.of(slot), lookup, new Fresh());
 
@@ -358,7 +359,7 @@ class FramePlannerTest {
         final TileKey slot = pred(1, 2, 2);
         final TileKey ancestor = pred(2, 1, 1);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(ancestor);
+        lookup.add(ancestor);
         final Fresh freshness = new Fresh();
         freshness.stale.add(ancestor);
 
@@ -381,13 +382,13 @@ class FramePlannerTest {
         final Fresh freshness = new Fresh();
         final FramePlanner planner = new FramePlanner();
 
-        lookup.resident.add(real(3, 0, 0));
+        lookup.add(real(3, 0, 0));
         assertEquals(
             real(3, 0, 0),
             planner.plan(List.of(slot), List.of(), lookup, freshness).real().get(0).source());
         assertEquals(List.of(slot), planner.plan(List.of(slot), List.of(), lookup, freshness).requests());
 
-        lookup.resident.add(real(2, 1, 1));
+        lookup.add(real(2, 1, 1));
         assertEquals(
             real(3, 0, 0),
             planner.plan(List.of(slot), List.of(), lookup, freshness).real().get(0).source());
@@ -405,13 +406,13 @@ class FramePlannerTest {
         final Fresh freshness = new Fresh();
         final FramePlanner planner = new FramePlanner();
 
-        lookup.resident.add(real(3, 0, 0));
+        lookup.add(real(3, 0, 0));
         assertEquals(
             real(3, 0, 0),
             planner.plan(List.of(slot), List.of(), lookup, freshness).real().get(0).source());
 
-        lookup.resident.remove(real(3, 0, 0));
-        lookup.resident.add(real(4, 0, 0));
+        lookup.remove(real(3, 0, 0));
+        lookup.add(real(4, 0, 0));
         final FramePlanner.FramePlan plan = planner.plan(List.of(slot), List.of(), lookup, freshness);
         assertEquals(1, plan.real().size());
         final FramePlanner.DrawOp op = plan.real().get(0);
@@ -428,14 +429,14 @@ class FramePlannerTest {
         final FramePlanner planner = new FramePlanner();
 
         final TileKey lod1Slot = real(1, 2, 2);
-        lookup.resident.add(real(4, 0, 0));
+        lookup.add(real(4, 0, 0));
         assertEquals(
             real(4, 0, 0),
             planner.plan(List.of(lod1Slot), List.of(), lookup, freshness).real().get(0).source());
 
         // Viewport moves to LOD 2: the finer slot's previous stand-in must not carry over; the
         // chain re-resolves to the newly resident LOD 3 tile.
-        lookup.resident.add(real(3, 0, 0));
+        lookup.add(real(3, 0, 0));
         final TileKey lod2Slot = real(2, 1, 1);
         final FramePlanner.FramePlan plan = planner.plan(List.of(lod2Slot), List.of(), lookup, freshness);
         assertEquals(1, plan.real().size());
@@ -463,7 +464,7 @@ class FramePlannerTest {
         final TileKey missed = real(1, 2, 2);
         final TileKey covered = real(1, 6, 6);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(real(2, 3, 3));
+        lookup.add(real(2, 3, 3));
 
         final FramePlanner.FramePlan plan =
             new FramePlanner().plan(List.of(missed, covered), List.of(), lookup, new Fresh());
@@ -478,7 +479,7 @@ class FramePlannerTest {
     void nonExactSlotIsRequestedEvenWhenCoveredByStandIn() {
         final TileKey slot = real(1, 2, 2);
         final Lookup lookup = new Lookup();
-        lookup.resident.add(real(2, 1, 1));
+        lookup.add(real(2, 1, 1));
 
         final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
 
@@ -494,14 +495,14 @@ class FramePlannerTest {
         final Fresh freshness = new Fresh();
         final FramePlanner planner = new FramePlanner();
 
-        lookup.resident.add(real(2, -2, -3));
+        lookup.add(real(2, -2, -3));
         FramePlanner.FramePlan plan = planner.plan(List.of(slot), List.of(), lookup, freshness);
         assertEquals(1, plan.real().size());
         assertArrayEquals(new float[]{0.5f + INSET, 0.5f + INSET, 1f - INSET, 1f - INSET}, uv(plan.real().get(0)));
         assertDest(plan.real().get(0), -1536, -2560, 512);
 
-        lookup.resident.remove(real(2, -2, -3));
-        lookup.resident.add(real(3, -1, -2));
+        lookup.remove(real(2, -2, -3));
+        lookup.add(real(3, -1, -2));
         plan = planner.plan(List.of(slot), List.of(), lookup, freshness);
         assertEquals(1, plan.real().size());
         assertArrayEquals(new float[]{0.25f + INSET, 0.75f + INSET, 0.5f - INSET, 1f - INSET}, uv(plan.real().get(0)));
@@ -517,7 +518,7 @@ class FramePlannerTest {
         final Fresh freshness = new Fresh();
         final FramePlanner planner = new FramePlanner();
 
-        lookup.resident.add(exact);
+        lookup.add(exact);
         lookup.complete.add(exact);
         freshness.stale.add(exact);
         FramePlanner.FramePlan plan = planner.plan(List.of(exact), List.of(), lookup, freshness);
@@ -527,7 +528,7 @@ class FramePlannerTest {
         assertTrue(plan.above().isEmpty());
         assertTrue(plan.requests().isEmpty());
 
-        lookup.resident.add(real(2, 1, 1));
+        lookup.add(real(2, 1, 1));
         freshness.stale.add(real(2, 1, 1));
         plan = planner.plan(List.of(covered), List.of(), lookup, freshness);
         assertEquals(1, plan.real().size());
@@ -535,6 +536,45 @@ class FramePlannerTest {
         assertTrue(plan.below().isEmpty());
         assertTrue(plan.above().isEmpty());
         assertEquals(List.of(covered), plan.requests());
+    }
+
+    @Test
+    void emptyLod4SubtreeIsPrunedWithoutProbingItsChildren() {
+        final TileKey lod4Slot = real(4, 12, -7);
+        final Lookup lookup = new Lookup();
+
+        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(lod4Slot), List.of(), lookup, new Fresh());
+
+        assertTrue(plan.real().isEmpty());
+        assertEquals(List.of(lod4Slot), plan.misses());
+        assertEquals(List.of(lod4Slot), plan.requests());
+        assertEquals(Set.of(lod4Slot), lookup.queried);
+    }
+
+    @Test
+    void occupiedPathProbesOnlyTheChildrenAlongIt() {
+        final TileKey leaf = real(0, 5, 3);
+        final TileKey lod4Slot = real(4, 0, 0);
+        final Lookup lookup = new Lookup();
+        lookup.add(leaf);
+
+        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(lod4Slot), List.of(), lookup, new Fresh());
+
+        assertEquals(1, plan.real().size());
+        assertEquals(leaf, plan.real().get(0).source());
+        assertEquals(
+            17,
+            lookup.queried.size(),
+            "only the slot and the four children along each of the four occupied levels are probed"
+        );
+
+        lookup.remove(leaf);
+        final FramePlanner.FramePlan uncovered =
+            new FramePlanner().plan(List.of(lod4Slot), List.of(), lookup, new Fresh());
+
+        assertTrue(uncovered.real().isEmpty());
+        assertEquals(List.of(lod4Slot), uncovered.misses());
+        assertEquals(List.of(lod4Slot), uncovered.requests());
     }
 
     private static float[] uv(final FramePlanner.DrawOp op) {
@@ -567,7 +607,19 @@ class FramePlannerTest {
     private static final class Lookup implements FramePlanner.TextureLookup {
         private final Set<TileKey> resident = new HashSet<>();
         private final Set<TileKey> complete = new HashSet<>();
+        /** Kept in step with {@link #resident}, as the texture manager keeps its own. */
+        private final ResidentTileHierarchy hierarchy = new ResidentTileHierarchy();
         final Set<TileKey> queried = new HashSet<>();
+
+        void add(final TileKey key) {
+            resident.add(key);
+            hierarchy.onAdded(key);
+        }
+
+        void remove(final TileKey key) {
+            resident.remove(key);
+            hierarchy.onRemoved(key);
+        }
 
         @Override
         public boolean resident(final TileKey key) {
@@ -578,6 +630,11 @@ class FramePlannerTest {
         @Override
         public boolean complete(final TileKey key) {
             return complete.contains(key);
+        }
+
+        @Override
+        public boolean hasResidentDescendants(final TileKey key) {
+            return hierarchy.hasResidentDescendants(key);
         }
     }
 

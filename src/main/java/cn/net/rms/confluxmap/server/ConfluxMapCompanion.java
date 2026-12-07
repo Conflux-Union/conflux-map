@@ -64,6 +64,8 @@ public final class ConfluxMapCompanion {
     private volatile Map<DimensionId, QuadrantLayout> quadraLayouts = Map.of();
     private final PlayerPositionBroadcastGate playerPositionBroadcast =
         new PlayerPositionBroadcastGate();
+    private final cn.net.rms.confluxmap.server.web.WebMapPacketRateLimiter webMapPacketRateLimiter =
+        new cn.net.rms.confluxmap.server.web.WebMapPacketRateLimiter();
 
     public ConfluxMapCompanion(final ServerConfigIo configIo) {
         this.configIo = configIo;
@@ -86,7 +88,7 @@ public final class ConfluxMapCompanion {
         cn.net.rms.confluxmap.compat.PlayNetworking.registerServer(cn.net.rms.confluxmap.compat.Ids.of("confluxmap:webmap_v1"), (server,player,payload) -> {
             FabricWebMapBackend current=webMapBackend;
             if (payload.length < 2 || payload.length > 16000
-                || current != null && !current.features().allowPacket(player.getUuid())) return;
+                || !webMapPacketRateLimiter.allow(player.getUuid())) return;
             server.execute(() -> {
                 if (server.getPlayerManager().getPlayer(player.getUuid()) != player) return;
                 FabricWebMapBackend backend = webMapBackend;
@@ -105,7 +107,9 @@ public final class ConfluxMapCompanion {
             });
         });
         net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents.DISCONNECT.register((handler,server)->{
-            FabricWebMapBackend b=webMapBackend;if(b!=null)b.features().disconnect(handler.getPlayer().getUuid());
+            final UUID playerId = handler.getPlayer().getUuid();
+            webMapPacketRateLimiter.disconnect(playerId);
+            FabricWebMapBackend b=webMapBackend;if(b!=null)b.features().disconnect(playerId);
         });
         //#if MC>=12000
         //$$ net.fabricmc.fabric.api.message.v1.ServerMessageEvents.CHAT_MESSAGE.register((message,sender,params) -> {
@@ -233,6 +237,7 @@ public final class ConfluxMapCompanion {
             loadStates.clear();
         }
         sharedWaypoints = null;
+        webMapPacketRateLimiter.clear();
         ConfluxMapMod.LOGGER.info("[ConfluxMap] companion stopping");
     }
 

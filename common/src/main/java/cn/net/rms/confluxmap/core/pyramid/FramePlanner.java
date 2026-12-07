@@ -49,6 +49,12 @@ public final class FramePlanner {
 
         /** Resident and fully composed: every region the tile covers made it into the texture. */
         boolean complete(TileKey key);
+
+        /**
+         * Whether any finer tile beneath {@code key} is resident. False ends the stitch above
+         * {@code key}, so it must never be false while a finer tile is resident.
+         */
+        boolean hasResidentDescendants(TileKey key);
     }
 
     public interface Freshness {
@@ -180,6 +186,8 @@ public final class FramePlanner {
      * above LOD 0, is additionally stitched from its children (the finer ops follow the coarser
      * op, so finer coverage wins where both exist), a missing block above LOD 0 is itself
      * stitched from its children, and a block with nothing resident below it stays uncovered.
+     * That last case is one {@link TextureLookup#hasResidentDescendants} probe rather than a
+     * walk to LOD 0, which for a missing LOD-4 tile is 340 keys a frame.
      */
     private void stitchDescendants(
         final TileKey block,
@@ -187,6 +195,9 @@ public final class FramePlanner {
         final TextureLookup textures,
         final List<DrawOp> ops
     ) {
+        if (!textures.hasResidentDescendants(block)) {
+            return;
+        }
         final int childLod = block.lod() - 1;
         final int childBlocks = TileMath.blocksPerTile(childLod);
         for (int quadrantZ = 0; quadrantZ <= 1; quadrantZ++) {

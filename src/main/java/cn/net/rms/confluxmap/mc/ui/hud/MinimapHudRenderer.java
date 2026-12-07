@@ -165,7 +165,7 @@ public final class MinimapHudRenderer {
         final GuiDraw draw = GuiDraw.of(matrices);
     //#endif
         tilePainter.beginFrame();
-        final boolean fullscreenOpen = MinecraftAccess.screen(client) instanceof FullscreenMapScreen;
+        final boolean fullscreenOpen = FullscreenMapScreen.isMapScreen(MinecraftAccess.screen(client));
         final boolean containerOpen = MinecraftAccess.isContainerScreen(MinecraftAccess.screen(client));
         final boolean sessionActive = gameBridge.session().active();
         final boolean targetVisible = MinimapHudVisibility.shouldRender(

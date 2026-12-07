@@ -1067,6 +1067,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
     }
 
     private void openWebPhotoSelection() {
+        captureDraft();
         var album = new cn.net.rms.confluxmap.core.waypoint.library.WaypointMediaService.Key(
             metadataWorld, true, metadataId
         );

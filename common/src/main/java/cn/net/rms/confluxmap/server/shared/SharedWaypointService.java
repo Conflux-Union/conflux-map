@@ -455,6 +455,10 @@ public final class SharedWaypointService {
         return store.snapshot();
     }
 
+    public synchronized Optional<SharedWaypoint> find(final UUID id) {
+        return store.find(id);
+    }
+
     public synchronized List<SharedWaypointGroup> groups() {
         return store.groups();
     }

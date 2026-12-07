@@ -11,6 +11,7 @@ import cn.net.rms.confluxmap.core.predict.PredictedTileKeys;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.pyramid.FramePlanner;
 import cn.net.rms.confluxmap.core.tile.RegionCoverageMask;
+import cn.net.rms.confluxmap.core.tile.ResidentTileHierarchy;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import cn.net.rms.confluxmap.core.util.Argb;
@@ -71,6 +72,8 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
      * path and is the only way a texture moves to the fresh end.
      */
     private final AccessOrderLru<TileTexture> textures = new AccessOrderLru<>();
+    /** Answers {@link #hasResidentDescendants} for the planner's stand-in pruning. */
+    private final ResidentTileHierarchy residentHierarchy = new ResidentTileHierarchy();
     /** Access-order LRU of real tiles that composed completely transparent; holds zero GPU textures. */
     private final LinkedHashMap<TileKey, Boolean> emptyRealTiles = new LinkedHashMap<>(64, 0.75f, true);
     /**
@@ -228,6 +231,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             entry = new TileTexture(new NativeImageBackedTexture(TILE_SIZE, TILE_SIZE, false), update.key().lod());
             //#endif
             textures.put(key, entry);
+            residentHierarchy.onAdded(key);
             // Guard the fresh texture against same-frame eviction; tiles nothing draws lose
             // the guard on the next frame's roll.
             drawnThisFrame.add(key);
@@ -408,6 +412,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
                 continue;
             }
             it.remove();
+            residentHierarchy.onRemoved(oldest.getKey());
             oldest.getValue().texture.close();
             // Nothing holds this tile's pixels any more, so the composer must stop refreshing it
             // and go back to composing it in full when bind() next asks for it.
@@ -428,6 +433,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             while (over > 0 && it.hasNext()) {
                 final Map.Entry<TileKey, TileTexture> oldest = it.next();
                 it.remove();
+                residentHierarchy.onRemoved(oldest.getKey());
                 oldest.getValue().texture.close();
                 tiles.forgetTile(oldest.getKey());
                 over--;
@@ -487,6 +493,11 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
         return textures.containsKey(key);
     }
 
+    /** Whether any finer tile beneath {@code key} currently has a resident GPU texture. */
+    public boolean hasResidentDescendants(final TileKey key) {
+        return residentHierarchy.hasResidentDescendants(key);
+    }
+
     /**
      * Read-only: resident and fully composed - every region the tile covers made it into the
      * texture - so the planner can draw it without a stand-in. Predicted tiles complete
@@ -529,6 +540,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             it.remove();
         }
         textures.clear();
+        residentHierarchy.clear();
         for (final TileKey emptyKey : emptyRealTiles.keySet()) {
             tiles.forgetTile(emptyKey);
         }
@@ -555,6 +567,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             if (PredictedTileKeys.isPredicted(entry.getKey())) {
                 entry.getValue().texture.close();
                 it.remove();
+                residentHierarchy.onRemoved(entry.getKey());
                 tiles.forgetTile(entry.getKey());
                 released++;
             }
@@ -562,8 +575,8 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
         if (released > 0) {
             ConfluxMapMod.LOGGER.info("TileTextureManager: released {} predicted tile textures", released);
         }
-        drawnThisFrame.clear();
-        drawnLastFrame.clear();
+        drawnThisFrame.removeIf(PredictedTileKeys::isPredicted);
+        drawnLastFrame.removeIf(PredictedTileKeys::isPredicted);
     }
 
     /** Test-support only: snapshot of the keys with a resident GPU texture (monitor-guarded). */
@@ -593,8 +606,9 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             final Map.Entry<TileKey, TileTexture> entry = it.next();
             if (entry.getKey().lod() > 0) {
                 entry.getValue().texture.close();
-                tiles.forgetTile(entry.getKey());
                 it.remove();
+                residentHierarchy.onRemoved(entry.getKey());
+                tiles.forgetTile(entry.getKey());
                 released++;
             }
         }

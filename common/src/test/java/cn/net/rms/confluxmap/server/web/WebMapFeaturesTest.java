@@ -120,6 +120,11 @@ final class WebMapFeaturesTest {
             features.handle(player, "Alex", () -> true, () -> true, request,
                 data -> repliesFromReview.add(JsonParser.parseString(new String(data, StandardCharsets.UTF_8))
                     .getAsJsonObject()), message -> {});
+            // Review thumbnail generation now runs asynchronously off the game thread.
+            assertEquals(1, repliesFromReview.size());
+            final Runnable reviewReply = gameTasks.poll(5, TimeUnit.SECONDS);
+            assertNotNull(reviewReply);
+            reviewReply.run();
             JsonObject preview = repliesFromReview.get(1);
             assertEquals(imageId, preview.get("id").getAsString());
             assertEquals(waypoint.toString(), preview.get("waypoint").getAsString());
@@ -240,6 +245,133 @@ final class WebMapFeaturesTest {
         assertTrue(ServerConfigControl.handle(invalid, config, true, () -> true, applied::incrementAndGet, reply));
         assertTrue(replies.get(0).contains("Invalid setting"));
         assertEquals(1, applied.get());
+    }
+
+    @Test
+    void deletedWaypointsPruneOrphanedImagesFromMemoryAndDisk() throws Exception {
+        final WebMapConfig config = new WebMapConfig();
+        final UUID waypoint = UUID.randomUUID();
+        final UUID player = UUID.randomUUID();
+        final AtomicBoolean waypointExists = new AtomicBoolean(true);
+        final LinkedBlockingQueue<Runnable> gameTasks = new LinkedBlockingQueue<>();
+        final List<String> replies = new ArrayList<>();
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB), "png", bytes));
+
+        try (WebMapFeatures features = new WebMapFeatures(
+                config, directory, id -> waypointExists.get() && waypoint.equals(id),
+                () -> true, gameTasks::add, message -> {})) {
+            send(features, player, new AtomicBoolean(true),
+                "{\"type\":\"image-start\",\"waypoint\":\"" + waypoint + "\",\"length\":" + bytes.size() + "}",
+                replies);
+            send(features, player, new AtomicBoolean(true),
+                "{\"type\":\"image-chunk\",\"data\":\"" + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "\"}",
+                replies);
+            send(features, player, new AtomicBoolean(true), "{\"type\":\"image-finish\"}", replies);
+            final Runnable finish = gameTasks.poll(5, TimeUnit.SECONDS);
+            assertNotNull(finish);
+            finish.run();
+
+            final var limits = new WebMapManifest.Limits(16, 100);
+            final WebMapFeatures.FeatureSnapshot before = features.featureSnapshot(limits);
+            final WebMapFeatures.FeatureSnapshot cached = features.featureSnapshot(limits);
+            assertEquals(before.imageRevision(), cached.imageRevision());
+            assertEquals(before.imagesJson(), cached.imagesJson());
+            assertTrue(before.imagesJson().contains(waypoint.toString()));
+
+            waypointExists.set(false);
+            features.pruneOrphans();
+            final WebMapFeatures.FeatureSnapshot after = features.featureSnapshot(limits);
+            assertTrue(after.imageRevision() > before.imageRevision());
+            assertFalse(after.imagesJson().contains(waypoint.toString()));
+            try (var stream = java.nio.file.Files.list(directory)) {
+                assertEquals(0L, stream.count());
+            }
+        }
+    }
+
+    @Test
+    void failedGameThreadDeliveryStillReleasesProcessingSlot() throws Exception {
+        final WebMapConfig config = new WebMapConfig();
+        final UUID waypoint = UUID.randomUUID();
+        final UUID player = UUID.randomUUID();
+        final java.util.concurrent.CountDownLatch dispatchAttempted = new java.util.concurrent.CountDownLatch(1);
+        final List<String> replies = new ArrayList<>();
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB), "png", bytes));
+
+        try (WebMapFeatures features = new WebMapFeatures(
+                config, directory, waypoint::equals, () -> true,
+                task -> {
+                    dispatchAttempted.countDown();
+                    throw new RuntimeException("simulated dispatch failure");
+                },
+                message -> {})) {
+            final String start = "{\"type\":\"image-start\",\"waypoint\":\"" + waypoint + "\",\"length\":" + bytes.size() + "}";
+            final String chunk = "{\"type\":\"image-chunk\",\"data\":\"" + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "\"}";
+            send(features, player, new AtomicBoolean(true), start, replies);
+            send(features, player, new AtomicBoolean(true), chunk, replies);
+            send(features, player, new AtomicBoolean(true), "{\"type\":\"image-finish\"}", replies);
+
+            assertTrue(dispatchAttempted.await(5, TimeUnit.SECONDS));
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            boolean acceptedAgain = false;
+            while (System.nanoTime() < deadline) {
+                replies.clear();
+                send(features, player, new AtomicBoolean(true), start, replies);
+                if (replies.isEmpty()) {
+                    acceptedAgain = true;
+                    break;
+                }
+                Thread.sleep(10L);
+            }
+            assertTrue(acceptedAgain, "processing slot should be released even when gameThread dispatch fails");
+        }
+    }
+
+    @Test
+    void disablingSharedWaypointsHidesImagesWithoutDeletingFiles() throws Exception {
+        final WebMapConfig config = new WebMapConfig();
+        final UUID waypoint = UUID.randomUUID();
+        final UUID player = UUID.randomUUID();
+        final AtomicBoolean sharedEnabled = new AtomicBoolean(true);
+        final LinkedBlockingQueue<Runnable> gameTasks = new LinkedBlockingQueue<>();
+        final List<String> replies = new ArrayList<>();
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB), "png", bytes));
+
+        try (WebMapFeatures features = new WebMapFeatures(
+                config, directory, waypoint::equals, () -> true, gameTasks::add, message -> {})) {
+            features.setWaypointCatalogState(sharedEnabled::get, () -> true);
+            send(features, player, new AtomicBoolean(true),
+                "{\"type\":\"image-start\",\"waypoint\":\"" + waypoint + "\",\"length\":" + bytes.size() + "}",
+                replies);
+            send(features, player, new AtomicBoolean(true),
+                "{\"type\":\"image-chunk\",\"data\":\"" + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "\"}",
+                replies);
+            send(features, player, new AtomicBoolean(true), "{\"type\":\"image-finish\"}", replies);
+            final Runnable finish = gameTasks.poll(5, TimeUnit.SECONDS);
+            assertNotNull(finish);
+            finish.run();
+
+            final var limits = new WebMapManifest.Limits(16, 100);
+            final WebMapFeatures.FeatureSnapshot enabledSnapshot = features.featureSnapshot(limits);
+            assertTrue(enabledSnapshot.imagesJson().contains(waypoint.toString()));
+
+            sharedEnabled.set(false);
+            features.pruneOrphans();
+            final WebMapFeatures.FeatureSnapshot disabledSnapshot = features.featureSnapshot(limits);
+            assertTrue(disabledSnapshot.imageRevision() > enabledSnapshot.imageRevision());
+            assertFalse(disabledSnapshot.imagesJson().contains(waypoint.toString()));
+            try (var stream = java.nio.file.Files.list(directory)) {
+                assertEquals(2L, stream.count(), "disabling shareWaypoints must not delete stored image files");
+            }
+
+            sharedEnabled.set(true);
+            final WebMapFeatures.FeatureSnapshot restoredSnapshot = features.featureSnapshot(limits);
+            assertTrue(restoredSnapshot.imageRevision() > disabledSnapshot.imageRevision());
+            assertTrue(restoredSnapshot.imagesJson().contains(waypoint.toString()));
+        }
     }
 
     private static void send(

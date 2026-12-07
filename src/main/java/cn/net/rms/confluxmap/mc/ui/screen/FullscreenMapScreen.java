@@ -141,6 +141,15 @@ import net.minecraft.util.math.MathHelper;
  */
 public final class FullscreenMapScreen extends ConfluxScreen {
 
+    /**
+     * Whether {@code screen} is a fullscreen map surface (either {@link FullscreenMapScreen}
+     * itself or a {@link SplitMapScreen} that embeds it) and therefore owns the active map
+     * viewport instead of the HUD minimap.
+     */
+    public static boolean isMapScreen(final Screen screen) {
+        return screen instanceof FullscreenMapScreen || screen instanceof SplitMapScreen;
+    }
+
     private static final double DEFAULT_SCALE = 2.0;
     private static final double ZOOM_STEP = 1.26;
     private static final int DEFAULT_CANDIDATE_WAYPOINT_Y = 64;
@@ -223,8 +232,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private static final int CHUNK_HIGHLIGHT_BORDER = 0x66FFFFFF;
     /** Below this on-screen chunk width, skip the chunk grid/highlight entirely to avoid moire noise when zoomed out. */
     private static final double MIN_CHUNK_GRID_SPACING_PX = 6.0;
-    /** Half of the ~9px-across VoxelMap-style marker (deliverable C) - slightly larger than the minimap's ~7px. */
-    private static final float MARKER_HALF_SIZE = 4.5f;
     /** Blocks-per-pixel threshold below which every marker's name shows continuously, not just on hover (deliverable C). */
     private static final double NAME_LABEL_MAX_SCALE = 2.0;
     private static final double HOVER_RADIUS_PX = 6.0;
@@ -2800,11 +2807,17 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             ),
             cellSize
         );
-        double bestHoverDistance = 8.0;
+        final float iconSize = config.predictionStructureIconSize;
+        final float iconHalf = iconSize * 0.5f;
+        final boolean borderEnabled = config.predictionStructureBorderEnabled;
+        final int borderThickness = config.predictionStructureBorderThickness;
+        final int candidateBorderArgb = config.predictionStructureCandidateBorderColor.argb();
+        final int verifiedBorderArgb = config.predictionStructureVerifiedBorderColor.argb();
+        double bestHoverDistance = Math.max(8.0, iconHalf);
         for (final StructureIndex.Marker marker : visibleMarkers) {
             final float screenX = (float) (width / 2.0 + (marker.blockX() - centerX) * pxPerBlock);
             final float screenY = (float) (height / 2.0 + (marker.blockZ() - centerZ) * pxPerBlock);
-            if (mapOverlayIntersectsUi(MapOverlayBounds.structureIcon(screenX, screenY))) {
+            if (mapOverlayIntersectsUi(MapOverlayBounds.structureIcon(screenX, screenY, iconSize))) {
                 continue;
             }
             final double hoverDistance = Math.hypot(mouseX - screenX, mouseY - screenY);
@@ -2816,19 +2829,23 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         for (final StructureIndex.Marker marker : visibleMarkers) {
             final float screenX = (float) (width / 2.0 + (marker.blockX() - centerX) * pxPerBlock);
             final float screenY = (float) (height / 2.0 + (marker.blockZ() - centerZ) * pxPerBlock);
-            if (screenX < -8 || screenX > width + 8 || screenY < -8 || screenY > height + 8) {
+            if (screenX < -iconHalf || screenX > width + iconHalf
+                || screenY < -iconHalf || screenY > height + iconHalf) {
                 continue;
             }
             final boolean hovered = marker.equals(hoveredStructure);
             final MapOverlayBounds iconBounds = MapOverlayBounds.structureIcon(
-                screenX, screenY
+                screenX, screenY, iconSize
             );
             if (!mapOverlayIntersectsUi(iconBounds)) {
-                StructureMarkerRenderer.draw(draw, marker, screenX, screenY, hovered);
+                StructureMarkerRenderer.draw(
+                    draw, marker, screenX, screenY, hovered,
+                    iconSize, borderEnabled, borderThickness, candidateBorderArgb, verifiedBorderArgb
+                );
             }
             if (hovered) {
                 final var label = Texts.translatable(marker.translationKey());
-                final float labelX = screenX + 10f;
+                final float labelX = screenX + iconHalf + 1f;
                 final float labelY = screenY - 4f;
                 final MapOverlayBounds labelBounds = MapOverlayBounds.text(
                     labelX, labelY, this.textRenderer.getWidth(label), this.textRenderer.fontHeight
@@ -3052,26 +3069,28 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final Optional<PlayerView> playerView
     ) {
         final DimensionId currentDimension = viewSession().dimension();
+        final float markerHalfSize = config.waypointMapIconSize * 0.5f;
+        final double hoverRadius = Math.max(HOVER_RADIUS_PX, markerHalfSize + 1.5);
         final double pxPerBlock = 1.0 / scale;
         final List<ScreenMarker> markers = new ArrayList<>();
         final List<WaypointRenderEntry> waypoints = waypointsForRender(currentDimension);
         for (final WaypointRenderEntry waypoint : waypoints) {
             final float screenX = (float) (width / 2.0 + (waypoint.x() - centerX) * pxPerBlock);
             final float screenY = (float) (height / 2.0 + (waypoint.z() - centerZ) * pxPerBlock);
-            if (screenX < -MARKER_HALF_SIZE || screenX > width + MARKER_HALF_SIZE
-                || screenY < -MARKER_HALF_SIZE || screenY > height + MARKER_HALF_SIZE) {
+            if (screenX < -markerHalfSize || screenX > width + markerHalfSize
+                || screenY < -markerHalfSize || screenY > height + markerHalfSize) {
                 continue;
             }
             markers.add(new ScreenMarker(waypoint, screenX, screenY));
         }
 
         ScreenMarker hovered = null;
-        double bestHoverDist = HOVER_RADIUS_PX;
+        double bestHoverDist = hoverRadius;
         for (final ScreenMarker marker : markers) {
             final double hoverDist = Math.hypot(mouseX - marker.screenX(), mouseY - marker.screenY());
             if (hoverDist <= bestHoverDist
-                && !mapOverlayIntersectsUi(marker.screenX() - MARKER_HALF_SIZE, marker.screenY() - MARKER_HALF_SIZE,
-                    marker.screenX() + MARKER_HALF_SIZE, marker.screenY() + MARKER_HALF_SIZE)) {
+                && !mapOverlayIntersectsUi(marker.screenX() - markerHalfSize, marker.screenY() - markerHalfSize,
+                    marker.screenX() + markerHalfSize, marker.screenY() + markerHalfSize)) {
                 bestHoverDist = hoverDist;
                 hovered = marker;
             }
@@ -3083,7 +3102,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         if (hovered == null) waypointHover.track(null, 0, 0, 0, mouseX, mouseY);
         else waypointHover.track(hoveredWaypoint, Math.round(hovered.screenX()), Math.round(hovered.screenY()),
-            (int) HOVER_RADIUS_PX, mouseX, mouseY);
+            (int) Math.ceil(hoverRadius), mouseX, mouseY);
         final boolean hasHighlight = waypointHighlightState.hasRenderableTarget(
             waypoints, currentDimension
         );
@@ -3095,20 +3114,20 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             final WaypointVerticalRelation relation = playerView
                 .map(player -> WaypointVerticalRelation.between(waypoint.y(), player.y()))
                 .orElse(WaypointVerticalRelation.NONE);
-            final float markerLeft = marker.screenX() - MARKER_HALF_SIZE - 1f;
-            final float markerTop = marker.screenY() - MARKER_HALF_SIZE - 1f;
-            final float markerRight = marker.screenX() + MARKER_HALF_SIZE + 1f;
-            final float markerBottom = marker.screenY() + MARKER_HALF_SIZE + 1f;
+            final float markerLeft = marker.screenX() - markerHalfSize - 1f;
+            final float markerTop = marker.screenY() - markerHalfSize - 1f;
+            final float markerRight = marker.screenX() + markerHalfSize + 1f;
+            final float markerBottom = marker.screenY() + markerHalfSize + 1f;
             if (!mapOverlayIntersectsUi(markerLeft, markerTop, markerRight, markerBottom)) {
                 WaypointMarkerRenderer.draw(
                     draw, this.client.textRenderer, waypoint, marker.screenX(), marker.screenY(),
-                    MARKER_HALF_SIZE, visibilityAlpha(selected, hasHighlight), isHovered, relation
+                    markerHalfSize, visibilityAlpha(selected, hasHighlight), isHovered, relation
                 );
             }
             waypointPhotoOverlay.draw(draw, this, mapPhotoMarkers, this.textRenderer, waypoint,
                 marker.screenX(), marker.screenY(), mouseX, mouseY);
             if (scale <= NAME_LABEL_MAX_SCALE || isHovered) {
-                final float labelX = marker.screenX() + MARKER_HALF_SIZE + 2;
+                final float labelX = marker.screenX() + markerHalfSize + 2;
                 final float labelY = marker.screenY() - 4;
                 final float labelRight = labelX + this.textRenderer.getWidth(waypoint.name());
                 final float labelBottom = labelY + this.textRenderer.fontHeight;
@@ -3223,26 +3242,27 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (entries.isEmpty()) {
             return;
         }
+        final float markerHalfSize = config.waypointMapIconSize * 0.5f;
         final double pxPerBlock = 1.0 / scale;
         for (final WaypointRenderEntry marker : entries) {
             final float screenX = (float) (width / 2.0 + (marker.x() - centerX) * pxPerBlock);
             final float screenY = (float) (height / 2.0 + (marker.z() - centerZ) * pxPerBlock);
-            if (screenX < -MARKER_HALF_SIZE || screenX > width + MARKER_HALF_SIZE
-                || screenY < -MARKER_HALF_SIZE || screenY > height + MARKER_HALF_SIZE) {
+            if (screenX < -markerHalfSize || screenX > width + markerHalfSize
+                || screenY < -markerHalfSize || screenY > height + markerHalfSize) {
                 continue;
             }
             if (!mapOverlayIntersectsUi(
-                screenX - MARKER_HALF_SIZE - 1f, screenY - MARKER_HALF_SIZE - 1f,
-                screenX + MARKER_HALF_SIZE + 1f, screenY + MARKER_HALF_SIZE + 1f
+                screenX - markerHalfSize - 1f, screenY - markerHalfSize - 1f,
+                screenX + markerHalfSize + 1f, screenY + markerHalfSize + 1f
             )) {
                 WaypointMarkerRenderer.draw(
                     draw, this.textRenderer, marker, screenX, screenY,
-                    MARKER_HALF_SIZE, 1f, false, WaypointVerticalRelation.NONE
+                    markerHalfSize, 1f, false, WaypointVerticalRelation.NONE
                 );
             }
             if (scale <= NAME_LABEL_MAX_SCALE) {
                 final String label = marker.name();
-                final float labelX = screenX + MARKER_HALF_SIZE + 2;
+                final float labelX = screenX + markerHalfSize + 2;
                 final float labelY = screenY - 4;
                 final float labelRight = labelX + this.textRenderer.getWidth(label);
                 final float labelBottom = labelY + this.textRenderer.fontHeight;

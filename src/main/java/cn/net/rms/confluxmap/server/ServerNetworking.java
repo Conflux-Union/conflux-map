@@ -27,7 +27,6 @@ import cn.net.rms.confluxmap.core.net.Message;
 import cn.net.rms.confluxmap.core.net.MsgCodec;
 import cn.net.rms.confluxmap.core.net.NegotiatedMapSync;
 import cn.net.rms.confluxmap.core.net.Proto;
-import cn.net.rms.confluxmap.core.net.PolicyUpdateS2C;
 import cn.net.rms.confluxmap.core.net.ProtoException;
 import cn.net.rms.confluxmap.core.net.PlayerPositionsS2C;
 import cn.net.rms.confluxmap.core.net.ServerInstanceS2C;
@@ -476,14 +475,18 @@ public final class ServerNetworking {
 
     void broadcastSettings(final MinecraftServer server) {
         final ServerConfig config = companion.config();
-        final HelloPolicyS2C.Flags flags = policyFlags(config);
-        final HelloPolicyS2C.Budgets budgets = CompanionPolicy.budgets(config);
-        for (final ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
-            final NegotiatedMapSync session = peerSession(player);
-            if (session != null) {
-                sendNegotiated(player, session, new PolicyUpdateS2C(compatibleFlags(flags, session), budgets));
+        CompanionPolicy.forEachNegotiatedPolicyUpdate(
+            server.getPlayerManager().getPlayerList(),
+            ServerPlayerEntity::getUuid,
+            peerSessions,
+            policyFlags(config),
+            CompanionPolicy.budgets(config),
+            (player, session, update) -> {
+                if (PlayNetworking.canSendServer(player, CHANNEL)) {
+                    sendNegotiated(player, session, update);
+                }
             }
-        }
+        );
     }
 
     private HelloPolicyS2C buildPolicy(
