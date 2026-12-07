@@ -392,6 +392,10 @@ abstract class CandidateQueryScreen<R> extends SplitMapScreen {
     @Override
     public void removed() {
         queryGeneration++;
+        if (searching) {
+            searching = false;
+            statusKey = null;
+        }
         super.removed();
     }
 
