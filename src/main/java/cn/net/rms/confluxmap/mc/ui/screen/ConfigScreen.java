@@ -203,7 +203,7 @@ public final class ConfigScreen extends ConfluxScreen {
         );
         if (currentRadarAccess != radarAccess) {
             radarAccess = currentRadarAccess;
-            if (category == Category.RADAR || searching()) {
+            if (category == Category.RADAR || category == Category.MARKERS || searching()) {
                 rebuild();
             }
         }
@@ -213,7 +213,7 @@ public final class ConfigScreen extends ConfluxScreen {
             || currentManualSeedAvailable != manualSeedAvailable) {
             predictionAccess = currentPredictionAccess;
             manualSeedAvailable = currentManualSeedAvailable;
-            if (category == Category.PREDICTION || searching()) {
+            if (category == Category.PREDICTION || category == Category.MARKERS || searching()) {
                 rebuild();
             }
         }

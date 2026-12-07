@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 import cn.net.rms.confluxmap.compat.MinecraftAccess;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.compat.Widgets;
+import cn.net.rms.confluxmap.core.net.shared.SharedWaypointProto;
 import cn.net.rms.confluxmap.mc.net.WebMapClient;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import java.util.List;
@@ -40,11 +41,7 @@ final class ServerSettingScreen extends ConfluxScreen {
         top = Math.max(8, height / 2 - (choices.isEmpty() ? 46 : 16 + choices.size() * 12));
         if (choices.isEmpty()) {
             min = key.equals("minRequestIntervalMs") ? 0 : 1;
-            max = switch (key) {
-                case "maxTilesPerRequest" -> 255;
-                case "minRequestIntervalMs" -> 60_000;
-                default -> Integer.parseInt(WebMapClient.setting("maxSharedWaypointsPerWorld"));
-            };
+            max = maxLimitFor(key, WebMapClient.setting("maxSharedWaypointsPerWorld"));
             final String current = field == null ? WebMapClient.setting(key) : Widgets.text(field);
             field = addDrawableChild(new TextFieldWidget(this.textRenderer, x, top + 34, w, 20, getTitle()));
             field.setMaxLength(10);
@@ -107,6 +104,34 @@ final class ServerSettingScreen extends ConfluxScreen {
     private void drawCentered(final GuiDraw draw, final Text text, final int y) {
         final String label = text.getString();
         draw.drawTextWithShadow(this.textRenderer, label, (width - this.textRenderer.getWidth(label)) / 2, y, 0xFFFFFFFF);
+    }
+
+    static int maxLimitFor(final String key, final String maxPerWorldSetting) {
+        return switch (key) {
+            case "maxTilesPerRequest" -> 255;
+            case "minRequestIntervalMs" -> 60_000;
+            default -> {
+                if (maxPerWorldSetting != null && !maxPerWorldSetting.isBlank()) {
+                    try {
+                        yield Math.max(1, Integer.parseInt(maxPerWorldSetting.strip()));
+                    } catch (final NumberFormatException ignored) {
+                    }
+                }
+                yield SharedWaypointProto.MAX_SNAPSHOT_WAYPOINTS;
+            }
+        };
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (!WebMapClient.canEditSettings()) {
+            onClose();
+            return;
+        }
+        if (field != null) {
+            Widgets.tick(field);
+        }
     }
 
     @Override

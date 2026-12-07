@@ -1195,20 +1195,22 @@ final class ConfigRows {
                 Math.max(80, screen.rowWidth - labelWidth), ConfigScreen.ROW_HEIGHT - 2, Texts.literal("")
             );
             field.setMaxLength(256);
+            final String initialTexture = config.portalIconTexture(kind);
+            Widgets.setText(field, initialTexture);
             //#if MC>=260100
-            //$$ final String[] lastValid = {config.portalIconTexture(kind)};
+            //$$ final String[] lastValid = {validIconTextureInput(initialTexture) ? initialTexture : ""};
             //$$ field.setResponder(text -> {
             //$$     if (validIconTextureInput(text)) {
             //$$         lastValid[0] = text;
+            //$$         config.setPortalIconTexture(kind, text);
             //$$     } else {
             //$$         field.setValue(lastValid[0]);
             //$$     }
             //$$ });
             //#else
             field.setTextPredicate(ConfigRows::validIconTextureInput);
-            //#endif
-            Widgets.setText(field, config.portalIconTexture(kind));
             Widgets.setChangedListener(field, text -> config.setPortalIconTexture(kind, text));
+            //#endif
             screen.addRowWidget(field);
             screen.setHoverTooltip(field, "confluxmap.config.portals.icon_texture.tooltip");
             textFields.add(field);
