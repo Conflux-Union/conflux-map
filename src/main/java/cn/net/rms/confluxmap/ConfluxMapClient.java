@@ -432,7 +432,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         radarScanner = new EntityRadarScanner(
             client, config, radarViewRange, companionSession::entityRadarAllowed
         );
-        entityIconManager = new EntityIconManager(executors.workers());
+        entityIconManager = new EntityIconManager(executors.side());
         playerTrail = new PlayerTrail();
         playerTrailTracker = new PlayerTrailTracker(client, config, sessionGuard, playerTrail);
         waypointService = new WaypointService(waypointRoot, executors, ConfluxMapMod.LOGGER);
@@ -617,8 +617,8 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
         ClientLifecycleEvents.CLIENT_STOPPING.register(client2 -> shutdown());
         ConfluxMapMod.LOGGER.info(
-            "Conflux Map client services started ({} workers, worker threads mode {}, cpu: {})",
-            executors.workerCount(), config.workerThreadMode.toString().toLowerCase(Locale.ROOT), cpuTopology.description()
+            "Conflux Map client services started ({} threads per pool, worker threads mode {}, cpu: {})",
+            executors.tileThreads(), config.workerThreadMode.toString().toLowerCase(Locale.ROOT), cpuTopology.description()
         );
     }
 

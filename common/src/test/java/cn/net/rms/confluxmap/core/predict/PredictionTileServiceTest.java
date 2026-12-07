@@ -208,10 +208,10 @@ class PredictionTileServiceTest {
 
         // Block every worker: pump() counts a tile in-flight at dispatch, not execution, so the
         // dirty queue holds exactly what the composition limit held back.
-        final CountDownLatch workersBusy = new CountDownLatch(executors.workerCount());
+        final CountDownLatch workersBusy = new CountDownLatch(executors.tileThreads());
         final CountDownLatch releaseWorkers = new CountDownLatch(1);
-        for (int i = 0; i < executors.workerCount(); i++) {
-            executors.workers().execute(() -> {
+        for (int i = 0; i < executors.tileThreads(); i++) {
+            executors.tiles().execute(() -> {
                 workersBusy.countDown();
                 try {
                     releaseWorkers.await();
@@ -265,7 +265,7 @@ class PredictionTileServiceTest {
         final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
         final TileKey deadKey = new TileKey(WORLD, DIM, "surface!pred", 0, 0, 0);
 
-        final CountDownLatch workersBusy = new CountDownLatch(executors.workerCount());
+        final CountDownLatch workersBusy = new CountDownLatch(executors.tileThreads());
         final CountDownLatch releaseWorkers = new CountDownLatch(1);
         blockEveryWorker(executors, workersBusy, releaseWorkers);
         try {
@@ -295,7 +295,7 @@ class PredictionTileServiceTest {
                     + " table: tracked=" + predictionTiles.trackedKeysForTest());
 
             // The next demand refresh must not resurrect the dead node as demand work.
-            final CountDownLatch workersBusyAgain = new CountDownLatch(executors.workerCount());
+            final CountDownLatch workersBusyAgain = new CountDownLatch(executors.tileThreads());
             final CountDownLatch releaseWorkersAgain = new CountDownLatch(1);
             blockEveryWorker(executors, workersBusyAgain, releaseWorkersAgain);
             try {
@@ -322,8 +322,8 @@ class PredictionTileServiceTest {
         final CountDownLatch workersBusy,
         final CountDownLatch release
     ) {
-        for (int i = 0; i < executors.workerCount(); i++) {
-            executors.workers().execute(() -> {
+        for (int i = 0; i < executors.tileThreads(); i++) {
+            executors.tiles().execute(() -> {
                 workersBusy.countDown();
                 try {
                     release.await();
@@ -1058,7 +1058,7 @@ class PredictionTileServiceTest {
         );
         predictionTiles.bindCorrectionStore(new CorrectionStore(tempDir));
         final TileKey key = new TileKey(WORLD, DIM, "surface!pred", 0, 0, 0);
-        final CountDownLatch workersReady = new CountDownLatch(executors.workerCount());
+        final CountDownLatch workersReady = new CountDownLatch(executors.tileThreads());
         final CountDownLatch releaseWorkers = new CountDownLatch(1);
 
         try {
@@ -1067,8 +1067,8 @@ class PredictionTileServiceTest {
             awaitIdle(predictionTiles);
             assertTrue(predictionTiles.predictedBiomeAt(DIM, 0, 0, 0).isPresent());
 
-            for (int i = 0; i < executors.workerCount(); i++) {
-                executors.workers().execute(() -> {
+            for (int i = 0; i < executors.tileThreads(); i++) {
+                executors.tiles().execute(() -> {
                     workersReady.countDown();
                     try {
                         releaseWorkers.await();
@@ -1985,10 +1985,10 @@ class PredictionTileServiceTest {
 
         // Occupy every worker thread with a blocker before queuing anything real, so pump()'s
         // synchronous dirty->inFlight drain can be inspected without racing a real composition.
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch release = new CountDownLatch(1);
         for (int i = 0; i < cap; i++) {
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     release.await();
                 } catch (final InterruptedException ignored) {
@@ -2049,10 +2049,10 @@ class PredictionTileServiceTest {
         final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
         sessionGuard.begin(WORLD, DIM);
 
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch release = new CountDownLatch(1);
         for (int i = 0; i < cap; i++) {
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     release.await();
                 } catch (final InterruptedException ignored) {
@@ -2095,12 +2095,12 @@ class PredictionTileServiceTest {
         predictionTiles.bindCorrectionStore(new CorrectionStore(tempDir));
         sessionGuard.begin(WORLD, DIM);
 
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch[] releaseWorkers = new CountDownLatch[cap];
         for (int i = 0; i < cap; i++) {
             releaseWorkers[i] = new CountDownLatch(1);
             final CountDownLatch mine = releaseWorkers[i];
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     mine.await();
                 } catch (final InterruptedException ignored) {
@@ -2156,10 +2156,10 @@ class PredictionTileServiceTest {
         final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
         sessionGuard.begin(WORLD, DIM);
 
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch release = new CountDownLatch(1);
         for (int i = 0; i < cap; i++) {
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     release.await();
                 } catch (final InterruptedException ignored) {
@@ -2211,10 +2211,10 @@ class PredictionTileServiceTest {
         final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
         sessionGuard.begin(WORLD, DIM);
 
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch release = new CountDownLatch(1);
         for (int i = 0; i < cap; i++) {
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     release.await();
                 } catch (final InterruptedException ignored) {
@@ -2278,12 +2278,12 @@ class PredictionTileServiceTest {
         // One latch per worker, and only the first is ever released during the observation:
         // every remaining composition then serializes through that single freed thread, so
         // the upload order pins the dispatcher's real choices (not a parallel-compose race).
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch[] releaseWorkers = new CountDownLatch[cap];
         for (int i = 0; i < cap; i++) {
             releaseWorkers[i] = new CountDownLatch(1);
             final CountDownLatch mine = releaseWorkers[i];
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     mine.await();
                 } catch (final InterruptedException ignored) {
@@ -2344,12 +2344,12 @@ class PredictionTileServiceTest {
 
         // Same pinning discipline as menuTargetTilesComposeAheadOfBackgroundRequests: one latch
         // per worker, only the first released, so uploads serialize the dispatcher's choices.
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch[] releaseWorkers = new CountDownLatch[cap];
         for (int i = 0; i < cap; i++) {
             releaseWorkers[i] = new CountDownLatch(1);
             final CountDownLatch mine = releaseWorkers[i];
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     mine.await();
                 } catch (final InterruptedException ignored) {
@@ -2427,12 +2427,12 @@ class PredictionTileServiceTest {
         predictionTiles.bindCorrectionStore(new CorrectionStore(tempDir));
         sessionGuard.begin(WORLD, DIM);
 
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch[] releaseWorkers = new CountDownLatch[cap];
         for (int i = 0; i < cap; i++) {
             releaseWorkers[i] = new CountDownLatch(1);
             final CountDownLatch mine = releaseWorkers[i];
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     mine.await();
                 } catch (final InterruptedException ignored) {
@@ -2488,8 +2488,8 @@ class PredictionTileServiceTest {
         final TileKey key = new TileKey(WORLD, DIM, "surface!pred", 0, 0, 0);
 
         final CountDownLatch release = new CountDownLatch(1);
-        for (int i = 0; i < executors.workerCount(); i++) {
-            executors.workers().execute(() -> {
+        for (int i = 0; i < executors.tileThreads(); i++) {
+            executors.tiles().execute(() -> {
                 try {
                     release.await();
                 } catch (final InterruptedException ignored) {
@@ -2501,7 +2501,7 @@ class PredictionTileServiceTest {
 
         try {
             // Occupy every composition slot so the observed request stays queued in `dirty`.
-            for (int i = 0; i < executors.workerCount(); i++) {
+            for (int i = 0; i < executors.tileThreads(); i++) {
                 predictionTiles.requestTile(new TileKey(WORLD, DIM, "surface!pred", 0, 100 + i, 100));
             }
             final ColumnStore.SurfaceLookup before = predictionTiles.predictedSurfaceAt(DIM, 0, 5, 5);
@@ -2783,10 +2783,10 @@ class PredictionTileServiceTest {
         final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
         sessionGuard.begin(WORLD, DIM);
 
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch release = new CountDownLatch(1);
         for (int i = 0; i < cap; i++) {
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     release.await();
                 } catch (final InterruptedException ignored) {

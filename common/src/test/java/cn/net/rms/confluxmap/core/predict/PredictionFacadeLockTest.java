@@ -147,7 +147,7 @@ class PredictionFacadeLockTest {
      */
     private static void awaitComposeSettled(final MapExecutors executors) throws InterruptedException {
         final CountDownLatch settled = new CountDownLatch(1);
-        executors.workers().execute(settled::countDown);
+        executors.tiles().execute(settled::countDown);
         assertTrue(settled.await(2, TimeUnit.SECONDS), "compose tail never drained");
     }
 

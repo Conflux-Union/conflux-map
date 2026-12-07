@@ -202,7 +202,7 @@ class PredictedTileSourceBarrierTimeoutTest {
         // place only five workers.
         final CountDownLatch blocker = new CountDownLatch(1);
         final AtomicBoolean blockerStarted = new AtomicBoolean();
-        h.executors.workers().execute(() -> {
+        h.executors.tiles().execute(() -> {
             blockerStarted.set(true);
             try {
                 blocker.await(30, TimeUnit.SECONDS);
@@ -285,7 +285,7 @@ class PredictedTileSourceBarrierTimeoutTest {
             // compose tasks place and the sixth queues behind the blocker.
             final CountDownLatch blocker = new CountDownLatch(1);
             final AtomicBoolean blockerStarted = new AtomicBoolean();
-            h.executors.workers().execute(() -> {
+            h.executors.tiles().execute(() -> {
                 blockerStarted.set(true);
                 try {
                     blocker.await(30, TimeUnit.SECONDS);
@@ -350,7 +350,7 @@ class PredictedTileSourceBarrierTimeoutTest {
             // compose tasks place; the first placed member builds the wave's composer.
             final CountDownLatch blocker = new CountDownLatch(1);
             final AtomicBoolean blockerStarted = new AtomicBoolean();
-            h.executors.workers().execute(() -> {
+            h.executors.tiles().execute(() -> {
                 blockerStarted.set(true);
                 try {
                     blocker.await(30, TimeUnit.SECONDS);

@@ -416,7 +416,7 @@ public final class PredictionTileService {
                 return null;
             }
             return composition.update().argbPixels();
-        }, executors.workers());
+        }, executors.side());
     }
 
     /** Applies a server patch and queues the affected predicted tile for recomposition. */

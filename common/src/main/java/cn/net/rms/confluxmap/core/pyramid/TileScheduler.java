@@ -35,13 +35,13 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 public final class TileScheduler {
     /**
      * The wave size this scheduler can actually admit: the spec cap ({@link
-     * WaveComposer#WAVE_CAP}) bounded by the worker pool ({@code fits} requires
+     * WaveComposer#WAVE_CAP}) bounded by the tile pool ({@code fits} requires
      * {@code running + party - 1 < maxWorkers}, so a party at or above the pool size can
      * never clear that check). Assemblers must slice to this, never to the raw cap: a slice
      * larger than the pool starves forever.
      */
     public int waveCapacity() {
-        return Math.min(WaveComposer.WAVE_CAP, executors.workerCount());
+        return Math.min(WaveComposer.WAVE_CAP, executors.tileThreads());
     }
 
     private final MapExecutors executors;
@@ -372,7 +372,7 @@ public final class TileScheduler {
     /** Caller must hold the monitor: capacity for {@code additional} more running compositions. */
     private boolean fits(final int additional) {
         final SchedulerCapacity capacity = new SchedulerCapacity(
-            executors.workerCount() - heldSlots(), uploads.pending());
+            executors.tileThreads() - heldSlots(), uploads.pending());
         return capacity.admits(running.size() + additional - 1);
     }
 
@@ -452,7 +452,7 @@ public final class TileScheduler {
 
     private void submitSingle(final Runnable dispatch, final TileNode node) {
         try {
-            executors.workers().execute(dispatch);
+            executors.tiles().execute(dispatch);
         } catch (final RejectedExecutionException shuttingDown) {
             synchronized (this) {
                 running.remove(node);
@@ -465,7 +465,7 @@ public final class TileScheduler {
         int submitted = 0;
         try {
             for (final TileNode member : members) {
-                executors.workers().execute(() -> runComposition(member, group));
+                executors.tiles().execute(() -> runComposition(member, group));
                 submitted++;
             }
         } catch (final RejectedExecutionException shuttingDown) {

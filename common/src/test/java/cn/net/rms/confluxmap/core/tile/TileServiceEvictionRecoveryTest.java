@@ -54,7 +54,7 @@ class TileServiceEvictionRecoveryTest {
             assertEquals(2, initial.changed().size());
 
             // Hold the single worker so markRegionStored leaves an incremental DirtyWork queued.
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     holdWorker.await();
                 } catch (final InterruptedException e) {

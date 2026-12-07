@@ -1951,7 +1951,7 @@ public final class PredictedTileSource implements TileSource {
         final long token;
         final long generation;
         synchronized (this) {
-            if (executors.workers().isShutdown()) {
+            if (executors.tiles().isShutdown()) {
                 lowerCoverageQueue.clear();
                 lowerCoverageInFlight.clear();
                 return;
@@ -1967,7 +1967,7 @@ public final class PredictedTileSource implements TileSource {
             generation = lowerCoverageGeneration;
         }
         try {
-            executors.workers().execute(() -> reduceLowerCoverageAndFinish(key, token, generation));
+            executors.tiles().execute(() -> reduceLowerCoverageAndFinish(key, token, generation));
         } catch (final RejectedExecutionException e) {
             synchronized (this) {
                 lowerCoverageInFlight.remove(key);

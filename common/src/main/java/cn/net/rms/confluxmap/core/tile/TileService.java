@@ -317,7 +317,7 @@ public final class TileService {
                 throw new CancellationException("Map session changed");
             }
             return update.argbPixels();
-        }, executors.workers());
+        }, executors.side());
         final CompletableFuture<int[]> result = new CompletableFuture<>();
         composed.whenComplete((pixels, error) -> {
             if (error == null) {
