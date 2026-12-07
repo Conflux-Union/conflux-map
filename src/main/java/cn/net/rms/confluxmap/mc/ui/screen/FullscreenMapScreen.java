@@ -139,6 +139,15 @@ import net.minecraft.util.math.MathHelper;
  */
 public final class FullscreenMapScreen extends ConfluxScreen {
 
+    /**
+     * Whether {@code screen} is a fullscreen map surface (either {@link FullscreenMapScreen}
+     * itself or a {@link SplitMapScreen} that embeds it) and therefore owns the active map
+     * viewport instead of the HUD minimap.
+     */
+    public static boolean isMapScreen(final Screen screen) {
+        return screen instanceof FullscreenMapScreen || screen instanceof SplitMapScreen;
+    }
+
     private static final double DEFAULT_SCALE = 2.0;
     private static final double ZOOM_STEP = 1.26;
     private static final int DEFAULT_CANDIDATE_WAYPOINT_Y = 64;

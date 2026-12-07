@@ -29,7 +29,7 @@ public final class MinimapHudGuards {
         return MinimapHudVisibility.shouldRender(
             config.minimapEnabled && app.companionSession().minimapAllowed(),
             app.gameBridge().session().active(),
-            screen instanceof FullscreenMapScreen,
+            FullscreenMapScreen.isMapScreen(screen),
             MinecraftAccess.isContainerScreen(screen),
             MinecraftAccess.isFullDebugOverlayVisible(client),
             MinecraftAccess.isHudHidden(client)

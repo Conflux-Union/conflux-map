@@ -81,22 +81,28 @@ final class BiomeCandidateScreen extends CandidateQueryScreen<BiomeCandidateSear
         rebuild();
         try {
             final MapExecutors executors = ConfluxMapClient.get().executors();
-            executors.workers().execute(() -> {
-                final List<BiomeCandidateSearch.Candidate> found = BiomeSearchService.search(
-                    store,
-                    biome.toString(),
-                    predictedBiome,
-                    sampler,
-                    queryCenterX,
-                    queryCenterZ,
-                    queryRadius,
-                    queryLimit,
-                    queryOrder,
-                    executors.workers(),
-                    // The search already occupies one worker and runs the first row band
-                    // itself, so workerCount-1 bands still leave a worker for tile compositing.
-                    Math.max(1, executors.workerCount() - 1)
-                );
+            executors.scans().execute(() -> {
+                final List<BiomeCandidateSearch.Candidate> found;
+                try {
+                    found = BiomeSearchService.search(
+                        store,
+                        biome.toString(),
+                        predictedBiome,
+                        sampler,
+                        queryCenterX,
+                        queryCenterZ,
+                        queryRadius,
+                        queryLimit,
+                        queryOrder,
+                        executors.workers(),
+                        // Leave one worker thread free for live tile compositing while row bands run.
+                        Math.max(1, executors.workerCount() - 1),
+                        () -> generation != queryGeneration
+                    );
+                } catch (final RuntimeException e) {
+                    MinecraftClient.getInstance().execute(() -> acceptFailure(generation));
+                    return;
+                }
                 MinecraftClient.getInstance().execute(() -> acceptResults(
                     generation, found, sampler != null
                 ));
@@ -106,6 +112,16 @@ final class BiomeCandidateScreen extends CandidateQueryScreen<BiomeCandidateSear
             statusKey = "confluxmap.screen.biome_candidates.failed";
             rebuild();
         }
+    }
+
+    private void acceptFailure(final int generation) {
+        if (generation != queryGeneration
+            || MinecraftAccess.screen(MinecraftClient.getInstance()) != this) {
+            return;
+        }
+        searching = false;
+        statusKey = "confluxmap.screen.biome_candidates.failed";
+        rebuild();
     }
 
     private void acceptResults(
