@@ -1245,7 +1245,7 @@ public final class PredictionTileService {
     /**
      * Nonzero {@link OverworldStages.OverworldStage} stages of a six-slot wall array as
      * {@code (h_lattice=1.2 cells=3.4)}, fixed enum order; empty when the tile never ran the
-     * staged skeleton (cache hits, superflat, non-Overworld).
+     * six-stage sampler (cache hits, superflat, non-Overworld).
      */
     static String formatOverworldStageBreakdown(final long[] stageNanos) {
         long total = 0L;
@@ -1485,8 +1485,8 @@ public final class PredictionTileService {
     /**
      * Every finished composition's six-stage wall vector, keyed by tile. Package-private
      * benchmark seam: the load window only tracks tiles inside the viewport rect, while the
-     * ring-only staging topology composes tiles outside it - the harness aggregates this map
-     * itself. A missing entry means the tile did not run the staged sampler.
+     * padded ring composes tiles outside it - the harness aggregates this map itself. A
+     * missing entry means the tile did not run the six-stage sampler.
      */
     Map<TileKey, long[]> tileOverworldStageNanosForTest() {
         synchronized (this) {

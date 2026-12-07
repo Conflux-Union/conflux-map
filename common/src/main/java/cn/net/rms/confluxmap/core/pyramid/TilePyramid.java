@@ -43,10 +43,9 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * with no sweep, and the same refresh recomposes.
  *
  * <p>Threads. Every decision runs under this monitor; the source is only ever
- * called outside it - {@code serves} probing happens before the lock, the commit requeue's
- * {@code cheapFor} probe runs after the critical section that collected its inputs, and
- * compose runs on workers. Callers never
- * wait on workers. The monitor order is pyramid → scheduler → mailbox (a commit's eviction
+ * called outside it - the commit requeue's {@code cheapFor} probe runs after the critical
+ * section that collected its inputs, and compose runs on workers. Callers never wait on
+ * workers. The monitor order is pyramid → scheduler → mailbox (a commit's eviction
  * callback, which re-enters the other plane's pyramid, runs after its section). The attached
  * source is wrapped so a finished compose hands its result to {@link #commit} while the worker
  * still runs; commit then owns the I4 enqueue and the scheduler's own submit cannot double-fire.
@@ -187,7 +186,7 @@ public final class TilePyramid {
      * tracked or demanded work: its composition can never land (the source's own session precheck
      * rejects the dead world's key), so I3's no-usable-texture judgment would re-dispatch it on
      * every demand refresh - a compose that can never serve, re-requested forever, holding the
-     * plane's idle judgment (and the viewport-load window) open. Queued members are cancelled
+     * plane's idle judgment (and the viewport-load window) open. Queued nodes are cancelled
      * through the scheduler; in-flight work is untouched, and its commit already drops results
      * whose node no longer sits in the table.
      */
@@ -211,7 +210,7 @@ public final class TilePyramid {
      * given {@link DemandRegistry} level bits, and anchors them to the next
      * {@link #setDemand}/{@link #clearDemand}. No rework: an idle node with a usable texture stays
      * untouched (I3); the tier bits land in {@link TileNode#demand} and expire with the anchoring.
-     * The setViewport population and the preload ring publish through this, as one batch.
+     * The setViewport population and the preload ring publish through this, in one call.
      */
     public void demandTiles(final Collection<TileKey> keys, final int level) {
         if (keys.isEmpty()) {

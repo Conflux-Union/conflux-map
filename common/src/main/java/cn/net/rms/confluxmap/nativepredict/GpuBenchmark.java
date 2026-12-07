@@ -14,17 +14,17 @@ import org.apache.logging.log4j.Logger;
 
 /**
  * One-shot AUTO backend benchmark: measures this machine's two production forms - the CPU
- * worker pool sampling per-tile, and the single-threaded GPU wave batch - on a fixed tile
- * workload, and caches the winner keyed on hardware identity (see {@link GpuBenchmarkStore}).
- * Runs on a background daemon thread from the client startup; every ordinary startup takes
- * the cache-hit path and measures nothing.
+ * worker pool sampling per-tile, and the single-threaded GPU pass over the same tiles - on a
+ * fixed tile workload, and caches the winner keyed on hardware identity (see {@link
+ * GpuBenchmarkStore}). Runs on a background daemon thread from the client startup; every
+ * ordinary startup takes the cache-hit path and measures nothing.
  *
  * <p>Leg semantics: the CPU leg uses the {@code default} production worker count (the
  * AUTO-topology resolution), never the user's tuned pool, so the verdict answers "which
  * engine wins on this hardware in the default production form" and worker-config changes
  * do not invalidate it. The GPU leg runs inside a FORCE window so no dispatch silently
  * falls back to the CPU reference while being timed; a benchmark fault never degrades
- * production (no {@code NativeLib.disableForSession}, no batch-refusal latch) and simply
+ * production (no {@code NativeLib.disableForSession}) and simply
  * leaves the verdict undecided for the next boot. A cold OpenCL JIT outlasting {@link
  * #BUILD_WAIT_CAP_MILLIS} also leaves no verdict: the driver cache is warm by the next
  * boot, which then measures for real.

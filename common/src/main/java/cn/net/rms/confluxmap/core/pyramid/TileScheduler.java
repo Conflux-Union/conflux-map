@@ -15,7 +15,7 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 /**
  * The shared dispatch mechanism: capacity and upload back-pressure, the cheap channel,
  * and the teardown. Policy lives with the source ({@link AdmissionPolicy}); this class
- * owns the slots. One instance per pyramid, sharing the worker pool and the {@link UploadMailbox}.
+ * owns the slots. One instance per pyramid, sharing the tile pool and the {@link UploadMailbox}.
  *
  * <p>Threads: dispatch decisions run under this monitor and never call back into the
  * source - the admission policy is cached at attach time, and {@code cheapFor} is read outside

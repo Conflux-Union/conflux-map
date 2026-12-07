@@ -4,7 +4,7 @@ import cn.net.rms.confluxmap.core.model.TileKey;
 
 /**
  * Admission strategy, injected by the source: the mechanism ({@link TileScheduler}) owns
- * slots, back-pressure, and the wave ledger, while the policy decides what order work is
+ * capacity and upload back-pressure, while the policy decides what order work is
  * admitted in. Implementations must be pure and cheap - they are consulted under the
  * scheduler monitor on every dispatch decision.
  */

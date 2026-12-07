@@ -15,8 +15,8 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
 /**
  * Test seam for the scheduler mechanism: records the admission order the scheduler dispatches
- * and lets tests hold (latch), fault (abandon), or cheap-classify members - the same seams the
- * {@code PredictionTileServiceTest} wave family drives against the production service.
+ * and lets tests hold (latch), fault (abandon), or cheap-classify members - the same seams
+ * {@code PredictionTileServiceTest} drives against the production service.
  */
 public final class FakeTileSource implements TileSource {
     private final AdmissionPolicy policy;

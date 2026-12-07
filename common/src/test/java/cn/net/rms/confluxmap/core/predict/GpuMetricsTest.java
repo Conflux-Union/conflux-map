@@ -14,11 +14,12 @@ import org.junit.jupiter.api.Test;
 /**
  * The engine's metrics readback ({@link GpuBackend#metrics}): the event timers must agree
  * with the queue's profiling state, and the capability latch must survive repeated probes.
- * Skips where the native library cannot load, where the engine does not serve stages, or
- * where the library predates the metrics export. The engine is process-global, so the
- * timer assertion runs on a before/after delta around exactly one dispatch.
+ * Skips where the native library cannot load or where the library predates the metrics
+ * export; the timer assertion additionally needs a dispatch a GPU actually serves. The
+ * engine is process-global, so the timer assertion runs on a before/after delta around
+ * exactly one dispatch.
  */
-class GpuBatchMetricsTest {
+class GpuMetricsTest {
     /** Same fixed seed {@code PredictionNativeIntegrationTest} uses. */
     private static final long SEED = 146008555L;
 

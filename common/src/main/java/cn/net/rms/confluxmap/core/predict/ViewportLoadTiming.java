@@ -45,8 +45,7 @@ final class ViewportLoadTiming {
         long[] stageNanos,
         /**
          * Wall nanos per {@link OverworldStages.OverworldStage}, indexed by ordinal; never null.
-         * Stage wall includes the Java work a stage does around its sampler calls; batched
-         * stages distribute the batch's wall evenly across their members.
+         * Stage wall includes the Java work a stage does around its sampler calls.
          */
         long[] overworldStageNanos,
         long composeNanos,

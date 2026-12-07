@@ -140,9 +140,9 @@ public final class PredictedTileSource implements TileSource {
     }
 
     /**
-     * The compose context the facade stages on a {@link TileNode#pendingWork} so the generic
-     * {@link #compose(TileNode)} entry carries the same inputs the explicit
-     * {@link #composeTile(TileKey, long, PredictionViewMode, int)} shape does.
+     * One composition's context inputs: the session token, the requested view mode, and the
+     * Nether pivot height the composition runs under - the same values {@link #compose(TileNode)}
+     * snapshots at compose start.
      */
     public record ComposeRequest(
         long token,
@@ -258,6 +258,9 @@ public final class PredictedTileSource implements TileSource {
         final TileKey key = node.key;
         final boolean timing = PredictionTileService.debugTimingEnabled();
         final long composeStartNanos = timing ? System.nanoTime() : 0L;
+        // The compose context is read once, here, as one snapshot, and never
+        // re-read mid-compose - the composition runs under the values as of compose start,
+        // not as of request time.
         final long token = sessionGuard.current().token();
         final long generation = host.reloadGeneration();
         final long netherGeneration = netherBiomeGeneration();
@@ -739,7 +742,7 @@ public final class PredictedTileSource implements TileSource {
         return new OverworldSampled(derived, quadrants == null ? null : quadrants.apply(grid, derived));
     }
 
-    /** The fresh-sampled tail both composition shapes share: shade, sync planes, masking, upload. */
+    /** The fresh-sampled tail: shade, sync planes, masking, upload. */
     private Composition composeSampledTile(
         final CompositionPlan plan,
         final BaselineGrid grid,
