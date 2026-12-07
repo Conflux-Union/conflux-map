@@ -78,7 +78,7 @@ class TileCompositionBenchmarkTest {
     private static final String TIMING_FLAG = "confluxmap.debugPredictionTiming";
 
     // Slot layout mirror of the GPU_METRICS_* defines in native/cubiomes/gpu.h (the slots this
-    // harness reads; the remaining slots 1-4 and 14-67 are not read here).
+    // harness reads; the remaining slots 1-4, 12, and 14-67 are not read here).
     private static final int SLOT_D2H_READS = 5;
     private static final int SLOT_MUTEX_WAIT_NANOS = 6;
     private static final int SLOT_HOST_SUBMIT_NANOS = 7;
@@ -260,7 +260,8 @@ class TileCompositionBenchmarkTest {
                     }
                 });
             }
-            assertTrue(sideStarted.await(5, TimeUnit.SECONDS));
+            assertTrue(sideStarted.await(5, TimeUnit.SECONDS),
+                "side-pool tasks did not all start within 5s");
             final int originX = TileBenchmarkOptions.originTileX();
             final int originZ = TileBenchmarkOptions.originTileZ();
             service.setViewport(DIM, lod, originX, originX + side - 1, originZ, originZ + side - 1);
@@ -418,12 +419,11 @@ class TileCompositionBenchmarkTest {
 
     private static void printTable(final List<CellResult> cells) {
         final String[] stageNames = stageNames();
-        final boolean metricsOn = cells.stream().anyMatch(cell -> cell.metricsDelta() != null);
         System.out.printf(Locale.ROOT,
-            "%n[tile-bench] ==== per-cell walls and first-tile (median of %d, ms;%s) ====%n"
+            "%n[tile-bench] ==== per-cell walls and first-tile (median of %d, ms; dispatch"
+                + " counters of the final measured round) ====%n"
                 + "backend  lod tiles   median    perTile     first      cold  gpuSurfDisp gpuHeightDisp%n",
-            TileBenchmarkOptions.measuredRounds(),
-            metricsOn ? " host wait summed over the measured rounds" : " metrics=unavailable");
+            TileBenchmarkOptions.measuredRounds());
         for (final CellResult cell : cells) {
             final double median = medianMs(cell.wallNanos());
             System.out.printf(Locale.ROOT,

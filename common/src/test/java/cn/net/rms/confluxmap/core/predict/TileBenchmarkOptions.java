@@ -17,8 +17,8 @@ import java.util.Map;
  * {@code confluxmap.bench.rounds} (measured rounds per cell), {@code confluxmap.bench.warmup},
  * {@code confluxmap.bench.order} ({@code gpu-first}, the historical order, or {@code cpu-first}
  * to alternate the leg order across independent trials), {@code confluxmap.bench.workers} (size
- * of both worker pools, clamped to at least 1), and {@code confluxmap.bench.sideLoad} (CPU-bound
- * tasks held on the side pool during a measured round, clamped to at least 0). An explicit seed
+ * of both worker pools, clamped into 1..64), and {@code confluxmap.bench.sideLoad} (CPU-bound
+ * tasks held on the side pool during a measured round, clamped into 0..64). An explicit seed
  * or origin always beats the scenario preset.
  */
 final class TileBenchmarkOptions {
@@ -119,12 +119,12 @@ final class TileBenchmarkOptions {
 
     /** Size of both worker pools. */
     static int workers() {
-        return poolSize("workers", 6, 1);
+        return poolSize("workers", 6, 1, 64);
     }
 
     /** Side-pool tasks held busy during a measured round. */
     static int sideLoad() {
-        return poolSize("sideLoad", 0, 0);
+        return poolSize("sideLoad", 0, 0, 64);
     }
 
     /** False = the historical GPU-leg-first order; true alternates it across independent runs. */
@@ -152,16 +152,17 @@ final class TileBenchmarkOptions {
 
     /**
      * Pool-size parse of the same shape as {@link #bounded}: garbage falls back to the default,
-     * but an in-range parse clamps to {@code min} instead of falling back, so {@code workers=0}
-     * means one worker rather than the default pool.
+     * but a parsed value clamps into {@code [min, max]} instead of falling back, so
+     * {@code workers=0} means one worker and {@code workers=100000} means the cap - a benchmark
+     * run must not build an unbounded pool.
      */
-    private static int poolSize(final String key, final int fallback, final int min) {
+    private static int poolSize(final String key, final int fallback, final int min, final int max) {
         final String raw = System.getProperty(PREFIX + key);
         if (raw == null) {
             return fallback;
         }
         try {
-            return Math.max(min, Integer.parseInt(raw.trim()));
+            return Math.min(max, Math.max(min, Integer.parseInt(raw.trim())));
         } catch (final NumberFormatException e) {
             note(key, raw);
             return fallback;

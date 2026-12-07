@@ -124,6 +124,8 @@ class TileBenchmarkOptionsTest {
         assertEquals(6, TileBenchmarkOptions.workers());
         System.setProperty("confluxmap.bench.workers", "0");
         assertEquals(1, TileBenchmarkOptions.workers());
+        System.setProperty("confluxmap.bench.workers", "100000");
+        assertEquals(64, TileBenchmarkOptions.workers());
         System.setProperty("confluxmap.bench.workers", "many");
         assertEquals(6, TileBenchmarkOptions.workers());
     }
