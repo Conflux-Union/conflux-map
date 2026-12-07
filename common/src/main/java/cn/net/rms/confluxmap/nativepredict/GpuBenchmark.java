@@ -212,13 +212,13 @@ public final class GpuBenchmark {
             ctx.logger().info("AUTO backend benchmark: GPU leg failed; no verdict this boot");
             return new Outcome(Outcome.Result.FAULT, null, 0, 0);
         }
-        // The backends differ only in the sampling segment (compose/shade is shared), so
-        // the discriminator is per-tile sampling cost: the CPU leg's thread-ms total
-        // against the GPU leg's single-thread wall, over the same tile base.
-        final double cpuMillisPerTile = elapsedMillisPerTile(cpuElapsed * threads);
+        // Both legs sample the exact same TILE_COUNT workload under their production
+        // concurrency (multi-worker CPU pool vs. GPU batch), so compare their wall-clock
+        // durations directly instead of inflating CPU wall time by worker count.
+        final double cpuMillisPerTile = elapsedMillisPerTile(cpuElapsed);
         final double gpuMillisPerTile = elapsedMillisPerTile(gpuElapsed);
         final PredictionBackend winner =
-            100L * cpuElapsed * threads >= (long) GPU_WIN_PERCENT * gpuElapsed
+            100L * cpuElapsed >= (long) GPU_WIN_PERCENT * gpuElapsed
                 ? PredictionBackend.GPU
                 : PredictionBackend.CPU;
         store.save(new GpuBenchmarkStore.Entry(
@@ -280,7 +280,7 @@ public final class GpuBenchmark {
             Thread.currentThread().interrupt();
             return false;
         }
-        return ctx.seams().clock().getAsLong() < deadline;
+        return !warmup.isAlive() && ctx.seams().clock().getAsLong() < deadline;
     }
 
     /**
