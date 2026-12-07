@@ -40,7 +40,10 @@ final class FabricWebMapBackend extends AbstractWebMapBackend {
         this.companion = companion;
         this.defaultGameMode = readDefaultGameMode();
         features=new cn.net.rms.confluxmap.server.web.WebMapFeatures(companion.config().webMap,
-            companion.webMapImageDirectory(companion.worldIds().get(server).toString()), id -> companion.sharedWaypointsEnabled() && companion.sharedWaypoints().snapshot().waypoints().stream().anyMatch(w -> w.id().equals(id)),
+            companion.webMapImageDirectory(companion.worldIds().get(server).toString()), id -> {
+                final var service = companion.sharedWaypoints();
+                return service != null && service.find(id).isPresent();
+            },
             companion::saveWebMapConfig, server::execute,
             text -> server.getPlayerManager().getPlayerList().forEach(player ->
                 cn.net.rms.confluxmap.compat.MinecraftAccess.sendSystemMessage(
@@ -48,9 +51,11 @@ final class FabricWebMapBackend extends AbstractWebMapBackend {
                 )
             )
         );
+        features.setWaypointCatalogState(companion::sharedWaypointsEnabled, () -> companion.sharedWaypoints() != null);
         features.restrictAttachments((actor, id) -> companion.sharedWaypointsEnabled()
-            && companion.sharedWaypoints().snapshot().waypoints().stream()
-                .anyMatch(waypoint -> waypoint.id().equals(id) && waypoint.publisherId().equals(actor)));
+            && companion.sharedWaypoints().find(id)
+                .map(waypoint -> waypoint.publisherId().equals(actor))
+                .orElse(false));
         this.manifest = buildManifest();
     }
 
