@@ -40,7 +40,7 @@ final class WaypointImageFilePicker {
             final List<Path> paths = selected == null ? List.of()
                 : java.util.Arrays.stream(selected.split("\\|")).map(Path::of).toList();
             MinecraftClient.getInstance().execute(() -> success.accept(paths));
-        } catch (RuntimeException error) {
+        } catch (Throwable error) {
             MinecraftClient.getInstance().execute(() -> failure.accept(error));
         } finally {
             DIALOG_OPEN.set(false);
@@ -93,6 +93,7 @@ final class WaypointImageFilePicker {
         //$$ catch (RuntimeException error) { PENDING.remove(dialog); dialog.close(); failure.accept(error); }
         //#else
         if (!DIALOG_OPEN.compareAndSet(false, true)) {
+            success.accept(List.of());
             return;
         }
         // Cocoa file dialogs must run on the main thread on macOS; Linux/Windows run on a daemon

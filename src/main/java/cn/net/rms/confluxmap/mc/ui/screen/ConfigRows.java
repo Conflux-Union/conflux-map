@@ -1195,9 +1195,10 @@ final class ConfigRows {
                 Math.max(80, screen.rowWidth - labelWidth), ConfigScreen.ROW_HEIGHT - 2, Texts.literal("")
             );
             field.setMaxLength(256);
-            Widgets.setText(field, config.portalIconTexture(kind));
+            final String initialTexture = config.portalIconTexture(kind);
+            Widgets.setText(field, initialTexture);
             //#if MC>=260100
-            //$$ final String[] lastValid = {config.portalIconTexture(kind)};
+            //$$ final String[] lastValid = {validIconTextureInput(initialTexture) ? initialTexture : ""};
             //$$ field.setResponder(text -> {
             //$$     if (validIconTextureInput(text)) {
             //$$         lastValid[0] = text;
