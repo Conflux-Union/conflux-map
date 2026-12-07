@@ -109,4 +109,55 @@ class LodFallbackResolverTest {
         assertFalse(LodFallbackResolver.resolve(biomePred, true, ignored -> false, out));
         assertTrue(out.isEmpty());
     }
+
+    @Test
+    void emptyLod4SubtreePrunesImmediatelyWithZeroChildProbes() {
+        final ResidentTileHierarchy hierarchy = new ResidentTileHierarchy();
+        final TileKey lod4Target = key(4, 12, -7);
+        final int[] probes = {0};
+        final List<LodFallbackResolver.FallbackQuad> out = new ArrayList<>();
+
+        assertFalse(LodFallbackResolver.resolve(
+            lod4Target,
+            true,
+            probe -> {
+                probes[0]++;
+                return false;
+            },
+            hierarchy::hasResidentDescendants,
+            out
+        ));
+        assertTrue(out.isEmpty());
+        assertEquals(0, probes[0], "empty LOD-4 subtree must prune without probing 340 child keys");
+    }
+
+    @Test
+    void residentTileHierarchyPrunesEmptyBranchesAndCleansUpOnRemoval() {
+        final ResidentTileHierarchy hierarchy = new ResidentTileHierarchy();
+        final TileKey lod0Leaf = key(0, 5, 3);
+        final TileKey lod4Root = key(4, 0, 0);
+        hierarchy.onAdded(lod0Leaf);
+        assertEquals(4, hierarchy.trackedAncestorCount());
+        assertTrue(hierarchy.hasResidentDescendants(lod4Root));
+
+        final int[] probes = {0};
+        final List<LodFallbackResolver.FallbackQuad> out = new ArrayList<>();
+        assertTrue(LodFallbackResolver.resolve(
+            lod4Root,
+            false,
+            probe -> {
+                probes[0]++;
+                return lod0Leaf.equals(probe);
+            },
+            hierarchy::hasResidentDescendants,
+            out
+        ));
+        assertEquals(1, out.size());
+        assertEquals(lod0Leaf, out.get(0).key());
+        assertEquals(16, probes[0], "only the 4 children along each of the 4 occupied levels should be probed");
+
+        hierarchy.onRemoved(lod0Leaf);
+        assertEquals(0, hierarchy.trackedAncestorCount());
+        assertFalse(hierarchy.hasResidentDescendants(lod4Root));
+    }
 }

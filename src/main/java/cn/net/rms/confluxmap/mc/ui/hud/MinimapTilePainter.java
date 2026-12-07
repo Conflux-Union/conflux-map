@@ -16,6 +16,7 @@ import cn.net.rms.confluxmap.mc.world.LayerSelector;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import net.minecraft.client.util.math.MatrixStack;
 
 /**
@@ -117,6 +118,9 @@ final class MinimapTilePainter {
         tiles.setViewport(layer, lod, firstTileX, lastTileX, firstTileZ, lastTileZ);
 
         final float quadSize = TileMath.blocksPerTile(lod) * pxPerBlock;
+        final boolean preferFiner = preferFinerFallback(lod);
+        final Predicate<TileKey> usable = textures::isFallbackUsable;
+        final Predicate<TileKey> hasDescendants = textures::hasResidentDescendants;
         for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {
             for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
                 final TileKey key = new TileKey(
@@ -130,7 +134,7 @@ final class MinimapTilePainter {
                         matrices, screenX, screenY, quadSize, quadSize, 0f, 0f, 1f, 1f, tint
                     );
                 } else if (LodFallbackResolver.resolve(
-                    key, preferFinerFallback(lod), textures::isFallbackUsable, fallbackQuads
+                    key, preferFiner, usable, hasDescendants, fallbackQuads
                 )) {
                     for (final LodFallbackResolver.FallbackQuad quad : fallbackQuads) {
                         if (!textures.bindFallback(quad.key())) {

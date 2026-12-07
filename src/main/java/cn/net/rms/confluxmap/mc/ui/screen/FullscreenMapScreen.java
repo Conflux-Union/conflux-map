@@ -2635,6 +2635,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final boolean preferFiner
     ) {
         final float quadSize = (float) (blocksPerTile * pxPerBlock);
+        final Predicate<TileKey> usable = textures::isUnderlayFallbackUsable;
+        final Predicate<TileKey> hasDescendants = textures::hasResidentDescendants;
+        final Predicate<TileKey> binder = textures::bindUnderlayFallback;
         for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {
             for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
                 final TileKey key = visibleTileKey(session, layerId, lod, tileX, tileZ, biomeMode);
@@ -2647,8 +2650,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     matrices,
                     predictedKey,
                     preferFiner,
-                    textures::isUnderlayFallbackUsable,
-                    textures::bindUnderlayFallback,
+                    usable,
+                    hasDescendants,
+                    binder,
                     tileScreenX(key, pxPerBlock),
                     tileScreenY(key, pxPerBlock),
                     quadSize,
@@ -2674,6 +2678,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final boolean preferFiner
     ) {
         final float quadSize = (float) (blocksPerTile * pxPerBlock);
+        final Predicate<TileKey> usable = realTextures::isFallbackUsable;
+        final Predicate<TileKey> hasDescendants = realTextures::hasResidentDescendants;
+        final Predicate<TileKey> binder = realTextures::bindFallback;
         for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {
             for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
                 final TileKey key = visibleTileKey(session, layerId, lod, tileX, tileZ, biomeMode);
@@ -2685,8 +2692,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     matrices,
                     key,
                     preferFiner,
-                    realTextures::isFallbackUsable,
-                    realTextures::bindFallback,
+                    usable,
+                    hasDescendants,
+                    binder,
                     tileScreenX(key, pxPerBlock),
                     tileScreenY(key, pxPerBlock),
                     quadSize,
@@ -2762,13 +2770,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final TileKey key,
         final boolean preferFiner,
         final Predicate<TileKey> usable,
+        final Predicate<TileKey> hasDescendants,
         final Predicate<TileKey> binder,
         final float screenX,
         final float screenY,
         final float quadSize,
         final boolean tinted
     ) {
-        if (!LodFallbackResolver.resolve(key, preferFiner, usable, fallbackQuads)) {
+        if (!LodFallbackResolver.resolve(key, preferFiner, usable, hasDescendants, fallbackQuads)) {
             return;
         }
         for (final LodFallbackResolver.FallbackQuad quad : fallbackQuads) {
