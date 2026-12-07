@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.fail;
 import cn.net.rms.confluxmap.core.color.DaylightModel;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
-import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
@@ -29,6 +28,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,56 +38,47 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
- * Fixed-seed, fixed-tile-set wall-clock comparison of GPU-batched wave composition against the
- * per-tile CPU baseline, through the real {@link PredictionTileService} pipeline (admission,
- * wave barriers, batch dispatch, repair, compose, upload queue). Each cell runs a fresh service
- * per round, marks one padded-ring viewport dirty in a single pump, and measures wall from that
- * pump until every ring tile drains from the upload queue - the measurement boundary is the upload
- * queue, not a rendered frame. One warmup round (reported as the cold sample) precedes the
- * recorded rounds; the median is reported. Seed, origin, LOD/tile matrix, round counts, and leg
- * order are {@link WaveBenchmarkOptions} properties; the defaults reproduce the historical
- * matrix exactly.
+ * Fixed-seed, fixed-tile-set wall-clock reference for single-tile composition, GPU engine against
+ * the per-tile CPU baseline, through the real {@link PredictionTileService} pipeline (admission,
+ * dispatch, compose, upload queue). Each cell runs a fresh service per round, marks one
+ * padded-ring viewport dirty in a single pump, and measures wall from that pump until every ring
+ * tile drains from the upload queue - the measurement boundary is the upload queue, not a rendered
+ * frame. One warmup round (reported as the cold sample) precedes the recorded rounds; the median
+ * is reported. Seed, origin, LOD/tile matrix, round counts, leg order, and pool sizing are
+ * {@link TileBenchmarkOptions} properties; the defaults reproduce the historical matrix exactly.
  *
- * <p>The worker pool is sized to the WAVE_CAP constant (8) so ring sizes 8/16/24 are exactly
- * 1/2/3 consecutive waves on every machine - the amortization question. The CPU leg is the
- * fair pre-redesign topology, not a refusal-repair loop.
+ * <p>{@code workers} is the size of both worker pools (6 is the AUTO value on the development
+ * machine); {@code sideLoad} keeps that many CPU-bound tasks on the side pool for the duration of
+ * a round, for the oversubscription comparison in design section 5.5.
  *
  * <p>GPU engagement is asserted per round via the engine's process-global dispatch counters: a
  * GPU round whose counters stand still is a dead engine publishing fake "GPU" numbers; a CPU
- * round that moves them is a backend leak. {@code gpuHeightDelta} reads 1 per batched wave; a
- * +1-per-tile excess is the single-shot trickle past the first wave or lod 1's per-tile
- * biome-stage height work.
+ * round that moves them is a backend leak.
  *
- * <p>Every round snapshots the batch metrics ({@link GpuBackend#metrics}) around its measured
- * phase; per-cell columns and the closing summary accumulate the deltas, so the waves' batch
- * distribution reads straight off a run. The counters only move through the two batch entries,
- * so CPU rounds report zeros; a library predating the export degrades the columns to "-".
+ * <p>Every round snapshots the engine's host-wait metrics ({@link GpuBackend#metrics}) around its
+ * measured phase and the closing breakdown accumulates the deltas. The counters only move through
+ * engine dispatch, so CPU rounds report zeros; a library predating the export degrades the
+ * breakdown to "-".
  *
  * <p>With timing instrumentation on, every round totals the per-tile six-stage wall vectors
- * ({@link OverworldStages.OverworldStage}, including wave members' even shares of batched
- * stages) per cell, alongside the poll-granular first-tile latency and the cold warmup sample.
- * Stage columns are cumulative worker time - concurrent workers make the sums exceed the wall
- * they run in - so they are never shown as fractions of wall. The speedup column is CPU wall /
- * GPU wall; the measurement boundary stays the upload queue, so sched/upload-wait columns are
- * the live client's debug logs, not this harness's. The table goes to stdout rather than a
- * logger because the common test classpath has no Log4j configuration, so info-level lines
- * never reach the console or the JUnit XML report.
+ * ({@link OverworldStages.OverworldStage}) per cell, alongside the poll-granular first-tile
+ * latency and the cold warmup sample. Stage columns are cumulative worker time - concurrent
+ * workers make the sums exceed the wall they run in - so they are never shown as fractions of
+ * wall. The speedup column is CPU wall / GPU wall; the measurement boundary stays the upload
+ * queue, so sched/upload-wait columns are the live client's debug logs, not this harness's. The
+ * table goes to stdout rather than a logger because the common test classpath has no Log4j
+ * configuration, so info-level lines never reach the console or the JUnit XML report.
  */
 @Tag("benchmark")
-class WaveCompositionBenchmarkTest {
+class TileCompositionBenchmarkTest {
     private static final String MC_VERSION = "1.21.4";
-    /** The worker pool the rounds run on. */
-    private static final int POOL_SIZE = 8;
     private static final long ROUND_TIMEOUT_MS = 120_000L;
     private static final DimensionId DIM = DimensionId.OVERWORLD;
-    private static final WorldIdentity WORLD = WorldIdentity.singleplayer("wave-composition-benchmark");
+    private static final WorldIdentity WORLD = WorldIdentity.singleplayer("tile-composition-benchmark");
     private static final String TIMING_FLAG = "confluxmap.debugPredictionTiming";
 
-    // Slot layout mirror of the GPU_METRICS_* defines in native/cubiomes/gpu.h (the slots
-    // this harness reads; the histograms span [14, 46] and [47, 67]).
-    private static final int SLOT_BATCH_MEMBERS = 1;
-    private static final int SLOT_BATCH_POINTS = 2;
-    private static final int SLOT_KERNEL_LAUNCHES = 3;
+    // Slot layout mirror of the GPU_METRICS_* defines in native/cubiomes/gpu.h (the slots this
+    // harness reads; the remaining slots 1-4 and 14-67 are not read here).
     private static final int SLOT_D2H_READS = 5;
     private static final int SLOT_MUTEX_WAIT_NANOS = 6;
     private static final int SLOT_HOST_SUBMIT_NANOS = 7;
@@ -94,11 +87,6 @@ class WaveCompositionBenchmarkTest {
     private static final int SLOT_KERNEL_NANOS = 10;
     private static final int SLOT_D2H_NANOS = 11;
     private static final int SLOT_ARRAY_COPY_NANOS = 13;
-    private static final int SLOT_MEMBER_HIST = 14;
-    private static final int SLOT_POINT_HIST = 47;
-    private static final int MEMBER_HIST_SLOTS = 33;
-    private static final int POINT_HIST_SLOTS = 21;
-    private static final int HIST_COLUMN_CHARS = 40;
 
     private int mcVersion;
     private int warmupRounds;
@@ -106,10 +94,9 @@ class WaveCompositionBenchmarkTest {
 
     /**
      * One recorded round of one cell. The stage totals are the sum over every ring tile of the
-     * tile's own six-stage wall vector (batched stages carry their even member share inside the
-     * vector), so they read as cumulative worker time. The metrics delta is the per-slot change
-     * of the engine's process-global batch metrics across the round's measured phase, or null
-     * when the library predates the metrics export.
+     * tile's own six-stage wall vector, so they read as cumulative worker time. The metrics delta
+     * is the per-slot change of the engine's process-global metrics across the round's measured
+     * phase, or null when the library predates the metrics export.
      */
     private record RoundOutcome(
         long wallNanos,
@@ -149,7 +136,7 @@ class WaveCompositionBenchmarkTest {
         // The GPU/CPU comparison is only meaningful where the engine actually serves stages on a
         // GPU; on a CPU-fallback machine both legs would measure the same reference implementation.
         final NativeBaselineSampler probe =
-            new NativeBaselineSampler(mcVersion, WaveBenchmarkOptions.seed(), PredictionDimensions.OVERWORLD, 0);
+            new NativeBaselineSampler(mcVersion, TileBenchmarkOptions.seed(), PredictionDimensions.OVERWORLD, 0);
         final long before = probe.gpuStageStats();
         assertTrue(probe.overviewHeightsCoarse(0, 0, 130, 130, 4, new int[130 * 130]),
             "probe tile must sample");
@@ -157,8 +144,8 @@ class WaveCompositionBenchmarkTest {
             "engine is not serving stages on a GPU; the backend comparison is unobservable");
         Assumptions.assumeTrue(GpuBackend.stats() != null,
             "engine stats export unavailable; GPU engagement cannot be asserted");
-        warmupRounds = WaveBenchmarkOptions.warmupRounds();
-        measuredRounds = WaveBenchmarkOptions.measuredRounds();
+        warmupRounds = TileBenchmarkOptions.warmupRounds();
+        measuredRounds = TileBenchmarkOptions.measuredRounds();
     }
 
     @AfterEach
@@ -167,35 +154,36 @@ class WaveCompositionBenchmarkTest {
     }
 
     @Test
-    void measureGpuVersusCpuWaveCompositionWall() throws InterruptedException {
+    void measureGpuVersusCpuSingleTileWall() throws InterruptedException {
         final GpuBackend.GpuStats stats = GpuBackend.stats();
-        final WaveBenchmarkOptions.Scenario scenario = WaveBenchmarkOptions.scenario();
+        final TileBenchmarkOptions.Scenario scenario = TileBenchmarkOptions.scenario();
         System.out.printf(Locale.ROOT,
-            "[wave-bench] mc=%s(%d) device=%s mode=%s workers=%d scenario=%s"
+            "[tile-bench] mc=%s(%d) device=%s mode=%s workers=%d sideLoad=%d scenario=%s"
                 + " seed=%d origin=(%d,%d) lods=%s sides=%s rounds=%d(+%d warmup) order=%s%n",
             MC_VERSION, mcVersion, stats.device(), GpuBackend.engineModeLabel(stats.engineMode()),
-            POOL_SIZE, scenario.name(), WaveBenchmarkOptions.seed(),
-            WaveBenchmarkOptions.originTileX(), WaveBenchmarkOptions.originTileZ(),
-            Arrays.toString(WaveBenchmarkOptions.lods()), Arrays.toString(WaveBenchmarkOptions.sides()),
+            TileBenchmarkOptions.workers(), TileBenchmarkOptions.sideLoad(), scenario.name(),
+            TileBenchmarkOptions.seed(),
+            TileBenchmarkOptions.originTileX(), TileBenchmarkOptions.originTileZ(),
+            Arrays.toString(TileBenchmarkOptions.lods()), Arrays.toString(TileBenchmarkOptions.sides()),
             measuredRounds, warmupRounds,
-            WaveBenchmarkOptions.cpuFirst() ? "cpu-first" : "gpu-first");
+            TileBenchmarkOptions.cpuFirst() ? "cpu-first" : "gpu-first");
 
         final List<CellResult> cells = new ArrayList<>();
         final long benchStart = System.nanoTime();
-        for (final int lod : WaveBenchmarkOptions.lods()) {
-            for (final int side : WaveBenchmarkOptions.sides()) {
+        for (final int lod : TileBenchmarkOptions.lods()) {
+            for (final int side : TileBenchmarkOptions.sides()) {
                 for (final PredictionBackend backend : backendsInOrder()) {
                     cells.add(runCell(backend, lod, side));
                 }
             }
         }
-        System.out.printf(Locale.ROOT, "[wave-bench] total bench wall %.1f s%n",
+        System.out.printf(Locale.ROOT, "[tile-bench] total bench wall %.1f s%n",
             (System.nanoTime() - benchStart) / 1e9);
         printTable(cells);
     }
 
     private static List<PredictionBackend> backendsInOrder() {
-        return WaveBenchmarkOptions.cpuFirst()
+        return TileBenchmarkOptions.cpuFirst()
             ? List.of(PredictionBackend.CPU, PredictionBackend.GPU)
             : List.of(PredictionBackend.GPU, PredictionBackend.CPU);
     }
@@ -228,7 +216,7 @@ class WaveCompositionBenchmarkTest {
         }
         final double medianMs = medianMs(walls);
         System.out.printf(Locale.ROOT,
-            "[wave-bench] %s lod=%d tiles=%d median=%.0fms perTile=%.1fms first=%.1fms"
+            "[tile-bench] %s lod=%d tiles=%d median=%.0fms perTile=%.1fms first=%.1fms"
                 + " cold=%.0fms wall=%s first=%s%n",
             backend == PredictionBackend.GPU ? "gpu" : "cpu", lod, tiles,
             medianMs, medianMs / tiles, medianMs(firstUploads),
@@ -242,26 +230,39 @@ class WaveCompositionBenchmarkTest {
      * wall from that pump until every ring tile has left the upload queue. Each drained update
      * is reported back through {@link PredictionTileService#onPredictedUploaded} with a zero
      * texture-upload cost - the harness has no render thread, and the zero keeps the queue
-     * boundary honest. The engagement and completeness assertions run on warmup rounds too -
-     * they are what keeps a silently dead engine or a mid-cell refusal latch from publishing
-     * numbers measured on the wrong topology.
+     * boundary honest. A {@code sideLoad} above zero holds that many CPU-bound tasks on the side
+     * pool from before the viewport is set until after the wall is taken. The engagement and
+     * completeness assertions run on warmup rounds too - they are what keeps a silently dead
+     * engine from publishing numbers measured on the wrong topology.
      */
     private RoundOutcome runRound(final PredictionBackend backend, final int lod, final int side)
         throws InterruptedException {
         final SessionGuard sessionGuard = new SessionGuard();
         sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(POOL_SIZE);
+        final MapExecutors executors = new MapExecutors(TileBenchmarkOptions.workers());
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
         final PredictionState state = new PredictionState();
         state.setPresets(WorldPreset.DEFAULT, WorldPreset.DEFAULT);
-        state.setSeed(WaveBenchmarkOptions.seed(), mcVersion);
+        state.setSeed(TileBenchmarkOptions.seed(), mcVersion);
         final PredictionTileService service =
             new PredictionTileService(sessionGuard, state, executors, uploads);
+        final int sideLoad = TileBenchmarkOptions.sideLoad();
+        final AtomicBoolean sideBusy = new AtomicBoolean(true);
         try {
-            final int originX = WaveBenchmarkOptions.originTileX();
-            final int originZ = WaveBenchmarkOptions.originTileZ();
+            final CountDownLatch sideStarted = new CountDownLatch(sideLoad);
+            for (int i = 0; i < sideLoad; i++) {
+                executors.side().execute(() -> {
+                    sideStarted.countDown();
+                    while (sideBusy.get()) {
+                        Thread.onSpinWait();
+                    }
+                });
+            }
+            assertTrue(sideStarted.await(5, TimeUnit.SECONDS));
+            final int originX = TileBenchmarkOptions.originTileX();
+            final int originZ = TileBenchmarkOptions.originTileZ();
             service.setViewport(DIM, lod, originX, originX + side - 1, originZ, originZ + side - 1);
             final Set<TileKey> expected = paddedRing(lod, side, originX, originZ);
             final long[] dispatchBefore = dispatchCounters();
@@ -270,6 +271,7 @@ class WaveCompositionBenchmarkTest {
             service.preloadViewportPaddedRing();
             final RoundDrain drained = awaitUploaded(service, uploads, expected, start);
             final long wallNanos = System.nanoTime() - start;
+            sideBusy.set(false);
             final long[] dispatchAfter = dispatchCounters();
             final long[] metricsAfter = GpuBackend.metrics();
             final long surfaceDelta = dispatchAfter[0] - dispatchBefore[0];
@@ -296,6 +298,7 @@ class WaveCompositionBenchmarkTest {
                 drained.firstDrainNanos() - start, stageTotals,
                 metricsDelta(metricsBefore, metricsAfter));
         } finally {
+            sideBusy.set(false);
             executors.shutdown(2000L);
         }
     }
@@ -417,33 +420,24 @@ class WaveCompositionBenchmarkTest {
         final String[] stageNames = stageNames();
         final boolean metricsOn = cells.stream().anyMatch(cell -> cell.metricsDelta() != null);
         System.out.printf(Locale.ROOT,
-            "%n[wave-bench] ==== per-cell walls and first-tile (median of %d, ms;%s) ====%n"
-                + "backend  lod tiles   median    perTile     first      cold  gpuSurfDisp gpuHeightDisp"
-                + " members  points kernels reads memberHist pointHist%n",
-            WaveBenchmarkOptions.measuredRounds(),
-            metricsOn ? " batch metrics summed over the measured rounds" : " metrics=unavailable");
+            "%n[tile-bench] ==== per-cell walls and first-tile (median of %d, ms;%s) ====%n"
+                + "backend  lod tiles   median    perTile     first      cold  gpuSurfDisp gpuHeightDisp%n",
+            TileBenchmarkOptions.measuredRounds(),
+            metricsOn ? " host wait summed over the measured rounds" : " metrics=unavailable");
         for (final CellResult cell : cells) {
-            final long[] metrics = cell.metricsDelta();
             final double median = medianMs(cell.wallNanos());
             System.out.printf(Locale.ROOT,
-                "%-7s %3d %5d %8.0f %11.1f %8.1f %9.0f %11d %13d %7s %8s %7s %6s %-40s %-40s%n",
+                "%-7s %3d %5d %8.0f %11.1f %8.1f %9.0f %11d %13d%n",
                 cell.backend() == PredictionBackend.GPU ? "gpu" : "cpu",
                 cell.lod(), cell.tiles(), median, median / cell.tiles(),
                 medianMs(cell.firstUploadNanos()), cell.coldWallNanos() / 1e6,
-                cell.surfaceDispatchDelta(), cell.heightDispatchDelta(),
-                metrics != null ? String.valueOf(metrics[SLOT_BATCH_MEMBERS]) : "-",
-                metrics != null ? String.valueOf(metrics[SLOT_BATCH_POINTS]) : "-",
-                metrics != null ? String.valueOf(metrics[SLOT_KERNEL_LAUNCHES]) : "-",
-                metrics != null ? String.valueOf(metrics[SLOT_D2H_READS]) : "-",
-                metrics != null ? truncateHist(renderMemberHist(metrics)) : "-",
-                metrics != null ? truncateHist(renderPointHist(metrics)) : "-");
+                cell.surfaceDispatchDelta(), cell.heightDispatchDelta());
         }
 
         // Stage medians, grouped per (lod, tiles) so the GPU and CPU legs sit side by side.
         // Stage columns are cumulative worker time (Σ over tiles and workers), NOT wall shares.
         System.out.printf(Locale.ROOT,
-            "%n[wave-bench] ==== per-stage medians (Σworker ms; batched stages split the batch wall "
-                + "evenly across members) ====%n"
+            "%n[tile-bench] ==== per-stage medians (Σworker ms) ====%n"
                 + "lod tiles backend " + String.join(" ", stageNames) + "     wall    first%n");
         final Map<String, List<CellResult>> grouped = new LinkedHashMap<>();
         for (final CellResult cell : cells) {
@@ -464,7 +458,7 @@ class WaveCompositionBenchmarkTest {
         }
 
         System.out.printf(Locale.ROOT,
-            "%n[wave-bench] ==== gpu-vs-cpu wall speedup per (lod, tiles) ====%n");
+            "%n[tile-bench] ==== gpu-vs-cpu wall speedup per (lod, tiles) ====%n");
         final Map<String, CellResult> byBackend = new HashMap<>();
         for (final CellResult cell : cells) {
             byBackend.put(cell.lod() + "x" + cell.tiles() + ":" + cell.backend(), cell);
@@ -484,36 +478,13 @@ class WaveCompositionBenchmarkTest {
                 medianMs(gpu.firstUploadNanos()), medianMs(cpu.firstUploadNanos()));
         }
 
-        // Per-cell batch metrics so the "batch counters scale with wave count" acceptance
-        // reads directly from the run: the first pump admits a leader wave through the seam,
-        // the rest trickle through per-tile dispatch the entries refuse.
-        System.out.printf(Locale.ROOT,
-            "%n[wave-bench] ==== gpu batch metric deltas per cell (summed over %d measured rounds) ====%n",
-            WaveBenchmarkOptions.measuredRounds());
-        boolean metricsPrinted = false;
-        for (final CellResult cell : cells) {
-            final long[] metrics = cell.metricsDelta();
-            if (cell.backend() != PredictionBackend.GPU || metrics == null) {
-                continue;
-            }
-            System.out.printf(Locale.ROOT,
-                "lod=%d tiles=%d : members=%d points=%d kernels=%d reads=%d memberHist=[%s] pointHist=[%s]%n",
-                cell.lod(), cell.tiles(), metrics[SLOT_BATCH_MEMBERS], metrics[SLOT_BATCH_POINTS],
-                metrics[SLOT_KERNEL_LAUNCHES], metrics[SLOT_D2H_READS],
-                renderMemberHist(metrics), renderPointHist(metrics));
-            metricsPrinted = true;
-        }
-        if (!metricsPrinted) {
-            System.out.printf(Locale.ROOT, "metrics=unavailable%n");
-        }
-
         // Host-side wall breakdown of the same deltas. waitMs is the per-worker readback
         // blocking summed over workers and rounds (slots 9-11 need the event-timer opt-in
         // and read 0 when the driver cannot profile); perDispatchWaitUs divides the wait
         // by the readback count. marshalMs is the shim's own array-copy span (slot 13).
         System.out.printf(Locale.ROOT,
-            "%n[wave-bench] ==== gpu host wait/submit breakdown per cell (summed over %d measured rounds) ====%n",
-            WaveBenchmarkOptions.measuredRounds());
+            "%n[tile-bench] ==== gpu host wait/submit breakdown per cell (summed over %d measured rounds) ====%n",
+            TileBenchmarkOptions.measuredRounds());
         boolean waitPrinted = false;
         for (final CellResult cell : cells) {
             final long[] metrics = cell.metricsDelta();
@@ -559,50 +530,6 @@ class WaveCompositionBenchmarkTest {
             out[slot] += delta[slot];
         }
         return out;
-    }
-
-    /** Member-count histogram render, "m1x2 m8x1" style, nonzero entries only. */
-    private static String renderMemberHist(final long[] delta) {
-        final StringBuilder builder = new StringBuilder();
-        for (int slot = 0; slot < MEMBER_HIST_SLOTS; slot++) {
-            if (delta[SLOT_MEMBER_HIST + slot] != 0L) {
-                if (builder.length() > 0) {
-                    builder.append(' ');
-                }
-                builder.append('m').append(slot).append('x').append(delta[SLOT_MEMBER_HIST + slot]);
-            }
-        }
-        return builder.toString();
-    }
-
-    /** Points histogram render, "p4K x2" style, nonzero entries only; slot k covers (2^(k-1), 2^k]. */
-    private static String renderPointHist(final long[] delta) {
-        final StringBuilder builder = new StringBuilder();
-        for (int slot = 0; slot < POINT_HIST_SLOTS; slot++) {
-            if (delta[SLOT_POINT_HIST + slot] != 0L) {
-                if (builder.length() > 0) {
-                    builder.append(' ');
-                }
-                builder.append('p').append(pointMagnitude(slot))
-                    .append(" x").append(delta[SLOT_POINT_HIST + slot]);
-            }
-        }
-        return builder.toString();
-    }
-
-    /** Humanized magnitude of a points-histogram slot: its {@code 2^k} points cap, 1K/4K/.../1M. */
-    private static String pointMagnitude(final int slot) {
-        if (slot < 10) {
-            return String.valueOf(1L << slot);
-        }
-        return slot < 20 ? (1L << (slot - 10)) + "K" : "1M";
-    }
-
-    /** Keeps the per-cell table's histogram columns readable. */
-    private static String truncateHist(final String render) {
-        return render.length() <= HIST_COLUMN_CHARS
-            ? render
-            : render.substring(0, HIST_COLUMN_CHARS - 3) + "...";
     }
 
     private static String[] stageNames() {

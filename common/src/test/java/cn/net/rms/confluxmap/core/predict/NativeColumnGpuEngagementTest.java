@@ -58,7 +58,7 @@ class NativeColumnGpuEngagementTest {
     private static final long CAVE_SEED = 12345678901234567L;
     private static final int CAVE_X = 800280;
     private static final int CAVE_Z = -799780;
-    /** Probe-picked waterline scene ({@code WaveBenchmarkOptions}' preset, as in the sparse suites). */
+    /** Probe-picked waterline scene ({@code TileBenchmarkOptions}' preset, as in the sparse suites). */
     private static final int COAST_X = -32;
     private static final int COAST_Z = -16;
 

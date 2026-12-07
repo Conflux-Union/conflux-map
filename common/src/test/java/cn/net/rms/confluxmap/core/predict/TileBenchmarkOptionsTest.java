@@ -10,11 +10,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link WaveBenchmarkOptions} property parsing: the shipped defaults reproduce the historical
+ * {@link TileBenchmarkOptions} property parsing: the shipped defaults reproduce the historical
  * fixed matrix exactly, explicit overrides win, and garbage input falls back to the default
  * instead of poisoning a benchmark run with a half-parsed configuration.
  */
-class WaveBenchmarkOptionsTest {
+class TileBenchmarkOptionsTest {
     @BeforeEach
     void clearBenchmarkProperties() {
         clear();
@@ -35,18 +35,20 @@ class WaveBenchmarkOptionsTest {
         System.clearProperty("confluxmap.bench.rounds");
         System.clearProperty("confluxmap.bench.warmup");
         System.clearProperty("confluxmap.bench.order");
+        System.clearProperty("confluxmap.bench.workers");
+        System.clearProperty("confluxmap.bench.sideLoad");
     }
 
     @Test
     void defaultsReproduceTheHistoricalFixedMatrix() {
-        assertEquals(146008555L, WaveBenchmarkOptions.seed());
-        assertEquals(0, WaveBenchmarkOptions.originTileX());
-        assertEquals(0, WaveBenchmarkOptions.originTileZ());
-        assertArrayEquals(new int[] {1, 2, 3, 4}, WaveBenchmarkOptions.lods());
-        assertArrayEquals(new int[] {1, 3, 5}, WaveBenchmarkOptions.sides());
-        assertEquals(3, WaveBenchmarkOptions.measuredRounds());
-        assertEquals(1, WaveBenchmarkOptions.warmupRounds());
-        assertFalse(WaveBenchmarkOptions.cpuFirst(), "historical order is GPU leg first");
+        assertEquals(146008555L, TileBenchmarkOptions.seed());
+        assertEquals(0, TileBenchmarkOptions.originTileX());
+        assertEquals(0, TileBenchmarkOptions.originTileZ());
+        assertArrayEquals(new int[] {1, 2, 3, 4}, TileBenchmarkOptions.lods());
+        assertArrayEquals(new int[] {1, 3, 5}, TileBenchmarkOptions.sides());
+        assertEquals(3, TileBenchmarkOptions.measuredRounds());
+        assertEquals(1, TileBenchmarkOptions.warmupRounds());
+        assertFalse(TileBenchmarkOptions.cpuFirst(), "historical order is GPU leg first");
     }
 
     @Test
@@ -60,14 +62,14 @@ class WaveBenchmarkOptionsTest {
         System.setProperty("confluxmap.bench.warmup", "3");
         System.setProperty("confluxmap.bench.order", "cpu-first");
 
-        assertEquals(99L, WaveBenchmarkOptions.seed());
-        assertEquals(160, WaveBenchmarkOptions.originTileX());
-        assertEquals(-128, WaveBenchmarkOptions.originTileZ());
-        assertArrayEquals(new int[] {2, 4}, WaveBenchmarkOptions.lods());
-        assertArrayEquals(new int[] {3}, WaveBenchmarkOptions.sides());
-        assertEquals(7, WaveBenchmarkOptions.measuredRounds());
-        assertEquals(3, WaveBenchmarkOptions.warmupRounds());
-        assertTrue(WaveBenchmarkOptions.cpuFirst());
+        assertEquals(99L, TileBenchmarkOptions.seed());
+        assertEquals(160, TileBenchmarkOptions.originTileX());
+        assertEquals(-128, TileBenchmarkOptions.originTileZ());
+        assertArrayEquals(new int[] {2, 4}, TileBenchmarkOptions.lods());
+        assertArrayEquals(new int[] {3}, TileBenchmarkOptions.sides());
+        assertEquals(7, TileBenchmarkOptions.measuredRounds());
+        assertEquals(3, TileBenchmarkOptions.warmupRounds());
+        assertTrue(TileBenchmarkOptions.cpuFirst());
     }
 
     @Test
@@ -79,22 +81,22 @@ class WaveBenchmarkOptionsTest {
         System.setProperty("confluxmap.bench.warmup", "-3");
         System.setProperty("confluxmap.bench.order", "sideways");
 
-        assertEquals(146008555L, WaveBenchmarkOptions.seed(), "garbage seed falls back");
-        assertEquals(0, WaveBenchmarkOptions.originTileX(), "out-of-range origin falls back");
-        assertArrayEquals(new int[] {1, 4}, WaveBenchmarkOptions.lods(), "bad entries are skipped");
-        assertEquals(3, WaveBenchmarkOptions.measuredRounds(), "rounds below 1 fall back");
-        assertEquals(1, WaveBenchmarkOptions.warmupRounds(), "negative warmup falls back");
-        assertFalse(WaveBenchmarkOptions.cpuFirst(), "unknown order falls back to gpu-first");
+        assertEquals(146008555L, TileBenchmarkOptions.seed(), "garbage seed falls back");
+        assertEquals(0, TileBenchmarkOptions.originTileX(), "out-of-range origin falls back");
+        assertArrayEquals(new int[] {1, 4}, TileBenchmarkOptions.lods(), "bad entries are skipped");
+        assertEquals(3, TileBenchmarkOptions.measuredRounds(), "rounds below 1 fall back");
+        assertEquals(1, TileBenchmarkOptions.warmupRounds(), "negative warmup falls back");
+        assertFalse(TileBenchmarkOptions.cpuFirst(), "unknown order falls back to gpu-first");
     }
 
     @Test
     void scenarioPresetPinsSeedAndOrigin() {
         System.setProperty("confluxmap.bench.scenario", "default");
-        assertEquals(WaveBenchmarkOptions.DEFAULT_SCENARIO, WaveBenchmarkOptions.scenario());
+        assertEquals(TileBenchmarkOptions.DEFAULT_SCENARIO, TileBenchmarkOptions.scenario());
 
         System.setProperty("confluxmap.bench.scenario", "no-such-scenario");
-        assertEquals(WaveBenchmarkOptions.DEFAULT_SCENARIO, WaveBenchmarkOptions.scenario());
-        for (final WaveBenchmarkOptions.Scenario preset : WaveBenchmarkOptions.SCENARIOS.values()) {
+        assertEquals(TileBenchmarkOptions.DEFAULT_SCENARIO, TileBenchmarkOptions.scenario());
+        for (final TileBenchmarkOptions.Scenario preset : TileBenchmarkOptions.SCENARIOS.values()) {
             assertTrue(preset.seed() != 0L, "every preset pins a seed");
         }
     }
@@ -102,11 +104,11 @@ class WaveBenchmarkOptionsTest {
     @Test
     void scenarioPresetsCoverCoastInlandAndMixed() {
         for (final String name : new String[] {"coast", "inland", "mixed"}) {
-            final WaveBenchmarkOptions.Scenario preset = WaveBenchmarkOptions.SCENARIOS.get(name);
+            final TileBenchmarkOptions.Scenario preset = TileBenchmarkOptions.SCENARIOS.get(name);
             assertTrue(preset != null, "preset \"" + name + "\" must exist");
             assertTrue(preset.seed() != 0L, "preset \"" + name + "\" must pin a seed");
             System.setProperty("confluxmap.bench.scenario", name);
-            assertEquals(preset, WaveBenchmarkOptions.scenario(), "preset \"" + name + "\" must resolve");
+            assertEquals(preset, TileBenchmarkOptions.scenario(), "preset \"" + name + "\" must resolve");
         }
     }
 
@@ -114,6 +116,24 @@ class WaveBenchmarkOptionsTest {
     void explicitSeedOverridesScenario() {
         System.setProperty("confluxmap.bench.scenario", "coast");
         System.setProperty("confluxmap.bench.seed", "7");
-        assertEquals(7L, WaveBenchmarkOptions.seed(), "an explicit seed beats the scenario preset");
+        assertEquals(7L, TileBenchmarkOptions.seed(), "an explicit seed beats the scenario preset");
+    }
+
+    @Test
+    void workersDefaultToSixAndClampToOne() {
+        assertEquals(6, TileBenchmarkOptions.workers());
+        System.setProperty("confluxmap.bench.workers", "0");
+        assertEquals(1, TileBenchmarkOptions.workers());
+        System.setProperty("confluxmap.bench.workers", "many");
+        assertEquals(6, TileBenchmarkOptions.workers());
+    }
+
+    @Test
+    void sideLoadDefaultsToZeroAndRejectsGarbage() {
+        assertEquals(0, TileBenchmarkOptions.sideLoad());
+        System.setProperty("confluxmap.bench.sideLoad", "-4");
+        assertEquals(0, TileBenchmarkOptions.sideLoad());
+        System.setProperty("confluxmap.bench.sideLoad", "6");
+        assertEquals(6, TileBenchmarkOptions.sideLoad());
     }
 }
