@@ -33,13 +33,6 @@ public final class WebMapFeatures implements AutoCloseable {
                         return t;
                     });
     private final Map<UUID, Upload> uploads = new HashMap<>();
-    private final WebMapPacketRateLimiter packetLimiter = new WebMapPacketRateLimiter();
-
-    public boolean allowPacket(UUID id) {
-        if (closed) return false;
-        return packetLimiter.allow(id);
-    }
-
     private final Set<UUID> processing = new HashSet<>();
     private final Map<UUID, Image> images = new LinkedHashMap<>();
     private final ArrayDeque<Chat> history = new ArrayDeque<>();
@@ -437,7 +430,6 @@ public final class WebMapFeatures implements AutoCloseable {
 
     public synchronized void disconnect(UUID id) {
         uploads.remove(id);
-        packetLimiter.disconnect(id);
     }
 
     public synchronized void handle(
@@ -751,7 +743,6 @@ public final class WebMapFeatures implements AutoCloseable {
     public synchronized void close() {
         closed = true;
         uploads.clear();
-        packetLimiter.clear();
         history.clear();
         skins.clear();
         imageWorker.shutdownNow();

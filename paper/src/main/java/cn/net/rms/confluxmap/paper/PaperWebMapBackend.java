@@ -38,14 +38,15 @@ final class PaperWebMapBackend extends AbstractWebMapBackend {
         features=new cn.net.rms.confluxmap.server.web.WebMapFeatures(companion.config().webMap,
             companion.webMapImageDirectory(companion.worldId().toString()), id -> {
                 final var service = companion.sharedWaypoints();
-                return service != null && service.snapshot().waypoints().stream().anyMatch(w -> w.id().equals(id));
+                return service != null && service.find(id).isPresent();
             },
             companion::saveWebMapConfig, task -> Bukkit.getScheduler().runTask(plugin,task),
             text -> Bukkit.getOnlinePlayers().forEach(p -> p.sendMessage(net.kyori.adventure.text.Component.text(text))));
         features.setWaypointCatalogState(companion::sharedWaypointsEnabled, () -> companion.sharedWaypoints() != null);
         features.restrictAttachments((actor, id) -> companion.sharedWaypointsEnabled()
-            && companion.sharedWaypoints().snapshot().waypoints().stream()
-                .anyMatch(waypoint -> waypoint.id().equals(id) && waypoint.publisherId().equals(actor)));
+            && companion.sharedWaypoints().find(id)
+                .map(waypoint -> waypoint.publisherId().equals(actor))
+                .orElse(false));
         refreshManifest();
     }
 
