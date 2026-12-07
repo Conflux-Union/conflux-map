@@ -17,7 +17,6 @@ import cn.net.rms.confluxmap.core.predict.BaselineGrid;
 import cn.net.rms.confluxmap.core.predict.BaselineSampler;
 import cn.net.rms.confluxmap.core.predict.FlatBaseline;
 import cn.net.rms.confluxmap.core.predict.PredictionState;
-import cn.net.rms.confluxmap.core.predict.WaveComposer;
 import cn.net.rms.confluxmap.core.predict.WorldPreset;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -27,7 +26,6 @@ import cn.net.rms.confluxmap.nativepredict.McVersions;
 import cn.net.rms.confluxmap.nativepredict.NativeLib;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -145,26 +143,6 @@ class PredictedTileSourceCheapChannelTest {
                         final PredictedTileSource.Composition composition,
                         final long composeNanos
                     ) {
-                    }
-
-                    @Override
-                    public void waveMemberFaulted(final WaveComposer composer) {
-                        throw new AssertionError("no wave is staged in this test");
-                    }
-
-                    @Override
-                    public WaveComposer buildWave(
-                        final int size,
-                        final BooleanSupplier expired,
-                        final int lod,
-                        final int[] tileOriginX,
-                        final int[] tileOriginZ
-                    ) {
-                        throw new AssertionError("no wave is staged in this test");
-                    }
-
-                    @Override
-                    public void noteWaveAdmissionForTest(final int size) {
                     }
                 },
                 () -> {

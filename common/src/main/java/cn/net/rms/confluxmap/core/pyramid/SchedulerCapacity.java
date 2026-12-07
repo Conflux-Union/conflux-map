@@ -4,9 +4,7 @@ package cn.net.rms.confluxmap.core.pyramid;
  * Dispatch capacity: {@code running < workerCap && uploads + running < UploadMailbox.CAPACITY}.
  * {@code uploadsInFlight} is the shared mailbox's pending count - every in-flight composition
  * ends in one queued upload, so starting more than the queue can still take would push finished
- * tiles back out of it. Wave-held slots subtract from {@code maxWorkers} at the call site:
- * the wave ledger holds only slots whose member already finished, the unfinished
- * members still count through running.
+ * tiles back out of it.
  */
 public record SchedulerCapacity(int maxWorkers, int uploadsInFlight) {
 

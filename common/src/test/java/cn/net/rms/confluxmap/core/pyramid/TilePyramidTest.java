@@ -5,12 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -639,106 +634,6 @@ class TilePyramidTest {
     }
 
     /**
-     * The key-unique queue invariant behind the wave party: a staged key parked in the pending
-     * table must hold exactly one entry there, and a later dispatch pass must not enroll it a
-     * second time next to its parked entry. Two queue positions for one key would register the
-     * key in two staged waves (or hand one wave a duplicate member), so a party index loses its
-     * attender and the wave barrier waits forever - the gated gametest stall this pins.
-     */
-    @Test
-    void aParkedStagedKeyStaysASingleQueueEntryAcrossEntries() throws Exception {
-        final MapExecutors executors = new MapExecutors(2);
-        final FakeTileSource plain = new FakeTileSource(tiered());
-        final StagingFake source = new StagingFake(plain);
-        final UploadMailbox uploads = new UploadMailbox(ignored -> { });
-        final TileScheduler scheduler = new TileScheduler(executors, uploads);
-        final TilePyramid pyramid = new TilePyramid(scheduler, new InputEpochs());
-        pyramid.bindUploads(uploads);
-        pyramid.attachSource(source);
-        final CountDownLatch release = new CountDownLatch(1);
-        try {
-            // The held composition keeps the scheduler busy (one of the two workers), so a
-            // single-key entry's staged candidate parks instead of dispatching. The held key's
-            // layer is not stageable, so its own composition goes out as a single.
-            final TileKey held = new TileKey(
-                WorldIdentity.NONE, DimensionId.OVERWORLD, "hold", 0, 9, 9);
-            plain.serve(held);
-            plain.hold(held, release);
-            pyramid.requestTile(held);
-            assertTrue(plain.awaitAdmitted(1, 5000));
-
-            final TileKey parked = key(0, 0, 0);
-            pyramid.requestTile(parked);
-            pyramid.requestTile(parked);   // the renderer's retry of the same slot
-            assertEquals(
-                Map.of("terrain@0", List.of(parked)),
-                pyramid.pendingStagedForTest(),
-                "one key, one parked entry - however often its slot is re-requested"
-            );
-
-            // A later batch pass listing the parked key must leave it to the parked entry's
-            // flush instead of enrolling it into a second staged registration.
-            final TileKey other = key(0, 1, 0);
-            pyramid.demandTiles(List.of(parked, other), DemandRegistry.VIEWPORT);
-            final Set<TileKey> parkedNow = new HashSet<>();
-            for (final List<TileKey> group : pyramid.pendingStagedForTest().values()) {
-                assertTrue(Collections.disjoint(parkedNow, group), "a key parked twice");
-                parkedNow.addAll(group);
-            }
-            for (final List<TileKey> group : source.stagedGroups) {
-                assertTrue(Collections.disjoint(parkedNow, group), "a key parked and staged");
-            }
-
-            release.countDown();
-            // The batch pass's single is dispatched asynchronously: under load the flush
-            // below can win the race and admit the parked key first. Wait for `other` to
-            // land so the flush stays last.
-            assertTrue(awaitTrue(() -> plain.admittedOrder().contains(other), 5000));
-            pyramid.flushPendingStaged();
-            assertTrue(awaitTrue(pyramid::isIdleForTest, 5000));
-            // Dispatch order: the held single first, then the batch pass's other (the parked
-            // key is skipped), and the parked key when the explicit flush lets it out.
-            assertEquals(List.of(held, other, parked), plain.admittedOrder());
-        } finally {
-            release.countDown();
-            executors.shutdown(5000);
-        }
-    }
-
-    /**
-     * The lock rule behind the assembly pass: the pyramid classifies the dispatch candidates
-     * through the source's {@code stageable} outside its own monitor. A source that took a lock of
-     * its own inside the query would otherwise invert the one-way order against the worker path
-     * (source monitor → pyramid monitor in {@code beginCompose}).
-     */
-    @Test
-    void theAssemblyPassQueriesStageableOutsideThePyramidMonitor() throws Exception {
-        final MapExecutors executors = new MapExecutors(2);
-        final FakeTileSource plain = new FakeTileSource(tiered());
-        final UploadMailbox uploads = new UploadMailbox(ignored -> { });
-        final TileScheduler scheduler = new TileScheduler(executors, uploads);
-        final TilePyramid pyramid = new TilePyramid(scheduler, new InputEpochs());
-        pyramid.bindUploads(uploads);
-        final LockObservingSource observed = new LockObservingSource(plain, pyramid);
-        pyramid.attachSource(observed);
-        try {
-            final TileKey a = key(0, 0, 0);
-            plain.serve(a);
-            pyramid.requestTile(a);
-            assertTrue(observed.stageableCalls.get() >= 1,
-                "the assembly pass must consult the source about staging");
-            assertFalse(observed.stageableUnderLock,
-                "stageable must run outside the pyramid monitor (§3.11): a source taking its"
-                    + " own lock in the query would invert the lock order against the worker"
-                    + " path");
-            assertTrue(plain.awaitAdmitted(1, 5000));
-            assertTrue(awaitTrue(pyramid::isIdleForTest, 5000));
-        } finally {
-            executors.shutdown(5000);
-        }
-    }
-
-    /**
      * The commit's I4 refresh requeue must ask the source's cheap probe outside the pyramid
      * monitor: the commit holds the monitor while it settles the result, and the
      * requeue's {@code cheapFor} evaluation runs after that critical section - a source
@@ -780,50 +675,6 @@ class TilePyramidTest {
         }
     }
 
-    /** The fake with staging turned on: delegates composition, records the groups handed over. */
-    private static final class StagingFake implements TileSource {
-        private final FakeTileSource inner;
-        final List<List<TileKey>> stagedGroups = new ArrayList<>();
-
-        private StagingFake(final FakeTileSource inner) {
-            this.inner = inner;
-        }
-
-        @Override
-        public boolean stageable(final TileNode node) {
-            return "terrain".equals(node.key.layerId());
-        }
-
-        @Override
-        public void stageWave(final List<TileNode> members) {
-            final List<TileKey> keys = new ArrayList<>(members.size());
-            for (final TileNode member : members) {
-                keys.add(member.key);
-            }
-            stagedGroups.add(keys);
-        }
-
-        @Override
-        public boolean serves(final TileKey key) {
-            return inner.serves(key);
-        }
-
-        @Override
-        public boolean isCurrent(final TileNode node) {
-            return inner.isCurrent(node);
-        }
-
-        @Override
-        public TileUpdate compose(final TileNode node) {
-            return inner.compose(node);
-        }
-
-        @Override
-        public AdmissionPolicy admission() {
-            return inner.admission();
-        }
-    }
-
     /**
      * The lock-timing observation wrapper: delegates everything to a fake and records,
      * per query callback, whether it ran under the pyramid's monitor - the pin for the
@@ -832,23 +683,12 @@ class TilePyramidTest {
     private static final class LockObservingSource implements TileSource {
         private final FakeTileSource inner;
         private final TilePyramid pyramid;
-        final AtomicInteger stageableCalls = new AtomicInteger();
         final AtomicInteger cheapForCalls = new AtomicInteger();
-        volatile boolean stageableUnderLock;
         volatile boolean cheapForUnderLock;
 
         private LockObservingSource(final FakeTileSource inner, final TilePyramid pyramid) {
             this.inner = inner;
             this.pyramid = pyramid;
-        }
-
-        @Override
-        public boolean stageable(final TileNode node) {
-            stageableCalls.incrementAndGet();
-            if (Thread.holdsLock(pyramid)) {
-                stageableUnderLock = true;
-            }
-            return inner.stageable(node);
         }
 
         @Override

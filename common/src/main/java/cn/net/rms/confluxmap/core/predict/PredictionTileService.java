@@ -51,7 +51,7 @@ import org.apache.logging.log4j.Logger;
  * the fullscreen viewport publishes demand into a per-plane {@link
  * cn.net.rms.confluxmap.core.pyramid.TilePyramid}, whose {@link
  * cn.net.rms.confluxmap.core.pyramid.TileScheduler} dispatches compositions through {@link
- * PredictedTileSource} - capacity, upload back-pressure, and the wave ledger live there, and
+ * PredictedTileSource} - capacity and upload back-pressure live there, and
  * this facade keeps the public API, the session/layer gates, the correction ingest surface,
  * the debug-timing aggregation, and the cursor readouts. Results reach the renderer through
  * the bounded, key-deduped upload queue both map planes share: the pyramid's {@code commit}
@@ -111,21 +111,12 @@ public final class PredictionTileService {
     private final Map<TileKey, long[]> tileOverworldStageNanosForTest = new HashMap<>();
 
     /**
-     * Test-only override of the factory {@link PredictedTileSource} builds wave members'
+     * Test-only override of the factory {@link PredictedTileSource} builds each composition's
      * sampler through; null in production. Package-private so PredictionTileServiceTest can
-     * pin wave formation against a recording fake - the batch seam is otherwise unobservable
-     * from the service's public surface. The predicted source reads the same factory (through
-     * a supplier) for its own wave builds, so one assignment covers both dispatch and compose.
+     * run compositions against a recording fake - the sampler seam is otherwise unobservable
+     * from the service's public surface.
      */
-    volatile PredictedTileSource.WaveSamplerFactory waveSamplerFactoryForTest;
-
-    /**
-     * Test-only observation of staged wave admission shape: the member count of every staged
-     * wave group the pyramid's assembly pass formed this session, in assembly order, CPU
-     * waves included. Recorded only while a wave sampler factory is installed (tests do;
-     * production never does, so the list stays empty). Cleared on session change.
-     */
-    final List<Integer> admittedWaveSizesForTest = new ArrayList<>();
+    volatile PredictedTileSource.SamplerFactory samplerFactoryForTest;
 
     /**
      * Guarded by {@code this}: the reload generation this facade's viewport resweep last saw.
@@ -200,31 +191,8 @@ public final class PredictionTileService {
                 ) {
                     PredictionTileService.this.compositionSettled(key, composition, composeNanos);
                 }
-
-                @Override
-                public void waveMemberFaulted(final WaveComposer composer) {
-                    PredictionTileService.this.waveMemberFaulted(composer);
-                }
-
-                @Override
-                public WaveComposer buildWave(
-                    final int size,
-                    final BooleanSupplier expired,
-                    final int lod,
-                    final int[] tileOriginX,
-                    final int[] tileOriginZ
-                ) {
-                    return PredictionTileService.this.buildWave(
-                        size, expired, lod, tileOriginX, tileOriginZ
-                    );
-                }
-
-                @Override
-                public void noteWaveAdmissionForTest(final int size) {
-                    PredictionTileService.this.noteWaveAdmissionForTest(size);
-                }
             },
-            () -> waveSamplerFactoryForTest,
+            () -> samplerFactoryForTest,
             () -> servingEngineForTest
         );
         final PredictedAdmission bound = new PredictedAdmission();
@@ -234,7 +202,6 @@ public final class PredictionTileService {
         this.pyramid = new TilePyramid(scheduler, epochs);
         pyramid.bindUploads(uploads.uploadQueue());
         pyramid.attachSource(source);
-        source.bindPyramid(pyramid);
         uploads.bindRealCoverageListener(this::onRealCoverageChanged);
         uploads.bindPredictedUploadReloader(this::requestTile);
         uploads.bindPredictedDrainListener(this::onPredictedDrain);
@@ -604,7 +571,6 @@ public final class PredictionTileService {
             queuedAtNanos.clear();
             requestedTiles.clear();
             source.clearCachedState();
-            admittedWaveSizesForTest.clear();
         }
         // Demand ends with the session: the pyramid cancels queued work, drops idle nodes, and
         // discards in-flight results through the epoch bump (every domain is identity here).
@@ -613,9 +579,9 @@ public final class PredictionTileService {
         // theirs can never land, so a surviving node would be re-dispatched on every demand
         // refresh and hold the plane's idle judgment open forever.
         pyramid.forgetWorldsOtherThan(session.world());
-        // The wave ledger's capacity comes back at once; running members release their own
-        // slots on the way out.
-        scheduler.clearWaves();
+        // The dead session's running compositions stop counting against admission at once;
+        // their workers drop their results on the way out.
+        scheduler.abandonRunning();
         bumpAllEpochs();
         CubiomesContexts.bumpEpoch();
     }
@@ -632,7 +598,6 @@ public final class PredictionTileService {
             reloadGeneration++;
             queuedAtNanos.clear();
             source.clearCachedState();
-            admittedWaveSizesForTest.clear();
         }
         uploads.discardUploads(PredictedTileKeys::isPredicted);
         bumpAllEpochs();
@@ -1104,69 +1069,6 @@ public final class PredictionTileService {
                 );
             }
         }
-        // A finished composition is the wave-admission rhythm's second half: let the next
-        // staged slice through.
-        pyramid.flushPendingStaged();
-    }
-
-    /** Worker thread: a wave member faulted around its stages; dissolve so its mates free up. */
-    private void waveMemberFaulted(final WaveComposer composer) {
-        if (composer != null) {
-            composer.dissolve();
-        }
-    }
-
-    /**
-     * Host-side wave construction: the exact party count and the building member's
-     * identity snapshot come from the source; the sampler factory, the batch-dispatch seam, and
-     * the composer itself stay here - the seam type is package-private to core.predict.
-     */
-    private WaveComposer buildWave(
-        final int size,
-        final BooleanSupplier expired,
-        final int lod,
-        final int[] tileOriginX,
-        final int[] tileOriginZ
-    ) {
-        // Overworld only: the pyramid's assembly pass asks the source's stageable inquiry,
-        // which refuses every other dimension before a group can form.
-        final PredictedTileSource.WaveSamplerFactory factory = waveSamplerFactoryForTest;
-        final BaselineSampler sampler = factory != null
-            ? factory.create(state.mcVersion(), state.seed(),
-                PredictionDimensions.nativeDim(DimensionId.OVERWORLD),
-                state.cubiomesFlags(DimensionId.OVERWORLD))
-            : new NativeBaselineSampler(state.mcVersion(), state.seed(),
-                PredictionDimensions.nativeDim(DimensionId.OVERWORLD),
-                state.cubiomesFlags(DimensionId.OVERWORLD));
-        final WaveComposer.BatchDispatch batch;
-        if (factory != null) {
-            batch = sampler instanceof WaveComposer.BatchDispatch dispatch ? dispatch : null;
-        } else {
-            // CPU backend or an unavailable/refusal-latched engine admits a null seam: a live
-            // one would serialize refusal repairs onto the leader thread.
-            batch = GpuBackend.batchDispatchAvailable()
-                ? (WaveComposer.BatchDispatch) sampler
-                : null;
-        }
-        return new WaveComposer(
-            size,
-            expired,
-            sampler,
-            state.seed(),
-            state.mcVersion(),
-            debugTimingEnabled(),
-            lod,
-            tileOriginX,
-            tileOriginZ,
-            batch
-        );
-    }
-
-    /** Test-only observation: the pyramid's assembly pass formed one staged wave group. */
-    private void noteWaveAdmissionForTest(final int size) {
-        if (waveSamplerFactoryForTest != null) {
-            admittedWaveSizesForTest.add(size);
-        }
     }
 
     /**
@@ -1564,17 +1466,6 @@ public final class PredictionTileService {
     /** Test-support only: every tracked node key, remapped onto the pyramid. */
     public synchronized Set<TileKey> trackedKeysForTest() {
         return pyramid.viewportKeysForTest();
-    }
-
-    /**
-     * Test seam for the wave reservation ledger: composition slots currently pinned by waves that
-     * have not fully finished. Every live wave pins its whole size - its unfinished members count
-     * through the scheduler's running set, its finished members through the ledger - so an
-     * eight-member wave reads 8 from dispatch until its last member releases all of them; 0 when
-     * quiescent. Same debug-seam category as {@link #tileOverworldStageNanosForTest()}.
-     */
-    int reservedWaveSlotsForTest() {
-        return scheduler.reservedWaveSlotsForTest();
     }
 
     /** Test-support only: whether every queued/in-flight tile has drained. */

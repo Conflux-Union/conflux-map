@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -20,10 +19,11 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
 /**
- * The scheduler mechanism's wave ledger, cheap channel, back-pressure, and cancel/abandon
- * paths, driven through {@link FakeTileSource}: the wave ledger books a dispatched wave's
- * slots as one row until its LAST member finishes; the cheap channel runs past a full ledger
- * without touching it; the upload term holds queued nodes until the mailbox drains.
+ * The scheduler mechanism's capacity, cheap channel, back-pressure, and cancel/abandon
+ * paths, driven through {@link FakeTileSource}: admission admits by the source's policy while
+ * a slot is free; the cheap channel runs past full capacity without booking a slot; the upload
+ * term holds queued nodes until the mailbox drains; the teardown abandons running composes at
+ * once.
  */
 class TileSchedulerTest {
 
@@ -64,89 +64,89 @@ class TileSchedulerTest {
         return true;
     }
 
-    /** A full wave of 8 members, every member blocked on its own latch once compose is entered. */
-    private static List<CountDownLatch> holdWaveOf8(final FakeTileSource source, final List<TileNode> members) {
-        final List<CountDownLatch> holds = new ArrayList<>();
-        for (int i = 0; i < 8; i++) {
-            final TileKey waveKey = key(0, 100 + i, 0);
-            source.serve(waveKey);
-            final CountDownLatch hold = new CountDownLatch(1);
-            source.hold(waveKey, hold);
-            holds.add(hold);
-            members.add(new TileNode(waveKey));
-        }
-        return holds;
-    }
-
     @Test
-    void waveLedgerMatchesReservedSlots() throws Exception {
-        final MapExecutors executors = new MapExecutors(8);
+    void aQueuedNodeWaitsForAFreeSlotAndAdmitsInAdmissionOrder() throws Exception {
+        final MapExecutors executors = new MapExecutors(1);
         try {
             final FakeTileSource source = new FakeTileSource(tiered());
             final TileScheduler scheduler = new TileScheduler(executors, new UploadMailbox(key -> { }));
             scheduler.attachSource(source);
 
-            final List<TileNode> members = new ArrayList<>();
-            final List<CountDownLatch> holds = holdWaveOf8(source, members);
+            final TileKey busy = key(0, 0, 0);
+            source.serve(busy);
+            final CountDownLatch hold = new CountDownLatch(1);
+            source.hold(busy, hold);
+            assertTrue(scheduler.request(new TileNode(busy)));
+            assertTrue(source.awaitAdmitted(1, 5000));
 
-            assertTrue(scheduler.requestWave(members));
-            assertTrue(source.awaitAdmitted(8, 5000));
-
-            // Dispatched as one: the ledger row books all 8 slots; held only counts finishes.
-            assertEquals(8, scheduler.reservedWaveSlotsForTest());
-            assertEquals(0, scheduler.heldWaveSlotsForTest());
-            assertFalse(scheduler.isQuiescent());
-
-            // A staggered finish moves remaining→held one member at a time; the row survives.
-            for (int finished = 1; finished < 8; finished++) {
-                final int held = finished;
-                holds.get(finished - 1).countDown();
-                assertTrue(awaitTrue(() -> scheduler.heldWaveSlotsForTest() == held, 5000),
-                    "member " + finished + " did not move its slot to held");
-                assertEquals(8, scheduler.reservedWaveSlotsForTest());
+            final TileKey low = key(0, 0, 1);
+            final TileKey mid = key(0, 0, 2);
+            final TileKey top = key(0, 0, 3);
+            final TileNode lowNode = new TileNode(low);
+            lowNode.demand = 2;
+            final TileNode midNode = new TileNode(mid);
+            midNode.demand = 1;
+            final TileNode topNode = new TileNode(top);
+            topNode.demand = 0;
+            for (final TileNode node : List.of(lowNode, midNode, topNode)) {
+                source.serve(node.key);
+                assertTrue(scheduler.request(node));
             }
+            assertEquals(1, source.admittedCount(), "a node is never handed to a full pool");
 
-            // The last member drops the row: remaining==0 is the only exit.
-            holds.get(7).countDown();
+            hold.countDown();
             assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
-            assertEquals(0, scheduler.reservedWaveSlotsForTest());
-            assertEquals(0, scheduler.heldWaveSlotsForTest());
+            assertEquals(List.of(busy, top, mid, low), source.admittedOrder(),
+                "the best node goes first whenever a slot frees");
         } finally {
             executors.shutdown(5000);
         }
     }
 
     @Test
-    void cheapWorkIsAdmittedWhileWaveSlotsAreFull() throws Exception {
-        final MapExecutors executors = new MapExecutors(8);
+    void aDispatchRejectedByAShutDownPoolReleasesTheNode() throws Exception {
+        final MapExecutors executors = new MapExecutors(1);
+        executors.shutdown(500L);
+        final FakeTileSource source = new FakeTileSource(tiered());
+        final TileScheduler scheduler = new TileScheduler(executors, new UploadMailbox(key -> { }));
+        scheduler.attachSource(source);
+
+        final TileKey key = key(0, 7, 0);
+        source.serve(key);
+        final TileNode node = new TileNode(key);
+        assertTrue(scheduler.request(node));
+
+        assertEquals(TileNode.Work.IDLE, node.work);
+        assertTrue(scheduler.isQuiescent());
+    }
+
+    @Test
+    void cheapWorkIsAdmittedWhileEveryTileThreadIsBusy() throws Exception {
+        final MapExecutors executors = new MapExecutors(1);
         try {
             final FakeTileSource source = new FakeTileSource(tiered());
             final TileScheduler scheduler = new TileScheduler(executors, new UploadMailbox(key -> { }));
             scheduler.attachSource(source);
 
-            final List<TileNode> members = new ArrayList<>();
-            final List<CountDownLatch> holds = holdWaveOf8(source, members);
-            assertTrue(scheduler.requestWave(members));
-            assertTrue(source.awaitAdmitted(8, 5000));
-            assertEquals(8, scheduler.reservedWaveSlotsForTest());
+            final TileKey busy = key(0, 0, 0);
+            source.serve(busy);
+            final CountDownLatch hold = new CountDownLatch(1);
+            source.hold(busy, hold);
+            assertTrue(scheduler.request(new TileNode(busy)));
+            assertTrue(source.awaitAdmitted(1, 5000));
 
-            final TileKey cheapKey = key(0, 200, 0);
-            source.serve(cheapKey);
-            source.makeCheap(cheapKey);
-            assertTrue(scheduler.request(new TileNode(cheapKey)));
+            final TileKey cheap = key(0, 1, 0);
+            source.serve(cheap);
+            source.makeCheap(cheap);
+            final TileNode cheapNode = new TileNode(cheap);
+            assertTrue(scheduler.request(cheapNode));
+            assertEquals(TileNode.Work.RUNNING, cheapNode.work,
+                "the cheap channel does not wait for a composition slot");
+            assertTrue(scheduler.runningKeysForTest().contains(cheap));
 
-            // The wave saturates the pool; free one member so the cheap task can run. It was
-            // dispatched at request time - the cheap channel never queued behind the ledger.
-            holds.get(0).countDown();
-            assertTrue(source.awaitAdmitted(9, 5000));
-            assertEquals(cheapKey, source.admittedOrder().get(8));
-            assertEquals(8, scheduler.reservedWaveSlotsForTest());
-            assertEquals(1, scheduler.heldWaveSlotsForTest());
-
-            for (int i = 1; i < 8; i++) {
-                holds.get(i).countDown();
-            }
+            hold.countDown();
             assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
+            assertEquals(List.of(busy, cheap), source.admittedOrder());
         } finally {
             executors.shutdown(5000);
         }
@@ -268,7 +268,7 @@ class TileSchedulerTest {
                 "the pool is full; the new session's request waits for a slot");
 
             // The session ends: the dead slot stops counting, and the queued request admits.
-            scheduler.clearWaves();
+            scheduler.abandonRunning();
             assertTrue(awaitTrue(() -> scheduler.runningKeysForTest().contains(newKey), 5000),
                 "the new session's work must admit immediately after the session change; a"
                     + " dead session's slot must not hold it");
@@ -283,8 +283,8 @@ class TileSchedulerTest {
 
     /**
      * The reclaim's settle half on its own: a compose abandoned by the session teardown
-     * returns after the teardown and leaves the scheduler quiet - no member still counts as
-     * running and no wave row survives the dead compose's finish.
+     * returns after the teardown and leaves the scheduler quiet - no node still counts as
+     * running once the dead compose's finish lands.
      */
     @Test
     void aComposeAbandonedBySessionTeardownSettlesTheSchedulerQuietly() throws Exception {
@@ -303,57 +303,9 @@ class TileSchedulerTest {
             assertTrue(source.awaitAdmitted(1, 5000));
 
             // The session ends while the dead compose still runs; it returns after.
-            scheduler.clearWaves();
+            scheduler.abandonRunning();
             deadHold.countDown();
             assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
-        } finally {
-            executors.shutdown(5000);
-        }
-    }
-
-    /**
-     * The staged composition's party guard reads {@code sameWaveInFlight} to decide whether a
-     * registered group's members are all still dispatched members of one live wave, so the
-     * membership must persist from dispatch until each member's own finish - a wave reads whole
-     * while its members run, shrinks one member per staggered finish, and reads empty once the
-     * last one releases.
-     */
-    @Test
-    void waveMembershipPersistsUntilEachMemberFinishes() throws Exception {
-        final MapExecutors executors = new MapExecutors(3);
-        try {
-            final FakeTileSource source = new FakeTileSource(tiered());
-            final TileScheduler scheduler = new TileScheduler(executors, new UploadMailbox(key -> { }));
-            scheduler.attachSource(source);
-
-            final List<TileNode> members = new ArrayList<>();
-            final List<TileKey> keys = new ArrayList<>();
-            final List<CountDownLatch> holds = new ArrayList<>();
-            for (int i = 0; i < 3; i++) {
-                final TileKey waveKey = key(0, 300 + i, 0);
-                source.serve(waveKey);
-                final CountDownLatch hold = new CountDownLatch(1);
-                source.hold(waveKey, hold);
-                holds.add(hold);
-                keys.add(waveKey);
-                members.add(new TileNode(waveKey));
-            }
-            assertTrue(scheduler.requestWave(members));
-            assertTrue(source.awaitAdmitted(3, 5000));
-            assertEquals(Set.copyOf(keys), scheduler.runningKeysForTest(),
-                "the wave's members are exactly the keys assigned to workers");
-
-            assertEquals(3, scheduler.sameWaveInFlight(keys),
-                "a dispatched wave's members read as one live wave while they compose");
-            holds.get(0).countDown();
-            assertTrue(awaitTrue(() -> scheduler.sameWaveInFlight(keys) == 2, 5000),
-                "a finished member stops reading as in flight");
-            holds.get(1).countDown();
-            assertTrue(awaitTrue(() -> scheduler.sameWaveInFlight(keys) == 1, 5000));
-            holds.get(2).countDown();
-            assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
-            assertEquals(0, scheduler.sameWaveInFlight(keys),
-                "the wave reads empty once every member released");
         } finally {
             executors.shutdown(5000);
         }

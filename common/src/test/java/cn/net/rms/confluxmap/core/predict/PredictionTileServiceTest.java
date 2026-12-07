@@ -48,7 +48,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -334,134 +333,22 @@ class PredictionTileServiceTest {
         }
     }
 
-    /**
-     * Service-level wave-formation pin: staged tiles admitted with room to spare must compose
-     * as ONE wave through the batch seam, not silently fall back to per-tile compositions. The
-     * 1x1 lod-2 viewport's padded ring is exactly eight tiles, so one preload pump with eight
-     * free slots admits one capped wave - and the injected recording sampler proves the batch
-     * entries actually ran. Without this pin a regression that never forms waves (e.g. the
-     * staged-eligibility gate always refusing) leaves every existing scenario green.
-     */
-    @Test
-    void stagedTilesFormOneWaveThroughTheBatchSeam() throws InterruptedException {
-        // The staged-eligibility gate consults PredictionState#predictable, which requires the
-        // native predictor; without it every tile stays single-shot and the pin could never observe
-        // a wave. The wave itself runs on the injected fake - no native sampling below.
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final PredictionState state = new PredictionState();
-        state.setPresets(WorldPreset.DEFAULT, WorldPreset.DEFAULT);
-        state.setSeed(146008555L, McVersions.toCubiomes("1.17").orElseThrow());
-        final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
-        final RecordingWaveSampler sampler = new RecordingWaveSampler();
-        predictionTiles.waveSamplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
-
-        final Set<TileKey> ring = new HashSet<>();
-        for (int tileX = -1; tileX <= 1; tileX++) {
-            for (int tileZ = -1; tileZ <= 1; tileZ++) {
-                if (tileX != 0 || tileZ != 0) {
-                    ring.add(new TileKey(WORLD, DIM, "surface!pred", 2, tileX, tileZ));
-                }
-            }
-        }
-
-        try {
-            predictionTiles.setViewport(DIM, 2, 0, 0, 0, 0);
-            predictionTiles.preloadViewportPaddedRing();
-            awaitIdle(predictionTiles, 10_000L);
-
-            assertEquals(
-                List.of("heights:8", "biomes:8"),
-                sampler.batchCalls,
-                "the eight staged ring tiles must compose as one capped wave through both batch entries"
-            );
-            final Set<TileKey> uploaded = uploads.drainUploads(64).stream()
-                .map(TileUpdate::key)
-                .collect(Collectors.toSet());
-            final Set<TileKey> missing = new HashSet<>(ring);
-            missing.removeAll(uploaded);
-            assertTrue(missing.isEmpty(), "every wave member must compose and upload; missing: " + missing);
-        } finally {
-            executors.shutdown(2000L);
-        }
+    /** Seeded-Overworld harness: the service plus the recording sampler its compositions run through. */
+    private record SamplerHarness(PredictionTileService service, RecordingSampler sampler) {
     }
 
-    /**
-     * The starvation pin behind {@code waveCapacity}: the assembly slices to the worker pool,
-     * not the spec cap, because {@code fits} admits a wave only when its party fits the pool -
-     * an 8-party wave on a 6-worker pool can never clear that check and its members would wait
-     * forever (the gated-gametest viewport-load stall this pins; the production AUTO pool on
-     * this shape of machine is six). Same stage as the batch-seam pin above, one smaller pool:
-     * the eight staged ring tiles must still all compose, as a 6-party wave plus its 2-party
-     * remainder.
-     */
-    @Test
-    void aWaveSlicesToTheWorkerPoolWhenThePoolIsSmallerThanTheCap() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(6);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final PredictionState state = new PredictionState();
-        state.setPresets(WorldPreset.DEFAULT, WorldPreset.DEFAULT);
-        state.setSeed(146008555L, McVersions.toCubiomes("1.17").orElseThrow());
-        final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
-        final RecordingWaveSampler sampler = new RecordingWaveSampler();
-        predictionTiles.waveSamplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
-
-        final Set<TileKey> ring = new HashSet<>();
-        for (int tileX = -1; tileX <= 1; tileX++) {
-            for (int tileZ = -1; tileZ <= 1; tileZ++) {
-                if (tileX != 0 || tileZ != 0) {
-                    ring.add(new TileKey(WORLD, DIM, "surface!pred", 2, tileX, tileZ));
-                }
-            }
-        }
-
-        try {
-            predictionTiles.setViewport(DIM, 2, 0, 0, 0, 0);
-            predictionTiles.preloadViewportPaddedRing();
-            awaitIdle(predictionTiles, 10_000L);
-
-            assertEquals(
-                List.of("heights:6", "biomes:6", "heights:2", "biomes:2"),
-                sampler.batchCalls,
-                "the pool bounds the wave: the staged ring composes as a 6-party wave plus its remainder"
-            );
-            final Set<TileKey> uploaded = uploads.drainUploads(64).stream()
-                .map(TileUpdate::key)
-                .collect(Collectors.toSet());
-            final Set<TileKey> missing = new HashSet<>(ring);
-            missing.removeAll(uploaded);
-            assertTrue(missing.isEmpty(), "every staged ring tile must compose; missing: " + missing);
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    /** Seeded-Overworld wave harness: the service plus the recording sampler its waves run through. */
-    private record WaveHarness(PredictionTileService service, RecordingWaveSampler sampler) {
-    }
-
-    private static WaveHarness newWaveHarness(
+    private static SamplerHarness newSamplerHarness(
         final SessionGuard sessionGuard, final MapExecutors executors, final TileService uploads
     ) {
-        // Same recipe as stagedTilesFormOneWaveThroughTheBatchSeam: staged eligibility requires the
-        // native predictor, while the waves themselves run on the injected recording fake.
+        // Seeded default generator: the precheck gates need the native predictor, while the
+        // sampling itself runs on the injected recording fake.
         final PredictionState state = new PredictionState();
         state.setPresets(WorldPreset.DEFAULT, WorldPreset.DEFAULT);
         state.setSeed(146008555L, McVersions.toCubiomes("1.17").orElseThrow());
         final PredictionTileService service = newService(sessionGuard, state, executors, uploads);
-        final RecordingWaveSampler sampler = new RecordingWaveSampler();
-        service.waveSamplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
-        return new WaveHarness(service, sampler);
+        final RecordingSampler sampler = new RecordingSampler();
+        service.samplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
+        return new SamplerHarness(service, sampler);
     }
 
     private static TileKey surfaceTile(final int tileX, final int tileZ) {
@@ -472,47 +359,6 @@ class PredictionTileServiceTest {
     private static void stageRing(final PredictionTileService service, final int half) {
         service.setViewport(DIM, 2, -half, half, -half, half);
         service.preloadViewportPaddedRing();
-    }
-
-    /** Same as {@link #stageRing} around a single viewport tile. */
-    private static void stageRingAround(
-        final PredictionTileService service, final int tileX, final int tileZ
-    ) {
-        service.setViewport(DIM, 2, tileX, tileX, tileZ, tileZ);
-        service.preloadViewportPaddedRing();
-    }
-
-    private static Set<TileKey> paddedRingKeys(final int half) {
-        return ringKeys(-half - 1, half + 1, -half - 1, half + 1, -half, half, -half, half);
-    }
-
-    private static Set<TileKey> ringKeysAround(final int tileX, final int tileZ) {
-        return ringKeys(tileX - 1, tileX + 1, tileZ - 1, tileZ + 1, tileX, tileX, tileZ, tileZ);
-    }
-
-    /** The tiles a padded ring stages: inside the padded bounds but outside the rect itself. */
-    private static Set<TileKey> ringKeys(
-        final int padMinX, final int padMaxX, final int padMinZ, final int padMaxZ,
-        final int minX, final int maxX, final int minZ, final int maxZ
-    ) {
-        final Set<TileKey> keys = new HashSet<>();
-        for (int tileX = padMinX; tileX <= padMaxX; tileX++) {
-            for (int tileZ = padMinZ; tileZ <= padMaxZ; tileZ++) {
-                if (tileX < minX || tileX > maxX || tileZ < minZ || tileZ > maxZ) {
-                    keys.add(surfaceTile(tileX, tileZ));
-                }
-            }
-        }
-        return keys;
-    }
-
-    /** Composes tiles through the degenerate single path so the next ring staging skips them. */
-    private static void warmTiles(final PredictionTileService service, final int[]... tiles)
-        throws InterruptedException {
-        for (final int[] tile : tiles) {
-            service.requestTile(surfaceTile(tile[0], tile[1]));
-        }
-        awaitIdle(service, 10_000L);
     }
 
     private static void assertAllUploaded(
@@ -526,27 +372,8 @@ class PredictionTileServiceTest {
         assertTrue(missing.isEmpty(), message + "; missing: " + missing);
     }
 
-    /** Arms the heights-batch hook so the first wave's leader blocks mid-batch until released. */
-    private static void blockFirstWaveLeader(
-        final RecordingWaveSampler sampler,
-        final CountDownLatch leaderInBatch,
-        final CountDownLatch releaseLeader
-    ) {
-        final AtomicBoolean blockedOnce = new AtomicBoolean();
-        sampler.insideHeightsBatch = () -> {
-            if (blockedOnce.compareAndSet(false, true)) {
-                leaderInBatch.countDown();
-                try {
-                    releaseLeader.await(10, TimeUnit.SECONDS);
-                } catch (final InterruptedException ignored) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-        };
-    }
-
     @Test
-    void eightStagedTilesAdmitAsOneWave() throws InterruptedException {
+    void aFailingCompositionDropsItsOwnTileAndTheServiceRecovers() throws InterruptedException {
         Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
         final SessionGuard sessionGuard = new SessionGuard();
         sessionGuard.begin(WORLD, DIM);
@@ -554,392 +381,24 @@ class PredictionTileServiceTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-
-        try {
-            stageRing(harness.service(), 0);
-            awaitIdle(harness.service(), 10_000L);
-
-            assertEquals(
-                List.of(8),
-                harness.service().admittedWaveSizesForTest,
-                "eight staged tiles must form exactly one whole wave"
-            );
-            assertEquals(
-                0,
-                harness.service().reservedWaveSlotsForTest(),
-                "a finished wave must release its whole reservation"
-            );
-            assertAllUploaded(uploads, paddedRingKeys(0), "every wave member must compose and upload");
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void sixteenStagedTilesAdmitAsTwoWholeWaves() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-
-        try {
-            stageRing(harness.service(), 1);
-            awaitIdle(harness.service(), 10_000L);
-
-            assertEquals(
-                List.of(8, 8),
-                harness.service().admittedWaveSizesForTest,
-                "sixteen staged tiles must form two whole waves, not a wave plus a single-tile trickle"
-            );
-            assertEquals(
-                0,
-                harness.service().reservedWaveSlotsForTest(),
-                "finished waves must release their whole reservations"
-            );
-            assertAllUploaded(uploads, paddedRingKeys(1), "every staged tile must compose and upload");
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void twentyFourStagedTilesAdmitAsThreeWholeWaves() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-
-        try {
-            stageRing(harness.service(), 2);
-            awaitIdle(harness.service(), 10_000L);
-
-            assertEquals(
-                List.of(8, 8, 8),
-                harness.service().admittedWaveSizesForTest,
-                "twenty-four staged tiles must form three whole waves"
-            );
-            assertEquals(
-                0,
-                harness.service().reservedWaveSlotsForTest(),
-                "finished waves must release their whole reservations"
-            );
-            assertAllUploaded(uploads, paddedRingKeys(2), "every staged tile must compose and upload");
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void earlyFinisherDoesNotAdmitIntoActiveWave() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final CountDownLatch leaderInBatch = new CountDownLatch(1);
-        final CountDownLatch releaseLeader = new CountDownLatch(1);
-        blockFirstWaveLeader(harness.sampler(), leaderInBatch, releaseLeader);
-
-        try {
-            stageRing(harness.service(), 1);
-            assertTrue(
-                leaderInBatch.await(10, TimeUnit.SECONDS),
-                "the first wave's leader never entered its heights batch"
-            );
-            assertEquals(
-                List.of(8),
-                harness.service().admittedWaveSizesForTest,
-                "the second wave must not be admitted while the first wave is still running"
-            );
-            assertEquals(
-                8,
-                harness.service().reservedWaveSlotsForTest(),
-                "the running wave must pin its whole reservation while blocked"
-            );
-            releaseLeader.countDown();
-            awaitIdle(harness.service(), 10_000L);
-
-            assertEquals(
-                List.of(8, 8),
-                harness.service().admittedWaveSizesForTest,
-                "the second wave must be admitted whole once the first wave releases"
-            );
-            assertEquals(
-                0,
-                harness.service().reservedWaveSlotsForTest(),
-                "the released waves must leave no reservation behind"
-            );
-            assertAllUploaded(uploads, paddedRingKeys(1), "every staged tile must compose and upload");
-        } finally {
-            releaseLeader.countDown();
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void partialTailFormsLegalSmallerWave() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newSamplerHarness(sessionGuard, executors, uploads);
         final PredictionTileService service = harness.service();
-
-        try {
-            service.setViewport(DIM, 2, -1, 1, -1, 1);
-            // Warm three ring tiles so the ring preload stages exactly the other thirteen.
-            warmTiles(service, new int[] {2, 0}, new int[] {0, 2}, new int[] {2, 1});
-            service.admittedWaveSizesForTest.clear();
-            service.preloadViewportPaddedRing();
-            awaitIdle(service, 10_000L);
-
-            assertEquals(
-                List.of(8, 5),
-                service.admittedWaveSizesForTest,
-                "thirteen staged tiles must form one capped wave plus one legal partial wave"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the partial wave must release its whole reservation"
-            );
-
-            // Ring of the (3,1) viewport: three cached tiles skipped, exactly five new staged.
-            service.admittedWaveSizesForTest.clear();
-            stageRingAround(service, 3, 1);
-            awaitIdle(service, 10_000L);
-
-            assertEquals(
-                List.of(5),
-                service.admittedWaveSizesForTest,
-                "five staged tiles must form one legal partial wave"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the partial wave must release its whole reservation"
-            );
-            final Set<TileKey> expected = paddedRingKeys(1);
-            expected.addAll(ringKeysAround(3, 1));
-            assertAllUploaded(uploads, expected, "every staged tile must compose and upload");
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void executorShutdownReleasesWaveReservation() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final PredictionTileService service = harness.service();
-
-        try {
-            stageRing(service, 0);
-            awaitIdle(service, 10_000L);
-            assertAllUploaded(uploads, paddedRingKeys(0), "every wave member must compose and upload");
-
-            executors.shutdown(2000L);
-            // One atomic staging: admission forms a wave whose submission the dead pool rejects.
-            stageRingAround(service, 4, 0);
-
-            assertTrue(
-                service.isIdleForTest(),
-                "a fully rejected wave must leave nothing queued or in flight"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the rejected wave's reservation must be released by the rejection handler"
-            );
-            assertEquals(
-                List.of(8, 8),
-                service.admittedWaveSizesForTest,
-                "the second admission must record the wave whose submission was then rejected"
-            );
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void cancelledWaveReleasesReservation() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final PredictionTileService service = harness.service();
-        final CountDownLatch leaderInBatch = new CountDownLatch(1);
-        final CountDownLatch releaseLeader = new CountDownLatch(1);
-        blockFirstWaveLeader(harness.sampler(), leaderInBatch, releaseLeader);
-
-        try {
-            stageRing(service, 0);
-            assertTrue(
-                leaderInBatch.await(10, TimeUnit.SECONDS),
-                "the wave leader never entered its heights batch"
-            );
-            final SessionGuard.Session next = sessionGuard.begin(WORLD, DIM);
-            service.onSessionChanged(next);
-
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "a session change must drop every wave reservation immediately"
-            );
-            releaseLeader.countDown();
-            awaitIdle(service, 10_000L);
-
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "cancelled members must not leave reservations behind"
-            );
-            final TileKey fresh = surfaceTile(4, 4);
-            service.requestTile(fresh);
-            awaitIdle(service, 10_000L);
-            assertAllUploaded(
-                uploads, Set.of(fresh),
-                "a fresh request must still compose and upload after the cancelled wave"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the fresh composition must leave no reservation behind"
-            );
-        } finally {
-            releaseLeader.countDown();
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void memberFaultDissolvesWaveAndReleasesReservation() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final PredictionTileService service = harness.service();
-        final RecordingWaveSampler sampler = harness.sampler();
+        final RecordingSampler sampler = harness.sampler();
 
         try {
             sampler.throwOnPerTileHeights = true;
-            sampler.refuseBatches = true;
             stageRing(service, 0);
             awaitIdle(service, 10_000L);
-
-            assertEquals(
-                List.of(8),
-                service.admittedWaveSizesForTest,
-                "the faulting members still formed their wave"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the dissolved wave must release its whole reservation"
-            );
-            assertTrue(
-                uploads.drainUploads(64).isEmpty(),
-                "a dissolved wave drops every member's composition, so nothing uploads"
-            );
+            assertTrue(uploads.drainUploads(64).isEmpty(), "a composition that fails uploads nothing");
+            assertTrue(service.workKeysForTest().isEmpty(), "a failed composition leaves no work behind");
 
             sampler.throwOnPerTileHeights = false;
-            sampler.refuseBatches = false;
             final TileKey fresh = surfaceTile(4, 4);
             service.requestTile(fresh);
             awaitIdle(service, 10_000L);
-            assertAllUploaded(
-                uploads, Set.of(fresh),
-                "the service must admit new work after a member fault dissolved its wave"
-            );
+            assertAllUploaded(uploads, Set.of(fresh),
+                "the service must admit new work after a composition failed");
         } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void cacheServedMembersStillHoldTheirWaveReservation() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final PredictionTileService service = harness.service();
-        final CountDownLatch leaderInBatch = new CountDownLatch(1);
-        final CountDownLatch releaseLeader = new CountDownLatch(1);
-
-        try {
-            stageRing(service, 0);
-            awaitIdle(service, 10_000L);
-            uploads.drainUploads(64);
-            service.admittedWaveSizesForTest.clear();
-
-            // Stage eight fresh tiles, block that wave mid-batch, and re-request the eight warm
-            // tiles while every slot is taken: their requests pile up in the queue and then
-            // compose as one wave of cache-served members. Cache-fast finishes must not free
-            // slots mid-wave, so that wave must be admitted whole, not as singletons.
-            blockFirstWaveLeader(harness.sampler(), leaderInBatch, releaseLeader);
-            stageRingAround(service, 3, 0);
-            for (int tileX = -1; tileX <= 1; tileX++) {
-                for (int tileZ = -1; tileZ <= 1; tileZ++) {
-                    if (tileX != 0 || tileZ != 0) {
-                        service.requestTile(surfaceTile(tileX, tileZ));
-                    }
-                }
-            }
-            assertTrue(
-                leaderInBatch.await(10, TimeUnit.SECONDS),
-                "the fresh wave's leader never entered its heights batch"
-            );
-            releaseLeader.countDown();
-            awaitIdle(service, 10_000L);
-
-            assertEquals(
-                List.of(8, 8),
-                service.admittedWaveSizesForTest,
-                "cache-served members must not free their slots mid-wave; both waves stay whole"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the cache-served wave must release its whole reservation"
-            );
-            final Set<TileKey> expected = paddedRingKeys(0);
-            expected.addAll(ringKeysAround(3, 0));
-            assertAllUploaded(uploads, expected, "every re-requested and fresh tile must upload");
-        } finally {
-            releaseLeader.countDown();
             executors.shutdown(2000L);
         }
     }
@@ -2872,9 +2331,9 @@ class PredictionTileServiceTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newSamplerHarness(sessionGuard, executors, uploads);
         final PredictionTileService service = harness.service();
-        final RecordingWaveSampler sampler = harness.sampler();
+        final RecordingSampler sampler = harness.sampler();
 
         final Set<TileKey> tiles = new HashSet<>();
         for (int tileX = -1; tileX <= 1; tileX++) {
@@ -2893,7 +2352,7 @@ class PredictionTileServiceTest {
             }
             awaitIdle(service, 10_000L);
             uploads.drainUploads(64).forEach(update -> freshPixels.put(update.key(), update.argbPixels()));
-            final int firstRoundCalls = sampler.perTileCalls.size() + sampler.batchCalls.size();
+            final int firstRoundCalls = sampler.perTileCalls.size();
             assertTrue(firstRoundCalls > 0, "the opening round must sample through the fake");
             assertEquals(
                 9, service.baselineCacheSizeForTest(),
@@ -2907,7 +2366,7 @@ class PredictionTileServiceTest {
                 .collect(Collectors.toSet());
             assertEquals(tiles, refreshed, "the mode flip must repaint the whole viewport");
             assertEquals(
-                firstRoundCalls, sampler.perTileCalls.size() + sampler.batchCalls.size(),
+                firstRoundCalls, sampler.perTileCalls.size(),
                 "the mode-flip refresh must reconstruct baselines instead of sampling again"
             );
 
@@ -2919,7 +2378,7 @@ class PredictionTileServiceTest {
                 "flipping back must repaint the whole viewport again"
             );
             assertEquals(
-                firstRoundCalls, sampler.perTileCalls.size() + sampler.batchCalls.size(),
+                firstRoundCalls, sampler.perTileCalls.size(),
                 "flipping back must serve from the same baselines again"
             );
             for (final TileUpdate update : flipBack) {
@@ -2929,76 +2388,6 @@ class PredictionTileServiceTest {
                 );
             }
         } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    /**
-     * The wave-member analogue of {@link #cacheServedMembersStillHoldTheirWaveReservation}: a
-     * view-mode flip drops the eight warm mip entries but keeps their baselines, and the
-     * re-requested tiles must compose as one whole wave of baseline-served members - a
-     * cache-fast finish frees no slot mid-wave.
-     */
-    @Test
-    void baselineServedMembersStillHoldTheirWaveReservation() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final PredictionTileService service = harness.service();
-        final CountDownLatch leaderInBatch = new CountDownLatch(1);
-        final CountDownLatch releaseLeader = new CountDownLatch(1);
-
-        try {
-            stageRing(service, 0);
-            awaitIdle(service, 10_000L);
-            uploads.drainUploads(64);
-            service.admittedWaveSizesForTest.clear();
-            assertEquals(
-                8, service.baselineCacheSizeForTest(),
-                "the fresh ring must publish all eight baselines before the flip"
-            );
-
-            // Flip first (the warm tiles' mip entries record EVERYWHERE, the re-requests compose
-            // under GENERATED_ONLY and miss the mip cache), then hold a fresh wave mid-batch and
-            // re-request the eight warm tiles: their requests pile up while every slot is taken
-            // and must compose as one whole wave of baseline-served members.
-            service.setViewMode(PredictionViewMode.GENERATED_ONLY);
-            blockFirstWaveLeader(harness.sampler(), leaderInBatch, releaseLeader);
-            stageRingAround(service, 3, 0);
-            for (int tileX = -1; tileX <= 1; tileX++) {
-                for (int tileZ = -1; tileZ <= 1; tileZ++) {
-                    if (tileX != 0 || tileZ != 0) {
-                        service.requestTile(surfaceTile(tileX, tileZ));
-                    }
-                }
-            }
-            assertTrue(
-                leaderInBatch.await(10, TimeUnit.SECONDS),
-                "the fresh wave's leader never entered its heights batch"
-            );
-            releaseLeader.countDown();
-            awaitIdle(service, 10_000L);
-
-            assertEquals(
-                List.of(8, 8),
-                service.admittedWaveSizesForTest,
-                "baseline-served members must not free their slots mid-wave; both waves stay whole"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the baseline-served wave must release its whole reservation"
-            );
-            final Set<TileKey> expected = paddedRingKeys(0);
-            expected.addAll(ringKeysAround(3, 0));
-            assertAllUploaded(uploads, expected, "every re-requested and fresh tile must upload");
-        } finally {
-            releaseLeader.countDown();
             executors.shutdown(2000L);
         }
     }
@@ -3018,9 +2407,9 @@ class PredictionTileServiceTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newSamplerHarness(sessionGuard, executors, uploads);
         final PredictionTileService service = harness.service();
-        final RecordingWaveSampler sampler = harness.sampler();
+        final RecordingSampler sampler = harness.sampler();
         service.bindCorrectionStore(new CorrectionStore(tempDir));
 
         final TileKey key = surfaceTile(0, 0);
@@ -3033,7 +2422,7 @@ class PredictionTileServiceTest {
                 .reduce((first, second) -> second)
                 .orElseThrow()
                 .argbPixels();
-            final int freshCalls = sampler.perTileCalls.size() + sampler.batchCalls.size();
+            final int freshCalls = sampler.perTileCalls.size();
             assertTrue(freshCalls > 0, "the first compose must sample through the fake");
             assertEquals(1, service.baselineCacheSizeForTest());
 
@@ -3051,7 +2440,7 @@ class PredictionTileServiceTest {
             awaitIdle(service, 10_000L);
             final TileUpdate corrected = latestUpdate(uploads, key);
             assertEquals(
-                freshCalls, sampler.perTileCalls.size() + sampler.batchCalls.size(),
+                freshCalls, sampler.perTileCalls.size(),
                 "the corrected recomposition must rebuild from the baseline, not sample again"
             );
             assertEquals(
@@ -3081,9 +2470,9 @@ class PredictionTileServiceTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newSamplerHarness(sessionGuard, executors, uploads);
         final PredictionTileService service = harness.service();
-        final RecordingWaveSampler sampler = harness.sampler();
+        final RecordingSampler sampler = harness.sampler();
         service.bindCorrectionStore(new CorrectionStore(tempDir));
 
         try {
@@ -3093,7 +2482,7 @@ class PredictionTileServiceTest {
             service.requestTile(key);
             awaitIdle(service, 10_000L);
             uploads.drainUploads(64);
-            final int gpuCalls = sampler.perTileCalls.size() + sampler.batchCalls.size();
+            final int gpuCalls = sampler.perTileCalls.size();
             assertTrue(gpuCalls > 0);
 
             // The device is gone: the engine now serves the CPU reference, whose planes sit
@@ -3105,7 +2494,7 @@ class PredictionTileServiceTest {
             service.requestTile(key);
             awaitIdle(service, 10_000L);
             uploads.drainUploads(64);
-            final int cpuCalls = sampler.perTileCalls.size() + sampler.batchCalls.size();
+            final int cpuCalls = sampler.perTileCalls.size();
             assertTrue(
                 cpuCalls > gpuCalls,
                 "an engine change must resample rather than serve the other backend's planes"
@@ -3122,7 +2511,7 @@ class PredictionTileServiceTest {
             awaitIdle(service, 10_000L);
             uploads.drainUploads(64);
             assertEquals(
-                cpuCalls, sampler.perTileCalls.size() + sampler.batchCalls.size(),
+                cpuCalls, sampler.perTileCalls.size(),
                 "flipping the engine back must serve the entry published under it"
             );
         } finally {

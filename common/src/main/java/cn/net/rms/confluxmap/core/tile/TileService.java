@@ -188,9 +188,9 @@ public final class TileService {
         // surviving node would be re-dispatched on every demand refresh and hold the plane's
         // idle judgment open forever.
         pyramid.forgetWorldsOtherThan(session.world());
-        // The wave ledger's capacity comes back at once; running members release their own
-        // slots on the way out.
-        scheduler.clearWaves();
+        // The dead session's running compositions stop counting against admission at once;
+        // their workers drop their results on the way out.
+        scheduler.abandonRunning();
         for (final InputEpochs.Input input : InputEpochs.Input.values()) {
             epochs.bump(input);
         }

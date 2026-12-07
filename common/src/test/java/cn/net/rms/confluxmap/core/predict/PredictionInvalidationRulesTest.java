@@ -84,11 +84,11 @@ class PredictionInvalidationRulesTest {
         return new FlatHarness(service, uploads, executors);
     }
 
-    private record WaveHarness(PredictionTileService service, RecordingWaveSampler sampler) {
+    private record SamplerHarness(PredictionTileService service, RecordingSampler sampler) {
     }
 
-    /** Same recipe as {@code PredictionTileServiceTest.newWaveHarness}: seeded, sampler faked. */
-    private static WaveHarness newNativeHarness(
+    /** Same recipe as {@code PredictionTileServiceTest.newSamplerHarness}: seeded, sampler faked. */
+    private static SamplerHarness newNativeHarness(
         final SessionGuard sessionGuard,
         final MapExecutors executors,
         final TileService uploads
@@ -97,13 +97,13 @@ class PredictionInvalidationRulesTest {
         state.setPresets(WorldPreset.DEFAULT, WorldPreset.DEFAULT);
         state.setSeed(146008555L, McVersions.toCubiomes("1.17").orElseThrow());
         final PredictionTileService service = new PredictionTileService(sessionGuard, state, executors, uploads);
-        final RecordingWaveSampler sampler = new RecordingWaveSampler();
-        service.waveSamplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
-        return new WaveHarness(service, sampler);
+        final RecordingSampler sampler = new RecordingSampler();
+        service.samplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
+        return new SamplerHarness(service, sampler);
     }
 
-    private static int sampledCalls(final RecordingWaveSampler sampler) {
-        return sampler.perTileCalls.size() + sampler.batchCalls.size();
+    private static int sampledCalls(final RecordingSampler sampler) {
+        return sampler.perTileCalls.size();
     }
 
     private static void awaitIdle(final PredictionTileService service) throws InterruptedException {
@@ -182,7 +182,7 @@ class PredictionInvalidationRulesTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newNativeHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newNativeHarness(sessionGuard, executors, uploads);
         harness.service().bindCorrectionStore(new CorrectionStore(tempDir));
 
         try {
@@ -398,7 +398,7 @@ class PredictionInvalidationRulesTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newNativeHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newNativeHarness(sessionGuard, executors, uploads);
 
         try {
             final TileKey key = predKey(2, 0, 0);
@@ -449,7 +449,7 @@ class PredictionInvalidationRulesTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newNativeHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newNativeHarness(sessionGuard, executors, uploads);
 
         try {
             final TileKey key = predKey(2, 0, 0);
@@ -495,7 +495,7 @@ class PredictionInvalidationRulesTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newNativeHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newNativeHarness(sessionGuard, executors, uploads);
 
         try {
             final TileKey key = predKey(2, 0, 0);

@@ -59,8 +59,8 @@ class PredictionZoomRoundTripTest {
         // pass (16), 21,236,480 B sample worst case - near the working set, not a tier
         // ceiling, replacing the 64-entry construction default.
         predictionTiles.setCacheLimit(LOD1_TILES * LOD1_TILES + LOD2_TILES * LOD2_TILES);
-        final RecordingWaveSampler sampler = new RecordingWaveSampler();
-        predictionTiles.waveSamplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
+        final RecordingSampler sampler = new RecordingSampler();
+        predictionTiles.samplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
 
         try {
             openLod1Viewport(predictionTiles, uploads);

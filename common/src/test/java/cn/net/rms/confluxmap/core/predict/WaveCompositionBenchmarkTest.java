@@ -39,18 +39,16 @@ import org.junit.jupiter.api.Test;
  * Fixed-seed, fixed-tile-set wall-clock comparison of GPU-batched wave composition against the
  * per-tile CPU baseline, through the real {@link PredictionTileService} pipeline (admission,
  * wave barriers, batch dispatch, repair, compose, upload queue). Each cell runs a fresh service
- * per round, marks one padded-ring viewport dirty in a single pump (the
- * {@code stagedTilesFormOneWaveThroughTheBatchSeam} formation), and measures wall from that pump
- * until every ring tile drains from the upload queue - the measurement boundary is the upload
+ * per round, marks one padded-ring viewport dirty in a single pump, and measures wall from that
+ * pump until every ring tile drains from the upload queue - the measurement boundary is the upload
  * queue, not a rendered frame. One warmup round (reported as the cold sample) precedes the
  * recorded rounds; the median is reported. Seed, origin, LOD/tile matrix, round counts, and leg
  * order are {@link WaveBenchmarkOptions} properties; the defaults reproduce the historical
  * matrix exactly.
  *
- * <p>The worker pool is sized to {@link WaveComposer#WAVE_CAP} so ring sizes 8/16/24 are exactly
- * 1/2/3 consecutive waves on every machine - the amortization question. The CPU leg closes the
- * seam admission gate ({@link GpuBackend#batchDispatchAvailable}): the fair pre-redesign
- * topology, not a refusal-repair loop.
+ * <p>The worker pool is sized to the WAVE_CAP constant (8) so ring sizes 8/16/24 are exactly
+ * 1/2/3 consecutive waves on every machine - the amortization question. The CPU leg is the
+ * fair pre-redesign topology, not a refusal-repair loop.
  *
  * <p>GPU engagement is asserted per round via the engine's process-global dispatch counters: a
  * GPU round whose counters stand still is a dead engine publishing fake "GPU" numbers; a CPU
@@ -76,6 +74,8 @@ import org.junit.jupiter.api.Test;
 @Tag("benchmark")
 class WaveCompositionBenchmarkTest {
     private static final String MC_VERSION = "1.21.4";
+    /** The worker pool the rounds run on. */
+    private static final int POOL_SIZE = 8;
     private static final long ROUND_TIMEOUT_MS = 120_000L;
     private static final DimensionId DIM = DimensionId.OVERWORLD;
     private static final WorldIdentity WORLD = WorldIdentity.singleplayer("wave-composition-benchmark");
@@ -171,10 +171,10 @@ class WaveCompositionBenchmarkTest {
         final GpuBackend.GpuStats stats = GpuBackend.stats();
         final WaveBenchmarkOptions.Scenario scenario = WaveBenchmarkOptions.scenario();
         System.out.printf(Locale.ROOT,
-            "[wave-bench] mc=%s(%d) device=%s mode=%s workers=waveCap=%d scenario=%s"
+            "[wave-bench] mc=%s(%d) device=%s mode=%s workers=%d scenario=%s"
                 + " seed=%d origin=(%d,%d) lods=%s sides=%s rounds=%d(+%d warmup) order=%s%n",
             MC_VERSION, mcVersion, stats.device(), GpuBackend.engineModeLabel(stats.engineMode()),
-            WaveComposer.WAVE_CAP, scenario.name(), WaveBenchmarkOptions.seed(),
+            POOL_SIZE, scenario.name(), WaveBenchmarkOptions.seed(),
             WaveBenchmarkOptions.originTileX(), WaveBenchmarkOptions.originTileZ(),
             Arrays.toString(WaveBenchmarkOptions.lods()), Arrays.toString(WaveBenchmarkOptions.sides()),
             measuredRounds, warmupRounds,
@@ -250,7 +250,7 @@ class WaveCompositionBenchmarkTest {
         throws InterruptedException {
         final SessionGuard sessionGuard = new SessionGuard();
         sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(WaveComposer.WAVE_CAP);
+        final MapExecutors executors = new MapExecutors(POOL_SIZE);
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
@@ -287,9 +287,6 @@ class WaveCompositionBenchmarkTest {
                 assertTrue(surfaceDelta > 0 || heightDelta > 0,
                     "GPU round moved no engine dispatch counter; the engine is not engaging and"
                         + " the numbers would be CPU reference results mislabeled as GPU");
-                assertTrue(GpuBackend.batchDispatchAvailable(),
-                    "batch seam latched off during a GPU round; waves after the latch run"
-                        + " leader-serialized per-tile repairs, not the batched topology");
             } else {
                 assertTrue(surfaceDelta == 0 && heightDelta == 0,
                     "CPU round moved the engine dispatch counters (surface=" + surfaceDelta
