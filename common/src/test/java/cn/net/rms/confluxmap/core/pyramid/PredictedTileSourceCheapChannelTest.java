@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.color.DaylightModel;
@@ -26,6 +27,7 @@ import cn.net.rms.confluxmap.nativepredict.McVersions;
 import cn.net.rms.confluxmap.nativepredict.NativeLib;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -101,6 +103,10 @@ class PredictedTileSourceCheapChannelTest {
         final MapExecutors executors = new MapExecutors(2);
         final AtomicInteger maskingCalls = new AtomicInteger();
         final AtomicInteger samplerCreations = new AtomicInteger();
+        final AtomicInteger settledCalls = new AtomicInteger();
+        final AtomicReference<PredictedTileSource.Composition> lastSettled = new AtomicReference<>();
+        /** When set, compositions sample through it instead of the flat fake. */
+        volatile BaselineSampler samplerOverride;
         final PredictedTileSource source;
 
         private Harness(final boolean seeded) {
@@ -143,11 +149,16 @@ class PredictedTileSourceCheapChannelTest {
                         final PredictedTileSource.Composition composition,
                         final long composeNanos
                     ) {
+                        settledCalls.incrementAndGet();
+                        lastSettled.set(composition);
                     }
                 },
                 () -> {
                     samplerCreations.incrementAndGet();
-                    return (mcVersion, seed, nativeDim, flags) -> new FlatFakeSampler();
+                    final BaselineSampler override = samplerOverride;
+                    return override != null
+                        ? (mcVersion, seed, nativeDim, flags) -> override
+                        : (mcVersion, seed, nativeDim, flags) -> new FlatFakeSampler();
                 },
                 () -> null
             );
@@ -249,6 +260,97 @@ class PredictedTileSourceCheapChannelTest {
             assertNotNull(harness.source.compose(node), "the real composition still composes");
             assertEquals(1, harness.samplerCreations.get(),
                 "the real composition samples exactly once");
+        }
+    }
+
+    /**
+     * A fault inside a native sampling call settles the tile as abandoned instead of escaping
+     * the worker: {@code compose} returns null, throws nothing, and the host sees exactly one
+     * settled callback carrying a null composition.
+     */
+    @Test
+    void aFaultingCompositionSettlesAsAbandonedWithoutThrowing() {
+        Assumptions.assumeTrue(NativeLib.initForTests(),
+            "native prediction library unavailable on this platform");
+        try (Harness harness = new Harness(true)) {
+            // Every entry the sampling path can reach throws: the first call must already be
+            // the fault, whichever branch the LOD takes.
+            final String fault = "native sampling fault";
+            harness.samplerOverride = new BaselineSampler() {
+                @Override
+                public boolean biomes(final int scale, final int x, final int z, final int w, final int h, final int[] out) {
+                    throw new IllegalStateException(fault);
+                }
+
+                @Override
+                public boolean heights(final int x4, final int z4, final int w, final int h, final int[] outY) {
+                    throw new IllegalStateException(fault);
+                }
+
+                @Override
+                public boolean overviewHeights(
+                    final int blockX, final int blockZ, final int w, final int h, final int stride, final int[] out
+                ) {
+                    throw new IllegalStateException(fault);
+                }
+
+                @Override
+                public boolean overviewHeightsCoarse(
+                    final int blockX, final int blockZ, final int w, final int h, final int stride, final int[] out
+                ) {
+                    throw new IllegalStateException(fault);
+                }
+
+                @Override
+                public boolean overviewHeightsSparse(final int[] blockX, final int[] blockZ, final int n, final int[] out) {
+                    throw new IllegalStateException(fault);
+                }
+
+                @Override
+                public boolean surfaceColumns(
+                    final int blockX,
+                    final int blockZ,
+                    final int w,
+                    final int h,
+                    final int stride,
+                    final int[] outSolidY,
+                    final int[] outFluidY,
+                    final int[] outSurfaceY,
+                    final int[] outFlags
+                ) {
+                    throw new IllegalStateException(fault);
+                }
+
+                @Override
+                public boolean surfaceBiomes(
+                    final int blockX, final int blockZ, final int w, final int h, final int stride,
+                    final int[] terrainY, final int[] outBiomeIds
+                ) {
+                    throw new IllegalStateException(fault);
+                }
+
+                @Override
+                public boolean surfaceBiomesSparse(
+                    final int[] cellX, final int[] cellZ, final int edge, final int stride,
+                    final int[] terrainYPacked, final int n, final int[] outBiomeIdsPacked
+                ) {
+                    throw new IllegalStateException(fault);
+                }
+
+                @Override
+                public boolean endHeights(final int x4, final int z4, final int w, final int h, final int[] outY) {
+                    throw new IllegalStateException(fault);
+                }
+            };
+            final TileNode node = new TileNode(new TileKey(WORLD, DIM, "surface!pred", 0, 1, 1));
+
+            final TileUpdate result = harness.source.compose(node);
+
+            assertNull(result, "a faulting composition must settle as abandoned, not throw");
+            assertEquals(1, harness.settledCalls.get(),
+                "compositionSettled must run exactly once for the faulting tile");
+            assertNull(harness.lastSettled.get(),
+                "the settled composition must be null: the host must see the tile as abandoned");
         }
     }
 }

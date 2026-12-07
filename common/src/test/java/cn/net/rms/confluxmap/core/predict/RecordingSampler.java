@@ -7,15 +7,11 @@ import java.util.List;
 /**
  * Deterministic terrain and biome model shared by the service-level prediction tests. Its
  * per-tile entries fill from the same pure functions of block coordinates, so a composed tile
- * is comparable member-for-member against {@link LodSampling#sample}. Heights straddle sea
- * level so the waterline band and the compose stage both do real work. Also records every
- * per-tile call so tests can observe how often each entry actually ran.
+ * is comparable against {@link LodSampling#sample}'s own output for the same tile. Heights
+ * straddle sea level so the waterline band and the compose stage both do real work. Also
+ * records every per-tile call so tests can observe how often each entry actually ran.
  */
 final class RecordingSampler implements BaselineSampler {
-    /** Opaque identity the fake serves; only equality is ever observed. */
-    static final int MC_VERSION = 1;
-    static final long SEED = 146008555L;
-
     final List<String> perTileCalls = Collections.synchronizedList(new ArrayList<>());
     volatile boolean throwOnPerTileHeights;
     /** When set, the sparse band/cells entries refuse after recording their requests; callers repair per point. */

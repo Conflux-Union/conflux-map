@@ -270,7 +270,7 @@ class PredictionTileServiceTest {
         try {
             assertTrue(workersBusy.await(2, TimeUnit.SECONDS));
             // The ended session's composition is IN FLIGHT when the session changes - the
-            // state the rerun's five parked mates were captured in.
+            // state the rerun's parked compositions were captured in.
             predictionTiles.requestTile(deadKey);
 
             // The next session is a different world over the same coordinates.
@@ -355,8 +355,8 @@ class PredictionTileServiceTest {
         return new TileKey(WORLD, DIM, "surface!pred", 2, tileX, tileZ);
     }
 
-    /** Stages every padded-ring tile of the square viewport {@code [-half, half]} in one pump. */
-    private static void stageRing(final PredictionTileService service, final int half) {
+    /** Preloads the padded ring of the square viewport {@code [-half, half]} in one pump. */
+    private static void preloadRingOfSquareViewport(final PredictionTileService service, final int half) {
         service.setViewport(DIM, 2, -half, half, -half, half);
         service.preloadViewportPaddedRing();
     }
@@ -387,7 +387,7 @@ class PredictionTileServiceTest {
 
         try {
             sampler.throwOnPerTileHeights = true;
-            stageRing(service, 0);
+            preloadRingOfSquareViewport(service, 0);
             awaitIdle(service, 10_000L);
             assertTrue(uploads.drainUploads(64).isEmpty(), "a composition that fails uploads nothing");
             assertTrue(service.workKeysForTest().isEmpty(), "a failed composition leaves no work behind");

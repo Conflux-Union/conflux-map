@@ -131,11 +131,12 @@ class MapExecutorsTest {
     void tileWorkRunsWhileTheSidePoolIsBlocked() throws Exception {
         final MapExecutors executors = new MapExecutors(1);
         try {
-            blockPool(executors.side(), 1);
+            final CountDownLatch releaseSide = blockPool(executors.side(), 1);
             final CountDownLatch tileDone = new CountDownLatch(1);
             executors.tiles().execute(tileDone::countDown);
             assertTrue(tileDone.await(2, TimeUnit.SECONDS),
                 "tile work must not queue behind the side pool");
+            releaseSide.countDown();
         } finally {
             executors.shutdown(500L);
         }
@@ -145,11 +146,12 @@ class MapExecutorsTest {
     void sideWorkRunsWhileTheTilePoolIsBlocked() throws Exception {
         final MapExecutors executors = new MapExecutors(1);
         try {
-            blockPool(executors.tiles(), 1);
+            final CountDownLatch releaseTile = blockPool(executors.tiles(), 1);
             final CountDownLatch sideDone = new CountDownLatch(1);
             executors.side().execute(sideDone::countDown);
             assertTrue(sideDone.await(2, TimeUnit.SECONDS),
                 "side work must not queue behind the tile pool");
+            releaseTile.countDown();
         } finally {
             executors.shutdown(500L);
         }
@@ -166,8 +168,11 @@ class MapExecutorsTest {
         }
     }
 
-    /** Fills {@code pool} with {@code threads} tasks that park until the pool shuts down. */
-    private static void blockPool(final ExecutorService pool, final int threads)
+    /**
+     * Fills {@code pool} with {@code threads} tasks that park until the returned latch is
+     * released; the test must count it down so the workers exit before the pool shuts down.
+     */
+    private static CountDownLatch blockPool(final ExecutorService pool, final int threads)
             throws InterruptedException {
         final CountDownLatch started = new CountDownLatch(threads);
         final CountDownLatch release = new CountDownLatch(1);
@@ -178,10 +183,13 @@ class MapExecutorsTest {
                     release.await();
                 } catch (final InterruptedException ignored) {
                     Thread.currentThread().interrupt();
+                } finally {
+                    release.countDown();
                 }
             });
         }
         assertTrue(started.await(2, TimeUnit.SECONDS));
+        return release;
     }
 
     /** The thread name of one task run on {@code pool}, up to and including the last dash. */

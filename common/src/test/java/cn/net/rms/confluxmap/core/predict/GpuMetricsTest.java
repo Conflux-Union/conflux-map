@@ -14,10 +14,9 @@ import org.junit.jupiter.api.Test;
 /**
  * The engine's metrics readback ({@link GpuBackend#metrics}): the event timers must agree
  * with the queue's profiling state, and the capability latch must survive repeated probes.
- * Skips where the native library cannot load or where the library predates the metrics
- * export; the timer assertion additionally needs a dispatch a GPU actually serves. The
- * engine is process-global, so the timer assertion runs on a before/after delta around
- * exactly one dispatch.
+ * Skips where the native library cannot load, where the engine does not serve stages, or
+ * where the library predates the metrics export. The engine is process-global, so the
+ * timer assertion runs on a before/after delta around exactly one dispatch.
  */
 class GpuMetricsTest {
     /** Same fixed seed {@code PredictionNativeIntegrationTest} uses. */
@@ -39,8 +38,14 @@ class GpuMetricsTest {
         sampler = new NativeBaselineSampler(
             McVersions.toCubiomes("1.21.4").orElseThrow(), SEED, PredictionDimensions.OVERWORLD, 0
         );
+        // The timers only move on an engine-served dispatch, so a CPU-fallback machine
+        // (no OpenCL device, mode off) has nothing to observe - skip the same way a
+        // missing library skips.
+        final long before = sampler.gpuStageStats();
         assertTrue(sampler.overviewHeightsCoarse(0, 0, 130, 130, 4, new int[130 * 130]),
             "probe tile must sample");
+        Assumptions.assumeTrue((sampler.gpuStageStats() - before) >>> 32 > 0,
+            "engine is not serving stages on a GPU; the timer assertion is unobservable");
     }
 
     @Test
