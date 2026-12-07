@@ -2626,6 +2626,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final boolean preferFiner
     ) {
         final float quadSize = (float) (blocksPerTile * pxPerBlock);
+        final Predicate<TileKey> usable = textures::isUnderlayFallbackUsable;
+        final Predicate<TileKey> hasDescendants = textures::hasResidentDescendants;
+        final Predicate<TileKey> binder = textures::bindUnderlayFallback;
         for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {
             for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
                 final TileKey key = visibleTileKey(session, layerId, lod, tileX, tileZ, biomeMode);
@@ -2638,9 +2641,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     matrices,
                     predictedKey,
                     preferFiner,
-                    textures::isUnderlayFallbackUsable,
-                    textures::hasResidentDescendants,
-                    textures::bindUnderlayFallback,
+                    usable,
+                    hasDescendants,
+                    binder,
                     tileScreenX(key, pxPerBlock),
                     tileScreenY(key, pxPerBlock),
                     quadSize,
@@ -2666,6 +2669,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final boolean preferFiner
     ) {
         final float quadSize = (float) (blocksPerTile * pxPerBlock);
+        final Predicate<TileKey> usable = realTextures::isFallbackUsable;
+        final Predicate<TileKey> hasDescendants = realTextures::hasResidentDescendants;
+        final Predicate<TileKey> binder = realTextures::bindFallback;
         for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {
             for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
                 final TileKey key = visibleTileKey(session, layerId, lod, tileX, tileZ, biomeMode);
@@ -2677,9 +2683,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     matrices,
                     key,
                     preferFiner,
-                    realTextures::isFallbackUsable,
-                    realTextures::hasResidentDescendants,
-                    realTextures::bindFallback,
+                    usable,
+                    hasDescendants,
+                    binder,
                     tileScreenX(key, pxPerBlock),
                     tileScreenY(key, pxPerBlock),
                     quadSize,
