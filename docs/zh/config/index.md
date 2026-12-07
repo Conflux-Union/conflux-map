@@ -29,7 +29,7 @@ title: 配置参考
 | --- | --- | --- |
 | 洞穴固定高度 | `confluxmap.config.layers.cave_slice_y` | — |
 | 下界固定高度 | `confluxmap.config.layers.nether_slice_y` | — |
-| 地图图层 | `confluxmap.config.layers.override` | Values: 自动, 地表, 主世界洞穴 / 下界顶层, 配置的固定高度. |
+| 地图图层 | `confluxmap.config.layers.override` | 可选值：自动、地表、主世界洞穴 / 下界顶层、配置的固定高度。 |
 
 ## map
 
@@ -60,7 +60,7 @@ title: 配置参考
 | 自动避让 HUD | `confluxmap.config.minimap.hud_avoidance` | — |
 | 调整小地图位置…… | `confluxmap.config.minimap.position` | — |
 | 跟随视角旋转 | `confluxmap.config.minimap.rotate` | — |
-| 形状 | `confluxmap.config.minimap.shape` | Values: 圆形, 方形. |
+| 形状 | `confluxmap.config.minimap.shape` | 可选值：圆形、方形。 |
 | 显示生物群系 | `confluxmap.config.minimap.show_biome` | — |
 | 显示坐标 | `confluxmap.config.minimap.show_coordinates` | — |
 | 显示图层标签 | `confluxmap.config.minimap.show_layer_label` | — |
@@ -72,7 +72,7 @@ title: 配置参考
 | Option | Key | Description |
 | --- | --- | --- |
 | 已加载地图范围 | `confluxmap.config.performance.gpu_tile_cache_limit` | — |
-| 动态重采间隔：%s tick | `confluxmap.config.performance.recapture_holdoff` | — |
+| 动态重采间隔 | `confluxmap.config.performance.recapture_holdoff` | — |
 | 地图更新速度 | `confluxmap.config.performance.snapshot_budget` | — |
 | 启动时检查更新 | `confluxmap.config.performance.update_check` | — |
 | 工作线程数量 | `confluxmap.config.performance.worker_thread_count` | — |
@@ -99,7 +99,7 @@ title: 配置参考
 | 传送门区块高亮 | `confluxmap.config.portals.chunk_highlight` | — |
 | 传送门标记 | `confluxmap.config.portals.enabled` | — |
 | 传送门高亮颜色 | `confluxmap.config.portals.highlight_color` | — |
-| 缩放到 %s 以下时隐藏传送门图标 | `confluxmap.config.portals.icon_detail_limit` | — |
+| 缩放到阈值以下时隐藏传送门图标 | `confluxmap.config.portals.icon_detail_limit` | — |
 | 传送门图标不透明度 | `confluxmap.config.portals.icon_opacity` | — |
 | 传送门图标大小 | `confluxmap.config.portals.icon_size` | — |
 | 末地传送门图标 | `confluxmap.config.portals.icon_texture.end` | 自定义图标纹理的资源路径，例如 minecraft:textures/block/crying_obsidian.png（命名空间可省略）。留空使用内置图标；纹理不存在时回退为内置图标。 |
@@ -111,8 +111,8 @@ title: 配置参考
 
 | Option | Key | Description |
 | --- | --- | --- |
-| 预测后端 | `confluxmap.config.prediction.backend` | Values: AUTO（默认，实测一次后选用更快的一方）, CPU, GPU（无显卡时自动回退）. |
-| 地图更新延迟：%s 毫秒 | `confluxmap.config.prediction.debounce` | — |
+| 预测后端 | `confluxmap.config.prediction.backend` | 可选值：AUTO（默认，实测一次后选用更快的一方）、CPU、GPU（无显卡时自动回退）。 |
+| 地图更新延迟 | `confluxmap.config.prediction.debounce` | — |
 | 地图补全 | `confluxmap.config.prediction.enabled` | — |
 | 配置本地种子 | `confluxmap.config.prediction.manual_seed` | — |
 | 使用服务器地图改善补全 | `confluxmap.config.prediction.network_sync` | — |
@@ -120,10 +120,10 @@ title: 配置参考
 | 结构图标边框 | `confluxmap.config.prediction.structure_border_enabled` | — |
 | 结构边框粗细 | `confluxmap.config.prediction.structure_border_thickness` | — |
 | 候选结构边框颜色 | `confluxmap.config.prediction.structure_candidate_border_color` | — |
-| 缩放到 %s 以下时隐藏结构图标 | `confluxmap.config.prediction.structure_icon_detail_limit` | — |
+| 缩放到阈值以下时隐藏结构图标 | `confluxmap.config.prediction.structure_icon_detail_limit` | — |
 | 结构图标大小 | `confluxmap.config.prediction.structure_icon_size` | — |
 | 已确认结构边框颜色 | `confluxmap.config.prediction.structure_verified_border_color` | — |
-| 补全显示范围 | `confluxmap.config.prediction.view_mode` | Values: 全部区域, 仅已生成区域, 关闭（仅已探索区域）. |
+| 补全显示范围 | `confluxmap.config.prediction.view_mode` | 可选值：全部区域、仅已生成区域、关闭（仅已探索区域）。 |
 
 ## radar
 

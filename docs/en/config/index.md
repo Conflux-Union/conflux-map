@@ -72,7 +72,7 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | Option | Key | Description |
 | --- | --- | --- |
 | Loaded Map Area | `confluxmap.config.performance.gpu_tile_cache_limit` | — |
-| Live Recapture Interval: %s ticks | `confluxmap.config.performance.recapture_holdoff` | — |
+| Live Recapture Interval | `confluxmap.config.performance.recapture_holdoff` | — |
 | Map Update Speed | `confluxmap.config.performance.snapshot_budget` | — |
 | Check for Updates on Launch | `confluxmap.config.performance.update_check` | — |
 | Worker Thread Count | `confluxmap.config.performance.worker_thread_count` | — |
@@ -112,7 +112,7 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | Option | Key | Description |
 | --- | --- | --- |
 | Prediction Backend | `confluxmap.config.prediction.backend` | Values: AUTO (default; measures once and serves the faster side), CPU, GPU (falls back to CPU). |
-| Map Update Delay: %s ms | `confluxmap.config.prediction.debounce` | — |
+| Map Update Delay | `confluxmap.config.prediction.debounce` | — |
 | Map Autofill | `confluxmap.config.prediction.enabled` | — |
 | Configure Local Seed | `confluxmap.config.prediction.manual_seed` | — |
 | Improve Autofill with Server Map | `confluxmap.config.prediction.network_sync` | — |
