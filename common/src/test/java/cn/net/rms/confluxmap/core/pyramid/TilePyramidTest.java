@@ -80,20 +80,39 @@ class TilePyramidTest {
         final UploadMailbox uploads;
         final TileScheduler scheduler;
         final TilePyramid pyramid;
+        final AtomicInteger evictions = new AtomicInteger();
 
         Harness(final int workers) {
             executors = new MapExecutors(workers);
             source = new FakeTileSource(tiered());
-            uploads = new UploadMailbox(key -> { });
+            uploads = new UploadMailbox(this::onEvicted);
             scheduler = new TileScheduler(executors, uploads);
             pyramid = new TilePyramid(scheduler, new InputEpochs());
             pyramid.bindUploads(uploads);
             pyramid.attachSource(source);
         }
 
+        /** The production wiring: an evicted key is re-requested on its owning pyramid. */
+        private void onEvicted(final TileKey key) {
+            evictions.incrementAndGet();
+            pyramid.requestTile(key);
+        }
+
         void shutdown() {
             executors.shutdown(5000);
         }
+    }
+
+    /** A row of {@code tiles} cache-served keys: every composition takes the cheap channel. */
+    private static List<TileKey> cheapRow(final Harness h, final int tiles) {
+        final List<TileKey> row = new java.util.ArrayList<>(tiles);
+        for (int x = 0; x < tiles; x++) {
+            final TileKey key = key(0, x, 0);
+            h.source.serve(key);
+            h.source.makeCheap(key);
+            row.add(key);
+        }
+        return row;
     }
 
     @Test
@@ -397,6 +416,61 @@ class TilePyramidTest {
             assertEquals(1, h.source.admittedCount());
             assertEquals(UploadMailbox.CAPACITY, h.uploads.pending());
             assertFalse(h.pyramid.isIdleForTest());
+        } finally {
+            h.shutdown();
+        }
+    }
+
+    /**
+     * A burst of re-shades must never evict its own uploads: the eviction callback would
+     * re-request every dropped tile onto the same channel. Here nothing drains, so the
+     * compositions in flight fill the queue and the rest wait.
+     */
+    @Test
+    void cheapWorkStopsAtTheMailboxCapacityInsteadOfEvictingItsOwnUploads() throws Exception {
+        final Harness h = new Harness(2);
+        try {
+            h.pyramid.demandTiles(cheapRow(h, UploadMailbox.CAPACITY + 12), DemandRegistry.VIEWPORT);
+
+            assertTrue(awaitTrue(() -> h.uploads.pending() == UploadMailbox.CAPACITY, 5000));
+            Thread.sleep(300);
+            assertEquals(UploadMailbox.CAPACITY, h.source.admittedCount(),
+                "one composition per queued upload: a full queue starts nothing and evicts nothing");
+            assertEquals(0, h.evictions.get());
+        } finally {
+            h.shutdown();
+        }
+    }
+
+    /**
+     * The same burst with the render thread draining eight uploads a frame: the queued re-shades
+     * resume as room frees, and every tile composes exactly once.
+     */
+    @Test
+    void drainedUploadRoomResumesQueuedCheapWorkWithoutRecomposing() throws Exception {
+        final Harness h = new Harness(2);
+        try {
+            final int tiles = UploadMailbox.CAPACITY + 12;
+            h.pyramid.demandTiles(cheapRow(h, tiles), DemandRegistry.VIEWPORT);
+
+            boolean settled = false;
+            for (int frame = 0; frame < 100 && !settled; frame++) {
+                for (final TileUpdate update : h.uploads.drain(8)) {
+                    h.pyramid.uploadLanded(update.key());
+                }
+                h.scheduler.onUploadDrained();
+                settled = h.uploads.pending() == 0 && h.pyramid.isIdleForTest();
+                if (!settled) {
+                    Thread.sleep(5);
+                }
+            }
+            assertTrue(settled, "the re-shade must settle once every upload landed");
+            assertEquals(tiles, h.source.admittedCount());
+            assertEquals(0, h.evictions.get());
+            for (int x = 0; x < tiles; x++) {
+                final TileNode node = h.pyramid.node(key(0, x, 0));
+                assertTrue(node.gpu && !node.stale && !node.uploadQueued, "tile " + x + " must land");
+            }
         } finally {
             h.shutdown();
         }

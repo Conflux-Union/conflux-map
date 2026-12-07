@@ -21,9 +21,9 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
 /**
  * The scheduler mechanism's capacity, cheap channel, back-pressure, and cancel/abandon
  * paths, driven through {@link FakeTileSource}: admission admits by the source's policy while
- * a slot is free; the cheap channel runs past full capacity without booking a slot; the upload
- * term holds queued nodes until the mailbox drains; the teardown abandons running composes at
- * once.
+ * a slot is free; the cheap channel books no slot but waits for upload room like any other
+ * work; the upload term holds queued nodes until the mailbox drains; the teardown abandons
+ * running composes at once.
  */
 class TileSchedulerTest {
 
@@ -147,6 +147,136 @@ class TileSchedulerTest {
             hold.countDown();
             assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
             assertEquals(List.of(busy, cheap), source.admittedOrder());
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    /** A full mailbox holds cheap work too: its result lands in the same upload queue. */
+    @Test
+    void cheapWorkWaitsForUploadRoom() throws Exception {
+        final MapExecutors executors = new MapExecutors(1);
+        try {
+            final FakeTileSource source = new FakeTileSource(tiered());
+            final UploadMailbox uploads = new UploadMailbox(key -> { });
+            final TileScheduler scheduler = new TileScheduler(executors, uploads);
+            scheduler.attachSource(source);
+
+            for (int i = 0; i < UploadMailbox.CAPACITY; i++) {
+                uploads.submit(TileUpdate.fullTile(key(0, 300 + i, 0), new int[0]));
+            }
+            assertEquals(UploadMailbox.CAPACITY, uploads.pending());
+
+            final TileKey cheap = key(0, 50, 0);
+            source.serve(cheap);
+            source.makeCheap(cheap);
+            final TileNode cheapNode = new TileNode(cheap);
+            assertTrue(scheduler.request(cheapNode));
+            assertEquals(0, source.admittedCount(), "a full mailbox holds cheap work too");
+            assertEquals(TileNode.Work.QUEUED, cheapNode.work);
+            assertFalse(scheduler.isQuiescent());
+
+            // Freed upload room releases the back-pressure; the refilled term admits exactly one.
+            uploads.drain(1);
+            scheduler.onUploadDrained();
+            assertTrue(source.awaitAdmitted(1, 5000));
+            assertEquals(1, source.admittedCount());
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    /**
+     * Freed upload room goes to the best queued node whatever its channel: a visible tile's
+     * composition must not wait for a ring tile's re-shade.
+     */
+    @Test
+    void freedUploadRoomGoesToTheBestQueuedNodeWhateverItsChannel() throws Exception {
+        final MapExecutors executors = new MapExecutors(2);
+        try {
+            final FakeTileSource source = new FakeTileSource(tiered());
+            final UploadMailbox uploads = new UploadMailbox(key -> { });
+            final TileScheduler scheduler = new TileScheduler(executors, uploads);
+            scheduler.attachSource(source);
+
+            for (int i = 0; i < UploadMailbox.CAPACITY; i++) {
+                uploads.submit(TileUpdate.fullTile(key(0, 300 + i, 0), new int[0]));
+            }
+            assertEquals(UploadMailbox.CAPACITY, uploads.pending());
+
+            final TileKey reshade = key(0, 50, 0);
+            final TileKey visible = key(0, 51, 0);
+            source.serve(reshade);
+            source.serve(visible);
+            source.makeCheap(reshade);
+            final TileNode reshadeNode = new TileNode(reshade);
+            reshadeNode.demand = DemandRegistry.RING;
+            final TileNode visibleNode = new TileNode(visible);
+            visibleNode.demand = DemandRegistry.VIEWPORT;
+            // The better-ranked node asks second: the queue, not the request order, decides.
+            final CountDownLatch composing = new CountDownLatch(1);
+            source.hold(visible, composing);
+            assertTrue(scheduler.request(reshadeNode));
+            assertTrue(scheduler.request(visibleNode));
+            assertEquals(0, source.admittedCount(), "a full mailbox holds cheap work too");
+
+            // One upload's worth of room goes to the visible composition; the cheap node waits
+            // for the next one even though every other worker thread is idle.
+            uploads.drain(1);
+            scheduler.onUploadDrained();
+            assertTrue(source.awaitAdmitted(1, 5000));
+            assertEquals(List.of(visible), source.admittedOrder());
+            assertEquals(TileNode.Work.QUEUED, reshadeNode.work);
+
+            // The composition ends and frees its upload room: the re-shade follows.
+            composing.countDown();
+            assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
+            assertEquals(List.of(visible, reshade), source.admittedOrder());
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    /**
+     * The cheap channel's one privilege: with every worker slot taken, a cheap node still
+     * composes ahead of the better-ranked node waiting for a slot.
+     */
+    @Test
+    void aCheapNodeComposesWhileABetterRankedNodeWaitsForASlot() throws Exception {
+        final MapExecutors executors = new MapExecutors(1);
+        try {
+            final FakeTileSource source = new FakeTileSource(tiered());
+            final TileScheduler scheduler = new TileScheduler(executors, new UploadMailbox(key -> { }));
+            scheduler.attachSource(source);
+
+            final TileKey busy = key(0, 0, 0);
+            source.serve(busy);
+            final CountDownLatch hold = new CountDownLatch(1);
+            source.hold(busy, hold);
+            assertTrue(scheduler.request(new TileNode(busy)));
+            assertTrue(source.awaitAdmitted(1, 5000));
+
+            final TileKey visible = key(0, 1, 0);
+            final TileKey reshade = key(0, 2, 0);
+            source.serve(visible);
+            source.serve(reshade);
+            source.makeCheap(reshade);
+            final TileNode visibleNode = new TileNode(visible);
+            visibleNode.demand = DemandRegistry.VIEWPORT;
+            final TileNode reshadeNode = new TileNode(reshade);
+            reshadeNode.demand = DemandRegistry.RING;
+            assertTrue(scheduler.request(visibleNode));
+            assertEquals(TileNode.Work.QUEUED, visibleNode.work, "the only slot is taken");
+
+            assertTrue(scheduler.request(reshadeNode));
+            assertEquals(TileNode.Work.RUNNING, reshadeNode.work, "the cheap node books no slot");
+            assertEquals(TileNode.Work.QUEUED, visibleNode.work,
+                "the better-ranked node still waits for the slot it needs");
+
+            // The held thread frees: the re-shade was queued on the pool ahead of the composition.
+            hold.countDown();
+            assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
+            assertEquals(List.of(busy, reshade, visible), source.admittedOrder());
         } finally {
             executors.shutdown(5000);
         }

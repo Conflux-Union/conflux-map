@@ -66,14 +66,14 @@ public final class TileScheduler {
      * channel is probed outside every monitor, and only for a node that still needs work -
      * per-frame retries of already-served slots never re-run the probe, and the probe never
      * runs under the pyramid's dispatch lock (the commit-time requeue calls this after its
-     * own critical section). State that moved under the probe is re-checked at dispatch:
-     * the earlier holder wins. Returns false when the node is held back - it needs no work
-     * (I3 unsatisfied: usable texture); true means scheduled (queued for a slot,
-     * cheap-dispatched, or already scheduled by an earlier request).
+     * own critical section). State that moved under the probe is re-checked when the node
+     * queues: the earlier holder wins. A cheap node queues too, spared only the worker slot
+     * (see {@code admit}). Returns false when the node is held back - it needs no work (I3
+     * unsatisfied: usable texture); true means scheduled (queued, or already scheduled by an
+     * earlier request).
      */
     public boolean request(final TileNode node) {
         final TileSource attached = source;
-        Runnable cheapDispatch = null;
         synchronized (this) {
             if (heldBackLocked(node)) {
                 return true;
@@ -90,20 +90,11 @@ public final class TileScheduler {
             if (node.gpu && !node.stale) {
                 return false;
             }
-            if (cheap) {
-                node.work = TileNode.Work.RUNNING;
-                running.add(node);
-                cheapDispatch = () -> runComposition(node);
-            } else {
-                node.work = TileNode.Work.QUEUED;
-                queued.put(node.key, node);
-            }
+            node.cheapWork = cheap;
+            node.work = TileNode.Work.QUEUED;
+            queued.put(node.key, node);
         }
-        if (cheapDispatch != null) {
-            submitSingle(cheapDispatch, node);
-        } else {
-            pump();
-        }
+        pump();
         return true;
     }
 
@@ -188,16 +179,27 @@ public final class TileScheduler {
         }
     }
 
-    /** Caller must hold the monitor. One admission step, always starting from the best queued node. */
+    /**
+     * Caller must hold the monitor. One admission step, always starting from the best queued
+     * node. Nothing starts without upload room, whatever its channel; the best node then needs
+     * a worker slot unless its work is cheap, and a node waiting for a slot does not hold back
+     * a cheap one behind it.
+     */
     private Runnable admit() {
+        final SchedulerCapacity capacity =
+            new SchedulerCapacity(executors.tileThreads(), uploads.pending());
+        if (!capacity.uploadRoom(running.size())) {
+            return null;
+        }
         final TileNode best = bestQueued(node -> true);
-        return best != null && fits() ? dispatchSingle(best) : null;
-    }
-
-    /** Caller must hold the monitor: capacity for one more running composition. */
-    private boolean fits() {
-        return new SchedulerCapacity(executors.tileThreads(), uploads.pending())
-            .admits(running.size());
+        if (best == null) {
+            return null;
+        }
+        if (best.cheapWork || capacity.workerRoom(running.size())) {
+            return dispatchSingle(best);
+        }
+        final TileNode cheap = bestQueued(node -> node.cheapWork);
+        return cheap == null ? null : dispatchSingle(cheap);
     }
 
     /** Caller must hold the monitor: the queued node the source's policy admits first. */

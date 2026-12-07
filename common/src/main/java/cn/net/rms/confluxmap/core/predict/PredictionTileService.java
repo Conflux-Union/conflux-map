@@ -297,7 +297,7 @@ public final class PredictionTileService {
     /**
      * A view-mode switch is a presentation change: no cache is touched - the epoch
      * bump flips every node's currency by version comparison alone - and the viewport's nodes
-     * re-shade at once through the cheap channel, from the planes they already hold.
+     * re-shade through the cheap channel, from the planes they already hold.
      */
     public void setViewMode(final PredictionViewMode mode) {
         final PredictionViewMode nextMode = mode == null ? PredictionViewMode.EVERYWHERE : mode;

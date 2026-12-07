@@ -23,9 +23,9 @@ public interface TileSource {
 
     /**
      * Whether the node needs only shade+mask (a mip or baseline hit): the cheap channel.
-     * Cheap work books no composition slot and is dispatched immediately - a visible tile's
-     * re-masking must not starve behind a composition. Default false: real work never takes
-     * the cheap channel.
+     * Cheap work books no composition slot, so a visible tile's re-masking never starves
+     * behind a composition; it does queue for upload room like any other work. Default
+     * false: real work never takes the cheap channel.
      */
     default boolean cheapFor(TileNode node) {
         return false;

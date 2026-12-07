@@ -15,6 +15,8 @@ public final class TileNode {
     /** DemandLevel bitmask unioned over consumers; see {@link DemandRegistry}. */
     public int demand;
     public Work work;
+    /** Set as the node queues: cheap work needs upload room but books no worker slot. */
+    public boolean cheapWork;
     public volatile boolean stale;
     public volatile boolean gpu;
     public volatile boolean uploadQueued;
