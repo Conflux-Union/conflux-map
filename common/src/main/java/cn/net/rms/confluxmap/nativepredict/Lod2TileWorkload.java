@@ -2,18 +2,20 @@ package cn.net.rms.confluxmap.nativepredict;
 
 
 /**
- * The benchmark's fixed workload in both production forms: {@link GpuBenchmark#TILE_COUNT}
- * LOD2-shaped tiles, each a 64x64 coarse-lattice overview-heights sweep at stride 8 (a
- * 512-block tile) followed by the surface-biome solve of the same grid. The CPU form is
- * the per-tile per-thread call pair the worker pool issues; the GPU form is the one-shot
- * wave batch the leader thread issues - the exact shapes whose relative speed decides the
- * AUTO verdict. Batches honor the all-or-nothing contract: any nonzero status or failMask
- * bit fails the leg (no per-tile repair, this is a measurement).
+ * The benchmark's fixed workload in both forms: {@link GpuBenchmark#TILE_COUNT} LOD2-shaped
+ * tiles, each a 64x64 coarse-lattice overview-heights sweep at stride 8 (a 512-block tile)
+ * followed by the surface-biome solve of the same grid. The CPU form is the per-tile
+ * per-thread call pair production issues for each tile, run here on the benchmark's own
+ * thread pool. The GPU form is the batch entry of the same two calls, kept unchanged so
+ * that cached AUTO verdicts stay valid, although production now composes each tile
+ * through the per-tile entries. Batches honor the all-or-nothing
+ * contract: any nonzero status or failMask bit fails the leg (no per-tile repair, this is
+ * a measurement).
  */
 final class Lod2TileWorkload implements GpuBenchmark.Workload {
     private static final int GRID = 64;
     private static final int STRIDE = 8;
-    /** Engine limit per batch dispatch ({@code CFX_BATCH_MAX_BLOCKS}); the wave leader chunks at it too. */
+    /** Engine limit per batch dispatch ({@code CFX_BATCH_MAX_BLOCKS}); the GPU form chunks at it too. */
     private static final int MAX_TILES_PER_BATCH = 32;
 
     static int tileOriginX(final int tileIndex) {

@@ -518,7 +518,7 @@
   "confluxmap.config.performance.update_check": "Check for Updates on Launch: %s",
   "confluxmap.config.performance.worker_threads": "Worker Threads: %s",
   "confluxmap.config.performance.worker_thread_count": "Worker Thread Count: %s",
-  "confluxmap.config.performance.worker_threads.tooltip": "Applies the next time the game starts.",
+  "confluxmap.config.performance.worker_threads.tooltip": "Sizes each of the two worker pools (map tiles and background jobs). Applies the next time the game starts.",
   "confluxmap.value.worker_threads.auto": "Auto",
   "confluxmap.value.worker_threads.all": "All Threads",
   "confluxmap.value.worker_threads.custom": "Custom",

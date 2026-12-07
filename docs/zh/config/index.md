@@ -76,7 +76,7 @@ title: 配置参考
 | 地图更新速度 | `confluxmap.config.performance.snapshot_budget` | — |
 | 启动时检查更新 | `confluxmap.config.performance.update_check` | — |
 | 工作线程数量 | `confluxmap.config.performance.worker_thread_count` | — |
-| 工作线程 | `confluxmap.config.performance.worker_threads` | 在下次启动游戏时生效。 |
+| 工作线程 | `confluxmap.config.performance.worker_threads` | 决定两个工作线程池（地图渲染、后台任务）各自的大小。在下次启动游戏时生效。 |
 
 ## player_marker
 
