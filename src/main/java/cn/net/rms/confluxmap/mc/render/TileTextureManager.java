@@ -13,7 +13,6 @@ import cn.net.rms.confluxmap.core.tile.ResidentTileHierarchy;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import cn.net.rms.confluxmap.core.util.Argb;
-import cn.net.rms.confluxmap.core.util.TileMath;
 //#if MC<12105
 import com.mojang.blaze3d.platform.GlStateManager;
 //#endif

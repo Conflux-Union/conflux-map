@@ -608,6 +608,8 @@ public final class WebMapFeatures implements AutoCloseable {
                             }
                         });
                     } catch (Throwable dispatchIgnored) {
+                        // Best effort: the thumbnail already failed, and a dispatch fault
+                        // must not escape the worker.
                     }
                     return;
                 }
