@@ -359,6 +359,7 @@ public final class TileTextureManager {
             while (over > 0 && it.hasNext()) {
                 final Map.Entry<TileKey, TileTexture> oldest = it.next();
                 it.remove();
+                residentHierarchy.onRemoved(oldest.getKey());
                 oldest.getValue().texture.close();
                 forgetResidentTile(oldest.getKey());
                 over--;
