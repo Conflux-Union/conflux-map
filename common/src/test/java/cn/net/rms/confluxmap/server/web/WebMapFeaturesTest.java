@@ -329,6 +329,51 @@ final class WebMapFeaturesTest {
         }
     }
 
+    @Test
+    void disablingSharedWaypointsHidesImagesWithoutDeletingFiles() throws Exception {
+        final WebMapConfig config = new WebMapConfig();
+        final UUID waypoint = UUID.randomUUID();
+        final UUID player = UUID.randomUUID();
+        final AtomicBoolean sharedEnabled = new AtomicBoolean(true);
+        final LinkedBlockingQueue<Runnable> gameTasks = new LinkedBlockingQueue<>();
+        final List<String> replies = new ArrayList<>();
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB), "png", bytes));
+
+        try (WebMapFeatures features = new WebMapFeatures(
+                config, directory, waypoint::equals, () -> true, gameTasks::add, message -> {})) {
+            features.setWaypointCatalogState(sharedEnabled::get, () -> true);
+            send(features, player, new AtomicBoolean(true),
+                "{\"type\":\"image-start\",\"waypoint\":\"" + waypoint + "\",\"length\":" + bytes.size() + "}",
+                replies);
+            send(features, player, new AtomicBoolean(true),
+                "{\"type\":\"image-chunk\",\"data\":\"" + Base64.getEncoder().encodeToString(bytes.toByteArray()) + "\"}",
+                replies);
+            send(features, player, new AtomicBoolean(true), "{\"type\":\"image-finish\"}", replies);
+            final Runnable finish = gameTasks.poll(5, TimeUnit.SECONDS);
+            assertNotNull(finish);
+            finish.run();
+
+            final var limits = new WebMapManifest.Limits(16, 100);
+            final WebMapFeatures.FeatureSnapshot enabledSnapshot = features.featureSnapshot(limits);
+            assertTrue(enabledSnapshot.imagesJson().contains(waypoint.toString()));
+
+            sharedEnabled.set(false);
+            features.pruneOrphans();
+            final WebMapFeatures.FeatureSnapshot disabledSnapshot = features.featureSnapshot(limits);
+            assertTrue(disabledSnapshot.imageRevision() > enabledSnapshot.imageRevision());
+            assertFalse(disabledSnapshot.imagesJson().contains(waypoint.toString()));
+            try (var stream = java.nio.file.Files.list(directory)) {
+                assertEquals(2L, stream.count(), "disabling shareWaypoints must not delete stored image files");
+            }
+
+            sharedEnabled.set(true);
+            final WebMapFeatures.FeatureSnapshot restoredSnapshot = features.featureSnapshot(limits);
+            assertTrue(restoredSnapshot.imageRevision() > disabledSnapshot.imageRevision());
+            assertTrue(restoredSnapshot.imagesJson().contains(waypoint.toString()));
+        }
+    }
+
     private static void send(
             WebMapFeatures features,
             UUID player,

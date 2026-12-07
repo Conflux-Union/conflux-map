@@ -19,6 +19,8 @@ public final class WebMapFeatures implements AutoCloseable {
     private final WebMapConfig cfg;
     private final Path dir;
     private final Predicate<UUID> exists;
+    private BooleanSupplier waypointsEnabled = () -> true;
+    private BooleanSupplier catalogLoaded = () -> true;
     private BiPredicate<UUID, UUID> owner = (actor, waypoint) -> true;
     private final BooleanSupplier save;
     private final Consumer<Runnable> gameThread;
@@ -75,7 +77,8 @@ public final class WebMapFeatures implements AutoCloseable {
 
     private record ChatRenderKey(long revision, boolean enableChat, boolean showGameChat) {}
 
-    private record ImagesRenderKey(long revision, boolean showWaypointImages) {}
+    private record ImagesRenderKey(
+            long revision, boolean showWaypointImages, boolean waypointsEnabled) {}
 
     private record Chat(
             long id,
@@ -138,6 +141,22 @@ public final class WebMapFeatures implements AutoCloseable {
 
     public synchronized void restrictAttachments(BiPredicate<UUID, UUID> owner) {
         this.owner = owner;
+    }
+
+    /**
+     * Separates live shared-waypoint visibility ({@code waypointsEnabled}) from catalog presence
+     * ({@code catalogLoaded}) so temporarily disabling shared waypoints hides attached images
+     * without permanently deleting their files as orphans.
+     */
+    public synchronized void setWaypointCatalogState(
+            final BooleanSupplier waypointsEnabled,
+            final BooleanSupplier catalogLoaded) {
+        this.waypointsEnabled = waypointsEnabled == null ? () -> true : waypointsEnabled;
+        this.catalogLoaded = catalogLoaded == null ? () -> true : catalogLoaded;
+    }
+
+    private boolean waypointVisible(final UUID id) {
+        return waypointsEnabled.getAsBoolean() && exists.test(id);
     }
 
     public static byte[] publicationTarget(
@@ -280,14 +299,16 @@ public final class WebMapFeatures implements AutoCloseable {
 
     public synchronized String imagesJson() {
         pruneOrphans();
-        final ImagesRenderKey key = new ImagesRenderKey(imageRevision, cfg.showWaypointImages);
+        final boolean enabled = waypointsEnabled.getAsBoolean();
+        final ImagesRenderKey key =
+                new ImagesRenderKey(imageRevision, cfg.showWaypointImages, enabled);
         if (cachedImagesJson != null && key.equals(cachedImagesKey)) {
             return cachedImagesJson;
         }
         JsonObject o = new JsonObject();
         o.addProperty("type", "waypoint-images");
         JsonArray a = new JsonArray();
-        if (cfg.showWaypointImages)
+        if (cfg.showWaypointImages && enabled)
             for (Image im : images.values())
                 if (im.approved && exists.test(im.waypoint)) {
                     JsonObject item = new JsonObject();
@@ -305,7 +326,7 @@ public final class WebMapFeatures implements AutoCloseable {
 
     /** Removes stored image records and backing files whose parent shared waypoint no longer exists. */
     public synchronized void pruneOrphans() {
-        if (closed || images.isEmpty()) {
+        if (closed || images.isEmpty() || !catalogLoaded.getAsBoolean() || !waypointsEnabled.getAsBoolean()) {
             return;
         }
         boolean removed = false;
@@ -344,7 +365,7 @@ public final class WebMapFeatures implements AutoCloseable {
                 || !cfg.showWaypointImages
                 || im == null
                 || !im.approved
-                || !exists.test(im.waypoint)) {
+                || !waypointVisible(im.waypoint)) {
             return null;
         }
         return file(id);
@@ -463,7 +484,7 @@ public final class WebMapFeatures implements AutoCloseable {
                     UUID w = UUID.fromString(o.get("waypoint").getAsString());
                     int n = o.get("length").getAsInt();
                     if (!canUpload(admin)
-                            || !exists.test(w)
+                            || !waypointVisible(w)
                             || !admin && !owner.test(actor, w)
                             || n < 1
                             || n > MAX_IMAGE
@@ -493,7 +514,7 @@ public final class WebMapFeatures implements AutoCloseable {
                     if (u == null
                             || u.bytes.size() != u.length
                             || !canUpload(admin)
-                            || !exists.test(u.waypoint)
+                            || !waypointVisible(u.waypoint)
                             || processing.size() >= 4) {
                         result(reply, "Incomplete or forbidden upload");
                         return;
@@ -570,7 +591,7 @@ public final class WebMapFeatures implements AutoCloseable {
         }
         pruneOrphans();
         final List<Image> pending = images.values().stream()
-                .filter(image -> !image.approved && exists.test(image.waypoint)).toList();
+                .filter(image -> !image.approved && waypointVisible(image.waypoint)).toList();
         if (pending.isEmpty()) {
             final JsonObject empty = new JsonObject();
             empty.addProperty("type", "image-review");
@@ -588,6 +609,14 @@ public final class WebMapFeatures implements AutoCloseable {
                 try {
                     thumbnail = WaypointImageCodec.reviewThumbnail(imageFile);
                 } catch (Throwable ignored) {
+                    try {
+                        gameThread.accept(() -> {
+                            if (!closed && active.getAsBoolean() && op.getAsBoolean()) {
+                                result(reply, "Image unavailable");
+                            }
+                        });
+                    } catch (Throwable dispatchIgnored) {
+                    }
                     return;
                 }
                 final JsonObject review = new JsonObject();
@@ -628,7 +657,7 @@ public final class WebMapFeatures implements AutoCloseable {
         boolean admin = op.getAsBoolean();
         if (png == null
                 || !canUpload(admin)
-                || !exists.test(waypoint)
+                || !waypointVisible(waypoint)
                 || !admin && !owner.test(actor, waypoint)
                 || images.size() >= MAX_IMAGES
                 || images.values().stream().filter(i -> i.waypoint.equals(waypoint)).count() >= 4) {

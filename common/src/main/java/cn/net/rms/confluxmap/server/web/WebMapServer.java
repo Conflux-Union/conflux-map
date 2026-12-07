@@ -247,6 +247,14 @@ public final class WebMapServer implements AutoCloseable {
             } catch (final IllegalArgumentException ignored) {
                 return secure(text(Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "image unavailable"));
             }
+            final AddressBudget addr = addressBudget(clientAddress(session));
+            if (!addr.imageRequests.tryConsume(1, System.nanoTime())) {
+                return secure(text(
+                    Response.Status.TOO_MANY_REQUESTS,
+                    NanoHTTPD.MIME_PLAINTEXT,
+                    "too many image requests"
+                ));
+            }
             final WebMapFeatures features = backend.features();
             if (features == null || !features.isImageAvailable(id)) {
                 return secure(text(Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "image unavailable"));
@@ -257,14 +265,6 @@ public final class WebMapServer implements AutoCloseable {
                 notModified.addHeader("Cache-Control", "no-cache");
                 notModified.addHeader("ETag", tag);
                 return secure(notModified);
-            }
-            final AddressBudget addr = addressBudget(clientAddress(session));
-            if (!addr.imageRequests.tryConsume(1, System.nanoTime())) {
-                return secure(text(
-                    Response.Status.TOO_MANY_REQUESTS,
-                    NanoHTTPD.MIME_PLAINTEXT,
-                    "too many image requests"
-                ));
             }
             final byte[] data = features.image(id);
             if (data == null) {
