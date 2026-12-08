@@ -14,9 +14,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$ import java.util.LinkedHashSet;
 //$$ import java.util.List;
 //$$ import java.util.Set;
-//$$ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 //$$ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
-//$$ import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 //#endif
 
 /**
@@ -50,7 +48,7 @@ package cn.net.rms.confluxmap.gametest;
  */
 //#if MC>=12104
 //$$ @SuppressWarnings("UnstableApiUsage")
-//$$ public final class TileExposureGameTest implements FabricClientGameTest {
+//$$ public final class TileExposureGameTest {
 //$$     /** Cap on one scenario's sampling window; the jump exposure is structural, not a race. */
 //$$     private static final int SAMPLE_TICKS = 400;
 //$$     /** Stop sampling once every sampled frame has been fully exact and unexposed this long. */
@@ -61,85 +59,73 @@ package cn.net.rms.confluxmap.gametest;
 //$$      */
 //$$     private static final int HOLD_FRAMES = 5;
 //$$
-//$$     @Override
-//$$     public void runTest(final ClientGameTestContext context) {
-//$$         try (
-//$$             TestSingleplayerContext world = context.worldBuilder()
-//$$                 .setUseConsistentSettings(false)
-//$$                 .adjustSettings(creator -> {
-//$$                     creator.setSeed("146008555");
-//$$                     creator.setWorldType(creator.getNormalWorldTypes().get(0));
-//$$                 })
-//$$                 .create()
-//$$         ) {
-//$$             runScenarios(context, world);
-//$$         }
-//$$     }
+//$$     private TileExposureGameTest() {}
 //$$
-//$$     private static void runScenarios(
-//$$         final ClientGameTestContext context, final TestSingleplayerContext world
-//$$     ) {
+//$$     static void runInWorld(final ClientGameTestContext context) {
 //$$         final ConfluxMapClient client = TileGametestSupport.configureClient();
 //$$         final PredictionTileService prediction = client.predictionTileService();
 //$$         final TileTextureManager textures = client.tileTextureManager();
-//$$         TileGametestSupport.awaitWorldSettled(context, world);
 //$$         // The small test window at GUI scale 1 keeps the viewport a known, fixed slot grid.
 //$$         TileGametestSupport.pinGuiScale(context);
 //$$         TileGametestSupport.openMap(context);
 //$$         final int defaultLimit = client.config().gpuTileCacheLimit;
+//$$         try {
+//$$             // Jump: a cold texture cache, the LOD 0 working set resident, then the straight
+//$$             // switch to LOD 2. A LOD 2 slot whose LOD 0 grandchildren are resident must draw
+//$$             // from them, not sit exposed.
+//$$             TileGametestSupport.resetCache(context, client, textures, defaultLimit);
+//$$             TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD0_SCALE, 0);
+//$$             final Set<TileKey> lod0Keys = TileGametestSupport.viewportKeys(prediction);
+//$$             if (!TileGametestSupport.awaitAllServed(context, lod0Keys, textures)) {
+//$$                 throw new AssertionError(
+//$$                     "jump: LOD0 working set was never fully served (tiles="
+//$$                         + lod0Keys.size() + " limit=" + defaultLimit + ")"
+//$$                 );
+//$$             }
+//$$             // Force the window: while LOD0 composes, coarser tiles
+//$$             // (the blur backdrop's LOD1, the prediction plane's mip parents) become resident
+//$$             // and a one-level stitch would cover the same cells the level-by-level stitch does.
+//$$             // Drop everything above LOD0 and hold the uploads atomically, so a non-EXACT slot
+//$$             // whose deepest resident level is LOD0 is covered only by the stitching.
+//$$             context.runOnClient(minecraft -> {
+//$$                 textures.releaseAboveLod0ForTest();
+//$$                 textures.holdUploadsForTest(true);
+//$$             });
+//$$             TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD2_SCALE, 2);
+//$$             final Sample jump = sampleScenario(context, prediction, textures, 2, HOLD_FRAMES);
 //$$
-//$$         // Jump: a cold texture cache, the LOD 0 working set resident, then the straight
-//$$         // switch to LOD 2. A LOD 2 slot whose LOD 0 grandchildren are resident must draw
-//$$         // from them, not sit exposed.
-//$$         TileGametestSupport.resetCache(context, client, textures, defaultLimit);
-//$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD0_SCALE, 0);
-//$$         final Set<TileKey> lod0Keys = TileGametestSupport.viewportKeys(prediction);
-//$$         if (!TileGametestSupport.awaitAllServed(context, lod0Keys, textures)) {
-//$$             throw new AssertionError(
-//$$                 "jump: LOD0 working set was never fully served (tiles="
-//$$                     + lod0Keys.size() + " limit=" + defaultLimit + ")"
+//$$             // Return: back to LOD 0, whose textures the release kept; wait for the working
+//$$             // set as a guard, then expect fully exact.
+//$$             TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD0_SCALE, 0);
+//$$             if (!TileGametestSupport.awaitAllServed(context, lod0Keys, textures)) {
+//$$                 throw new AssertionError(
+//$$                     "return: LOD0 working set was never served again (tiles=" + lod0Keys.size() + ")"
+//$$                 );
+//$$             }
+//$$             final Sample returnSample = sampleScenario(context, prediction, textures, 0, 0);
+//$$
+//$$             ConfluxMapMod.LOGGER.info(
+//$$                 "[tile-exposure] jump: frames={} cells={} exposedCells={} violations={}",
+//$$                 jump.frames, jump.cells, jump.exposedCells, jump.violations
 //$$             );
-//$$         }
-//$$         // Force the window: while LOD0 composes, coarser tiles
-//$$         // (the blur backdrop's LOD1, the prediction plane's mip parents) become resident
-//$$         // and a one-level stitch would cover the same cells the level-by-level stitch does.
-//$$         // Drop everything above LOD0 and hold the uploads atomically, so a non-EXACT slot
-//$$         // whose deepest resident level is LOD0 is covered only by the stitching.
-//$$         context.runOnClient(minecraft -> {
-//$$             textures.releaseAboveLod0ForTest();
-//$$             textures.holdUploadsForTest(true);
-//$$         });
-//$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD2_SCALE, 2);
-//$$         final Sample jump = sampleScenario(context, prediction, textures, 2, HOLD_FRAMES);
-//$$
-//$$         // Return: back to LOD 0, whose textures the release kept; wait for the working
-//$$         // set as a guard, then expect fully exact.
-//$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD0_SCALE, 0);
-//$$         if (!TileGametestSupport.awaitAllServed(context, lod0Keys, textures)) {
-//$$             throw new AssertionError(
-//$$                 "return: LOD0 working set was never served again (tiles=" + lod0Keys.size() + ")"
+//$$             ConfluxMapMod.LOGGER.info(
+//$$                 "[tile-exposure] return: frames={} cells={} exposedCells={} violations={}",
+//$$                 returnSample.frames, returnSample.cells, returnSample.exposedCells, returnSample.violations
 //$$             );
-//$$         }
-//$$         final Sample returnSample = sampleScenario(context, prediction, textures, 0, 0);
 //$$
-//$$         ConfluxMapMod.LOGGER.info(
-//$$             "[tile-exposure] jump: frames={} cells={} exposedCells={} violations={}",
-//$$             jump.frames, jump.cells, jump.exposedCells, jump.violations
-//$$         );
-//$$         ConfluxMapMod.LOGGER.info(
-//$$             "[tile-exposure] return: frames={} cells={} exposedCells={} violations={}",
-//$$             returnSample.frames, returnSample.cells, returnSample.exposedCells, returnSample.violations
-//$$         );
-//$$
-//$$         if (!jump.sawNonExact || jump.stitchedSlot == null) {
-//$$             throw new AssertionError(
-//$$                 "jump: no sampled frame showed a non-EXACT slot with a resident LOD0 cell"
-//$$                     + " under it; the run missed the held LOD0-to-LOD2 window (sawNonExact="
-//$$                     + jump.sawNonExact + ", stitchedSlot=" + jump.stitchedSlot + ")"
-//$$             );
+//$$             if (!jump.sawNonExact || jump.stitchedSlot == null) {
+//$$                 throw new AssertionError(
+//$$                     "jump: no sampled frame showed a non-EXACT slot with a resident LOD0 cell"
+//$$                         + " under it; the run missed the held LOD0-to-LOD2 window (sawNonExact="
+//$$                         + jump.sawNonExact + ", stitchedSlot=" + jump.stitchedSlot + ")"
+//$$                 );
+//$$             }
+//$$             assertNoExposedResidentCells(jump, "jump");
+//$$             assertNoExposedResidentCells(returnSample, "return");
+//$$         } finally {
+//$$             context.runOnClient(minecraft -> textures.holdUploadsForTest(false));
+//$$             TileGametestSupport.closeMap(context);
 //$$         }
-//$$         assertNoExposedResidentCells(jump, "jump");
-//$$         assertNoExposedResidentCells(returnSample, "return");
 //$$     }
 //$$
 //$$     private static FullscreenMapScreen fullscreenScreen(final ClientGameTestContext context) {

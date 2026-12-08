@@ -19,9 +19,8 @@ package cn.net.rms.confluxmap.gametest;
 //#endif
 
 /**
- * Helpers shared by the tile acceptance suites {@code LodZoomRoundTripGameTest} and
- * {@code TileExposureGameTest}: the fixed test-world timing, the client, viewport and
- * texture-cache controls, and the same-plane residency chain both metrics are built on.
+ * Helpers shared by {@code TileClientGameTest} and its sub-suites: fixed world settle timing,
+ * viewport and texture-cache controls, and the same-plane residency chain.
  */
 //#if MC>=12104
 //$$ final class TileGametestSupport {
@@ -54,17 +53,25 @@ package cn.net.rms.confluxmap.gametest;
 //$$         world.getServer().runCommand("gamerule randomTickSpeed 0");
 //$$     }
 //$$
-//$$     /** Runs the client window at GUI scale 1 and re-applies the resolution change. */
-//$$     static void pinGuiScale(final ClientGameTestContext context) {
+//$$     static int guiScale(final ClientGameTestContext context) {
+//$$         return context.computeOnClient(minecraft -> minecraft.options.getGuiScale().getValue());
+//$$     }
+//$$
+//$$     static void setGuiScale(final ClientGameTestContext context, final int scale) {
 //$$         context.runOnClient(minecraft -> {
 //$$             final var options = minecraft.options;
-//$$             options.getGuiScale().setValue(1);
+//$$             options.getGuiScale().setValue(scale);
             //#if MC>=260100
 //$$             minecraft.resizeGui();
             //#else
 //$$             minecraft.onResolutionChanged();
             //#endif
 //$$         });
+//$$     }
+//$$
+//$$     /** Runs the client window at GUI scale 1 and re-applies the resolution change. */
+//$$     static void pinGuiScale(final ClientGameTestContext context) {
+//$$         setGuiScale(context, 1);
 //$$     }
 //$$
 //$$     /** Empties the texture cache and applies the phase's cache limit. */
@@ -85,6 +92,12 @@ package cn.net.rms.confluxmap.gametest;
 //$$     static void openMap(final ClientGameTestContext context) {
 //$$         context.getInput().pressKey(Keys.M);
 //$$         context.waitForScreen(FullscreenMapScreen.class);
+//$$     }
+//$$
+//$$     static void closeMap(final ClientGameTestContext context) {
+//$$         context.runOnClient(minecraft -> MinecraftAccess.setScreen(minecraft, null));
+//$$         context.waitFor(waitClient -> MinecraftAccess.screen(waitClient) == null, 200);
+//$$         context.waitTicks(10);
 //$$     }
 //$$
 //$$     /** Publishes the scale and waits until the prediction viewport reports the matching LOD. */

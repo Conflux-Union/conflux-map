@@ -9,9 +9,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$ import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
 //$$ import cn.net.rms.confluxmap.mc.render.TileTextureManager;
 //$$ import java.util.Set;
-//$$ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 //$$ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
-//$$ import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 //#endif
 
 /**
@@ -40,85 +38,73 @@ package cn.net.rms.confluxmap.gametest;
  */
 //#if MC>=12104
 //$$ @SuppressWarnings("UnstableApiUsage")
-//$$ public final class LodZoomRoundTripGameTest implements FabricClientGameTest {
+//$$ public final class LodZoomRoundTripGameTest {
 //$$     /** Cap on one scenario's counting window; the count stops early once residency returns. */
 //$$     private static final int SETTLE_TICKS = 1200;
 //$$     private static final double LOD1_SCALE = 2.0;
 //$$
-//$$     @Override
-//$$     public void runTest(final ClientGameTestContext context) {
-//$$         try (
-//$$             TestSingleplayerContext world = context.worldBuilder()
-//$$                 .setUseConsistentSettings(false)
-//$$                 .adjustSettings(creator -> {
-//$$                     creator.setSeed("146008555");
-//$$                     creator.setWorldType(creator.getNormalWorldTypes().get(0));
-//$$                 })
-//$$                 .create()
-//$$         ) {
-//$$             runScenarios(context, world);
-//$$         }
-//$$     }
+//$$     private LodZoomRoundTripGameTest() {}
 //$$
-//$$     private static void runScenarios(
-//$$         final ClientGameTestContext context, final TestSingleplayerContext world
-//$$     ) {
+//$$     static void runInWorld(final ClientGameTestContext context) {
 //$$         final ConfluxMapClient client = TileGametestSupport.configureClient();
 //$$         applyBackendOverride(client);
 //$$         final PredictionTileService prediction = client.predictionTileService();
 //$$         final TileTextureManager textures = client.tileTextureManager();
-//$$         TileGametestSupport.awaitWorldSettled(context, world);
 //$$         logBackend();
 //$$         // The small test window at GUI scale 1 makes each scenario's viewport wide enough
 //$$         // for its working set to matter against the cache limits below.
 //$$         TileGametestSupport.pinGuiScale(context);
 //$$         TileGametestSupport.openMap(context);
-//$$         TileGametestSupport.setScale(context, prediction, LOD1_SCALE, 1);
-//$$         final int defaultLimit = client.config().gpuTileCacheLimit;
+//$$         try {
+//$$             TileGametestSupport.setScale(context, prediction, LOD1_SCALE, 1);
+//$$             final int defaultLimit = client.config().gpuTileCacheLimit;
 //$$
-//$$         // A: coarse -> fine -> coarse. The fine pass runs with a cache sized below the
-//$$         // LOD 1 working set, so the trip back must rebuild LOD 1 while nothing finer is
-//$$         // left on the GPU to cover for it.
-//$$         final Set<TileKey> lod1Keys = TileGametestSupport.viewportKeys(prediction);
-//$$         final int fineLimit = Math.max(16, prediction.viewportTilesForTest().size());
-//$$         TileGametestSupport.resetCache(context, client, textures, fineLimit);
-//$$         if (!TileGametestSupport.awaitAllServed(context, lod1Keys, textures)) {
-//$$             throw new AssertionError(
-//$$                 "scenario A: LOD1 working set was never fully served (tiles="
-//$$                     + lod1Keys.size() + " limit=" + fineLimit + ")"
+//$$             // A: coarse -> fine -> coarse. The fine pass runs with a cache sized below the
+//$$             // LOD 1 working set, so the trip back must rebuild LOD 1 while nothing finer is
+//$$             // left on the GPU to cover for it.
+//$$             final Set<TileKey> lod1Keys = TileGametestSupport.viewportKeys(prediction);
+//$$             final int fineLimit = Math.max(16, prediction.viewportTilesForTest().size());
+//$$             TileGametestSupport.resetCache(context, client, textures, fineLimit);
+//$$             if (!TileGametestSupport.awaitAllServed(context, lod1Keys, textures)) {
+//$$                 throw new AssertionError(
+//$$                     "scenario A: LOD1 working set was never fully served (tiles="
+//$$                         + lod1Keys.size() + " limit=" + fineLimit + ")"
+//$$                 );
+//$$             }
+//$$             prediction.refreshLiveCoverage();
+//$$             TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD2_SCALE, 2);
+//$$             final boolean lod2Loaded = TileGametestSupport.awaitAllServed(
+//$$                 context, TileGametestSupport.viewportKeys(prediction), textures
 //$$             );
-//$$         }
-//$$         prediction.refreshLiveCoverage();
-//$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD2_SCALE, 2);
-//$$         final boolean lod2Loaded = TileGametestSupport.awaitAllServed(
-//$$             context, TileGametestSupport.viewportKeys(prediction), textures
-//$$         );
-//$$         TileGametestSupport.setScale(context, prediction, LOD1_SCALE, 1);
-//$$         final int exposedA = countExposedFrames(context, prediction, textures);
-//$$         ConfluxMapMod.LOGGER.info(
-//$$             "[lod-zoom-round-trip] scenario A: lod2Loaded={} cacheLimit={}", lod2Loaded, fineLimit
-//$$         );
+//$$             TileGametestSupport.setScale(context, prediction, LOD1_SCALE, 1);
+//$$             final int exposedA = countExposedFrames(context, prediction, textures);
+//$$             ConfluxMapMod.LOGGER.info(
+//$$                 "[lod-zoom-round-trip] scenario A: lod2Loaded={} cacheLimit={}", lod2Loaded, fineLimit
+//$$             );
 //$$
-//$$         // B: fine -> coarse from a cold cache at the default limit; the coarse viewport's
-//$$         // outer positions have nothing finer on the GPU while their regions still load.
-//$$         TileGametestSupport.resetCache(context, client, textures, defaultLimit);
-//$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD0_SCALE, 0);
-//$$         final Set<TileKey> lod0Keys = TileGametestSupport.viewportKeys(prediction);
-//$$         if (!TileGametestSupport.awaitAllServed(context, lod0Keys, textures)) {
-//$$             throw new AssertionError(
-//$$                 "scenario B: LOD0 working set was never fully served (tiles="
-//$$                     + lod0Keys.size() + ")"
-//$$             );
-//$$         }
-//$$         TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD2_SCALE, 2);
-//$$         final int exposedB = countExposedFrames(context, prediction, textures);
+//$$             // B: fine -> coarse from a cold cache at the default limit; the coarse viewport's
+//$$             // outer positions have nothing finer on the GPU while their regions still load.
+//$$             TileGametestSupport.resetCache(context, client, textures, defaultLimit);
+//$$             TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD0_SCALE, 0);
+//$$             final Set<TileKey> lod0Keys = TileGametestSupport.viewportKeys(prediction);
+//$$             if (!TileGametestSupport.awaitAllServed(context, lod0Keys, textures)) {
+//$$                 throw new AssertionError(
+//$$                     "scenario B: LOD0 working set was never fully served (tiles="
+//$$                         + lod0Keys.size() + ")"
+//$$                 );
+//$$             }
+//$$             TileGametestSupport.setScale(context, prediction, TileGametestSupport.LOD2_SCALE, 2);
+//$$             final int exposedB = countExposedFrames(context, prediction, textures);
 //$$
-//$$         ConfluxMapMod.LOGGER.info("LodZoomRoundTrip exposedFrames A={} B={}", exposedA, exposedB);
-//$$         if (exposedA != 0) {
-//$$             throw new AssertionError(
-//$$                 "scenario A (LOD1 -> refresh -> LOD2 -> LOD1): a zoom round trip must never"
-//$$                     + " expose the background, exposedFrames=" + exposedA
-//$$             );
+//$$             ConfluxMapMod.LOGGER.info("LodZoomRoundTrip exposedFrames A={} B={}", exposedA, exposedB);
+//$$             if (exposedA != 0) {
+//$$                 throw new AssertionError(
+//$$                     "scenario A (LOD1 -> refresh -> LOD2 -> LOD1): a zoom round trip must never"
+//$$                         + " expose the background, exposedFrames=" + exposedA
+//$$                 );
+//$$             }
+//$$         } finally {
+//$$             TileGametestSupport.closeMap(context);
 //$$         }
 //$$     }
 //$$
