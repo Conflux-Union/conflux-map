@@ -18,7 +18,7 @@ import org.junit.jupiter.api.Test;
 class NativeSparseGpuEngagementTest {
     /** Same fixed seed {@code PredictionNativeIntegrationTest} uses. */
     private static final long SEED = 146008555L;
-    /** Probe-picked waterline scene ({@code WaveBenchmarkOptions}' preset, as in the Phase 2 suite). */
+    /** Probe-picked waterline scene ({@code TileBenchmarkOptions}' preset, as in the Phase 2 suite). */
     private static final int COAST_X = -32;
     private static final int COAST_Z = -16;
     private static final int LOD2 = 2;

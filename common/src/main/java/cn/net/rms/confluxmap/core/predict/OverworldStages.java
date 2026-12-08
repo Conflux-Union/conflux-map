@@ -4,11 +4,9 @@ package cn.net.rms.confluxmap.core.predict;
  * The Overworld staged sampling pipeline: the six {@link OverworldStage} sweeps a tile
  * runs, the overview anchor lattice and waterline band they solve through, the sparse
  * batch transport they dispatch on, and the fluid classification that composes the
- * surface planes. Tiles enter through {@code LodSampling.sample}; wave batching enters
- * through the package-private query planners ({@link #planLatticeQuery}, {@link
- * #planAnchorBiomeQuery}).
+ * surface planes. Tiles enter through {@code LodSampling.sample}.
  */
-final class OverworldStages {
+public final class OverworldStages {
     private OverworldStages() {
     }
 
@@ -85,8 +83,8 @@ final class OverworldStages {
 
     /**
      * One overworld sampling stage, in execution order. {@link #runOverworldStage} runs one
-     * stage for one tile, so a driver may interleave other work between stages but must keep
-     * this order. Lattice LODs (2-4, opting-in samplers) run the coarse stages in dependency
+     * stage for one tile; the stages must keep this order. Lattice LODs (2-4, opting-in
+     * samplers) run the coarse stages in dependency
      * order: anchor heights (H_LATTICE), then the biome anchor sweep (ANCHOR_BIOMES; it reads
      * only even anchor-pixel heights, so it may run while band pixels still hold reconstruction
      * values), then the waterline band resolution (BAND) - which consults the biome anchors to
@@ -111,12 +109,12 @@ final class OverworldStages {
         COMPOSE
     }
 
-    static final int OVERWORLD_STAGE_COUNT = OverworldStage.values().length;
+    public static final int OVERWORLD_STAGE_COUNT = OverworldStage.values().length;
 
     /**
      * Per-tile mutable state carried across the overworld stages; one instance per sampling
-     * run, or one per wave member when stages are driven tile by tile. Fields are populated and
-     * consumed only by the stage functions behind {@link #runOverworldStage}.
+     * run. Fields are populated and consumed only by the stage functions behind {@link
+     * #runOverworldStage}.
      */
     static final class OverworldStageState {
         final int lod;
@@ -359,8 +357,7 @@ final class OverworldStages {
         return new OverviewLattice(anchors, plan.anchorMinKx, plan.anchorMinKz, plan.anchorW, plan.anchorH);
     }
 
-    /** Anchor-lattice query geometry for one pixel window; the single source both the per-tile
-     * solve and a wave's batched H_LATTICE dispatch build their queries from. */
+    /** Anchor-lattice query geometry for one pixel window; the per-tile solve builds its query from it. */
     private static final class OverviewLatticePlan {
         final int blockX;
         final int blockZ;
@@ -407,14 +404,14 @@ final class OverworldStages {
         );
     }
 
-    /** One wave member's native query for a batchable stage, in the batch entries' flat contract. */
+    /** The sub-biome anchor sweep's query geometry in the flat (origin, size, stride) contract. */
     static final class StageQuery {
         final int blockX;
         final int blockZ;
         final int w;
         final int h;
         final int stride;
-        /** Gathered terrain plane ({@code w*h}) feeding ANCHOR_BIOMES; null for H_LATTICE. */
+        /** Gathered anchor terrain plane ({@code w*h}) the biome query consumes. */
         final int[] terrainY;
 
         StageQuery(
@@ -432,65 +429,6 @@ final class OverworldStages {
     /** Allocates the grid the staged overworld path composes into, supersampling identical to {@link LodSampling#sample}. */
     static BaselineGrid newOverworldGrid(final int lod, final int tileOriginX, final int tileOriginZ) {
         return new BaselineGrid(lod, tileOriginX, tileOriginZ, LodSampling.BIOME_SUB_PER_AXIS[lod]);
-    }
-
-    /**
-     * Plans member {@code state}'s H_LATTICE native query: the anchor-lattice geometry on the
-     * interpolation path, the dense overview rectangle otherwise (the same choice
-     * {@link #runLatticeStage} makes per tile).
-     */
-    static StageQuery planLatticeQuery(final OverworldStageState state, final BaselineSampler sampler) {
-        if (state.lod >= OVERVIEW_ANCHOR_MIN_LOD && sampler.interpolatableOverviewHeights()) {
-            final OverviewLatticePlan plan = planOverviewLattice(
-                state.lod, state.tileOriginX, state.tileOriginZ,
-                P_MIN, P_MIN, BaselineGrid.SIZE, BaselineGrid.SIZE
-            );
-            return new StageQuery(plan.blockX, plan.blockZ, plan.anchorW, plan.anchorH, plan.stride, null);
-        }
-        return new StageQuery(
-            state.tileOriginX + P_MIN * state.blocksPerPixel,
-            state.tileOriginZ + P_MIN * state.blocksPerPixel,
-            BaselineGrid.SIZE, BaselineGrid.SIZE, state.blocksPerPixel, null
-        );
-    }
-
-    /** Applies a successful batched H_LATTICE result: wrap the anchors and reconstruct, or copy the dense plane. */
-    static void applyLatticeQuery(final OverworldStageState state, final BaselineSampler sampler, final int[] result) {
-        if (state.lod >= OVERVIEW_ANCHOR_MIN_LOD && sampler.interpolatableOverviewHeights()) {
-            final OverviewLatticePlan plan = planOverviewLattice(
-                state.lod, state.tileOriginX, state.tileOriginZ,
-                P_MIN, P_MIN, BaselineGrid.SIZE, BaselineGrid.SIZE
-            );
-            state.lattice = new OverviewLattice(
-                result, plan.anchorMinKx, plan.anchorMinKz, plan.anchorW, plan.anchorH
-            );
-            reconstructOverviewLattice(
-                P_MIN, P_MIN, BaselineGrid.SIZE, BaselineGrid.SIZE, state.lattice, state.grid.terrainY
-            );
-        } else {
-            System.arraycopy(result, 0, state.grid.terrainY, 0, state.grid.terrainY.length);
-        }
-    }
-
-    /**
-     * Plans member {@code state}'s ANCHOR_BIOMES native query, gathering the anchor terrain
-     * plane the biome solve consumes; null when the tile took no lattice and the stage queries
-     * nothing.
-     */
-    static StageQuery planAnchorBiomeQuery(final OverworldStageState state) {
-        if (state.lattice == null) {
-            return null;
-        }
-        return SubBiomeSampling.planSubBiomeAnchors(
-            state.lod, state.tileOriginX, state.tileOriginZ, state.grid.subPerAxis,
-            0, 0, LATTICE_CELL_COUNT, LATTICE_CELL_COUNT,
-            state.grid.terrainY, 0, 0, BaselineGrid.SIZE
-        );
-    }
-
-    /** Applies a successful batched ANCHOR_BIOMES result; layout identical to {@link SubBiomeSampling#solveSubBiomeAnchors}. */
-    static void applyAnchorBiomeQuery(final OverworldStageState state, final int[] result) {
-        state.biomeAnchors = result;
     }
 
     /**

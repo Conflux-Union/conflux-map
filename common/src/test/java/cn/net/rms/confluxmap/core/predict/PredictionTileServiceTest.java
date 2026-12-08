@@ -48,7 +48,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -109,16 +108,26 @@ class PredictionTileServiceTest {
             uploads.setLocalAuthorityViewport(new ChunkViewport(0, 0, 0, 0));
             predictionTiles.refreshLiveCoverage();
             awaitIdle(predictionTiles);
+            // An authority move re-shades only nodes with server state - this tile has
+            // none, so it must not recompose, must stay current, and must keep its prediction.
+            assertTrue(uploads.drainUploads(8).isEmpty(),
+                "a serverless tile must not recompose on an authority move");
+            assertTrue(predictionTiles.compositionCurrent(key),
+                "the serverless tile must stay current across authority moves");
             assertTrue(
-                latestUpdate(uploads, key).argbPixels()[8 * 256 + 8] != Argb.TRANSPARENT,
+                predictionTiles.snapshotTile(key, PredictionViewMode.EVERYWHERE).join()[8 * 256 + 8]
+                    != Argb.TRANSPARENT,
                 "the player-view chunk must keep prediction until its local snapshot exists"
             );
 
             uploads.setLocalAuthorityViewport(new ChunkViewport(1, 1, 0, 0));
             predictionTiles.refreshLiveCoverage();
             awaitIdle(predictionTiles);
+            assertTrue(uploads.drainUploads(8).isEmpty(),
+                "an authority move must not recompose the serverless outer source either");
             assertTrue(
-                latestUpdate(uploads, key).argbPixels()[8 * 256 + 8] != Argb.TRANSPARENT,
+                predictionTiles.snapshotTile(key, PredictionViewMode.EVERYWHERE).join()[8 * 256 + 8]
+                    != Argb.TRANSPARENT,
                 "leaving player view must preserve the predicted outer source"
             );
         } finally {
@@ -166,6 +175,9 @@ class PredictionTileServiceTest {
                 session.token(), DIM, MapLayer.SURFACE, List.of(new TileService.RegionUnit(0, 0))
             );
             awaitIdle(predictionTiles);
+            // Render-thread parity: the queued upload lands, so the parent's pyramid node
+            // stops holding uploadQueued and can take the refresh rework below.
+            uploads.drainUploads(64);
             assertFalse(predictionTiles.compositionCurrent(parent),
                 "a parent whose real coverage changed behind the zoomed-in viewport is stale");
 
@@ -195,10 +207,10 @@ class PredictionTileServiceTest {
 
         // Block every worker: pump() counts a tile in-flight at dispatch, not execution, so the
         // dirty queue holds exactly what the composition limit held back.
-        final CountDownLatch workersBusy = new CountDownLatch(executors.workerCount());
+        final CountDownLatch workersBusy = new CountDownLatch(executors.tileThreads());
         final CountDownLatch releaseWorkers = new CountDownLatch(1);
-        for (int i = 0; i < executors.workerCount(); i++) {
-            executors.workers().execute(() -> {
+        for (int i = 0; i < executors.tileThreads(); i++) {
+            executors.tiles().execute(() -> {
                 workersBusy.countDown();
                 try {
                     releaseWorkers.await();
@@ -228,129 +240,125 @@ class PredictionTileServiceTest {
     }
 
     /**
-     * Service-level wave-formation pin: staged tiles admitted with room to spare must compose
-     * as ONE wave through the batch seam, not silently fall back to per-tile compositions. The
-     * 1x1 lod-2 viewport's padded ring is exactly eight tiles, so one preload pump with eight
-     * free slots admits one capped wave - and the injected recording sampler proves the batch
-     * entries actually ran. Without this pin a regression that never forms waves (e.g. the
-     * staged-eligibility gate always refusing) leaves every existing scenario green.
+     * The demand-driven rework loop's dead-world re-dispatch, pinned: an ended session's in-flight
+     * node survives the session change (the teardown's demand half only cancels QUEUED work and
+     * drops IDLE nodes), its compose settles null on the dead world's precheck, and it is left idle
+     * with no usable texture. The geometric demand rect still matches it - the rect carries no
+     * world - so the very next demand refresh re-dispatches a compose that can never land, forever,
+     * holding the plane's idle judgment (and the viewport-load window) open. Blocking the pool
+     * holds the wrong re-dispatch in the QUEUED state, so the assertion is deterministic instead of
+     * racing a null compose to finish.
      */
     @Test
-    void stagedTilesFormOneWaveThroughTheBatchSeam() throws InterruptedException {
-        // The staged-eligibility gate consults PredictionState#predictable, which requires the
-        // native predictor; without it every tile stays legacy and the pin could never observe
-        // a wave. The wave itself runs on the injected fake - no native sampling below.
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
+    void sessionChangeForgetsTheDeadWorldsNodesSoTheyStopBeingDemandWork()
+            throws InterruptedException {
         final SessionGuard sessionGuard = new SessionGuard();
         sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
+        final MapExecutors executors = new MapExecutors();
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
         final PredictionState state = new PredictionState();
-        state.setPresets(WorldPreset.DEFAULT, WorldPreset.DEFAULT);
-        state.setSeed(146008555L, McVersions.toCubiomes("1.17").orElseThrow());
+        state.setPresets(WorldPreset.FLAT, WorldPreset.DEFAULT);
+        state.setFlatBaseline(new FlatBaseline(1, 63, SurfaceKind.LAND.ordinal(), 11, 0));
         final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
-        final RecordingWaveSampler sampler = new RecordingWaveSampler();
-        predictionTiles.waveSamplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
+        final TileKey deadKey = new TileKey(WORLD, DIM, "surface!pred", 0, 0, 0);
 
-        final Set<TileKey> ring = new HashSet<>();
-        for (int tileX = -1; tileX <= 1; tileX++) {
-            for (int tileZ = -1; tileZ <= 1; tileZ++) {
-                if (tileX != 0 || tileZ != 0) {
-                    ring.add(new TileKey(WORLD, DIM, "surface!pred", 2, tileX, tileZ));
-                }
-            }
-        }
-
+        final CountDownLatch workersBusy = new CountDownLatch(executors.tileThreads());
+        final CountDownLatch releaseWorkers = new CountDownLatch(1);
+        blockEveryWorker(executors, workersBusy, releaseWorkers);
         try {
-            predictionTiles.setViewport(DIM, 2, 0, 0, 0, 0);
-            predictionTiles.preloadViewportPaddedRing();
-            awaitIdle(predictionTiles, 10_000L);
+            assertTrue(workersBusy.await(2, TimeUnit.SECONDS));
+            // The ended session's composition is IN FLIGHT when the session changes - the
+            // state the rerun's parked compositions were captured in.
+            predictionTiles.requestTile(deadKey);
 
-            assertEquals(
-                List.of("heights:8", "biomes:8"),
-                sampler.batchCalls,
-                "the eight staged ring tiles must compose as one capped wave through both batch entries"
-            );
-            final Set<TileKey> uploaded = uploads.drainUploads(64).stream()
-                .map(TileUpdate::key)
-                .collect(Collectors.toSet());
-            final Set<TileKey> missing = new HashSet<>(ring);
-            missing.removeAll(uploaded);
-            assertTrue(missing.isEmpty(), "every wave member must compose and upload; missing: " + missing);
+            // The next session is a different world over the same coordinates.
+            final WorldIdentity nextWorld =
+                WorldIdentity.singleplayer(WORLD.worldId() + "-next");
+            predictionTiles.onSessionChanged(sessionGuard.begin(nextWorld, DIM));
+            // The dead compose now runs and settles null on the ended world's precheck.
+            // The scheduler's tables read empty the moment the reclaim moves the in-flight
+            // node to the abandoned set, so idle is no signal here; wait for the settle by
+            // watching the node leave the work set (its settle leaves it idle, no upload).
+            releaseWorkers.countDown();
+            final long settleDeadline = System.currentTimeMillis() + 10_000L;
+            while (predictionTiles.workKeysForTest().contains(deadKey)
+                && System.currentTimeMillis() < settleDeadline) {
+                Thread.sleep(10);
+            }
+            assertFalse(predictionTiles.workKeysForTest().contains(deadKey),
+                "the dead compose must settle (as a null) after release");
+            assertFalse(predictionTiles.trackedKeysForTest().contains(deadKey),
+                "the ended session's node must not survive the session change in the node"
+                    + " table: tracked=" + predictionTiles.trackedKeysForTest());
+
+            // The next demand refresh must not resurrect the dead node as demand work.
+            final CountDownLatch workersBusyAgain = new CountDownLatch(executors.tileThreads());
+            final CountDownLatch releaseWorkersAgain = new CountDownLatch(1);
+            blockEveryWorker(executors, workersBusyAgain, releaseWorkersAgain);
+            try {
+                assertTrue(workersBusyAgain.await(2, TimeUnit.SECONDS));
+                predictionTiles.setViewport(DIM, 0, 0, 0, 0, 0);
+                assertFalse(predictionTiles.workKeysForTest().contains(deadKey),
+                    "the ended session's node must not be re-dispatched as demand work: its"
+                        + " compose can never land, so a surviving node would be re-requested"
+                        + " on every demand refresh and hold the plane's idle judgment open;"
+                        + " observed work=" + predictionTiles.workKeysForTest());
+            } finally {
+                releaseWorkersAgain.countDown();
+            }
+            awaitIdle(predictionTiles);
         } finally {
+            releaseWorkers.countDown();
             executors.shutdown(2000L);
         }
     }
 
-    /** Seeded-Overworld wave harness: the service plus the recording sampler its waves run through. */
-    private record WaveHarness(PredictionTileService service, RecordingWaveSampler sampler) {
+    /** Blocks every pool worker behind {@code release}, the pool-blocking test's standard rig. */
+    private static void blockEveryWorker(
+        final MapExecutors executors,
+        final CountDownLatch workersBusy,
+        final CountDownLatch release
+    ) {
+        for (int i = 0; i < executors.tileThreads(); i++) {
+            executors.tiles().execute(() -> {
+                workersBusy.countDown();
+                try {
+                    release.await();
+                } catch (final InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
     }
 
-    private static WaveHarness newWaveHarness(
+    /** Seeded-Overworld harness: the service plus the recording sampler its compositions run through. */
+    private record SamplerHarness(PredictionTileService service, RecordingSampler sampler) {
+    }
+
+    private static SamplerHarness newSamplerHarness(
         final SessionGuard sessionGuard, final MapExecutors executors, final TileService uploads
     ) {
-        // Same recipe as stagedTilesFormOneWaveThroughTheBatchSeam: staged eligibility requires the
-        // native predictor, while the waves themselves run on the injected recording fake.
+        // Seeded default generator: the precheck gates need the native predictor, while the
+        // sampling itself runs on the injected recording fake.
         final PredictionState state = new PredictionState();
         state.setPresets(WorldPreset.DEFAULT, WorldPreset.DEFAULT);
         state.setSeed(146008555L, McVersions.toCubiomes("1.17").orElseThrow());
         final PredictionTileService service = newService(sessionGuard, state, executors, uploads);
-        final RecordingWaveSampler sampler = new RecordingWaveSampler();
-        service.waveSamplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
-        return new WaveHarness(service, sampler);
+        final RecordingSampler sampler = new RecordingSampler();
+        service.samplerFactoryForTest = (mcVersion, seed, nativeDim, flags) -> sampler;
+        return new SamplerHarness(service, sampler);
     }
 
     private static TileKey surfaceTile(final int tileX, final int tileZ) {
         return new TileKey(WORLD, DIM, "surface!pred", 2, tileX, tileZ);
     }
 
-    /** Stages every padded-ring tile of the square viewport {@code [-half, half]} in one pump. */
-    private static void stageRing(final PredictionTileService service, final int half) {
+    /** Preloads the padded ring of the square viewport {@code [-half, half]} in one pump. */
+    private static void preloadRingOfSquareViewport(final PredictionTileService service, final int half) {
         service.setViewport(DIM, 2, -half, half, -half, half);
         service.preloadViewportPaddedRing();
-    }
-
-    /** Same as {@link #stageRing} around a single viewport tile. */
-    private static void stageRingAround(
-        final PredictionTileService service, final int tileX, final int tileZ
-    ) {
-        service.setViewport(DIM, 2, tileX, tileX, tileZ, tileZ);
-        service.preloadViewportPaddedRing();
-    }
-
-    private static Set<TileKey> paddedRingKeys(final int half) {
-        return ringKeys(-half - 1, half + 1, -half - 1, half + 1, -half, half, -half, half);
-    }
-
-    private static Set<TileKey> ringKeysAround(final int tileX, final int tileZ) {
-        return ringKeys(tileX - 1, tileX + 1, tileZ - 1, tileZ + 1, tileX, tileX, tileZ, tileZ);
-    }
-
-    /** The tiles a padded ring stages: inside the padded bounds but outside the rect itself. */
-    private static Set<TileKey> ringKeys(
-        final int padMinX, final int padMaxX, final int padMinZ, final int padMaxZ,
-        final int minX, final int maxX, final int minZ, final int maxZ
-    ) {
-        final Set<TileKey> keys = new HashSet<>();
-        for (int tileX = padMinX; tileX <= padMaxX; tileX++) {
-            for (int tileZ = padMinZ; tileZ <= padMaxZ; tileZ++) {
-                if (tileX < minX || tileX > maxX || tileZ < minZ || tileZ > maxZ) {
-                    keys.add(surfaceTile(tileX, tileZ));
-                }
-            }
-        }
-        return keys;
-    }
-
-    /** Composes tiles through the degenerate single path so the next ring staging skips them. */
-    private static void warmTiles(final PredictionTileService service, final int[]... tiles)
-        throws InterruptedException {
-        for (final int[] tile : tiles) {
-            service.requestTile(surfaceTile(tile[0], tile[1]));
-        }
-        awaitIdle(service, 10_000L);
     }
 
     private static void assertAllUploaded(
@@ -364,27 +372,8 @@ class PredictionTileServiceTest {
         assertTrue(missing.isEmpty(), message + "; missing: " + missing);
     }
 
-    /** Arms the heights-batch hook so the first wave's leader blocks mid-batch until released. */
-    private static void blockFirstWaveLeader(
-        final RecordingWaveSampler sampler,
-        final CountDownLatch leaderInBatch,
-        final CountDownLatch releaseLeader
-    ) {
-        final AtomicBoolean blockedOnce = new AtomicBoolean();
-        sampler.insideHeightsBatch = () -> {
-            if (blockedOnce.compareAndSet(false, true)) {
-                leaderInBatch.countDown();
-                try {
-                    releaseLeader.await(10, TimeUnit.SECONDS);
-                } catch (final InterruptedException ignored) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-        };
-    }
-
     @Test
-    void eightStagedTilesAdmitAsOneWave() throws InterruptedException {
+    void aFailingCompositionDropsItsOwnTileAndTheServiceRecovers() throws InterruptedException {
         Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
         final SessionGuard sessionGuard = new SessionGuard();
         sessionGuard.begin(WORLD, DIM);
@@ -392,392 +381,24 @@ class PredictionTileServiceTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-
-        try {
-            stageRing(harness.service(), 0);
-            awaitIdle(harness.service(), 10_000L);
-
-            assertEquals(
-                List.of(8),
-                harness.service().admittedWaveSizesForTest,
-                "eight staged tiles must form exactly one whole wave"
-            );
-            assertEquals(
-                0,
-                harness.service().reservedWaveSlotsForTest(),
-                "a finished wave must release its whole reservation"
-            );
-            assertAllUploaded(uploads, paddedRingKeys(0), "every wave member must compose and upload");
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void sixteenStagedTilesAdmitAsTwoWholeWaves() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-
-        try {
-            stageRing(harness.service(), 1);
-            awaitIdle(harness.service(), 10_000L);
-
-            assertEquals(
-                List.of(8, 8),
-                harness.service().admittedWaveSizesForTest,
-                "sixteen staged tiles must form two whole waves, not a wave plus a single-tile trickle"
-            );
-            assertEquals(
-                0,
-                harness.service().reservedWaveSlotsForTest(),
-                "finished waves must release their whole reservations"
-            );
-            assertAllUploaded(uploads, paddedRingKeys(1), "every staged tile must compose and upload");
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void twentyFourStagedTilesAdmitAsThreeWholeWaves() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-
-        try {
-            stageRing(harness.service(), 2);
-            awaitIdle(harness.service(), 10_000L);
-
-            assertEquals(
-                List.of(8, 8, 8),
-                harness.service().admittedWaveSizesForTest,
-                "twenty-four staged tiles must form three whole waves"
-            );
-            assertEquals(
-                0,
-                harness.service().reservedWaveSlotsForTest(),
-                "finished waves must release their whole reservations"
-            );
-            assertAllUploaded(uploads, paddedRingKeys(2), "every staged tile must compose and upload");
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void earlyFinisherDoesNotAdmitIntoActiveWave() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final CountDownLatch leaderInBatch = new CountDownLatch(1);
-        final CountDownLatch releaseLeader = new CountDownLatch(1);
-        blockFirstWaveLeader(harness.sampler(), leaderInBatch, releaseLeader);
-
-        try {
-            stageRing(harness.service(), 1);
-            assertTrue(
-                leaderInBatch.await(10, TimeUnit.SECONDS),
-                "the first wave's leader never entered its heights batch"
-            );
-            assertEquals(
-                List.of(8),
-                harness.service().admittedWaveSizesForTest,
-                "the second wave must not be admitted while the first wave is still running"
-            );
-            assertEquals(
-                8,
-                harness.service().reservedWaveSlotsForTest(),
-                "the running wave must pin its whole reservation while blocked"
-            );
-            releaseLeader.countDown();
-            awaitIdle(harness.service(), 10_000L);
-
-            assertEquals(
-                List.of(8, 8),
-                harness.service().admittedWaveSizesForTest,
-                "the second wave must be admitted whole once the first wave releases"
-            );
-            assertEquals(
-                0,
-                harness.service().reservedWaveSlotsForTest(),
-                "the released waves must leave no reservation behind"
-            );
-            assertAllUploaded(uploads, paddedRingKeys(1), "every staged tile must compose and upload");
-        } finally {
-            releaseLeader.countDown();
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void partialTailFormsLegalSmallerWave() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newSamplerHarness(sessionGuard, executors, uploads);
         final PredictionTileService service = harness.service();
-
-        try {
-            service.setViewport(DIM, 2, -1, 1, -1, 1);
-            // Warm three ring tiles so the ring preload stages exactly the other thirteen.
-            warmTiles(service, new int[] {2, 0}, new int[] {0, 2}, new int[] {2, 1});
-            service.admittedWaveSizesForTest.clear();
-            service.preloadViewportPaddedRing();
-            awaitIdle(service, 10_000L);
-
-            assertEquals(
-                List.of(8, 5),
-                service.admittedWaveSizesForTest,
-                "thirteen staged tiles must form one capped wave plus one legal partial wave"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the partial wave must release its whole reservation"
-            );
-
-            // Ring of the (3,1) viewport: three cached tiles skipped, exactly five new staged.
-            service.admittedWaveSizesForTest.clear();
-            stageRingAround(service, 3, 1);
-            awaitIdle(service, 10_000L);
-
-            assertEquals(
-                List.of(5),
-                service.admittedWaveSizesForTest,
-                "five staged tiles must form one legal partial wave"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the partial wave must release its whole reservation"
-            );
-            final Set<TileKey> expected = paddedRingKeys(1);
-            expected.addAll(ringKeysAround(3, 1));
-            assertAllUploaded(uploads, expected, "every staged tile must compose and upload");
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void executorShutdownReleasesWaveReservation() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final PredictionTileService service = harness.service();
-
-        try {
-            stageRing(service, 0);
-            awaitIdle(service, 10_000L);
-            assertAllUploaded(uploads, paddedRingKeys(0), "every wave member must compose and upload");
-
-            executors.shutdown(2000L);
-            // One atomic staging: admission forms a wave whose submission the dead pool rejects.
-            stageRingAround(service, 4, 0);
-
-            assertTrue(
-                service.isIdleForTest(),
-                "a fully rejected wave must leave nothing queued or in flight"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the rejected wave's reservation must be released by the rejection handler"
-            );
-            assertEquals(
-                List.of(8, 8),
-                service.admittedWaveSizesForTest,
-                "the second admission must record the wave whose submission was then rejected"
-            );
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void cancelledWaveReleasesReservation() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final PredictionTileService service = harness.service();
-        final CountDownLatch leaderInBatch = new CountDownLatch(1);
-        final CountDownLatch releaseLeader = new CountDownLatch(1);
-        blockFirstWaveLeader(harness.sampler(), leaderInBatch, releaseLeader);
-
-        try {
-            stageRing(service, 0);
-            assertTrue(
-                leaderInBatch.await(10, TimeUnit.SECONDS),
-                "the wave leader never entered its heights batch"
-            );
-            final SessionGuard.Session next = sessionGuard.begin(WORLD, DIM);
-            service.onSessionChanged(next);
-
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "a session change must drop every wave reservation immediately"
-            );
-            releaseLeader.countDown();
-            awaitIdle(service, 10_000L);
-
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "cancelled members must not leave reservations behind"
-            );
-            final TileKey fresh = surfaceTile(4, 4);
-            service.requestTile(fresh);
-            awaitIdle(service, 10_000L);
-            assertAllUploaded(
-                uploads, Set.of(fresh),
-                "a fresh request must still compose and upload after the cancelled wave"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the fresh composition must leave no reservation behind"
-            );
-        } finally {
-            releaseLeader.countDown();
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void memberFaultDissolvesWaveAndReleasesReservation() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final PredictionTileService service = harness.service();
-        final RecordingWaveSampler sampler = harness.sampler();
+        final RecordingSampler sampler = harness.sampler();
 
         try {
             sampler.throwOnPerTileHeights = true;
-            sampler.refuseBatches = true;
-            stageRing(service, 0);
+            preloadRingOfSquareViewport(service, 0);
             awaitIdle(service, 10_000L);
-
-            assertEquals(
-                List.of(8),
-                service.admittedWaveSizesForTest,
-                "the faulting members still formed their wave"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the dissolved wave must release its whole reservation"
-            );
-            assertTrue(
-                uploads.drainUploads(64).isEmpty(),
-                "a dissolved wave drops every member's composition, so nothing uploads"
-            );
+            assertTrue(uploads.drainUploads(64).isEmpty(), "a composition that fails uploads nothing");
+            assertTrue(service.workKeysForTest().isEmpty(), "a failed composition leaves no work behind");
 
             sampler.throwOnPerTileHeights = false;
-            sampler.refuseBatches = false;
             final TileKey fresh = surfaceTile(4, 4);
             service.requestTile(fresh);
             awaitIdle(service, 10_000L);
-            assertAllUploaded(
-                uploads, Set.of(fresh),
-                "the service must admit new work after a member fault dissolved its wave"
-            );
+            assertAllUploaded(uploads, Set.of(fresh),
+                "the service must admit new work after a composition failed");
         } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void cacheServedMembersStillHoldTheirWaveReservation() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final PredictionTileService service = harness.service();
-        final CountDownLatch leaderInBatch = new CountDownLatch(1);
-        final CountDownLatch releaseLeader = new CountDownLatch(1);
-
-        try {
-            stageRing(service, 0);
-            awaitIdle(service, 10_000L);
-            uploads.drainUploads(64);
-            service.admittedWaveSizesForTest.clear();
-
-            // Stage eight fresh tiles, block that wave mid-batch, and re-request the eight warm
-            // tiles while every slot is taken: their requests pile up in the queue and then
-            // compose as one wave of cache-served members. Cache-fast finishes must not free
-            // slots mid-wave, so that wave must be admitted whole, not as singletons.
-            blockFirstWaveLeader(harness.sampler(), leaderInBatch, releaseLeader);
-            stageRingAround(service, 3, 0);
-            for (int tileX = -1; tileX <= 1; tileX++) {
-                for (int tileZ = -1; tileZ <= 1; tileZ++) {
-                    if (tileX != 0 || tileZ != 0) {
-                        service.requestTile(surfaceTile(tileX, tileZ));
-                    }
-                }
-            }
-            assertTrue(
-                leaderInBatch.await(10, TimeUnit.SECONDS),
-                "the fresh wave's leader never entered its heights batch"
-            );
-            releaseLeader.countDown();
-            awaitIdle(service, 10_000L);
-
-            assertEquals(
-                List.of(8, 8),
-                service.admittedWaveSizesForTest,
-                "cache-served members must not free their slots mid-wave; both waves stay whole"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the cache-served wave must release its whole reservation"
-            );
-            final Set<TileKey> expected = paddedRingKeys(0);
-            expected.addAll(ringKeysAround(3, 0));
-            assertAllUploaded(uploads, expected, "every re-requested and fresh tile must upload");
-        } finally {
-            releaseLeader.countDown();
             executors.shutdown(2000L);
         }
     }
@@ -896,7 +517,7 @@ class PredictionTileServiceTest {
         );
         predictionTiles.bindCorrectionStore(new CorrectionStore(tempDir));
         final TileKey key = new TileKey(WORLD, DIM, "surface!pred", 0, 0, 0);
-        final CountDownLatch workersReady = new CountDownLatch(executors.workerCount());
+        final CountDownLatch workersReady = new CountDownLatch(executors.tileThreads());
         final CountDownLatch releaseWorkers = new CountDownLatch(1);
 
         try {
@@ -905,8 +526,8 @@ class PredictionTileServiceTest {
             awaitIdle(predictionTiles);
             assertTrue(predictionTiles.predictedBiomeAt(DIM, 0, 0, 0).isPresent());
 
-            for (int i = 0; i < executors.workerCount(); i++) {
-                executors.workers().execute(() -> {
+            for (int i = 0; i < executors.tileThreads(); i++) {
+                executors.tiles().execute(() -> {
                     workersReady.countDown();
                     try {
                         releaseWorkers.await();
@@ -1765,14 +1386,29 @@ class PredictionTileServiceTest {
                 PredictionTileService.LowerCoverageState.PENDING,
                 predictionTiles.prepareFreshLowerCoverage(DIM, 4, 0, 0, nowMillis)
             );
+            // The reduce commits the derived plane, then the pyramid schedules the parent
+            // compose whose commit reaches this seam - wait for the update itself, because
+            // the reduce queues idle a moment before that compose starts (I6).
+            TileUpdate reducedUpdate = null;
+            final long reduceDeadline = System.currentTimeMillis() + 20_000L;
+            while (reducedUpdate == null && System.currentTimeMillis() < reduceDeadline) {
+                for (final TileUpdate update : uploads.drainUploads(16)) {
+                    if (update.key().lod() == 4) {
+                        reducedUpdate = update;
+                    }
+                }
+                if (reducedUpdate == null) {
+                    Thread.sleep(10);
+                }
+            }
+            assertTrue(
+                reducedUpdate != null,
+                "the locally reduced LOD4 tile must reach the normal upload seam"
+            );
             awaitIdle(predictionTiles, 20_000L);
             assertEquals(
                 PredictionTileService.LowerCoverageState.READY,
                 predictionTiles.prepareFreshLowerCoverage(DIM, 4, 0, 0, nowMillis)
-            );
-            assertTrue(
-                uploads.drainUploads(512).stream().anyMatch(update -> update.key().lod() == 4),
-                "the locally reduced LOD4 tile must reach the normal upload seam"
             );
         } finally {
             executors.shutdown(2000);
@@ -1808,10 +1444,10 @@ class PredictionTileServiceTest {
 
         // Occupy every worker thread with a blocker before queuing anything real, so pump()'s
         // synchronous dirty->inFlight drain can be inspected without racing a real composition.
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch release = new CountDownLatch(1);
         for (int i = 0; i < cap; i++) {
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     release.await();
                 } catch (final InterruptedException ignored) {
@@ -1854,11 +1490,11 @@ class PredictionTileServiceTest {
         final TileService uploads = new TileService(new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel());
         final PredictionTileService predictionTiles = newService(sessionGuard, executors, uploads);
 
-        assertEquals(64, predictionTiles.cacheLimitForTest());
+        assertEquals(64L * PredictionMipCache.DERIVED_ENTRY_BYTES, predictionTiles.cacheLimitForTest());
         predictionTiles.setMapQuality(ConfluxConfig.MapQuality.BALANCED);
-        assertEquals(256, predictionTiles.cacheLimitForTest());
+        assertEquals(256L * PredictionMipCache.DERIVED_ENTRY_BYTES, predictionTiles.cacheLimitForTest());
         predictionTiles.setMapQuality(ConfluxConfig.MapQuality.ULTRA_QUALITY);
-        assertEquals(1024, predictionTiles.cacheLimitForTest());
+        assertEquals(1024L * PredictionMipCache.DERIVED_ENTRY_BYTES, predictionTiles.cacheLimitForTest());
     }
 
     @Test
@@ -1872,10 +1508,10 @@ class PredictionTileServiceTest {
         final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
         sessionGuard.begin(WORLD, DIM);
 
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch release = new CountDownLatch(1);
         for (int i = 0; i < cap; i++) {
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     release.await();
                 } catch (final InterruptedException ignored) {
@@ -1918,12 +1554,12 @@ class PredictionTileServiceTest {
         predictionTiles.bindCorrectionStore(new CorrectionStore(tempDir));
         sessionGuard.begin(WORLD, DIM);
 
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch[] releaseWorkers = new CountDownLatch[cap];
         for (int i = 0; i < cap; i++) {
             releaseWorkers[i] = new CountDownLatch(1);
             final CountDownLatch mine = releaseWorkers[i];
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     mine.await();
                 } catch (final InterruptedException ignored) {
@@ -1961,18 +1597,28 @@ class PredictionTileServiceTest {
         }
     }
 
+    /**
+     * A reload while workers run keeps the tile's pending work alive and re-runs it exactly once
+     * after it finishes. The reload bumps the identity epochs, so the pending pass's result is
+     * discarded at commit; the next demand refresh recomposes the tile and exactly one upload
+     * lands. A reload that dropped queued work outright would let the tile vanish from the pending
+     * set instead of being re-run.
+     */
     @Test
     void reloadRequeuesInFlightTilesWithoutSchedulingDuplicates() throws InterruptedException {
         final SessionGuard sessionGuard = new SessionGuard();
         final MapExecutors executors = new MapExecutors();
         final TileService uploads = new TileService(new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel());
-        final PredictionTileService predictionTiles = newService(sessionGuard, executors, uploads);
+        final PredictionState state = new PredictionState();
+        state.setPresets(WorldPreset.FLAT, WorldPreset.DEFAULT);
+        state.setFlatBaseline(new FlatBaseline(1, 63, SurfaceKind.LAND.ordinal(), 11, 0));
+        final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
         sessionGuard.begin(WORLD, DIM);
 
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch release = new CountDownLatch(1);
         for (int i = 0; i < cap; i++) {
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     release.await();
                 } catch (final InterruptedException ignored) {
@@ -1986,25 +1632,48 @@ class PredictionTileServiceTest {
         try {
             predictionTiles.requestTile(key);
             predictionTiles.reloadAll();
-            assertTrue(predictionTiles.pendingKeysForTest().contains(key), "reload must requeue an in-flight tile");
+            assertTrue(
+                predictionTiles.queuedOrInFlightKeysForTest().contains(key),
+                "a reload must keep the queued tile pending - its recompose is the only one"
+            );
+            release.countDown();
+            awaitIdle(predictionTiles);
+
+            // The demand refresh recomposes the discarded tile exactly once.
+            predictionTiles.setViewport(DIM, 2, 3, 3, 4, 4);
+            awaitIdle(predictionTiles);
+            assertEquals(
+                1,
+                uploads.drainUploads(16).stream().filter(update -> update.key().equals(key)).count(),
+                "the re-run lands exactly one upload; the discarded pass landed none"
+            );
         } finally {
             release.countDown();
             executors.shutdown(2000);
         }
     }
 
+    /**
+     * A demand refresh requeues a stale resident tile. After a reload the composed tile reads stale
+     * (its input snapshot mismatches the bumped epochs), and the viewport's demand publication
+     * recomposes and re-uploads it - even though the reduction caches are gone. A reload that
+     * cleared the tracked-stale sets would leave the tile reading current until its LOD was swept.
+     */
     @Test
     void reloadResweepsTheNextViewportEvenWithoutReductionCaches() throws InterruptedException {
         final SessionGuard sessionGuard = new SessionGuard();
         final MapExecutors executors = new MapExecutors();
         final TileService uploads = new TileService(new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel());
-        final PredictionTileService predictionTiles = newService(sessionGuard, executors, uploads);
+        final PredictionState state = new PredictionState();
+        state.setPresets(WorldPreset.FLAT, WorldPreset.DEFAULT);
+        state.setFlatBaseline(new FlatBaseline(1, 63, SurfaceKind.LAND.ordinal(), 11, 0));
+        final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
         sessionGuard.begin(WORLD, DIM);
 
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch release = new CountDownLatch(1);
         for (int i = 0; i < cap; i++) {
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     release.await();
                 } catch (final InterruptedException ignored) {
@@ -2014,23 +1683,39 @@ class PredictionTileServiceTest {
         }
         Thread.sleep(50);
 
+        final TileKey key = new TileKey(WORLD, DIM, "surface!pred", 1, 0, 0);
         try {
-            // The e2e order: reload drops every cache, then the renderer moves the viewport.
-            // Resident-texture tiles then have neither a cache entry nor a missing-texture
-            // retry - only the reload's resweep schedules them.
+            // The e2e order: compose the tile first, then reload drops every cache.
+            predictionTiles.requestTile(key);
+            release.countDown();
+            awaitIdle(predictionTiles);
+            uploads.drainUploads(16);
             predictionTiles.reloadAll();
-            predictionTiles.setViewport(DIM, 1, -1, 0, -1, 0);
-            final Set<TileKey> pending = predictionTiles.queuedOrInFlightKeysForTest();
-            for (int z = -1; z <= 0; z++) {
-                for (int x = -1; x <= 0; x++) {
-                    final TileKey key = new TileKey(WORLD, DIM, "surface!pred", 1, x, z);
-                    assertTrue(pending.contains(key), "reload must resweep viewport tile " + key);
-                }
-            }
-            // The resweep is reload-gated: a plain viewport move stays cache-gated.
+            assertFalse(
+                predictionTiles.compositionCurrent(key),
+                "a reload leaves the composed tile stale - its inputs moved underneath it"
+            );
+
+            // The demand refresh recomposes the stale resident tile even though the
+            // reduction caches hold nothing for it.
+            predictionTiles.setViewport(DIM, 1, 0, 0, 0, 0);
+            assertTrue(
+                predictionTiles.queuedOrInFlightKeysForTest().contains(key),
+                "the demand refresh must requeue the stale resident tile"
+            );
+            awaitIdle(predictionTiles);
+            assertTrue(
+                uploads.drainUploads(16).stream().anyMatch(update -> update.key().equals(key)),
+                "the recomposed tile must upload again"
+            );
+
+            // A plain viewport move on a service without a reload stays cache-gated.
             final PredictionTileService fresh = newService(sessionGuard, executors, uploads);
             fresh.setViewport(DIM, 1, -1, 0, -1, 0);
-            assertTrue(fresh.queuedOrInFlightKeysForTest().isEmpty(), "plain viewport moves must stay cache-gated");
+            assertTrue(
+                fresh.queuedOrInFlightKeysForTest().isEmpty(),
+                "plain viewport moves must stay cache-gated"
+            );
         } finally {
             release.countDown();
             executors.shutdown(2000);
@@ -2052,12 +1737,12 @@ class PredictionTileServiceTest {
         // One latch per worker, and only the first is ever released during the observation:
         // every remaining composition then serializes through that single freed thread, so
         // the upload order pins the dispatcher's real choices (not a parallel-compose race).
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch[] releaseWorkers = new CountDownLatch[cap];
         for (int i = 0; i < cap; i++) {
             releaseWorkers[i] = new CountDownLatch(1);
             final CountDownLatch mine = releaseWorkers[i];
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     mine.await();
                 } catch (final InterruptedException ignored) {
@@ -2118,12 +1803,12 @@ class PredictionTileServiceTest {
 
         // Same pinning discipline as menuTargetTilesComposeAheadOfBackgroundRequests: one latch
         // per worker, only the first released, so uploads serialize the dispatcher's choices.
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch[] releaseWorkers = new CountDownLatch[cap];
         for (int i = 0; i < cap; i++) {
             releaseWorkers[i] = new CountDownLatch(1);
             final CountDownLatch mine = releaseWorkers[i];
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     mine.await();
                 } catch (final InterruptedException ignored) {
@@ -2201,12 +1886,12 @@ class PredictionTileServiceTest {
         predictionTiles.bindCorrectionStore(new CorrectionStore(tempDir));
         sessionGuard.begin(WORLD, DIM);
 
-        final int cap = executors.workerCount();
+        final int cap = executors.tileThreads();
         final CountDownLatch[] releaseWorkers = new CountDownLatch[cap];
         for (int i = 0; i < cap; i++) {
             releaseWorkers[i] = new CountDownLatch(1);
             final CountDownLatch mine = releaseWorkers[i];
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     mine.await();
                 } catch (final InterruptedException ignored) {
@@ -2262,8 +1947,8 @@ class PredictionTileServiceTest {
         final TileKey key = new TileKey(WORLD, DIM, "surface!pred", 0, 0, 0);
 
         final CountDownLatch release = new CountDownLatch(1);
-        for (int i = 0; i < executors.workerCount(); i++) {
-            executors.workers().execute(() -> {
+        for (int i = 0; i < executors.tileThreads(); i++) {
+            executors.tiles().execute(() -> {
                 try {
                     release.await();
                 } catch (final InterruptedException ignored) {
@@ -2275,7 +1960,7 @@ class PredictionTileServiceTest {
 
         try {
             // Occupy every composition slot so the observed request stays queued in `dirty`.
-            for (int i = 0; i < executors.workerCount(); i++) {
+            for (int i = 0; i < executors.tileThreads(); i++) {
                 predictionTiles.requestTile(new TileKey(WORLD, DIM, "surface!pred", 0, 100 + i, 100));
             }
             final ColumnStore.SurfaceLookup before = predictionTiles.predictedSurfaceAt(DIM, 0, 5, 5);
@@ -2541,6 +2226,59 @@ class PredictionTileServiceTest {
         }
     }
 
+    /**
+     * The composition runs under the view mode as of compose start. The tile is admitted (queued
+     * behind a blocked worker pool), the mode changes while it waits, and the composition that then
+     * runs must use the new mode - not a mode captured at request time.
+     */
+    @Test
+    void composeUsesTheViewModeAsOfComposeStart() throws InterruptedException {
+        final SessionGuard sessionGuard = new SessionGuard();
+        final MapExecutors executors = new MapExecutors();
+        final TileService uploads = new TileService(new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel());
+        final PredictionState state = new PredictionState();
+        state.setPresets(WorldPreset.FLAT, WorldPreset.DEFAULT);
+        state.setFlatBaseline(new FlatBaseline(1, 63, SurfaceKind.LAND.ordinal(), 11, 0));
+        final PredictionTileService predictionTiles = newService(sessionGuard, state, executors, uploads);
+        sessionGuard.begin(WORLD, DIM);
+
+        final int cap = executors.tileThreads();
+        final CountDownLatch release = new CountDownLatch(1);
+        for (int i = 0; i < cap; i++) {
+            executors.tiles().execute(() -> {
+                try {
+                    release.await();
+                } catch (final InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
+        Thread.sleep(50);
+
+        final TileKey key = new TileKey(WORLD, DIM, "surface!pred", 0, 0, 0);
+        try {
+            predictionTiles.requestTile(key);
+            predictionTiles.setViewMode(PredictionViewMode.GENERATED_ONLY);
+            assertTrue(
+                predictionTiles.queuedOrInFlightKeysForTest().contains(key),
+                "the admitted tile waits behind the blocked pool while the mode changes"
+            );
+            release.countDown();
+            awaitIdle(predictionTiles);
+            final TileUpdate update = uploads.drainUploads(16).stream()
+                .filter(candidate -> candidate.key().equals(key))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("the admitted tile must compose and upload"));
+            assertTrue(
+                java.util.Arrays.stream(update.argbPixels()).allMatch(pixel -> pixel == 0),
+                "the composition must use the mode as of compose start (generated-only clears it)"
+            );
+        } finally {
+            release.countDown();
+            executors.shutdown(2000);
+        }
+    }
+
     private static TileUpdate latestUpdate(final TileService uploads, final TileKey key) {
         return uploads.drainUploads(64).stream()
             .filter(update -> update.key().equals(key))
@@ -2593,9 +2331,9 @@ class PredictionTileServiceTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newSamplerHarness(sessionGuard, executors, uploads);
         final PredictionTileService service = harness.service();
-        final RecordingWaveSampler sampler = harness.sampler();
+        final RecordingSampler sampler = harness.sampler();
 
         final Set<TileKey> tiles = new HashSet<>();
         for (int tileX = -1; tileX <= 1; tileX++) {
@@ -2614,7 +2352,7 @@ class PredictionTileServiceTest {
             }
             awaitIdle(service, 10_000L);
             uploads.drainUploads(64).forEach(update -> freshPixels.put(update.key(), update.argbPixels()));
-            final int firstRoundCalls = sampler.perTileCalls.size() + sampler.batchCalls.size();
+            final int firstRoundCalls = sampler.perTileCalls.size();
             assertTrue(firstRoundCalls > 0, "the opening round must sample through the fake");
             assertEquals(
                 9, service.baselineCacheSizeForTest(),
@@ -2628,7 +2366,7 @@ class PredictionTileServiceTest {
                 .collect(Collectors.toSet());
             assertEquals(tiles, refreshed, "the mode flip must repaint the whole viewport");
             assertEquals(
-                firstRoundCalls, sampler.perTileCalls.size() + sampler.batchCalls.size(),
+                firstRoundCalls, sampler.perTileCalls.size(),
                 "the mode-flip refresh must reconstruct baselines instead of sampling again"
             );
 
@@ -2640,7 +2378,7 @@ class PredictionTileServiceTest {
                 "flipping back must repaint the whole viewport again"
             );
             assertEquals(
-                firstRoundCalls, sampler.perTileCalls.size() + sampler.batchCalls.size(),
+                firstRoundCalls, sampler.perTileCalls.size(),
                 "flipping back must serve from the same baselines again"
             );
             for (final TileUpdate update : flipBack) {
@@ -2650,76 +2388,6 @@ class PredictionTileServiceTest {
                 );
             }
         } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    /**
-     * The wave-member analogue of {@link #cacheServedMembersStillHoldTheirWaveReservation}: a
-     * view-mode flip drops the eight warm mip entries but keeps their baselines, and the
-     * re-requested tiles must compose as one whole wave of baseline-served members - a
-     * cache-fast finish frees no slot mid-wave.
-     */
-    @Test
-    void baselineServedMembersStillHoldTheirWaveReservation() throws InterruptedException {
-        Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final MapExecutors executors = new MapExecutors(8);
-        final TileService uploads = new TileService(
-            new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
-        );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
-        final PredictionTileService service = harness.service();
-        final CountDownLatch leaderInBatch = new CountDownLatch(1);
-        final CountDownLatch releaseLeader = new CountDownLatch(1);
-
-        try {
-            stageRing(service, 0);
-            awaitIdle(service, 10_000L);
-            uploads.drainUploads(64);
-            service.admittedWaveSizesForTest.clear();
-            assertEquals(
-                8, service.baselineCacheSizeForTest(),
-                "the fresh ring must publish all eight baselines before the flip"
-            );
-
-            // Flip first (the warm tiles' mip entries record EVERYWHERE, the re-requests compose
-            // under GENERATED_ONLY and miss the mip cache), then hold a fresh wave mid-batch and
-            // re-request the eight warm tiles: their requests pile up while every slot is taken
-            // and must compose as one whole wave of baseline-served members.
-            service.setViewMode(PredictionViewMode.GENERATED_ONLY);
-            blockFirstWaveLeader(harness.sampler(), leaderInBatch, releaseLeader);
-            stageRingAround(service, 3, 0);
-            for (int tileX = -1; tileX <= 1; tileX++) {
-                for (int tileZ = -1; tileZ <= 1; tileZ++) {
-                    if (tileX != 0 || tileZ != 0) {
-                        service.requestTile(surfaceTile(tileX, tileZ));
-                    }
-                }
-            }
-            assertTrue(
-                leaderInBatch.await(10, TimeUnit.SECONDS),
-                "the fresh wave's leader never entered its heights batch"
-            );
-            releaseLeader.countDown();
-            awaitIdle(service, 10_000L);
-
-            assertEquals(
-                List.of(8, 8),
-                service.admittedWaveSizesForTest,
-                "baseline-served members must not free their slots mid-wave; both waves stay whole"
-            );
-            assertEquals(
-                0,
-                service.reservedWaveSlotsForTest(),
-                "the baseline-served wave must release its whole reservation"
-            );
-            final Set<TileKey> expected = paddedRingKeys(0);
-            expected.addAll(ringKeysAround(3, 0));
-            assertAllUploaded(uploads, expected, "every re-requested and fresh tile must upload");
-        } finally {
-            releaseLeader.countDown();
             executors.shutdown(2000L);
         }
     }
@@ -2739,9 +2407,9 @@ class PredictionTileServiceTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newSamplerHarness(sessionGuard, executors, uploads);
         final PredictionTileService service = harness.service();
-        final RecordingWaveSampler sampler = harness.sampler();
+        final RecordingSampler sampler = harness.sampler();
         service.bindCorrectionStore(new CorrectionStore(tempDir));
 
         final TileKey key = surfaceTile(0, 0);
@@ -2754,7 +2422,7 @@ class PredictionTileServiceTest {
                 .reduce((first, second) -> second)
                 .orElseThrow()
                 .argbPixels();
-            final int freshCalls = sampler.perTileCalls.size() + sampler.batchCalls.size();
+            final int freshCalls = sampler.perTileCalls.size();
             assertTrue(freshCalls > 0, "the first compose must sample through the fake");
             assertEquals(1, service.baselineCacheSizeForTest());
 
@@ -2772,7 +2440,7 @@ class PredictionTileServiceTest {
             awaitIdle(service, 10_000L);
             final TileUpdate corrected = latestUpdate(uploads, key);
             assertEquals(
-                freshCalls, sampler.perTileCalls.size() + sampler.batchCalls.size(),
+                freshCalls, sampler.perTileCalls.size(),
                 "the corrected recomposition must rebuild from the baseline, not sample again"
             );
             assertEquals(
@@ -2794,7 +2462,7 @@ class PredictionTileServiceTest {
      * the new identity, and the old entry stays usable when the engine flips back.
      */
     @Test
-    void engineChangeRejectsBaselinesFromTheOtherBackend() throws InterruptedException {
+    void engineChangeRejectsBaselinesFromTheOtherBackend(@TempDir final Path tempDir) throws InterruptedException {
         Assumptions.assumeTrue(NativeLib.initForTests(), "native prediction library unavailable on this platform");
         final SessionGuard sessionGuard = new SessionGuard();
         sessionGuard.begin(WORLD, DIM);
@@ -2802,9 +2470,10 @@ class PredictionTileServiceTest {
         final TileService uploads = new TileService(
             new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel()
         );
-        final WaveHarness harness = newWaveHarness(sessionGuard, executors, uploads);
+        final SamplerHarness harness = newSamplerHarness(sessionGuard, executors, uploads);
         final PredictionTileService service = harness.service();
-        final RecordingWaveSampler sampler = harness.sampler();
+        final RecordingSampler sampler = harness.sampler();
+        service.bindCorrectionStore(new CorrectionStore(tempDir));
 
         try {
             service.servingEngineForTest = () -> PredictionBaselineCache.ENGINE_GPU;
@@ -2813,19 +2482,19 @@ class PredictionTileServiceTest {
             service.requestTile(key);
             awaitIdle(service, 10_000L);
             uploads.drainUploads(64);
-            final int gpuCalls = sampler.perTileCalls.size() + sampler.batchCalls.size();
+            final int gpuCalls = sampler.perTileCalls.size();
             assertTrue(gpuCalls > 0);
 
             // The device is gone: the engine now serves the CPU reference, whose planes sit
             // inside different drift bounds near waterlines. The GPU-era entry must not serve.
-            // The view-mode flip first drops the mip entry, so the baseline plane is what the
-            // recomposition actually falls back to.
+            // Dropping the derived mip entry first (correction invalidation leaves baselines
+            // alone) makes the baseline plane what the recomposition actually falls back to.
             service.servingEngineForTest = () -> PredictionBaselineCache.ENGINE_CPU;
-            service.setViewMode(PredictionViewMode.GENERATED_ONLY);
+            service.invalidateCorrectionValidation(new CorrectionStore.Key(DIM.toString(), 2, 0, 0));
             service.requestTile(key);
             awaitIdle(service, 10_000L);
             uploads.drainUploads(64);
-            final int cpuCalls = sampler.perTileCalls.size() + sampler.batchCalls.size();
+            final int cpuCalls = sampler.perTileCalls.size();
             assertTrue(
                 cpuCalls > gpuCalls,
                 "an engine change must resample rather than serve the other backend's planes"
@@ -2835,15 +2504,14 @@ class PredictionTileServiceTest {
                 "both engines' entries coexist in the bounded cache"
             );
 
-            // Back on the GPU under the original mode: the original entry is still the right
-            // planes for this identity.
+            // Back on the GPU: the original entry is still the right planes for this identity.
             service.servingEngineForTest = () -> PredictionBaselineCache.ENGINE_GPU;
-            service.setViewMode(PredictionViewMode.EVERYWHERE);
+            service.invalidateCorrectionValidation(new CorrectionStore.Key(DIM.toString(), 2, 0, 0));
             service.requestTile(key);
             awaitIdle(service, 10_000L);
             uploads.drainUploads(64);
             assertEquals(
-                cpuCalls, sampler.perTileCalls.size() + sampler.batchCalls.size(),
+                cpuCalls, sampler.perTileCalls.size(),
                 "flipping the engine back must serve the entry published under it"
             );
         } finally {
@@ -2907,7 +2575,7 @@ class PredictionTileServiceTest {
 
             // Forgetting an evicted GPU tile allows requestTile to schedule it cleanly again.
             final TileKey forgotten = new TileKey(WORLD, DIM, "surface!pred", 0, -1, -1);
-            service.forgetTile(forgotten);
+            uploads.forgetTile(forgotten);
             service.requestTile(forgotten);
             awaitIdle(service, 10_000L);
             assertEquals(
@@ -2933,7 +2601,7 @@ class PredictionTileServiceTest {
     }
 
     @Test
-    void evictedPredictedUploadMarksTileNonCurrentAndSkipsOffscreenRecompose() throws InterruptedException {
+    void evictedPredictedUploadMarksItsTileNonCurrent() throws InterruptedException {
         final SessionGuard sessionGuard = new SessionGuard();
         final MapExecutors executors = new MapExecutors();
         final TileService uploads = new TileService(new MapWorldService(), executors, new ConfluxConfig(), new DaylightModel());
@@ -2949,8 +2617,7 @@ class PredictionTileServiceTest {
             awaitIdle(service, 10_000L);
             assertTrue(service.compositionCurrent(target));
 
-            // Move the viewport elsewhere before overflowing the shared upload queue so target is offscreen.
-            service.setViewport(DIM, 0, 50, 50, 50, 50);
+            // Overflow the shared upload queue: its capacity eviction drops target's pending upload.
             for (int i = 1; i <= uploads.uploadQueueCapacity() + 4; i++) {
                 final TileKey filler = new TileKey(WORLD, DIM, MapLayer.SURFACE.cacheId(), 0, i, 0);
                 uploads.submitUpload(TileUpdate.fullTile(filler, new int[RegionColumns.SIZE * RegionColumns.SIZE]));
@@ -2960,72 +2627,6 @@ class PredictionTileServiceTest {
                 service.compositionCurrent(target),
                 "evicting a pending predicted upload must mark the tile non-current until recomposed"
             );
-            assertFalse(
-                service.queuedOrInFlightKeysForTest().contains(target),
-                "offscreen evicted upload must stay deferred instead of burning workers immediately"
-            );
-
-            // Panning back to target queues it automatically from staleRealCoverageTiles.
-            service.setViewport(DIM, 0, 0, 0, 0, 0);
-            awaitIdle(service, 10_000L);
-            assertTrue(service.compositionCurrent(target));
-        } finally {
-            executors.shutdown(2000L);
-        }
-    }
-
-    @Test
-    void viewModeCurrentIgnoresRealCoverageInvalidationButRejectsViewModeChangesAndUploadEvictions()
-        throws InterruptedException {
-        final SessionGuard sessionGuard = new SessionGuard();
-        sessionGuard.begin(WORLD, DIM);
-        final SessionGuard.Session active = sessionGuard.current();
-        final MapExecutors executors = new MapExecutors();
-        final MapWorldService mapWorlds = new MapWorldService();
-        mapWorlds.switchSession(active);
-        final TileService wired = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final PredictionState state = new PredictionState();
-        state.setPresets(WorldPreset.FLAT, WorldPreset.DEFAULT);
-        state.setFlatBaseline(new FlatBaseline(1, 63, SurfaceKind.LAND.ordinal(), 11, 0));
-        final PredictionTileService linked = newService(sessionGuard, state, executors, wired);
-        try {
-            final TileKey target = new TileKey(WORLD, DIM, "surface!pred", 0, 0, 0);
-            linked.setViewport(DIM, 0, 0, 0, 0, 0);
-            linked.requestTile(target);
-            awaitIdle(linked, 10_000L);
-            wired.drainUploads(64);
-            assertTrue(linked.compositionCurrent(target));
-            assertTrue(linked.viewModeCurrent(target));
-
-            // Move offscreen so real coverage invalidation marks target stale without immediately recomposing it.
-            linked.setViewport(DIM, 0, 40, 40, 40, 40);
-            wired.markChunkStored(active.token(), DIM, MapLayer.SURFACE, 8, 8);
-            assertFalse(
-                linked.compositionCurrent(target),
-                "real-coverage invalidation must clear compositionCurrent"
-            );
-            assertTrue(
-                linked.viewModeCurrent(target),
-                "real-coverage invalidation alone must keep viewModeCurrent valid for underlay draws"
-            );
-
-            // View mode changes still invalidate viewModeCurrent until recomposed.
-            linked.setViewMode(PredictionViewMode.GENERATED_ONLY);
-            assertFalse(
-                linked.viewModeCurrent(target),
-                "changing view mode must invalidate viewModeCurrent until recomposed"
-            );
-            linked.setViewport(DIM, 0, 0, 0, 0, 0);
-            awaitIdle(linked, 10_000L);
-            assertTrue(linked.viewModeCurrent(target));
-
-            // Overflowing uploads evicts target and invalidates viewModeCurrent too.
-            linked.setViewport(DIM, 0, 40, 40, 40, 40);
-            for (int i = 1; i <= wired.uploadQueueCapacity() + 4; i++) {
-                final TileKey filler = new TileKey(WORLD, DIM, MapLayer.SURFACE.cacheId(), 0, i, 0);
-                wired.submitUpload(TileUpdate.fullTile(filler, new int[RegionColumns.SIZE * RegionColumns.SIZE]));
-            }
-            assertFalse(linked.viewModeCurrent(target));
         } finally {
             executors.shutdown(2000L);
         }

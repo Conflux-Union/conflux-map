@@ -6,9 +6,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Tracks how many resident finer tiles exist strictly beneath each coarse ancestor tile so
- * {@link LodFallbackResolver} can prune empty subtrees in {@code O(1)} without allocating
- * child {@link TileKey}s on every frame.
+ * Tracks how many resident finer tiles exist strictly beneath each coarse ancestor tile so a
+ * stand-in search can prune empty subtrees in {@code O(1)} without allocating child
+ * {@link TileKey}s on every frame.
  */
 public final class ResidentTileHierarchy {
     private final Map<TileKey, Integer> descendantCounts = new HashMap<>();

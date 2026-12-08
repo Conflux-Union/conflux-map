@@ -175,8 +175,8 @@ final class SparseDriftGates {
      * planes only print their measured distributions. fp32 drift near the density-zero
      * carving boundary can pick a different carved block - |dY| far beyond the 8-block smoke
      * bound is accepted drift for these scenes (the fork's own col harness classifies its
-     * border/cave probes print-only for the same reason) - so the printed rates feed the
-     * drift ledger instead of failing.
+     * border/cave probes print-only for the same reason) - so the printed rates stay
+     * informational instead of failing.
      */
     static void assertGridsCarveClassDrift(
         final BaselineGrid expected,

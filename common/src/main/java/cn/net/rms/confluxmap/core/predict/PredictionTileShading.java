@@ -19,11 +19,11 @@ import cn.net.rms.confluxmap.core.util.Argb;
  * function of its arguments - the live {@link DaylightModel} and style are snapshotted by the
  * caller, so a re-shade tracks the current settings instead of stale ones.
  */
-final class PredictionTileShading {
+public final class PredictionTileShading {
     private PredictionTileShading() {
     }
 
-    record AppliedLighting(float daylight, float gamma) {
+    public record AppliedLighting(float daylight, float gamma) {
         static final AppliedLighting NONE = new AppliedLighting(Float.NaN, 0f);
     }
 
@@ -34,7 +34,7 @@ final class PredictionTileShading {
      * Returns the applied daylight/gamma for the upload's relight metadata, or {@code NONE}
      * when the layer composes without one.
      */
-    static AppliedLighting applyLayerLighting(
+    public static AppliedLighting applyLayerLighting(
         final TileKey key,
         final int[] pixels,
         final byte[] blockLight,
@@ -102,7 +102,7 @@ final class PredictionTileShading {
         return new AppliedLighting(factor, gamma);
     }
 
-    static TileUpdate tileUpdate(
+    public static TileUpdate tileUpdate(
         final TileKey key,
         final int[] pixels,
         final byte[] blockLight,
@@ -120,7 +120,7 @@ final class PredictionTileShading {
     }
 
     /** Ambient tint baked in before height and relief shading. */
-    static int ambientLightTint(final TileKey key, final MapColorStyle style) {
+    public static int ambientLightTint(final TileKey key, final MapColorStyle style) {
         if (key.dimension().equals(DimensionId.NETHER)) {
             return LightTint.multiplier(0, 0, true);
         }

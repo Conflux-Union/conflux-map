@@ -19,7 +19,7 @@ import org.junit.jupiter.api.Test;
  * {@link BaselineSampler}: the band and cells collectors must select the same requests the old
  * per-point loops issued, sparse transport must stay bit-identical to those per-point entries,
  * refusal must repair through them in collection order, and accounting must attribute the packed
- * calls to the same stage buckets. Everything runs on {@link RecordingWaveSampler}, whose sparse
+ * calls to the same stage buckets. Everything runs on {@link RecordingSampler}, whose sparse
  * and per-point entries agree by construction.
  */
 class LodSamplingSparseSeamTest {
@@ -34,14 +34,14 @@ class LodSamplingSparseSeamTest {
 
     @Test
     void bandSparseRequestsMatchPerPointSelection() {
-        final RecordingWaveSampler perPoint = new RecordingWaveSampler();
+        final RecordingSampler perPoint = new RecordingSampler();
         perPoint.refuseSparse = true;
         final BaselineGrid repaired = LodSampling.sample(perPoint, false, LOD, ORIGIN_X, ORIGIN_Z);
         assertNotNull(repaired);
         final Set<Long> perPointSet = new HashSet<>(bandPoints(perPoint));
         assertFalse(perPointSet.isEmpty(), "oracle precondition: the band must request pixels");
 
-        final RecordingWaveSampler sparse = new RecordingWaveSampler();
+        final RecordingSampler sparse = new RecordingSampler();
         final BaselineGrid batched = LodSampling.sample(sparse, false, LOD, ORIGIN_X, ORIGIN_Z);
         assertNotNull(batched);
         assertFalse(sparse.sparseCalls.isEmpty(), "this geometry must cross the sparse threshold");
@@ -52,14 +52,14 @@ class LodSamplingSparseSeamTest {
 
     @Test
     void cellsSparseRequestsMatchPerCellSelection() {
-        final RecordingWaveSampler perPoint = new RecordingWaveSampler();
+        final RecordingSampler perPoint = new RecordingSampler();
         perPoint.refuseSparse = true;
         final BaselineGrid repaired = LodSampling.sample(perPoint, false, LOD, ORIGIN_X, ORIGIN_Z);
         assertNotNull(repaired);
         final Set<Long> perPointSet = new HashSet<>(cellPoints(perPoint));
         assertFalse(perPointSet.isEmpty(), "oracle precondition: some cells must need exact biomes");
 
-        final RecordingWaveSampler sparse = new RecordingWaveSampler();
+        final RecordingSampler sparse = new RecordingSampler();
         final BaselineGrid batched = LodSampling.sample(sparse, false, LOD, ORIGIN_X, ORIGIN_Z);
         assertNotNull(batched);
         assertTrue(
@@ -73,13 +73,13 @@ class LodSamplingSparseSeamTest {
 
     @Test
     void sparseRefusalRepairsThroughPerPointPath() {
-        final RecordingWaveSampler refused = new RecordingWaveSampler();
+        final RecordingSampler refused = new RecordingSampler();
         refused.refuseSparse = true;
         final BaselineGrid repaired = LodSampling.sample(refused, false, LOD, ORIGIN_X, ORIGIN_Z);
         assertNotNull(repaired);
         assertFalse(refused.sparseCalls.isEmpty(), "refused sparse entries must still be attempted");
 
-        final RecordingWaveSampler sparse = new RecordingWaveSampler();
+        final RecordingSampler sparse = new RecordingSampler();
         final BaselineGrid batched = LodSampling.sample(sparse, false, LOD, ORIGIN_X, ORIGIN_Z);
         assertNotNull(batched);
 
@@ -120,14 +120,14 @@ class LodSamplingSparseSeamTest {
 
     @Test
     void sparseFailureFailsLikePerPointFailure() {
-        final RecordingWaveSampler probe = new RecordingWaveSampler();
+        final RecordingSampler probe = new RecordingSampler();
         probe.refuseSparse = true;
         assertNotNull(LodSampling.sample(probe, false, LOD, ORIGIN_X, ORIGIN_Z));
         final List<Long> points = bandPoints(probe);
         assertFalse(points.isEmpty());
         final long failing = points.get(0);
 
-        final RecordingWaveSampler armedSparse = new RecordingWaveSampler();
+        final RecordingSampler armedSparse = new RecordingSampler();
         armedSparse.failSparseBandAt = failing;
         armedSparse.failOverviewHeightsAt = failing;
         assertNull(
@@ -136,7 +136,7 @@ class LodSamplingSparseSeamTest {
         );
         assertFalse(armedSparse.sparseBandRequests.isEmpty(), "the sparse entry must have been reached");
 
-        final RecordingWaveSampler armedPerPoint = new RecordingWaveSampler();
+        final RecordingSampler armedPerPoint = new RecordingSampler();
         armedPerPoint.refuseSparse = true;
         armedPerPoint.failOverviewHeightsAt = failing;
         assertNull(LodSampling.sample(armedPerPoint, false, LOD, ORIGIN_X, ORIGIN_Z));
@@ -147,7 +147,7 @@ class LodSamplingSparseSeamTest {
 
     @Test
     void countingSamplerAttributesSparseCallsAndPoints() {
-        final RecordingWaveSampler fake = new RecordingWaveSampler();
+        final RecordingSampler fake = new RecordingSampler();
         final CountingSampler counting = new CountingSampler(fake);
 
         final int[] xs = {0, 16, 32};
@@ -190,7 +190,7 @@ class LodSamplingSparseSeamTest {
 
         // Through a real composition: every band/cells dispatch the fake saw is what landed in
         // the stage counters.
-        final RecordingWaveSampler composed = new RecordingWaveSampler();
+        final RecordingSampler composed = new RecordingSampler();
         final CountingSampler wrapper = new CountingSampler(composed);
         assertNotNull(LodSampling.sample(wrapper, false, LOD, ORIGIN_X, ORIGIN_Z));
         assertFalse(composed.sparseCalls.isEmpty(), "this geometry must cross the sparse threshold");
@@ -210,21 +210,21 @@ class LodSamplingSparseSeamTest {
 
     @Test
     void outputsBitIdenticalWithAndWithoutSparse() {
-        final RecordingWaveSampler sparse = new RecordingWaveSampler();
+        final RecordingSampler sparse = new RecordingSampler();
         final BaselineGrid batchedTile = LodSampling.sample(sparse, false, LOD, ORIGIN_X, ORIGIN_Z);
         assertNotNull(batchedTile);
-        final RecordingWaveSampler perPoint = new RecordingWaveSampler();
+        final RecordingSampler perPoint = new RecordingSampler();
         perPoint.refuseSparse = true;
         final BaselineGrid repairedTile = LodSampling.sample(perPoint, false, LOD, ORIGIN_X, ORIGIN_Z);
         assertNotNull(repairedTile);
         assertGridsBitEqual(repairedTile, batchedTile);
 
-        final RecordingWaveSampler sparseWindow = new RecordingWaveSampler();
+        final RecordingSampler sparseWindow = new RecordingSampler();
         final BaselineGrid batchedWindow = LodSampling.sampleOverworldWindow(
             sparseWindow, LOD, ORIGIN_X, ORIGIN_Z, 100, 100, 129, 129
         );
         assertNotNull(batchedWindow);
-        final RecordingWaveSampler perPointWindow = new RecordingWaveSampler();
+        final RecordingSampler perPointWindow = new RecordingSampler();
         perPointWindow.refuseSparse = true;
         final BaselineGrid repairedWindow = LodSampling.sampleOverworldWindow(
             perPointWindow, LOD, ORIGIN_X, ORIGIN_Z, 100, 100, 129, 129
@@ -234,7 +234,7 @@ class LodSamplingSparseSeamTest {
     }
 
     /** 1x1 overviewHeights calls, i.e. exactly the band's per-point requests, in call order. */
-    private static List<Long> bandPoints(final RecordingWaveSampler sampler) {
+    private static List<Long> bandPoints(final RecordingSampler sampler) {
         return sampler.overviewHeightCalls.stream()
             .filter(c -> c[2] == 1 && c[3] == 1)
             .map(c -> pack(c[0], c[1]))
@@ -242,18 +242,18 @@ class LodSamplingSparseSeamTest {
     }
 
     /** edge x edge surfaceBiomes calls, i.e. exactly the cells' per-point requests, in call order. */
-    private static List<Long> cellPoints(final RecordingWaveSampler sampler) {
+    private static List<Long> cellPoints(final RecordingSampler sampler) {
         return sampler.surfaceBiomeCalls.stream()
             .filter(c -> c[2] == 2 && c[3] == 2)
             .map(c -> pack(c[0], c[1]))
             .collect(Collectors.toList());
     }
 
-    private static long expectedStageCalls(final RecordingWaveSampler sampler, final String prefix) {
+    private static long expectedStageCalls(final RecordingSampler sampler, final String prefix) {
         return sampler.sparseCalls.stream().filter(c -> c.startsWith(prefix)).count();
     }
 
-    private static long expectedSparsePoints(final RecordingWaveSampler sampler) {
+    private static long expectedSparsePoints(final RecordingSampler sampler) {
         long points = 0;
         for (final String call : sampler.sparseCalls) {
             if (call.startsWith("bandSparse:")) {

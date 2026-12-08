@@ -168,7 +168,10 @@ public final class MinecraftAccess {
     /**
      * Whether the player hid the vanilla HUD with F1. The state lived in the options until
      * 26.1 (hideGui) and moved to the Hud itself (26.2 toggles it, isHidden reports it), so
-     * HUD-side mods must hide with it — Fabric's HUD callbacks keep firing either way.
+     * HUD-side mods must hide with it. Below 26.1 the HUD callback keeps running behind an open
+     * screen while the GUI is hidden (1.17.1 skips it only with no screen open); from 26.1 a
+     * hidden GUI runs no HUD element except behind an in-game-UI screen, so an element added
+     * with {@code HudElementRegistry.addLast} (it rides the subtitles element) never runs then.
      */
     public static boolean isHudHidden(final MinecraftClient client) {
         //#if MC>=260200

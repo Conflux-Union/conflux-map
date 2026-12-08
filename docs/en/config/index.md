@@ -76,7 +76,7 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | Map Update Speed | `confluxmap.config.performance.snapshot_budget` | — |
 | Check for Updates on Launch | `confluxmap.config.performance.update_check` | — |
 | Worker Thread Count | `confluxmap.config.performance.worker_thread_count` | — |
-| Worker Threads | `confluxmap.config.performance.worker_threads` | Applies the next time the game starts. |
+| Worker Threads | `confluxmap.config.performance.worker_threads` | Sizes each of the two worker pools (map tiles and background jobs). Applies the next time the game starts. |
 
 ## player_marker
 
