@@ -51,7 +51,7 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * still runs; commit then owns the I4 enqueue and the scheduler's own submit cannot double-fire.
  * Because that I4 requeue can dispatch a node's next compose before the previous one's scheduler
  * finish runs (the finish then writes {@code work = IDLE} over the fresh RUNNING), in-flight-ness
- * is tracked in the pyramid's own {@code composing} set rather than read off {@code work}; the
+ * is tracked in the pyramid's own {@code composing} count rather than read off {@code work}; the
  * requeued node stays held by its {@code uploadQueued} flag, so the crossed-over state cannot
  * double-dispatch.
  *
@@ -87,13 +87,14 @@ public final class TilePyramid {
     /** Guarded by {@code this}: the live node table; node identity is checked on commit. */
     private final Map<TileKey, TileNode> nodes = new HashMap<>();
     /**
-     * Guarded by {@code this}: keys with a compose in flight, from {@code beginCompose} to
-     * the commit (or the wrapper's finally). The I4 requeue can dispatch a node's next
-     * composition before the previous one's scheduler finish runs, and that finish then
-     * writes {@code work = IDLE} over the fresh RUNNING - so in-flight-ness is tracked
-     * here, not read off {@code work}.
+     * Guarded by {@code this}: compositions in flight, counted per key, from
+     * {@code beginCompose} to the commit (or the wrapper's finally). An I4 requeue can start the
+     * node's next composition before the previous one's {@code endCompose} or scheduler finish
+     * runs, and that finish then writes {@code work = IDLE} over the fresh RUNNING - so
+     * in-flight-ness is tracked here, not read off {@code work}, and counted: the earlier exit
+     * must leave the later flight marked.
      */
-    private final Set<TileKey> composing = new HashSet<>();
+    private final Map<TileKey, Integer> composing = new HashMap<>();
     private volatile UploadMailbox uploads;
 
     private static final InputEpochs.Input[] INPUTS = InputEpochs.Input.values();
@@ -200,7 +201,7 @@ public final class TilePyramid {
                 scheduler.cancelIfQueued(node);
                 return true;
             });
-            composing.removeIf(key -> !key.world().equals(current));
+            composing.keySet().removeIf(key -> !key.world().equals(current));
             slotDemands.keySet().removeIf(key -> !key.world().equals(current));
         }
     }
@@ -246,7 +247,7 @@ public final class TilePyramid {
                 slotDemands.merge(key, DemandRegistry.URGENT, (have, given) -> have | given);
                 final TileNode node = ensureNodeLocked(key, requested);
                 node.demand = demandLevelLocked(node.key);
-                if (node.work == TileNode.Work.IDLE && !composing.contains(key)) {
+                if (node.work == TileNode.Work.IDLE && !composing.containsKey(key)) {
                     node.stale = true;
                     node.uploadQueued = false;
                     if (!requested.contains(node)) {
@@ -273,7 +274,7 @@ public final class TilePyramid {
             slotDemands.merge(key, DemandRegistry.VIEWPORT, (have, given) -> have | given);
             final TileNode node = ensureNodeLocked(key, requested);
             node.demand = demandLevelLocked(node.key);
-            if (node.work == TileNode.Work.IDLE && !composing.contains(key)) {
+            if (node.work == TileNode.Work.IDLE && !composing.containsKey(key)) {
                 node.stale = true;
                 node.uploadQueued = false;   // the rework supersedes the in-queue pixels
                 if (!requested.contains(node)) {
@@ -331,7 +332,7 @@ public final class TilePyramid {
             }
             node.stale = true;
             if (node.demand != 0 && node.work == TileNode.Work.IDLE && !node.uploadQueued
-                    && !composing.contains(key)) {
+                    && !composing.containsKey(key)) {
                 requested.add(node);
             }
         }
@@ -403,7 +404,7 @@ public final class TilePyramid {
         synchronized (this) {
             final TileNode node = nodes.get(key);
             return node != null
-                && !composing.contains(key)
+                && !composing.containsKey(key)
                 && !node.stale
                 && inputsMatchLocked(node.composedInputs);
         }
@@ -464,7 +465,7 @@ public final class TilePyramid {
             final Set<TileKey> keys = new HashSet<>();
             for (final TileNode node : nodes.values()) {
                 if (node.work != TileNode.Work.IDLE || node.uploadQueued
-                        || composing.contains(node.key)) {
+                        || composing.containsKey(node.key)) {
                     keys.add(node.key);
                 }
             }
@@ -574,7 +575,7 @@ public final class TilePyramid {
     private boolean needsWorkLocked(final TileNode node) {
         if ((node.demand & (DemandRegistry.URGENT | DemandRegistry.VIEWPORT)) == 0
                 || node.work != TileNode.Work.IDLE || node.uploadQueued
-                || composing.contains(node.key)) {
+                || composing.containsKey(node.key)) {
             return false;
         }
         return !node.gpu || node.stale || !inputsMatchLocked(node.composedInputs);
@@ -603,7 +604,7 @@ public final class TilePyramid {
             if (nodes.get(node.key) != node) {
                 return;   // forgotten while queued: compose runs, commit drops the result
             }
-            composing.add(node.key);
+            composing.merge(node.key, 1, Integer::sum);
             node.stale = false;
             node.composedInputs = snapshotLocked();
         }
@@ -612,7 +613,8 @@ public final class TilePyramid {
     /** Worker thread, always runs: in-flight ends even when compose threw. */
     private void endCompose(final TileNode node) {
         synchronized (this) {
-            composing.remove(node.key);
+            composing.computeIfPresent(node.key,
+                (key, flights) -> flights == 1 ? null : flights - 1);
         }
     }
 
