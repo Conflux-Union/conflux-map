@@ -28,7 +28,6 @@ public final class GpuBackend {
      */
     private static volatile PredictionBackend autoVerdict;
     private static volatile boolean libraryReady;
-    private static volatile boolean batchRefused;
     /**
      * Latches whether this library has the {@code cfxGetGpuMetrics} export:
      * {@code null} before the first probe, {@code FALSE} once an older library
@@ -69,7 +68,7 @@ public final class GpuBackend {
     }
 
     /**
-     * One read of the engine's batch metrics (layout: the {@code GPU_METRICS_*}
+     * One read of the engine's metrics (layout: the {@code GPU_METRICS_*}
      * constants in {@code native/cubiomes/gpu.h}), or {@code null} when there
      * is no data - the library is not loaded, or it predates the export (only
      * this capability latches off; never an error thrown). Read-only and
@@ -121,29 +120,6 @@ public final class GpuBackend {
         return backend == PredictionBackend.CPU
             ? CubiomesNative.GPU_MODE_OFF
             : CubiomesNative.GPU_MODE_AUTO;
-    }
-
-    /**
-     * Latches wave batch dispatch off for the rest of this process. The engine latches dead,
-     * device-less, or cfx-unbuilt process-wide, so re-attempting would serialize the same
-     * refusal onto each wave's leader thread. Nothing resets it, mirroring the native latches.
-     */
-    public static void noteBatchRefused() {
-        batchRefused = true;
-    }
-
-    /**
-     * Whether a wave may admit with a live batch seam: no refusal latched and the resolved
-     * engine mode is not OFF with the engine not latched dead. A missing snapshot means the
-     * library predates the batch entries, so per-tile dispatch is the honest answer there too.
-     */
-    public static boolean batchDispatchAvailable() {
-        return batchDispatchAvailable(stats(), batchRefused);
-    }
-
-    static boolean batchDispatchAvailable(final GpuStats snapshot, final boolean refused) {
-        return !refused && snapshot != null && snapshot.engineMode() != CubiomesNative.GPU_MODE_OFF
-            && !snapshot.engineDead();
     }
 
     /**

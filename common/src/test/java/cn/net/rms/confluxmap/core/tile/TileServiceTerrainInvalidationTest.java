@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.core.tile;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.color.DaylightModel;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
@@ -84,6 +85,34 @@ class TileServiceTerrainInvalidationTest {
         }
     }
 
+    @Test
+    void reloadLightingBumpsInsteadOfClearing() throws InterruptedException {
+        final Fixture fixture = new Fixture();
+        try {
+            final TileKey key = fixture.key(0, 0, 0);
+            fixture.tiles.requestTile(key);
+            fixture.settle();
+
+            // A rework whose update is still queued in the mailbox when the reload lands.
+            fixture.tiles.requestTile(key);
+            fixture.awaitIdle();
+
+            fixture.tiles.reloadLighting();
+
+            final Set<TileKey> pending = fixture.drainKeys(1);
+            assertEquals(Set.of(key), pending, "a reload must not drop the queued upload");
+
+            fixture.tiles.setViewport(MapLayer.SURFACE, 0, -2, 2, -2, 2);
+            assertEquals(
+                Set.of(key),
+                fixture.drainKeys(1),
+                "the bumped tile recomposes on the next demand refresh"
+            );
+        } finally {
+            fixture.close();
+        }
+    }
+
     private static final class Fixture {
         private final SessionGuard.Session session = new SessionGuard.Session(
             1L, new WorldIdentity("local", "invalidation"), DimensionId.OVERWORLD
@@ -101,6 +130,24 @@ class TileServiceTerrainInvalidationTest {
             return new TileKey(
                 session.world(), session.dimension(), MapLayer.SURFACE.cacheId(), lod, tileX, tileZ
             );
+        }
+
+        /** Drains until the composer has been quiet for a few passes, so the queue holds only new work. */
+        private void settle() throws InterruptedException {
+            int idle = 0;
+            while (idle < 3) {
+                Thread.sleep(20L);
+                idle = tiles.drainUploads(64).isEmpty() ? idle + 1 : 0;
+            }
+        }
+
+        /** Waits for the current compositions to finish without touching the queued uploads. */
+        private void awaitIdle() throws InterruptedException {
+            final long deadline = System.nanoTime() + 5_000_000_000L;
+            while (!tiles.isIdleForTest() && System.nanoTime() < deadline) {
+                Thread.sleep(10L);
+            }
+            assertTrue(tiles.isIdleForTest(), "compositions went quiet");
         }
 
         /**

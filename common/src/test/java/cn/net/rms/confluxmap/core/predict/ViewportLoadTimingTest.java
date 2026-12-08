@@ -234,4 +234,55 @@ class ViewportLoadTimingTest {
         assertEquals(10L, done.uploadNanos());
         assertFalse(timing.active());
     }
+
+    /**
+     * The load's tail: the window closed on the whole viewport, then one tile of the same
+     * viewport was composed and uploaded again, which opens a second window. That window's own
+     * count is one, but the viewport has received every upload of both windows.
+     */
+    @Test
+    void aCompletedWindowCarriesTheViewportsUploadTotalIntoTheNextWindowOnIt() {
+        final ViewportLoadTiming timing = new ViewportLoadTiming();
+        final ViewportLoadTiming.Rect viewport = rect(0, 1, 0, 1);
+        timing.dispatched(viewport, tile(0, 0), 0L, 1_000L);
+        assertNull(timing.finished(tile(0, 0), 10L, null, null, 1L, true, false, 1_100L));
+        assertNull(timing.finished(tile(1, 1), 10L, null, null, 1L, true, true, 1_200L));
+        assertNull(timing.uploaded(tile(0, 0), 1L, false, 2_000L));
+        final ViewportLoadTiming.Summary load = timing.uploaded(tile(1, 1), 1L, true, 2_100L);
+        assertEquals(2, load.tiles());
+        assertEquals(2, load.viewportUploads());
+
+        assertNull(timing.dispatched(viewport, tile(0, 0), 0L, 3_000L));
+        assertNull(timing.finished(tile(0, 0), 5L, null, null, 0L, true, true, 3_100L));
+        final ViewportLoadTiming.Summary refresh = timing.uploaded(tile(0, 0), 1L, true, 3_200L);
+        assertTrue(refresh.complete());
+        assertEquals(1, refresh.tiles());
+        assertEquals(3, refresh.viewportUploads());
+    }
+
+    /**
+     * The total belongs to one uninterrupted viewport: another viewport, or a window a viewport
+     * move left behind, starts the count again.
+     */
+    @Test
+    void theUploadTotalRestartsOnAnotherViewportAndAfterAnAbandonedWindow() {
+        final ViewportLoadTiming timing = new ViewportLoadTiming();
+        assertNull(timing.dispatched(rect(0, 1, 0, 1), tile(0, 0), 0L, 1_000L));
+        assertNull(timing.finished(tile(0, 0), 10L, null, null, 1L, true, true, 1_100L));
+        assertEquals(1, timing.uploaded(tile(0, 0), 1L, true, 1_200L).viewportUploads());
+
+        // The viewport moves: the next window counts its own uploads only.
+        assertNull(timing.dispatched(rect(4, 5, 4, 5), tile(4, 4), 0L, 2_000L));
+        assertNull(timing.finished(tile(4, 4), 10L, null, null, 1L, true, true, 2_100L));
+        assertEquals(1, timing.uploaded(tile(4, 4), 1L, true, 2_200L).viewportUploads());
+
+        // Back on the first viewport, whose open window a move then leaves behind: that break
+        // resets the total even though the viewport that follows is the same one.
+        assertNull(timing.dispatched(rect(0, 1, 0, 1), tile(1, 1), 0L, 3_000L));
+        assertNull(timing.finished(tile(1, 1), 10L, null, null, 1L, true, false, 3_100L));
+        assertFalse(timing.dispatched(rect(4, 5, 4, 5), tile(4, 4), 0L, 3_500L).complete());
+        assertNull(timing.dispatched(rect(0, 1, 0, 1), tile(0, 0), 0L, 4_000L));
+        assertNull(timing.finished(tile(0, 0), 10L, null, null, 1L, true, true, 4_100L));
+        assertEquals(1, timing.uploaded(tile(0, 0), 1L, true, 4_200L).viewportUploads());
+    }
 }

@@ -120,10 +120,13 @@ public final class ConfluxConfig {
      */
     public enum MapQuality {
         /*
-         * Tile limits are sized against the planar prediction cache: ~0.33 MB per cached tile
-         * (pure and low-LOD corrected alike), so the 1024-tile top tier pins ~340 MB. The one
-         * exception is a corrected LOD4 tile, whose chunk-granular revision plane grows with LOD
-         * to ~0.83 MB - a session caching nothing but those at ULTRA_QUALITY could reach ~850 MB.
+         * Each tier's tile limit also sizes the two prediction CPU caches as byte budgets: the
+         * limit becomes a per-cache budget on the base per-entry cost (339,112 B derived +
+         * 265,456 B sampled), with no entry clamp, so the 1024-tile top tier pins ~590 MiB
+         * combined (~331 MiB derived + ~259 MiB sampled). A corrected LOD4 tile adds a
+         * (16<<lod)^2 x 8 B revision plane (512 KiB) to its derived entry, so an all-corrected
+         * top tier fits ~402 derived tiles in the same budget - the bytes stay capped and only
+         * the resident tile count shrinks.
          */
         ULTRA_PERFORMANCE(1.60, 64),
         PERFORMANCE(1.30, 128),

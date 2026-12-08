@@ -56,7 +56,7 @@ public final class CorrectionStore {
     }
 
     /** Reads resident synchronized coverage without opening a file or creating an empty tile. */
-    synchronized byte[] loadedCoverage(final WorldIdentity identity, final DimensionId dimension,
+    public synchronized byte[] loadedCoverage(final WorldIdentity identity, final DimensionId dimension,
                                        final int lod, final int x, final int z) {
         if (!world.equals(identity)) {
             return null;

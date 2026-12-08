@@ -15,9 +15,9 @@ import cn.net.rms.confluxmap.core.model.SurfaceKind;
  * BaselineGrid#index}) because directional relief reads the neighbour cells around each output
  * pixel — packing only the inner 256² would lose the ring the derived grid still needs.
  */
-final class PackedSurfacePlane {
+public final class PackedSurfacePlane {
     /** Cells in one margin-inclusive plane, matching every {@link DerivedGrid} array. */
-    static final int CELLS = BaselineGrid.SIZE * BaselineGrid.SIZE;
+    public static final int CELLS = BaselineGrid.SIZE * BaselineGrid.SIZE;
 
     private static final int HEIGHT_BITS = 12;
     /** Low {@link #HEIGHT_BITS} bits: the surface height's two's-complement value. */
@@ -75,7 +75,7 @@ final class PackedSurfacePlane {
      * Packs the margin-inclusive {@link DerivedGrid} surface arrays. Both inputs must be {@link
      * #CELLS} long; void cells' heights are ignored, per {@link #pack}.
      */
-    static short[] packPlane(final int[] surfaceY, final byte[] kind) {
+    public static short[] packPlane(final int[] surfaceY, final byte[] kind) {
         if (surfaceY.length != CELLS || kind.length != CELLS) {
             throw new IllegalArgumentException(
                 "surface plane packing needs two " + CELLS + "-cell arrays"
@@ -92,7 +92,7 @@ final class PackedSurfacePlane {
      * Inverse of {@link #packPlane}: fills both {@link #CELLS}-long outputs, mapping void cells'
      * height back to {@link BaselineGrid#NO_SURFACE}.
      */
-    static void unpackPlane(final short[] packed, final int[] outSurfaceY, final byte[] outKind) {
+    public static void unpackPlane(final short[] packed, final int[] outSurfaceY, final byte[] outKind) {
         if (packed.length != CELLS || outSurfaceY.length != CELLS || outKind.length != CELLS) {
             throw new IllegalArgumentException(
                 "surface plane unpacking needs three " + CELLS + "-cell arrays"

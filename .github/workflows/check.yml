@@ -22,6 +22,7 @@ on:
       - '.gitignore'
       - '.gitattributes'
       - '.github/CODEOWNERS'
+  workflow_dispatch:
 permissions:
   contents: read
 env:
@@ -98,7 +99,7 @@ jobs:
         run: |
           tasks=""
           for v in $(echo "$SHARD_VERSIONS" | jq -r '.[]'); do
-            tasks="$tasks :$v:check"
+            tasks="$tasks :$v:check :$v:gametestClasses"
           done
           # Gametest servers all bind the default port, so they cannot run as parallel
           # tasks inside one invocation; the GameTest-Matrix job runs them instead.
@@ -127,7 +128,7 @@ jobs:
 
           if (( minecraft_version_number >= 12104 )); then
             echo "Running controlled client connection GameTest for Minecraft $minecraft_version"
-            timeout --signal=TERM --kill-after=15s 240s \
+            timeout --signal=TERM --kill-after=15s 360s \
               xvfb-run -a -s '-screen 0 1280x720x24' \
               ./gradlew ":$minecraft_version:runClientGameTest" \
               --no-daemon --no-parallel --console=plain

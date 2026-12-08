@@ -9,8 +9,10 @@ Press `M` to open the fullscreen world map for browsing explored terrain, predic
 ## Navigation & Interaction
 
 - **Zoom & Pan**: Continuous zoom centered on the cursor, smooth panning, and an adjustable zoom range — the minimum zoom limit can be set between 80% and 200% of its 0.015625x default, and the maximum zoom limit between 20% and 200% of its 8x default (hover either slider to see the original limit).
+- **Seamless Zooming**: While the tiles for the new zoom level are being prepared, the map shows the data it already holds for that area — the coarser picture when zooming in, the finer tiles already drawn pieced together when zooming out — and sharpens as the exact tiles arrive.
 - **Coordinate Jump**: Enter `X`/`Z` coordinates (within ±30,000,000) and jump there while the background map stays visible.
 - **Dynamic Lighting**: Map lighting follows the vanilla brightness setting, in-game time of day, and nearby block light.
+- **In-Place Restyle**: Appearance and lighting changes — **Map Color Style**, **Void Color**, the vanilla brightness setting, and the in-game time of day — re-colour the map where it stands: the old picture stays until each tile's restyled version is ready; nothing is cleared first.
 - **Context Menu**: Right-click anywhere on the map to create a waypoint or share coordinates; teleportation (including cross-dimension targets) is offered when permitted by the server.
 
 ## Layers & Height Views

@@ -15,7 +15,10 @@ import java.util.Map;
  * wait set; every reported upload completes one member; when the owning service sees no queued
  * and no in-flight tile left inside the rect and no upload still pending, the window closes and
  * reports a {@link Summary}. Pure bookkeeping - no logging, no queue access - so tests drive
- * the aggregation directly. All methods assume single-threaded use under the service's monitor.
+ * the aggregation directly. Each closed window reports what it counted and, beside that, the
+ * uploads completed on its viewport so far, because a tile composed again after the window
+ * closed opens a window of its own. All methods assume single-threaded use under the service's
+ * monitor.
  */
 final class ViewportLoadTiming {
     /** One finished (or superseded) viewport load; the service turns it into a log line. */
@@ -29,6 +32,12 @@ final class ViewportLoadTiming {
         boolean complete,
         /** Tiles whose texture upload completed inside the window - the displayed count. */
         int tiles,
+        /**
+         * Uploads completed on the window's viewport by this window and by every completed one
+         * before it since the viewport was entered: a load's tail - a tile composed again after
+         * the window closed - opens a window of its own without the viewport having lost any.
+         */
+        int viewportUploads,
         /** Compositions that finished inside the rect, whether or not their upload landed. */
         int attempts,
         long points,
@@ -36,8 +45,7 @@ final class ViewportLoadTiming {
         long[] stageNanos,
         /**
          * Wall nanos per {@link OverworldStages.OverworldStage}, indexed by ordinal; never null.
-         * Stage wall includes the Java work a stage does around its sampler calls; batched
-         * stages distribute the batch's wall evenly across their members.
+         * Stage wall includes the Java work a stage does around its sampler calls.
          */
         long[] overworldStageNanos,
         long composeNanos,
@@ -81,6 +89,12 @@ final class ViewportLoadTiming {
     private long uploadWaitNanos;
     private long firstUploadWallNanos = -1L;
     private TileKey firstUploadedTile;
+    /**
+     * The viewport of the last completed window and the uploads completed on it by that window
+     * and every completed one before it; a window a viewport move leaves behind ends the run.
+     */
+    private Rect settledViewport;
+    private int settledUploads;
     private final long[] stageNanos = new long[SampleStage.COUNT];
     private final long[] overworldStageNanos = new long[OverworldStages.OVERWORLD_STAGE_COUNT];
     /** Uploads queued but not yet reported complete, each with its queue-entry nanos. */
@@ -199,15 +213,25 @@ final class ViewportLoadTiming {
         final long wallNanos = nowNanos - startNanos;
         window = null;
         startNanos = 0L;
+        if (!complete) {
+            settledViewport = null;
+            settledUploads = 0;
+        }
         if (attempts == 0) {
             resetAccumulators();
             return null;
         }
+        final int viewportUploads = complete && rect.equals(settledViewport)
+            ? settledUploads + tiles : tiles;
+        if (complete) {
+            settledViewport = rect;
+            settledUploads = viewportUploads;
+        }
         final Summary summary = new Summary(
             rect.dimension(), rect.lod(),
             rect.minTileX(), rect.maxTileX(), rect.minTileZ(), rect.maxTileZ(),
-            complete, tiles, attempts, points, stageNanos.clone(), overworldStageNanos.clone(),
-            composeNanos, schedNanos,
+            complete, tiles, viewportUploads, attempts, points, stageNanos.clone(),
+            overworldStageNanos.clone(), composeNanos, schedNanos,
             uploadWaitNanos, uploadNanos, firstUploadWallNanos, wallNanos
         );
         resetAccumulators();

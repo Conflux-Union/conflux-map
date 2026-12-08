@@ -432,7 +432,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         radarScanner = new EntityRadarScanner(
             client, config, radarViewRange, companionSession::entityRadarAllowed
         );
-        entityIconManager = new EntityIconManager(executors.workers());
+        entityIconManager = new EntityIconManager(executors.side());
         playerTrail = new PlayerTrail();
         playerTrailTracker = new PlayerTrailTracker(client, config, sessionGuard, playerTrail);
         waypointService = new WaypointService(waypointRoot, executors, ConfluxMapMod.LOGGER);
@@ -498,8 +498,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
             tileService,
             () -> {
                 tileService.reloadLighting();
-                tileTextureManager.releaseAll();
-                predictionTileService.reloadAll();
+                predictionTileService.bumpLighting();
             }
         );
 
@@ -618,8 +617,8 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
         ClientLifecycleEvents.CLIENT_STOPPING.register(client2 -> shutdown());
         ConfluxMapMod.LOGGER.info(
-            "Conflux Map client services started ({} workers, worker threads mode {}, cpu: {})",
-            executors.workerCount(), config.workerThreadMode.toString().toLowerCase(Locale.ROOT), cpuTopology.description()
+            "Conflux Map client services started ({} threads per pool, worker threads mode {}, cpu: {})",
+            executors.tileThreads(), config.workerThreadMode.toString().toLowerCase(Locale.ROOT), cpuTopology.description()
         );
     }
 
@@ -745,28 +744,34 @@ public final class ConfluxMapClient implements ClientModInitializer {
         return uiResourceTheme;
     }
 
-    /** Forces a prediction-only cache/queue reload; captured map textures remain resident. */
+    /**
+     * Forces a prediction-plane re-shade through the style epoch; no cache is cleared and
+     * captured map textures remain resident.
+     */
     public void reloadPredictionTiles() {
-        predictionTileService.reloadAll();
-        gameBridge.runOnRenderThread(tileTextureManager::releasePredicted);
-        ConfluxMapMod.LOGGER.info("Prediction tiles force-reloaded");
+        predictionTileService.bumpMapColorStyle();
+        ConfluxMapMod.LOGGER.info("Prediction tiles re-shaded");
     }
 
-    /** Invalidates every rendered terrain plane after the shared colour style changes. */
+    /**
+     * Restyles every rendered terrain plane after the shared colour style changes: both planes
+     * re-shade in place through their style epochs - resident textures stay until each
+     * tile's recomposed replacement uploads.
+     */
     public void onMapColorStyleChanged() {
         predictionTileService.setMapColorStyle(config.mapColorStyle);
-        predictionTileService.reloadAll();
         tileService.reloadMapColorStyle();
-        gameBridge.runOnRenderThread(tileTextureManager::releaseAll);
         ConfluxMapMod.LOGGER.info("Map color style changed to {}", config.mapColorStyle);
     }
 
-    /** Invalidates every rendered terrain plane after the void-column color changes. */
+    /**
+     * Restyles every rendered terrain plane after the void-column color changes: both planes
+     * re-shade in place through their void epochs - resident textures stay until each
+     * tile's recomposed replacement uploads.
+     */
     public void onVoidColumnColorChanged() {
         predictionTileService.setVoidColumnColor(config.voidColumnColor);
-        predictionTileService.reloadAll();
-        tileService.invalidateCompositions();
-        gameBridge.runOnRenderThread(tileTextureManager::releaseAll);
+        tileService.reloadVoidColumnColor();
         ConfluxMapMod.LOGGER.info("Void column color changed to {}", config.voidColumnColor);
     }
 

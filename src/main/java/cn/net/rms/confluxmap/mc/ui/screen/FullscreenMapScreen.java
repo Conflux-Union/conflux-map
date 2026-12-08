@@ -26,6 +26,7 @@ import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfile;
 import cn.net.rms.confluxmap.core.net.shared.SharedWaypointAvailability;
 import cn.net.rms.confluxmap.core.portal.PortalMarker;
 import cn.net.rms.confluxmap.core.portal.PortalService;
+import cn.net.rms.confluxmap.core.pyramid.FramePlanner;
 import cn.net.rms.confluxmap.core.predict.BaselineSampler;
 import cn.net.rms.confluxmap.core.predict.BiomeCandidateSearch;
 import cn.net.rms.confluxmap.core.predict.NativeBaselineSampler;
@@ -44,7 +45,6 @@ import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.BiomeTileKeys;
-import cn.net.rms.confluxmap.core.tile.LodFallbackResolver;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.trail.PlayerTrail;
 import cn.net.rms.confluxmap.core.trail.PlayerTrailProjection;
@@ -70,6 +70,7 @@ import cn.net.rms.confluxmap.mc.radar.EntityIconManager;
 import cn.net.rms.confluxmap.mc.radar.EntityRadarScanner;
 import cn.net.rms.confluxmap.mc.radar.RadarMarkerRenderer;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
+import cn.net.rms.confluxmap.mc.render.MapTileRenderer;
 import cn.net.rms.confluxmap.mc.render.TextureBinds;
 import cn.net.rms.confluxmap.mc.render.TileTextureManager;
 import cn.net.rms.confluxmap.mc.teleport.ClientGroundTeleportService;
@@ -97,7 +98,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
-import java.util.function.Predicate;
 import net.minecraft.client.MinecraftClient;
 //#if MC>=12000
 //$$ import net.minecraft.client.gui.DrawContext;
@@ -134,8 +134,10 @@ import net.minecraft.util.math.MathHelper;
  * scale ({@link #currentLod()}) so zooming out smoothly walks up the tile
  * pyramid {@link TileService} composes in core/.
  *
- * <p>Does not call {@link TileTextureManager#beginFrame()} itself - see the
- * javadoc on {@code MinimapTilePainter.beginFrame} for why that would double it up.
+ * <p>Never calls {@link TileTextureManager#beginFrame()} on the live manager - that owner call
+ * belongs to the HUD's {@code MinimapTilePainter.beginFrame}. {@link #renderContents} joins the
+ * owner's frame through {@link TileTextureManager#joinFrame()} exactly once per frame, and in a
+ * frame the HUD owner was skipped the join carries the frame work itself.
  */
 public final class FullscreenMapScreen extends ConfluxScreen {
 
@@ -244,6 +246,17 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private final MapWorldService mapWorlds;
     private final TileService tiles;
     private final TileTextureManager textures;
+    /** Plans the main viewport's draw; its stand-in memory must not mix with the embedded backdrop's. */
+    private final FramePlanner framePlanner = new FramePlanner();
+    /** Plans the split-screen embedded backdrop, whose temporary viewport never publishes a demand. */
+    private final FramePlanner backdropPlanner = new FramePlanner();
+    /**
+     * The plan the most recent {@code drawTiles} pass drew from, read-only for the exposure
+     * gametest. Written on the render thread after every {@link FramePlanner#plan} call; the
+     * gametest drives only the non-split fullscreen path, so this single field covers both
+     * planners.
+     */
+    private volatile FramePlanner.FramePlan lastPlanForTest;
     private final SplitMapBlur embeddedBlur = new SplitMapBlur();
     final DaylightModel daylightModel;
     final PredictionState predictionState;
@@ -281,9 +294,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     double centerZ;
     double scale;
     SplitMapLayout embeddedLayout;
-    private int lastRenderedLod = -1;
-    private boolean preferFinerFallback;
-    private final List<LodFallbackResolver.FallbackQuad> fallbackQuads = new ArrayList<>(16);
 
     /** Recomputed every frame by {@link #drawWaypoints} - the marker nearest the cursor within {@link #HOVER_RADIUS_PX}, or none. */
     private final MapScreenshotOverlay screenshotOverlay = new MapScreenshotOverlay();
@@ -1224,8 +1234,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         ConfluxMapClient.get().mcaBackfillService().clearViewport();
         structureMarkers.flush();
         mapBrowser.clear();
-        lastRenderedLod = -1;
-        preferFinerFallback = false;
     }
 
     @Override
@@ -1645,7 +1653,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return true;
         }
         if (button == MouseButtons.LEFT && mapPointerPress) {
-            // Opposite the drag direction, 1:1 in world-space at the current scale (§4 pan mechanics).
+            // Opposite the drag direction, 1:1 in world-space at the current scale.
             centerX -= deltaX * scale;
             centerZ -= deltaY * scale;
             return true;
@@ -1794,6 +1802,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         centerX = layout.renderCenterX(centerX, scale);
         try {
             GuiShapes.fillRect(matrices, 0, 0, width, height, BACKGROUND_COLOR);
+            // Same frame as the embedded map's join, so uploads only - never a second roll.
+            viewTextures().syncUploads();
             drawTiles(matrices, false);
         } finally {
             centerX = previousCenterX;
@@ -1827,6 +1837,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (mapBrowser.browsing()) {
             mapBrowser.textures().beginFrame();
         }
+        // Once per frame; where the HUD owner is skipped (a hidden GUI on 26.1+) this call rolls and relights.
+        viewTextures().joinFrame();
         visibleTiles.setViewpoint((int) Math.floor(centerX), (int) Math.floor(centerZ));
         predictionTiles.setViewpoint((int) Math.floor(centerX), (int) Math.floor(centerZ));
         // This screen owns radarViewRange while it's open (MinimapHudRenderer stops writing it -
@@ -2374,6 +2386,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         scale = config.clampFullscreenMapScale(blocksPerPixel);
     }
 
+    /** Test hook: the plan the most recent {@code drawTiles} pass drew from; do not mutate it. */
+    public FramePlanner.FramePlan lastPlanForTest() {
+        return lastPlanForTest;
+    }
+
     FullscreenMapBrowseService.Target viewTarget() {
         final SessionGuard.Session session = viewSession();
         return new FullscreenMapBrowseService.Target(session.world(), session.dimension());
@@ -2393,8 +2410,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             retireExpandedGroupButtons();
             toolPanel.close();
             annotations.resetForTargetChange();
-            lastRenderedLod = -1;
-            preferFinerFallback = false;
         }
         centerX = DimensionScale.convertHorizontal(
             previousCenterX, previous.dimension(), selected.dimension()
@@ -2486,7 +2501,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private void drawTiles(final MatrixStack matrices, final boolean updateViewport) {
         final int lod = currentLod();
         final double pxPerBlock = 1.0 / scale;
-        final double blocksPerTile = TileMath.blocksPerTile(lod);
         final TileViewport viewport = TileViewport.covering(centerX, centerZ, width, height, scale, lod);
         final int firstTileX = viewport.minTileX();
         final int lastTileX = viewport.maxTileX();
@@ -2547,275 +2561,65 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
         }
 
-        final boolean preferFiner = resolveFallbackPreference(lod, updateViewport);
-        final TileTextureManager realTextures = viewTextures();
-
-        // Pass 1a: predicted cross-LOD underlays (missing exact predicted tiles only).
-        if (predictionActive) {
-            TextureBinds.beginTexturedQuads();
-            drawPredictedUnderlays(
-                matrices, session, layerId, lod, firstTileX, lastTileX,
-                firstTileZ, lastTileZ, pxPerBlock, blocksPerTile, biomeMode, preferFiner
-            );
+        final TileTextureManager drawTextures = viewTextures();
+        final List<TileKey> realSlots = new ArrayList<>();
+        final List<TileKey> predictedSlots = predictionActive ? new ArrayList<>() : List.of();
+        for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {
+            for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
+                final TileKey terrainKey = new TileKey(
+                    session.world(), session.dimension(), layerId, lod, tileX, tileZ
+                );
+                final TileKey key = biomeMode ? BiomeTileKeys.toBiome(terrainKey) : terrainKey;
+                realSlots.add(key);
+                if (predictionActive) {
+                    predictedSlots.add(PredictedTileKeys.toPredicted(key));
+                }
+            }
+        }
+        final FramePlanner planner = updateViewport ? framePlanner : backdropPlanner;
+        final FramePlanner.FramePlan plan = planner.plan(
+            realSlots, predictedSlots, drawTextures, predictionTiles::compositionCurrent
+        );
+        lastPlanForTest = plan;
+        // Every non-EXACT slot the plan drew from is published as demand. Predicted requests go out
+        // unconditionally; real requests keep the caller-side !resident filter: requestTile
+        // force-reworks an idle node without consulting uploadQueued, so an unfiltered
+        // resident-but-incomplete tile would be full-recomposed at frame rate while its backing
+        // regions arrive from disk. A miss is URGENT demand on the predicted plane; a real-plane
+        // miss keeps the plain request.
+        for (final TileKey key : plan.requests()) {
+            if (PredictedTileKeys.isPredicted(key) || !drawTextures.resident(key)) {
+                drawTextures.request(key);
+            }
+        }
+        for (final TileKey key : plan.misses()) {
+            if (PredictedTileKeys.isPredicted(key)) {
+                predictionTiles.requestTileUrgently(key);
+            }
         }
 
-        // Pass 1a uses tinted quads, which switch to POSITION_TEXTURE_COLOR on MC < 1.21.5;
-        // reset to the textured quad shader before drawing plain real underlays and exact tiles.
+        // The planner draws stale predicted pixels below the real layer and current ones above it;
+        // the reapply restores the flat shader drawTintedQuad switches away.
         TextureBinds.beginTexturedQuads();
-
-        // Pass 1b: real cross-LOD underlays (missing exact real tiles only).
-        drawRealUnderlays(
-            realTextures, matrices, session, layerId, lod, firstTileX, lastTileX,
-            firstTileZ, lastTileZ, pxPerBlock, blocksPerTile, biomeMode, preferFiner
-        );
-
-        // Pass 2: exact-LOD real tiles over all cross-LOD underlays.
-        drawExactRealTiles(
-            realTextures, matrices, session, layerId, lod, firstTileX, lastTileX,
-            firstTileZ, lastTileZ, pxPerBlock, blocksPerTile, biomeMode
-        );
-
-        // Pass 3: exact-LOD predicted/synchronized overlay last, preserving syncWins over local real tiles.
-        if (predictionActive) {
-            drawExactPredictedOverlay(
-                matrices, session, layerId, lod, firstTileX, lastTileX,
-                firstTileZ, lastTileZ, pxPerBlock, blocksPerTile, biomeMode
-            );
-        }
+        MapTileRenderer.draw(plan, drawTextures::bind, TextureBinds::beginTexturedQuads, op -> {
+            final float screenX = (float) (width / 2.0 + (op.blockX() - centerX) * pxPerBlock);
+            final float screenY = (float) (height / 2.0 + (op.blockZ() - centerZ) * pxPerBlock);
+            final float quadSize = (float) (op.sizeBlocks() * pxPerBlock);
+            if (op.plane() == FramePlanner.Plane.PREDICTED) {
+                GuiShapes.drawTintedQuad(
+                    matrices, screenX, screenY, quadSize, quadSize,
+                    op.u0(), op.v0(), op.u1(), op.v1(), 0xFFFFFFFF
+                );
+            } else {
+                GuiShapes.drawQuad(
+                    matrices, screenX, screenY, quadSize, quadSize, op.u0(), op.v0(), op.u1(), op.v1()
+                );
+            }
+        });
 
         if (preloadPaddedRing) {
             // Only now: every visible predicted tile above has been requested ahead of the ring.
             predictionTiles.preloadViewportPaddedRing(biomeMode ? layerId + "!biome" : layerId);
-        }
-    }
-
-    private boolean resolveFallbackPreference(final int lod, final boolean updateViewport) {
-        if (!updateViewport) {
-            return preferFinerFallback;
-        }
-        if (lastRenderedLod >= 0 && lod != lastRenderedLod) {
-            preferFinerFallback = lod > lastRenderedLod;
-        }
-        lastRenderedLod = lod;
-        return preferFinerFallback;
-    }
-
-    private static TileKey visibleTileKey(
-        final SessionGuard.Session session,
-        final String layerId,
-        final int lod,
-        final int tileX,
-        final int tileZ,
-        final boolean biomeMode
-    ) {
-        final TileKey terrainKey = new TileKey(session.world(), session.dimension(), layerId, lod, tileX, tileZ);
-        return biomeMode ? BiomeTileKeys.toBiome(terrainKey) : terrainKey;
-    }
-
-    private float tileScreenX(final TileKey key, final double pxPerBlock) {
-        return (float) (width / 2.0 + (key.originBlockX() - centerX) * pxPerBlock);
-    }
-
-    private float tileScreenY(final TileKey key, final double pxPerBlock) {
-        return (float) (height / 2.0 + (key.originBlockZ() - centerZ) * pxPerBlock);
-    }
-
-    private void drawPredictedUnderlays(
-        final MatrixStack matrices,
-        final SessionGuard.Session session,
-        final String layerId,
-        final int lod,
-        final int firstTileX,
-        final int lastTileX,
-        final int firstTileZ,
-        final int lastTileZ,
-        final double pxPerBlock,
-        final double blocksPerTile,
-        final boolean biomeMode,
-        final boolean preferFiner
-    ) {
-        final float quadSize = (float) (blocksPerTile * pxPerBlock);
-        final Predicate<TileKey> usable = textures::isUnderlayFallbackUsable;
-        final Predicate<TileKey> hasDescendants = textures::hasResidentDescendants;
-        final Predicate<TileKey> binder = textures::bindUnderlayFallback;
-        for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {
-            for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
-                final TileKey key = visibleTileKey(session, layerId, lod, tileX, tileZ, biomeMode);
-                final TileKey predictedKey = PredictedTileKeys.toPredicted(key);
-                if (textures.isResident(predictedKey)) {
-                    continue;
-                }
-                textures.requestMissingPredicted(predictedKey);
-                drawLodFallback(
-                    matrices,
-                    predictedKey,
-                    preferFiner,
-                    usable,
-                    hasDescendants,
-                    binder,
-                    tileScreenX(key, pxPerBlock),
-                    tileScreenY(key, pxPerBlock),
-                    quadSize,
-                    true
-                );
-            }
-        }
-    }
-
-    private void drawRealUnderlays(
-        final TileTextureManager realTextures,
-        final MatrixStack matrices,
-        final SessionGuard.Session session,
-        final String layerId,
-        final int lod,
-        final int firstTileX,
-        final int lastTileX,
-        final int firstTileZ,
-        final int lastTileZ,
-        final double pxPerBlock,
-        final double blocksPerTile,
-        final boolean biomeMode,
-        final boolean preferFiner
-    ) {
-        final float quadSize = (float) (blocksPerTile * pxPerBlock);
-        final Predicate<TileKey> usable = realTextures::isFallbackUsable;
-        final Predicate<TileKey> hasDescendants = realTextures::hasResidentDescendants;
-        final Predicate<TileKey> binder = realTextures::bindFallback;
-        for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {
-            for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
-                final TileKey key = visibleTileKey(session, layerId, lod, tileX, tileZ, biomeMode);
-                if (realTextures.isResident(key)) {
-                    continue;
-                }
-                realTextures.requestMissingReal(key);
-                drawLodFallback(
-                    matrices,
-                    key,
-                    preferFiner,
-                    usable,
-                    hasDescendants,
-                    binder,
-                    tileScreenX(key, pxPerBlock),
-                    tileScreenY(key, pxPerBlock),
-                    quadSize,
-                    false
-                );
-            }
-        }
-    }
-
-    private void drawExactRealTiles(
-        final TileTextureManager realTextures,
-        final MatrixStack matrices,
-        final SessionGuard.Session session,
-        final String layerId,
-        final int lod,
-        final int firstTileX,
-        final int lastTileX,
-        final int firstTileZ,
-        final int lastTileZ,
-        final double pxPerBlock,
-        final double blocksPerTile,
-        final boolean biomeMode
-    ) {
-        final float quadSize = (float) (blocksPerTile * pxPerBlock);
-        for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {
-            for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
-                final TileKey key = visibleTileKey(session, layerId, lod, tileX, tileZ, biomeMode);
-                if (realTextures.bindResident(key)) {
-                    GuiShapes.drawQuad(
-                        matrices,
-                        tileScreenX(key, pxPerBlock),
-                        tileScreenY(key, pxPerBlock),
-                        quadSize, quadSize, 0f, 0f, 1f, 1f
-                    );
-                }
-            }
-        }
-    }
-
-    private void drawExactPredictedOverlay(
-        final MatrixStack matrices,
-        final SessionGuard.Session session,
-        final String layerId,
-        final int lod,
-        final int firstTileX,
-        final int lastTileX,
-        final int firstTileZ,
-        final int lastTileZ,
-        final double pxPerBlock,
-        final double blocksPerTile,
-        final boolean biomeMode
-    ) {
-        final float quadSize = (float) (blocksPerTile * pxPerBlock);
-        for (int tileZ = firstTileZ; tileZ <= lastTileZ; tileZ++) {
-            for (int tileX = firstTileX; tileX <= lastTileX; tileX++) {
-                final TileKey key = visibleTileKey(session, layerId, lod, tileX, tileZ, biomeMode);
-                final TileKey predictedKey = PredictedTileKeys.toPredicted(key);
-                if (textures.bindResident(predictedKey)) {
-                    GuiShapes.drawTintedQuad(
-                        matrices,
-                        tileScreenX(key, pxPerBlock),
-                        tileScreenY(key, pxPerBlock),
-                        quadSize, quadSize, 0f, 0f, 1f, 1f, 0xFFFFFFFF
-                    );
-                }
-            }
-        }
-    }
-
-    /** Covers a missing tile with the zoom-direction-ordered multi-level fallback hierarchy. */
-    private void drawLodFallback(
-        final MatrixStack matrices,
-        final TileKey key,
-        final boolean preferFiner,
-        final Predicate<TileKey> usable,
-        final Predicate<TileKey> hasDescendants,
-        final Predicate<TileKey> binder,
-        final float screenX,
-        final float screenY,
-        final float quadSize,
-        final boolean tinted
-    ) {
-        if (!LodFallbackResolver.resolve(key, preferFiner, usable, hasDescendants, fallbackQuads)) {
-            return;
-        }
-        for (final LodFallbackResolver.FallbackQuad quad : fallbackQuads) {
-            if (!binder.test(quad.key())) {
-                continue;
-            }
-            drawFallbackQuad(
-                matrices,
-                screenX + quad.relX() * quadSize,
-                screenY + quad.relY() * quadSize,
-                quad.relSize() * quadSize,
-                quad.relSize() * quadSize,
-                quad.u0(),
-                quad.v0(),
-                quad.u1(),
-                quad.v1(),
-                tinted
-            );
-        }
-    }
-
-    /** One fallback quad, tinted for the predicted underlay and plain for the real terrain tiles. */
-    private static void drawFallbackQuad(
-        final MatrixStack matrices,
-        final float x,
-        final float y,
-        final float width,
-        final float height,
-        final float u0,
-        final float v0,
-        final float u1,
-        final float v1,
-        final boolean tinted
-    ) {
-        if (tinted) {
-            GuiShapes.drawTintedQuad(matrices, x, y, width, height, u0, v0, u1, v1, 0xFFFFFFFF);
-        } else {
-            GuiShapes.drawQuad(matrices, x, y, width, height, u0, v0, u1, v1);
         }
     }
 
