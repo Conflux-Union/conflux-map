@@ -26,6 +26,7 @@ Conflux Map is a Fabric minimap and world map mod. The client runs on its own: t
 | `26.1.2` | 26.1, 26.1.1, 26.1.2 | ✓ | ✓ |
 | `26.2` | 26.2 | ✓ | ✓ |
 | `26.3` | 26.3 | ✓ | ✓ |
+| `26.4` | 26.4 | ✓ | ✓ |
 
 ## Installation
 

@@ -12,7 +12,7 @@ title: 常见问题与兼容性
     如果服务器额外安装了[服务端组件](technical/server-companion.md)，则会获得实时网页地图、共享路径点、真实地形校正与区块加载等级图。
 
 ??? question "支持哪些 Minecraft 版本？"
-    每个版本线提供一个构建，覆盖 **1.17.1 至 26.3**——完整列表参见[支持的版本表](getting-started/install.md#支持的版本)。Paper 服务端自 `1.21.1` 起通过独立插件支持。
+    每个版本线提供一个构建，覆盖 **1.17.1 至 26.4**——完整列表参见[支持的版本表](getting-started/install.md#支持的版本)。Paper 服务端自 `1.21.1` 起通过独立插件支持。
 
 ??? question "必须安装 MaliLib 吗？"
     **可选。** 安装 [MaliLib](https://modrinth.com/mod/malilib) 后按键支持多键组合，且 Conflux Map 会出现在 MaliLib 的 `A+C` 设置切换界面中；不安装则直接使用原版控制设置。

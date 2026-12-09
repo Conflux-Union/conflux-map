@@ -24,7 +24,7 @@ Conflux Map 是一款面向 **Fabric** 平台的小地图与世界地图模组�
 
     ---
 
-    支持 **Fabric 服务端** 与 **Paper 插件（1.21.1–26.3）**，提供共享地图、公共路径点与权限管控：
+    支持 **Fabric 服务端** 与 **Paper 插件（1.21.1–26.4）**，提供共享地图、公共路径点与权限管控：
 
     - [服务端组件 (Fabric)](technical/server-companion.md)
     - [Paper 伴随插件](technical/paper-companion.md)

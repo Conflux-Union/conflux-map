@@ -67,7 +67,7 @@ jobs:
       - name: Setup JDK
         uses: actions/setup-java@v5
         with:
-          java-version: '22'
+          java-version: '25'
           distribution: 'temurin'
       # One shared cache for the whole matrix: every shard builds the preprocessor
       # chain up to its versions, so the shard containing the highest version has
@@ -133,7 +133,7 @@ jobs:
               ./gradlew ":$minecraft_version:runClientGameTest" \
               --no-daemon --no-parallel --console=plain
             echo "Client-server connection GameTest passed for Minecraft $minecraft_version"
-            if [[ "$minecraft_version" == "26.3" || "$minecraft_version" == "1.21.4" ]]; then
+            if [[ "$minecraft_version" == "26.4" || "$minecraft_version" == "1.21.4" ]]; then
               echo "Running waypoint and map UI regression GameTest for Minecraft $minecraft_version"
               timeout --signal=TERM --kill-after=15s 360s \
                 xvfb-run -a -s '-screen 0 1280x720x24' \
@@ -324,7 +324,7 @@ jobs:
       - name: Setup JDK
         uses: actions/setup-java@v5
         with:
-          java-version: '22'
+          java-version: '25'
           distribution: 'temurin'
       - name: Cache Gradle packages
         uses: actions/cache/restore@v5
@@ -482,7 +482,7 @@ jobs:
       - name: Setup JDK
         uses: actions/setup-java@v5
         with:
-          java-version: '22'
+          java-version: '25'
           distribution: 'temurin'
       - name: Cache Gradle packages
         uses: actions/cache/restore@v5
@@ -520,7 +520,7 @@ jobs:
       - name: Setup JDK
         uses: actions/setup-java@v5
         with:
-          java-version: '22'
+          java-version: '25'
           distribution: 'temurin'
       - name: Cache Gradle packages
         uses: actions/cache/restore@v5
