@@ -27,7 +27,11 @@ final class PaperNbtChunkColumnSource extends DecodedChunkColumn {
         final CompoundTag level = compound(root, "Level");
         final boolean legacy = level != null;
         final CompoundTag chunk = legacy ? level : root;
-        final String status = string(chunk, "Status");
+        // 26.4 lowercased the root chunk status key from "Status" to "status".
+        String status = string(chunk, "Status");
+        if (status.isEmpty()) {
+            status = string(chunk, "status");
+        }
         final CompoundTag heightmaps = compoundOrEmpty(chunk, "Heightmaps");
         final long[] motionBlocking = longs(heightmaps, "MOTION_BLOCKING");
         final boolean generated = ("full".equals(status) || "minecraft:full".equals(status))
