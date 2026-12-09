@@ -197,15 +197,46 @@ public final class MinecraftAccess {
 
     /** Whether the server exposed at least one named command to this player's command tree. */
     public static boolean canSendCommand(final MinecraftClient client, final String... commandNames) {
-        if (client.player == null || client.getNetworkHandler() == null) {
+        if (client == null || client.player == null) {
+            return false;
+        }
+        final var root = commandRoot(client);
+        if (root == null) {
             return false;
         }
         for (final String commandName : commandNames) {
-            if (client.getNetworkHandler().getCommandDispatcher().getRoot().getChild(commandName) != null) {
+            if (root.getChild(commandName) != null) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Root command names currently exposed by the server's command tree. */
+    public static java.util.List<String> rootCommandNames(final MinecraftClient client) {
+        final var root = commandRoot(client);
+        if (root == null) {
+            return java.util.List.of();
+        }
+        return root.getChildren().stream()
+            .map(com.mojang.brigadier.tree.CommandNode::getName)
+            .toList();
+    }
+
+    private static com.mojang.brigadier.tree.RootCommandNode<?> commandRoot(final MinecraftClient client) {
+        if (client == null || client.getNetworkHandler() == null) {
+            return null;
+        }
+        //#if MC>=260400
+        //$$ final var suggestions = client.getConnection().commandSuggestions();
+        //$$ if (suggestions == null || suggestions.dispatcher == null) {
+        //$$     return null;
+        //$$ }
+        //$$ return suggestions.dispatcher.getRoot();
+        //#else
+        final var dispatcher = client.getNetworkHandler().getCommandDispatcher();
+        return dispatcher == null ? null : dispatcher.getRoot();
+        //#endif
     }
 
     /** Sends one command without the leading slash through the version-appropriate chat path. */

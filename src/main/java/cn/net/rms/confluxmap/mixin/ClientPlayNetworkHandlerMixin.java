@@ -24,7 +24,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class ClientPlayNetworkHandlerMixin {
     @Inject(method = "onGameJoin", at = @At("TAIL"))
     private void confluxmap$onGameJoin(final GameJoinS2CPacket packet, final CallbackInfo ci) {
-        //#if MC>=12002
+        //#if MC>=260400
+        //$$ // 26.4 stores per-block biomes in chunk sections and dropped the hashed biome-zoom seed
+        //$$ // from CommonPlayerSpawnInfo, so the fallback resolver relies on non-seed signals.
+        //$$ ClientWorldIdentityHandler.gameJoin(java.util.OptionalLong.empty());
+        //#elseif MC>=12002
         //$$ ClientWorldIdentityHandler.gameJoin(packet.commonPlayerSpawnInfo().seed());
         //#elseif MC>=11800
         //$$ ClientWorldIdentityHandler.gameJoin(packet.sha256Seed());
@@ -35,7 +39,9 @@ public abstract class ClientPlayNetworkHandlerMixin {
 
     @Inject(method = "onPlayerRespawn", at = @At("TAIL"))
     private void confluxmap$onPlayerRespawn(final PlayerRespawnS2CPacket packet, final CallbackInfo ci) {
-        //#if MC>=12002
+        //#if MC>=260400
+        //$$ ClientWorldIdentityHandler.respawn(java.util.OptionalLong.empty());
+        //#elseif MC>=12002
         //$$ ClientWorldIdentityHandler.respawn(packet.commonPlayerSpawnInfo().seed());
         //#else
         ClientWorldIdentityHandler.respawn(packet.getSha256Seed());

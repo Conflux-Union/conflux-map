@@ -574,7 +574,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
             ignored -> selectNextMarkerMode()
         ));
         markerModeButton.active = markerStyleSupported;
-        markerModeButton.visible = fullForm;
+        Widgets.setVisible(markerModeButton, fullForm);
         markerLabelField = new TextFieldWidget(
             this.textRenderer,
             centerX + WaypointEditLayout.MARKER_MODE_WIDTH + WaypointEditLayout.MARKER_GAP
@@ -638,7 +638,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
                 imagePreviewButton = addDrawableChild(Widgets.button(
                     left + WaypointEditLayout.MARKER_MODE_WIDTH + WaypointEditLayout.MARKER_GAP, rows.imageY(),
                     36, FIELD_HEIGHT, Texts.literal(""), button -> openImages()));
-                imagePreviewButton.visible = false;
+                Widgets.setVisible(imagePreviewButton, false);
             }
         }
 
@@ -653,9 +653,9 @@ public final class WaypointEditScreen extends ConfluxScreen {
             setDisabledTooltip(detailsButton, "confluxmap.screen.waypoints.star_read_only");
             addProductRow(footerLeft, detailsLayout.productY() - formScroll);
             for (var child : children()) {
-                if (child instanceof ClickableWidget widget) widget.visible &= inForm(widget);
+                if (child instanceof ClickableWidget widget) Widgets.setVisible(widget, Widgets.isVisible(widget) && inForm(widget));
             }
-            if (!nameField.visible) setFocused(null);
+            if (!Widgets.isVisible(nameField)) setFocused(null);
         }
         if (createTarget == CreateTarget.PUBLIC && editingId != null && metadataWorld != null
             && WebMapClient.flag("albumUpload")) {
@@ -786,7 +786,20 @@ public final class WaypointEditScreen extends ConfluxScreen {
         final IntSupplier color,
         final Runnable onPress
     ) {
-        //#if MC>=260100
+        //#if MC>=260400
+        //$$ addRenderableWidget(new Button(
+        //$$     x, y, SWATCH_SIZE, SWATCH_SIZE, Texts.literal(""),
+        //$$     b -> onPress.run(), narration -> narration.get()
+        //$$ ) {
+        //$$     @Override
+        //$$     protected void extractContents(final GuiGraphicsExtractor context) {
+        //$$         if (useVanillaButtonStyle()) {
+        //$$             extractDefaultSprite(context);
+        //$$         }
+        //$$         renderColorSwatch(GuiDraw.of(context), this, color.getAsInt());
+        //$$     }
+        //$$ });
+        //#elseif MC>=260100
         //$$ addRenderableWidget(new Button(
         //$$     x, y, SWATCH_SIZE, SWATCH_SIZE, Texts.literal(""),
         //$$     b -> onPress.run(), narration -> narration.get()
@@ -1014,11 +1027,11 @@ public final class WaypointEditScreen extends ConfluxScreen {
     ) {
         final boolean textMode = markerMode == WaypointMarkerMode.TEXT;
         markerLabelField.active = markerStyleSupported;
-        markerLabelField.visible = showMarkerStyle && textMode && inForm(markerLabelField);
+        Widgets.setVisible(markerLabelField, showMarkerStyle && textMode && inForm(markerLabelField));
         iconButton.active = markerStyleSupported;
-        iconButton.visible = showMarkerStyle && !textMode && inForm(iconButton);
+        Widgets.setVisible(iconButton, showMarkerStyle && !textMode && inForm(iconButton));
         clearIconButton.active = markerStyleSupported && !selectedIconItemId.isEmpty();
-        clearIconButton.visible = showMarkerStyle && !textMode && inForm(clearIconButton);
+        Widgets.setVisible(clearIconButton, showMarkerStyle && !textMode && inForm(clearIconButton));
     }
 
     private void openIconPicker() {
@@ -1456,7 +1469,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
         if (imagePreviewButton != null) {
             imagePreview.show(new cn.net.rms.confluxmap.core.waypoint.library.WaypointMediaService.Key(
                 metadataWorld, createTarget == CreateTarget.PUBLIC, metadataId));
-            imagePreviewButton.visible = inForm(imagePreviewButton) && imagePreview.ready();
+            Widgets.setVisible(imagePreviewButton, inForm(imagePreviewButton) && imagePreview.ready());
         }
         drawFormLabel(
             draw,
@@ -1510,7 +1523,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
             drawCenteredLabel(draw, Texts.translatable(errorKey).getString(), rowLayout.statusY());
         }
         drawSelectedItemIcon(draw);
-        if (imagePreviewButton != null && imagePreviewButton.visible) {
+        if (imagePreviewButton != null && Widgets.isVisible(imagePreviewButton)) {
             imagePreview.draw(draw, Widgets.x(imagePreviewButton) + 2, Widgets.y(imagePreviewButton) + 2, 32, FIELD_HEIGHT - 4);
         }
         drawFormScrollbar(draw);
@@ -1658,7 +1671,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
     }
 
     private void drawSelectedItemIcon(final GuiDraw draw) {
-        if (iconButton == null || !iconButton.visible) {
+        if (iconButton == null || !Widgets.isVisible(iconButton)) {
             return;
         }
         final ItemStack stack = WaypointMarkerRenderer.itemIcon(selectedIconItemId);

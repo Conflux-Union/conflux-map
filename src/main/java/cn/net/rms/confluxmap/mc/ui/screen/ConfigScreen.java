@@ -555,7 +555,7 @@ public final class ConfigScreen extends ConfluxScreen {
                     } else {
                         widget.setAlpha(Math.max(alpha, ConfluxScreen.WIDGET_ALPHA_FLOOR));
                         if (widget instanceof TextFieldWidget field) {
-                            field.visible = alpha >= ConfluxScreen.FIELD_VISIBLE_THRESHOLD;
+                            Widgets.setVisible(field, alpha >= ConfluxScreen.FIELD_VISIBLE_THRESHOLD);
                         }
                     }
                 }
@@ -589,7 +589,7 @@ public final class ConfigScreen extends ConfluxScreen {
                     // opaque zone while its row waits; see ConfluxScreen.WIDGET_ALPHA_FLOOR.
                     widget.setAlpha(Math.max(alpha, ConfluxScreen.WIDGET_ALPHA_FLOOR));
                     if (widget instanceof TextFieldWidget field) {
-                        field.visible = alpha >= ConfluxScreen.FIELD_VISIBLE_THRESHOLD;
+                        Widgets.setVisible(field, alpha >= ConfluxScreen.FIELD_VISIBLE_THRESHOLD);
                     }
                 }
             }
@@ -629,7 +629,7 @@ public final class ConfigScreen extends ConfluxScreen {
                     } else {
                         widget.setAlpha(1.0f);
                         if (widget instanceof TextFieldWidget field) {
-                            field.visible = true;
+                            Widgets.setVisible(field, true);
                         }
                     }
                 }
@@ -723,7 +723,7 @@ public final class ConfigScreen extends ConfluxScreen {
                 for (final ClickableWidget widget : slot.widgets()) {
                     widget.setAlpha(1.0f);
                     if (widget instanceof TextFieldWidget field) {
-                        field.visible = true;
+                        Widgets.setVisible(field, true);
                     }
                 }
             }

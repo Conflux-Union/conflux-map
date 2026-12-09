@@ -113,7 +113,7 @@ final class CandidateListUi {
 
     void layoutButton(final int index, final ButtonWidget waypointButton) {
         final boolean visible = isVisible(index);
-        waypointButton.visible = visible;
+        Widgets.setVisible(waypointButton, visible);
         if (visible) {
             Widgets.setY(waypointButton, waypointButtonY(index));
         }

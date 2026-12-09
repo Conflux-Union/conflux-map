@@ -3,7 +3,9 @@ package cn.net.rms.confluxmap.server;
 import cn.net.rms.confluxmap.compat.Regs;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.predict.CubiomesBiomeIds;
+//#if MC<260400
 import java.util.HashMap;
+//#endif
 import java.util.IdentityHashMap;
 import java.util.Map;
 import net.minecraft.block.Block;
@@ -29,10 +31,12 @@ final class WorldChunkColumnSource implements ChunkColumnSource {
     private final int startZ;
     private final BlockPos.Mutable pos = new BlockPos.Mutable();
     private final Map<Block, String> blockNames = new IdentityHashMap<>();
+    //#if MC<260400
     private final Map<BiomeSample, Integer> biomeIds = new HashMap<>();
 
     private record BiomeSample(int x, int y, int z) {
     }
+    //#endif
 
     WorldChunkColumnSource(final ServerWorld world, final WorldChunk chunk, final long revision) {
         this.world = world;
@@ -118,10 +122,16 @@ final class WorldChunkColumnSource implements ChunkColumnSource {
     public int biomeIdAt(final int x, final int y, final int z) {
         final int worldX = startX + x;
         final int worldZ = startZ + z;
+        //#if MC>=260400
+        //$$ // 26.4 stores per-block biomes in each section, so quart caching would alias neighbors.
+        //$$ final Identifier id = Regs.chunkBiomeIdAt(world, chunk, worldX, y, worldZ);
+        //$$ return id == null ? 1 : CubiomesBiomeIds.idForName(id.getPath()).orElse(1);
+        //#else
         final BiomeSample sample = new BiomeSample(worldX >> 2, y >> 2, worldZ >> 2);
         return biomeIds.computeIfAbsent(sample, ignored -> {
             final Identifier id = Regs.chunkBiomeIdAt(world, chunk, worldX, y, worldZ);
             return id == null ? 1 : CubiomesBiomeIds.idForName(id.getPath()).orElse(1);
         });
+        //#endif
     }
 }

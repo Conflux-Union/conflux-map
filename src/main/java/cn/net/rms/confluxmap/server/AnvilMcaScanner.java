@@ -188,7 +188,12 @@ public final class AnvilMcaScanner {
             if (rawNbt == null) {
                 return null;
             }
-            final NativeChunkNbtScanner.Chunk nativeChunk = nativeEnabled
+            final boolean useNative = nativeEnabled
+                //#if MC>=260400
+                //$$ && NativeChunkNbtScanner.supports264ChunkFormat()
+                //#endif
+                ;
+            final NativeChunkNbtScanner.Chunk nativeChunk = useNative
                 ? NativeChunkNbtScanner.scan(rawNbt, rawNbt.length, lod)
                 : null;
             if (nativeChunk != null) {

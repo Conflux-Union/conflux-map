@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.mc.ui.world;
 
+import cn.net.rms.confluxmap.core.util.Clamp;
 import net.minecraft.util.math.MathHelper;
 
 /**
@@ -50,7 +51,7 @@ final class WaypointLabelMetrics {
 
     /** Apparent (post-perspective) label size as a fraction of the legacy constant screen size. */
     static float labelScreenScaleFactor(final double renderedDistance) {
-        return (float) MathHelper.clamp(
+        return (float) Clamp.clamp(
             LABEL_REFERENCE_DISTANCE / Math.max(renderedDistance, 0.001),
             LABEL_FAR_SCREEN_FLOOR, 1.0
         );
@@ -69,7 +70,7 @@ final class WaypointLabelMetrics {
     static float labelWorldScaleMult(final double renderedDistance, final float easedTargetProgress) {
         final double perspective = labelScreenScaleFactor(renderedDistance);
         final double screenFactor = MathHelper.lerp(easedTargetProgress, perspective, 1.0);
-        return (float) MathHelper.clamp(
+        return (float) Clamp.clamp(
             (renderedDistance / LABEL_REFERENCE_DISTANCE) * screenFactor, 0.0, LABEL_MAX_SCALE_MULT
         );
     }

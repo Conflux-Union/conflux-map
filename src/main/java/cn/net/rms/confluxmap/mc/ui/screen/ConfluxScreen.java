@@ -135,7 +135,7 @@ public abstract class ConfluxScreen extends Screen {
             if (child instanceof ClickableWidget widget && !(child instanceof SelfFadingWidget)) {
                 widget.setAlpha(Math.max(alpha, WIDGET_ALPHA_FLOOR));
                 if (widget instanceof TextFieldWidget field) {
-                    field.visible = alpha >= FIELD_VISIBLE_THRESHOLD;
+                    Widgets.setVisible(field, alpha >= FIELD_VISIBLE_THRESHOLD);
                 }
             }
         }
@@ -313,7 +313,51 @@ public abstract class ConfluxScreen extends Screen {
         }
     }
 
-    //#if MC>=260100
+    //#if MC>=260400
+    //$$ @Override
+    //$$ public final void extractRenderState(final GuiGraphicsExtractor context) {
+    //$$     final int mouseX = context.mouseX();
+    //$$     final int mouseY = context.mouseY();
+    //$$     final float tickDelta = context.partialTicks();
+    //$$     final GuiDraw draw = GuiDraw.of(context);
+    //$$     renderBackdrop(draw, tickDelta);
+    //$$     final boolean revealFrame = beginRevealFrame(draw);
+    //$$     try {
+    //$$         renderContents(draw, mouseX, mouseY, tickDelta);
+    //$$         // 26.4 moved mouse coordinates and frame delta onto GuiGraphicsExtractor while keeping
+    //$$         // the background-before-widgets extraction order.
+    //$$         renderingVanillaWidgets = true;
+    //$$         try {
+    //$$             super.extractRenderState(context);
+    //$$         } finally {
+    //$$             renderingVanillaWidgets = false;
+    //$$         }
+    //$$         renderAfterWidgets(draw, mouseX, mouseY, tickDelta);
+    //$$         renderDisabledTooltip(draw, mouseX, mouseY);
+    //$$         renderLocationMenuTooltip(draw, mouseX, mouseY);
+    //$$     } finally {
+    //$$         if (revealFrame) {
+    //$$             endRevealFrame(draw);
+    //$$         }
+    //$$     }
+    //$$ }
+    //$$
+    //$$ @Override
+    //$$ public final void extractBackground(final GuiGraphicsExtractor context) {
+    //$$     if (!renderingVanillaWidgets && usesVanillaBackground()) {
+    //$$         renderVanillaBackground(context, context.mouseX(), context.mouseY(), context.partialTicks());
+    //$$     }
+    //$$ }
+    //$$
+    //$$ protected void renderVanillaBackground(
+    //$$     final GuiGraphicsExtractor context,
+    //$$     final int mouseX,
+    //$$     final int mouseY,
+    //$$     final float tickDelta
+    //$$ ) {
+    //$$     super.extractBackground(context);
+    //$$ }
+    //#elseif MC>=260100
     //$$ @Override
     //$$ public final void extractRenderState(
     //$$     final GuiGraphicsExtractor context,
@@ -712,7 +756,7 @@ public abstract class ConfluxScreen extends Screen {
         disabledTooltipKeys.entrySet().removeIf(entry -> !children().contains(entry.getKey()));
         for (final Map.Entry<ClickableWidget, String> entry : disabledTooltipKeys.entrySet()) {
             final ClickableWidget widget = entry.getKey();
-            if (widget.visible && !widget.active && pointerOver(widget, mouseX, mouseY)) {
+            if (Widgets.isVisible(widget) && !widget.active && pointerOver(widget, mouseX, mouseY)) {
                 draw.drawTooltip(
                     this,
                     this.textRenderer,
@@ -774,7 +818,7 @@ public abstract class ConfluxScreen extends Screen {
         hoverTooltips.entrySet().removeIf(entry -> !children().contains(entry.getKey()));
         for (final Map.Entry<ClickableWidget, Supplier<Text>> entry : hoverTooltips.entrySet()) {
             final ClickableWidget widget = entry.getKey();
-            if (widget.visible && pointerOver(widget, mouseX, mouseY)) {
+            if (Widgets.isVisible(widget) && pointerOver(widget, mouseX, mouseY)) {
                 draw.drawTooltip(
                     this,
                     this.textRenderer,

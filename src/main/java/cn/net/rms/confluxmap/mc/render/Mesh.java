@@ -29,6 +29,10 @@ import net.minecraft.client.render.Tessellator;
 import net.minecraft.client.render.VertexFormats;
 
 //#if MC>=260100
+//#if MC>=260400
+//$$ import net.minecraft.client.gui.GuiPipeline;
+//$$ import net.minecraft.client.renderer.RenderPassLayouts;
+//#endif
 //$$ import net.minecraft.client.gui.navigation.ScreenRectangle;
 //$$ import net.minecraft.client.renderer.state.gui.GuiRenderState;
 //$$ import net.minecraft.client.renderer.state.gui.GuiElementRenderState;
@@ -302,6 +306,22 @@ public final class Mesh {
 
     //#if MC>=12105
     //$$ /** Finishes a {@link #beginGui} batch: recorded for the GUI renderer, or drawn on the spot. */
+    //#if MC>=260400
+    //$$ public void drawGui(final GuiPipeline pipeline) {
+    //$$     if (buffer == null) {
+    //$$         guiState.addGuiElement(new CapturedGuiElement(
+    //$$             pipeline,
+    //$$             TextureBinds.guiTextureSetup(textured),
+    //$$             RenderTargetState.guiScissor(),
+    //$$             vertices,
+    //$$             vertexCount,
+    //$$             textured
+    //$$         ));
+    //$$         return;
+    //$$     }
+    //$$     draw(pipeline.pipeline());
+    //$$ }
+    //#else
     //$$ public void drawGui(final RenderPipeline pipeline) {
     //#if MC>=260100
     //$$     if (buffer == null) {
@@ -330,6 +350,7 @@ public final class Mesh {
     //#endif
     //$$     draw(pipeline);
     //$$ }
+    //#endif
     //$$
     //$$ /** Uploads and draws the batch through the pipeline-based renderer. */
     //$$ public void draw(final RenderPipeline pipeline) {
@@ -343,16 +364,24 @@ public final class Mesh {
     //$$         );
     //$$         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
     //$$             () -> "Conflux Map immediate " + pipeline.getLocation(),
+    //#if MC>=260400
+    //$$             target.hasDepth() ? RenderPassLayouts.COLOR_DEPTH : RenderPassLayouts.COLOR_ONLY,
+    //#endif
     //$$             target.getColorTextureView(),
     //$$             Optional.empty(),
     //#if MC>=260300
     //$$             // 26.3 replaced RenderTarget.useDepth with hasDepth(); the pipeline must be
-    //$$             // compiled through the game's fallback cache before setPipeline accepts it,
-    //$$             // flattenSamplers became flattenUniforms, and bindTexture became setUniform.
+    //$$             // compiled before setPipeline accepts it (26.4 exposes getCompiledPipeline
+    //$$             // per subpass directly), flattenSamplers became flattenUniforms, and
+    //$$             // bindTexture became setUniform.
     //$$             target.hasDepth() ? target.getDepthTextureView() : null,
     //$$             OptionalDouble.empty()
     //$$         )) {
+    //#if MC>=260400
+    //$$             pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline, pass.activeSubpass()));
+    //#else
     //$$             pass.setPipeline(RenderTargetState.compiled(pipeline));
+    //#endif
     //$$             RenderSystem.bindDefaultUniforms(pass);
     //$$             pass.setUniform("DynamicTransforms", dynamicTransforms);
     //$$             pass.setVertexBuffer(0, info.vertexBuffer().slice());
@@ -496,7 +525,11 @@ public final class Mesh {
     //$$  */
     //#if MC>=260100
     //$$ private static final class CapturedGuiElement implements GuiElementRenderState {
+    //#if MC>=260400
+    //$$     private final GuiPipeline pipeline;
+    //#else
     //$$     private final RenderPipeline pipeline;
+    //#endif
     //$$     private final TextureSetup textureSetup;
     //$$     private final ScreenRectangle scissorArea;
     //$$     private final ScreenRectangle bounds;
@@ -505,7 +538,11 @@ public final class Mesh {
     //$$     private final boolean textured;
     //$$
     //$$     CapturedGuiElement(
+    //#if MC>=260400
+    //$$         final GuiPipeline pipeline,
+    //#else
     //$$         final RenderPipeline pipeline,
+    //#endif
     //$$         final TextureSetup textureSetup,
     //$$         final ScreenRectangle scissorArea,
     //$$         final float[] vertices,
@@ -522,7 +559,11 @@ public final class Mesh {
     //$$     }
     //$$
     //$$     @Override
+    //#if MC>=260400
+    //$$     public GuiPipeline pipeline() {
+    //#else
     //$$     public RenderPipeline pipeline() {
+    //#endif
     //$$         return pipeline;
     //$$     }
     //$$

@@ -10,6 +10,7 @@ import cn.net.rms.confluxmap.core.model.ChunkSnapshotArrays;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.util.Argb;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import cn.net.rms.confluxmap.mc.color.BiomeTintResolver;
 import cn.net.rms.confluxmap.mc.color.SpriteColorSampler;
 import cn.net.rms.confluxmap.core.terrain.CaveChunkResult;
@@ -33,7 +34,6 @@ import net.minecraft.state.property.Properties;
 import net.minecraft.tag.BlockTags;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.Heightmap;
 import net.minecraft.world.LightType;
 import net.minecraft.world.chunk.ChunkSection;
@@ -647,7 +647,7 @@ public final class McChunkSnapshotFactory {
     ) {
         final int worldX = baseX + localX;
         final int worldZ = baseZ + localZ;
-        final int clampedPivot = MathHelper.clamp(pivotY, worldMinY, worldMaxY - 1);
+        final int clampedPivot = Clamp.clamp(pivotY, worldMinY, worldMaxY - 1);
 
         pos.set(worldX, clampedPivot, worldZ);
         final boolean pivotOpen = isOpenForFloorScan(collapse(chunk.getBlockState(pos)), world, pos);
@@ -941,9 +941,9 @@ public final class McChunkSnapshotFactory {
     ) {
         pos.set(worldX, Math.min(y + 1, topY - 1), worldZ);
         //#if MC>=260100
-        //$$ return (byte) Mth.clamp(world.getBrightness(LightLayer.BLOCK, pos), 0, 15);
+        //$$ return (byte) Clamp.clamp(world.getBrightness(LightLayer.BLOCK, pos), 0, 15);
         //#else
-        return (byte) MathHelper.clamp(world.getLightLevel(LightType.BLOCK, pos), 0, 15);
+        return (byte) Clamp.clamp(world.getLightLevel(LightType.BLOCK, pos), 0, 15);
         //#endif
     }
 

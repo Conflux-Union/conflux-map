@@ -46,7 +46,7 @@ import net.minecraft.client.MinecraftClient;
 //#if MC>=12000
 //$$ import net.minecraft.client.gui.DrawContext;
 //#endif
-//#if MC>=12100
+//#if MC>=12100 && MC<260400
 //$$ import net.minecraft.client.render.RenderTickCounter;
 //#endif
 import net.minecraft.client.util.math.MatrixStack;
@@ -146,7 +146,12 @@ public final class MinimapHudRenderer {
      * call lives in {@link MinimapTilePainter#beginFrame()} - see its javadoc for
      * why this HUD callback is the single call site.
      */
-    //#if MC>=260100
+    //#if MC>=260400
+    //$$ private void render(final GuiGraphicsExtractor context) {
+    //$$     final GuiDraw draw = GuiDraw.of(context);
+    //$$     final PoseStack matrices = draw.matrices();
+    //$$     final float tickDelta = context.deltaTracker().getGameTimeDeltaPartialTick(false);
+    //#elseif MC>=260100
     //$$ private void render(final GuiGraphicsExtractor context, final DeltaTracker tickCounter) {
     //$$     final GuiDraw draw = GuiDraw.of(context);
     //$$     final PoseStack matrices = draw.matrices();
