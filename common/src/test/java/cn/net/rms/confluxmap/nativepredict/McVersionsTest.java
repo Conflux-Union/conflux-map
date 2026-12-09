@@ -24,6 +24,15 @@ class McVersionsTest {
     }
 
     @Test
+    void minecraft264RidesMc263UntilCubiomesAddsADedicatedEntry() {
+        assertEquals(35, McVersions.toCubiomes("26.4").orElseThrow());
+        assertEquals(35, McVersions.toCubiomes("26.4.1").orElseThrow());
+        final int selection = McVersions.selectionIndex("26.4");
+        assertEquals("26.3-26.4", McVersions.selections().get(selection).label());
+        assertEquals("26.3", McVersions.selections().get(selection).worldgenVersion());
+    }
+
+    @Test
     void post125ReleasesResolveToTheirExactCubiomesEntries() {
         // The cubiomes 26.3 merge gave 1.21.6/9/11 their own enum entries; patches of a drop
         // ride that drop's entry (1.21.7/1.21.8 -> 1.21.6, 1.21.10 -> 1.21.9).

@@ -610,7 +610,8 @@ static int cfxParseLevel(CfxNbtReader *reader, CfxChunkNbt *chunk, int legacy) {
         if (type == NBT_END)
             return 1;
         const CfxSlice name = cfxNbtString(reader);
-        if (type == NBT_STRING && cfxSliceEquals(name, "Status")) {
+        if (type == NBT_STRING
+            && (cfxSliceEquals(name, "Status") || cfxSliceEquals(name, "status"))) {
             const CfxSlice status = cfxNbtString(reader);
             chunk->full = cfxSliceEquals(status, "full") || cfxSliceEquals(status, "minecraft:full");
         } else if (type == NBT_LONG && cfxSliceEquals(name, "LastUpdate")) {
@@ -645,7 +646,8 @@ static int cfxParseRoot(CfxNbtReader *reader, CfxChunkNbt *chunk) {
         if (type == NBT_COMPOUND && cfxSliceEquals(name, "Level")) {
             chunk->bottom_y = 0;
             cfxParseLevel(reader, chunk, 1);
-        } else if (type == NBT_STRING && cfxSliceEquals(name, "Status")) {
+        } else if (type == NBT_STRING
+            && (cfxSliceEquals(name, "Status") || cfxSliceEquals(name, "status"))) {
             const CfxSlice status = cfxNbtString(reader);
             chunk->full = cfxSliceEquals(status, "full") || cfxSliceEquals(status, "minecraft:full");
         } else if (type == NBT_LONG && cfxSliceEquals(name, "LastUpdate")) {
@@ -839,13 +841,18 @@ static int cfxBiomeAt(
     int local_y = y % 16;
     if (local_y < 0)
         local_y += 16;
-    const int index = (((local_y >> 2) * 4 + (z >> 2)) * 4) + (x >> 2);
     int palette = 0;
     if (section->biome_data.count != 0) {
         int ok = 1;
         int bits = cfxBitsFor(section->biome_count);
         if (bits < 1)
             bits = 1;
+        const int per_word = 64 / bits;
+        const int block_words = (4096 + per_word - 1) / per_word;
+        /* 26.4 widened section.biomes from 4x4x4 (64 entries) to 16x16x16 (4096 entries). */
+        const int index = section->biome_data.count >= block_words
+            ? (local_y * 16 + z) * 16 + x
+            : (((local_y >> 2) * 4 + (z >> 2)) * 4) + (x >> 2);
         palette = cfxPacked(&section->biome_data, bits, index, &ok);
         if (!ok)
             return 1;

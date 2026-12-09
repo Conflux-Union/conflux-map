@@ -201,6 +201,8 @@ class CubiomesSourceParityTest {
         patchRiders.put("1.21.10", "MC_1_21_9");
         patchRiders.put("26.1.1", "MC_26_1");
         patchRiders.put("26.1.2", "MC_26_1");
+        // 26.4 rides MC_26_3 until the vendored cubiomes submodule ships MC_26_4.
+        patchRiders.put("26.4", "MC_26_3");
         for (final Map.Entry<String, String> rider : patchRiders.entrySet()) {
             assertEquals(versionEnumIds.get(rider.getValue()).intValue(),
                 McVersions.toCubiomes(rider.getKey()).orElseThrow(),

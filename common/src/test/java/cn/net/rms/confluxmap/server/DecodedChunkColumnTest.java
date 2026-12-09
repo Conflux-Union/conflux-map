@@ -76,6 +76,40 @@ class DecodedChunkColumnTest {
     }
 
     @Test
+    void perBlockBiomesAreDecodedFrom16x16x16Data() {
+        // 5-entry palette needs 3 bits (21 entries per 64-bit word -> 196 words for 4096 blocks).
+        final int[] palette = new int[] {1, 2, 4, 6, 12};
+        final long[] data = pack(3, 4096, index -> switch (index) {
+            case 0 -> 0;                  // (0, 0, 0)
+            case 1 -> 1;                  // (1, 0, 0) - same 4x4x4 quart as (0, 0, 0)
+            case 16 -> 2;                 // (0, 0, 1) - same 4x4x4 quart as (0, 0, 0)
+            case 256 -> 3;                // (0, 1, 0) - same 4x4x4 quart as (0, 0, 0)
+            case 4095 -> 4;               // (15, 15, 15)
+            default -> 0;
+        });
+        assertEquals(196, data.length);
+        final Section section = new Section(
+            0,
+            new String[] {"minecraft:air"},
+            new SurfaceKind[] {SurfaceKind.UNKNOWN},
+            new long[0],
+            4,
+            palette,
+            data,
+            3,
+            new byte[0]
+        );
+
+        final TestColumn column = new TestColumn(List.of(section));
+
+        assertEquals(1, column.biomeIdAt(0, 0, 0));
+        assertEquals(2, column.biomeIdAt(1, 0, 0));
+        assertEquals(4, column.biomeIdAt(0, 0, 1));
+        assertEquals(6, column.biomeIdAt(0, 1, 0));
+        assertEquals(12, column.biomeIdAt(15, 15, 15));
+    }
+
+    @Test
     void sectionYBelowTheLowestSectionIsAir() {
         final Section section = new Section(
             0,

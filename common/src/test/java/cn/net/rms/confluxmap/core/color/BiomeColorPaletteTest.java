@@ -44,6 +44,7 @@ class BiomeColorPaletteTest {
     void modernVanillaBiomesKeepTheirIdentityColor() {
         assertEquals(0xFFDF6827, BiomeColorPalette.color("minecraft:dappled_forest"));
         assertEquals(0xFFABA64F, BiomeColorPalette.color("minecraft:sulfur_caves"));
+        assertEquals(0xFF6B9EB5, BiomeColorPalette.color("minecraft:ice_caves"));
         assertEquals(
             BiomeColorPalette.color("minecraft:dappled_forest"),
             BiomeColorPalette.colorForCubiomes(188)

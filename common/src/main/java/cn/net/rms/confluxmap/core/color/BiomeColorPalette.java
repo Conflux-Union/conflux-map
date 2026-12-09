@@ -98,6 +98,7 @@ public final class BiomeColorPalette {
             case "dripstone_caves" -> 0xFF76685B;
             case "lush_caves" -> 0xFF4E8A59;
             case "sulfur_caves" -> 0xFFABA64F;
+            case "ice_caves" -> 0xFF6B9EB5;
             case "deep_dark" -> 0xFF33434A;
             case "the_end", "small_end_islands", "end_midlands", "end_highlands", "end_barrens" -> 0xFF929567;
             case "nether_wastes" -> 0xFFA45A4E;
