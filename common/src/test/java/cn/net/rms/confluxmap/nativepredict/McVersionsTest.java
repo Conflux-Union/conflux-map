@@ -24,12 +24,12 @@ class McVersionsTest {
     }
 
     @Test
-    void minecraft264RidesMc263UntilCubiomesAddsADedicatedEntry() {
-        assertEquals(35, McVersions.toCubiomes("26.4").orElseThrow());
-        assertEquals(35, McVersions.toCubiomes("26.4.1").orElseThrow());
+    void minecraft264UsesItsPinnedCubiomesGenerator() {
+        assertEquals(36, McVersions.toCubiomes("26.4").orElseThrow());
+        assertEquals(36, McVersions.toCubiomes("26.4.1").orElseThrow());
         final int selection = McVersions.selectionIndex("26.4");
-        assertEquals("26.3-26.4", McVersions.selections().get(selection).label());
-        assertEquals("26.3", McVersions.selections().get(selection).worldgenVersion());
+        assertEquals("26.4", McVersions.selections().get(selection).label());
+        assertEquals("26.4", McVersions.selections().get(selection).worldgenVersion());
     }
 
     @Test

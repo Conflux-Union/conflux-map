@@ -158,6 +158,7 @@ public final class CubiomesBiomeIds {
         put(186, "pale_garden");
         put(187, "sulfur_caves");
         put(188, "dappled_forest");
+        put(189, "ice_caves");
 
         alias(12, "snowy_plains");
         alias(155, "old_growth_birch_forest");

@@ -196,7 +196,7 @@ typedef struct {
      * context. */
     struct {
         char *name;
-        LootTableContext *table;
+        const LootTableContext *table;
     } lootCache[CFX_LOOT_CACHE_SLOTS];
     int lootCacheCount;
     int lootCacheNext;
@@ -389,13 +389,13 @@ typedef struct {
     int minEvaluated; /* levels [minEvaluated, 32] hold values; 33 = none */
 } CfxLazyColumn;
 
-/* Vanilla's 1.17 biome-depth blend weights (generator.c biome_kernel). */
+/* Vanilla's 1.17 biome-depth blend weights (generator.c biome_kernel: 10 / sqrt(i^2 + j^2 + 0.2)). */
 static const float cfxBiomeKernel[25] = {
-    3.302044127F, 4.104975761F, 4.545454545F, 4.104975761F, 3.302044127F,
-    4.104975761F, 6.194967155F, 8.333333333F, 6.194967155F, 4.104975761F,
-    4.545454545F, 8.333333333F, 50.00000000F, 8.333333333F, 4.545454545F,
-    4.104975761F, 6.194967155F, 8.333333333F, 6.194967155F, 4.104975761F,
-    3.302044127F, 4.104975761F, 4.545454545F, 4.104975761F, 3.302044127F,
+    3.492151499F, 4.385290146F, 4.879500389F, 4.385290146F, 3.492151499F,
+    4.385290146F, 6.741998196F, 9.128708839F, 6.741998196F, 4.385290146F,
+    4.879500389F, 9.128708839F, 22.36067963F, 9.128708839F, 4.879500389F,
+    4.385290146F, 6.741998196F, 9.128708839F, 6.741998196F, 4.385290146F,
+    3.492151499F, 4.385290146F, 4.879500389F, 4.385290146F, 3.492151499F,
 };
 
 typedef struct {
@@ -762,7 +762,7 @@ JNIEXPORT jlong JNICALL Java_cn_net_rms_confluxmap_nativepredict_CubiomesNative_
     ctx->dim = (int) dim;
     setupGenerator(&ctx->g, ctx->mc, (uint32_t) flags);
     applySeed(&ctx->g, ctx->dim, (uint64_t) seed);
-    initSurfaceNoise(&ctx->sn, ctx->dim, (uint64_t) seed);
+    initSurfaceNoise(&ctx->sn, ctx->dim, (uint64_t) seed, ctx->mc);
     return (jlong) (intptr_t) ctx;
 }
 
@@ -3353,7 +3353,7 @@ static int cfxIsViableStructure(
 ) {
     if (structType == Nether_Fossil && ctx->mc >= MC_1_17) {
         if (!ctx->netherNoiseReady) {
-            initBlendedNoise(&ctx->netherNoise, ctx->g.seed, DIM_NETHER);
+            initBlendedNoise(&ctx->netherNoise, ctx->g.seed, DIM_NETHER, ctx->mc);
             ctx->netherNoiseReady = 1;
         }
         return isViableNetherFossilPos(&ctx->g, &ctx->netherNoise, blockX, blockZ);
@@ -3714,14 +3714,14 @@ JNIEXPORT jint JNICALL Java_cn_net_rms_confluxmap_nativepredict_CubiomesNative_c
 /* The cfxRollChestLoot table memo: init_loot_table_name is the expensive
  * part, so a per-handle hit skips it. Tables the library cannot serve at this
  * context's version return NULL and are never cached. */
-static LootTableContext *cfxLootTableFor(CfxContext *ctx, const char *name) {
+static const LootTableContext *cfxLootTableFor(CfxContext *ctx, const char *name) {
     int slot;
     for (slot = 0; slot < ctx->lootCacheCount; slot++) {
         if (strcmp(ctx->lootCache[slot].name, name) == 0) {
             return ctx->lootCache[slot].table;
         }
     }
-    LootTableContext *table = NULL;
+    const LootTableContext *table = NULL;
     if (!init_loot_table_name(&table, name, ctx->mc)) {
         return NULL;
     }
@@ -3886,20 +3886,23 @@ JNIEXPORT jint JNICALL Java_cn_net_rms_confluxmap_nativepredict_CubiomesNative_c
     if (tableName == NULL) {
         return -2;
     }
-    LootTableContext *ltc = cfxLootTableFor(ctx, tableName);
+    const LootTableContext *ltc = cfxLootTableFor(ctx, tableName);
     (*env)->ReleaseStringUTFChars(env, lootTable, tableName);
     if (ltc == NULL) {
         return -1;
     }
 
-    set_loot_seed(ltc, (uint64_t) lootSeed);
-    generate_loot(ltc);
+    LootTableState lootState;
+    memset(&lootState, 0, sizeof(lootState));
+    set_loot_prng_type(&lootState, JAVA_RANDOM);
+    set_loot_seed(&lootState, (uint64_t) lootSeed);
+    generate_loot(ltc, &lootState);
 
     /* generated_items/enchantments sizes come off the fork's structs, so a
      * capacity bump there cannot overflow the shim's walks. */
     const int stackStorage =
-        (int) (sizeof ltc->generated_items / sizeof ltc->generated_items[0]);
-    int stacks = ltc->generated_item_count;
+        (int) (sizeof lootState.generated_items / sizeof lootState.generated_items[0]);
+    int stacks = lootState.generated_item_count;
     if (stacks < 0) {
         stacks = 0;
     }
@@ -3925,7 +3928,7 @@ JNIEXPORT jint JNICALL Java_cn_net_rms_confluxmap_nativepredict_CubiomesNative_c
     int status = 0;
     int enchWritten = 0;
     for (int i = 0; i < written && status == 0; i++) {
-        const ItemStack *stack = &ltc->generated_items[i];
+        const ItemStack *stack = &lootState.generated_items[i];
         if (i < itemCountCap) {
             itemCounts[i] = (jint) stack->count;
         }

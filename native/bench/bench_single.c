@@ -50,7 +50,7 @@ int main(void) {
     ctx.dim = DIM_OVERWORLD;
     setupGenerator(&ctx.g, ctx.mc, 0);
     applySeed(&ctx.g, ctx.dim, BENCH_SEED);
-    initSurfaceNoise(&ctx.sn, ctx.dim, BENCH_SEED);
+    initSurfaceNoise(&ctx.sn, ctx.dim, BENCH_SEED, ctx.mc);
 
     const int lod_strides[5] = {1, 2, 4, 8, 16};
 

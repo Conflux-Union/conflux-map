@@ -1,17 +1,17 @@
 upstream: https://github.com/Cubitect/cubiomes (active line: xpple/cubiomes master)
 fork:     https://github.com/Conflux-Union/cubiomes (this project's fork)
-commit:   954000e106d178019b7acb0002212459325d0ad6
-commit date: 2026-11-12T00:29:07+08:00
+commit:   9f58ee882c42681c4e58a4ccbd5223b2fa879206
+commit date: 2026-12-10T10:20:54+08:00
 pinned via: native/cubiomes git submodule (converted from a vendored copy on 2026-07-17)
 license: MIT (see native/cubiomes/LICENSE)
 
-Merge state: fork master = upstream xpple/master (5815e4f "Add 26.3 support
-(#29)") merged on top of our feature line; the pin sits on the
-feat/gpu-opencl branch (same feature line, twenty-one GPU commits on top of
-07f8282). Upstream changes folded in:
-the renderpearl-independent C-side terrain refactor (terrainnoise/carver
-split, uint8_t block columns), loot salt configs, the ctest suite, and
-MC_26_3 (btree263 biome tree, abandoned camps).
+Merge state: fork feat/26.4-support = upstream xpple/master (c469489, including
+6acba4b "26.4 update (#51)") merged on top of our GPU/feature line (954000e),
+plus GPU btree264 + MC-262252 distance bias support (9f58ee8). Upstream changes
+folded in: MC_26_4, ice_caves, btree264, MC-262252 distance fix, 26.4 ores and
+igloo loot, SHIFT_UP_EPSILON samplePerlin117, End rings removal on 26.3+,
+ocean ruin loot, mineshaft/fossil support, immutable LootTableContext +
+LootTableState, and Voronoi/loot fixes.
 
 Fork contents kept on top of upstream master:
   - 32a7299 "add 1.17 terrain feature queries" (this project's own addition)
@@ -208,7 +208,8 @@ Files compiled from this commit by buildNativesHost/buildNativesAll
   gpu.c/h, gpu_cl_kernels.h, opencl_host.c/h,
   tables/btree18.h, tables/btree192.h, tables/btree19.h,
   tables/btree20.h, tables/btree21wd.h, tables/btree215.h,
-  tables/btree262.h, tables/btree263.h
+  tables/btree262.h, tables/btree263.h, tables/btree264.h, xrms.c, sin.c,
+  features/mineshaft.c/h, features/ocean_ruin.c/h, features/overworld_fossil.c/h
 
 Not compiled (utilities/tests/docs present in the submodule but unused by
 this project): quadbase.c/h, xradv.c, carver.c/h, tests.c, tests/,

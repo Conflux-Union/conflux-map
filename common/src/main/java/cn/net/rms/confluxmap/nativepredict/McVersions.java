@@ -78,12 +78,10 @@ public final class McVersions {
         putSelection(selections, 33, "26.1-26.1.2", "26.1", "26.1.1", "26.1.2");
         // 26.2 adds the Chaos Cubed worldgen family, including sulfur caves.
         putSelection(selections, 34, "26.2", "26.2");
-        // 26.3 adds abandoned camps and shifts the biome tree (btree263). 26.4 rides MC_26_3
-        // until the vendored cubiomes submodule adds a dedicated MC_26_4 entry; keep the stored
-        // selection version pinned to "26.3" so saved configs do not silently shift when MC_26_4
-        // splits out later.
-        putSelection(selections, 35, "26.3-26.4", "26.3");
-        put(35, "26.4");
+        // 26.3 adds abandoned camps and shifts the biome tree (btree263).
+        putSelection(selections, 35, "26.3", "26.3");
+        // 26.4 adds ice caves (btree264) and fixes Climate.Parameter#distance (MC-262252).
+        putSelection(selections, 36, "26.4", "26.4");
         SELECTIONS = List.copyOf(selections);
     }
 

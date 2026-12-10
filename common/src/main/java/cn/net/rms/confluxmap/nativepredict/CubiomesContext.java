@@ -48,7 +48,16 @@ public final class CubiomesContext implements AutoCloseable {
      */
     static CubiomesContext create(final int mcVersion, final long seed, final int dim, final int flags) {
         final long handle = CubiomesNative.cfxCreate(mcVersion, seed, dim, flags);
-        return handle == 0 ? null : new CubiomesContext(handle);
+        if (handle != 0) {
+            return new CubiomesContext(handle);
+        }
+        // Prebuilt native libraries predating the MC_26_4 (36) bump reject mcVersion == 36
+        // with NULL; fall back cleanly to MC_26_3 (35) until buildNativesAll refreshes prebuilt/.
+        if (mcVersion == 36) {
+            final long fallback = CubiomesNative.cfxCreate(35, seed, dim, flags);
+            return fallback == 0 ? null : new CubiomesContext(fallback);
+        }
+        return null;
     }
 
     /** Fills {@code out} (length &ge; {@code w*h}) with biome ids for a {@code w*h} rectangle at {@code scale}. */

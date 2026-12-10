@@ -1834,7 +1834,7 @@ int cfxWebInit(int mcVersion, int64_t seed, int dim, int flags)
     memset(&surfaceNoise, 0, sizeof(surfaceNoise));
     setupGenerator(&generator, mcVersion, (uint32_t) flags);
     applySeed(&generator, dim, (uint64_t) seed);
-    initSurfaceNoise(&surfaceNoise, dim, (uint64_t) seed);
+    initSurfaceNoise(&surfaceNoise, dim, (uint64_t) seed, mcVersion);
     worldSeed = (uint64_t) seed;
     mc = mcVersion;
     dimension = dim;

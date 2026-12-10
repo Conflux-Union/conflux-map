@@ -66,7 +66,7 @@ int main(void)
         ctx.dim = DIM_OVERWORLD;
         setupGenerator(&ctx.g, ctx.mc, 0);
         applySeed(&ctx.g, ctx.dim, (uint64_t) seeds[si]);
-        initSurfaceNoise(&ctx.sn, ctx.dim, (uint64_t) seeds[si]);
+        initSurfaceNoise(&ctx.sn, ctx.dim, (uint64_t) seeds[si], ctx.mc);
         if (cfxWebInit(MC_1_17, seeds[si], DIM_OVERWORLD, 0) != CFX_WEB_OK)
         {
             printf("cfxWebInit failed for seed %lld\n", (long long) seeds[si]);
@@ -132,7 +132,7 @@ int main(void)
         ctxB.dim = DIM_OVERWORLD;
         setupGenerator(&ctxB.g, ctxB.mc, 0);
         applySeed(&ctxB.g, ctxB.dim, (uint64_t) seeds[1]);
-        initSurfaceNoise(&ctxB.sn, ctxB.dim, (uint64_t) seeds[1]);
+        initSurfaceNoise(&ctxB.sn, ctxB.dim, (uint64_t) seeds[1], ctxB.mc);
 
         if (cfxWebInit(MC_1_17, seeds[0], DIM_OVERWORLD, 0) != CFX_WEB_OK)
             return 1;

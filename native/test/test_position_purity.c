@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
     pCtx.dim = DIM_OVERWORLD;
     setupGenerator(&pCtx.g, pCtx.mc, 0);
     applySeed(&pCtx.g, pCtx.dim, seeds[0]);
-    initSurfaceNoise(&pCtx.sn, pCtx.dim, seeds[0]);
+    initSurfaceNoise(&pCtx.sn, pCtx.dim, seeds[0], pCtx.mc);
     test_position_purity(p_env, &pCtx);
 
     if (argc > 1 && strcmp(argv[1], "--purity-only") == 0) {
@@ -143,7 +143,7 @@ int main(int argc, char **argv) {
         ctx.dim = DIM_OVERWORLD;
         setupGenerator(&ctx.g, ctx.mc, 0);
         applySeed(&ctx.g, ctx.dim, seeds[s]);
-        initSurfaceNoise(&ctx.sn, ctx.dim, seeds[s]);
+        initSurfaceNoise(&ctx.sn, ctx.dim, seeds[s], ctx.mc);
 
         eval_comprehensive_accuracy(p_env, &ctx, 1, 0, 0);
         eval_comprehensive_accuracy(p_env, &ctx, 2, 0, 0);

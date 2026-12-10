@@ -66,6 +66,7 @@ class CubiomesSourceParityTest {
         assertEquals(21L, enumIds.get("jungle"));
         assertEquals(127L, enumIds.get("the_void"));
         assertEquals(188L, enumIds.get("dappled_forest"));
+        assertEquals(189L, enumIds.get("ice_caves"));
 
         final String biomeExists = block(read(source), "int biomeExists");
         biomeExistsBody = biomeExists;
@@ -95,6 +96,7 @@ class CubiomesSourceParityTest {
         assertTrue(generatable.contains(186L), "pale_garden (186) must generate");
         assertTrue(generatable.contains(187L), "sulfur_caves (187) must generate");
         assertTrue(generatable.contains(188L), "dappled_forest (188) must generate");
+        assertTrue(generatable.contains(189L), "ice_caves (189) must generate");
     }
 
     @Test
@@ -162,6 +164,7 @@ class CubiomesSourceParityTest {
         // Anchors proving both parsers survived a cubiomes reshuffle.
         assertEquals(21L, versionEnumIds.get("MC_1_17_1"));
         assertEquals(35L, versionEnumIds.get("MC_26_3"));
+        assertEquals(36L, versionEnumIds.get("MC_26_4"));
         assertTrue(str2mc.size() >= 40, "the str2mc parser lost most of the version table");
 
         // Documented, deliberate divergences from str2mc for the supported era:
@@ -201,8 +204,6 @@ class CubiomesSourceParityTest {
         patchRiders.put("1.21.10", "MC_1_21_9");
         patchRiders.put("26.1.1", "MC_26_1");
         patchRiders.put("26.1.2", "MC_26_1");
-        // 26.4 rides MC_26_3 until the vendored cubiomes submodule ships MC_26_4.
-        patchRiders.put("26.4", "MC_26_3");
         for (final Map.Entry<String, String> rider : patchRiders.entrySet()) {
             assertEquals(versionEnumIds.get(rider.getValue()).intValue(),
                 McVersions.toCubiomes(rider.getKey()).orElseThrow(),
