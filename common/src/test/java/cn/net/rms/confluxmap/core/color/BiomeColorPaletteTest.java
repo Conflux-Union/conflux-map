@@ -53,6 +53,10 @@ class BiomeColorPaletteTest {
             BiomeColorPalette.color("minecraft:sulfur_caves"),
             BiomeColorPalette.colorForCubiomes(187)
         );
+        assertEquals(
+            BiomeColorPalette.color("minecraft:ice_caves"),
+            BiomeColorPalette.colorForCubiomes(189)
+        );
     }
 
     @Test

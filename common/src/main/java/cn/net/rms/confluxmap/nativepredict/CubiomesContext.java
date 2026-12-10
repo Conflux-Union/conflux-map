@@ -33,6 +33,9 @@ public final class CubiomesContext implements AutoCloseable {
      */
     public static final int MAX_ENCHANTS_PER_STACK = 16;
 
+    private static final int MC_26_3 = 35;
+    private static final int MC_26_4 = 36;
+
     private final long handle;
     private final AtomicBoolean closed = new AtomicBoolean();
 
@@ -51,10 +54,10 @@ public final class CubiomesContext implements AutoCloseable {
         if (handle != 0) {
             return new CubiomesContext(handle);
         }
-        // Prebuilt native libraries predating the MC_26_4 (36) bump reject mcVersion == 36
-        // with NULL; fall back cleanly to MC_26_3 (35) until buildNativesAll refreshes prebuilt/.
-        if (mcVersion == 36) {
-            final long fallback = CubiomesNative.cfxCreate(35, seed, dim, flags);
+        // Prebuilt native libraries predating the MC_26_4 bump reject MC_26_4 with NULL;
+        // fall back cleanly to MC_26_3 until buildNativesAll refreshes native/prebuilt/.
+        if (mcVersion == MC_26_4) {
+            final long fallback = CubiomesNative.cfxCreate(MC_26_3, seed, dim, flags);
             return fallback == 0 ? null : new CubiomesContext(fallback);
         }
         return null;

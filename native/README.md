@@ -15,7 +15,7 @@ for what it predicts; this file is only the build/maintenance side.
   [`Conflux-Union/cubiomes`](https://github.com/Conflux-Union/cubiomes) (a fork
   of the active [`xpple/cubiomes`](https://github.com/xpple/cubiomes) line, which
   continues [`Cubitect/cubiomes`](https://github.com/Cubitect/cubiomes)),
-  MIT-licensed. Pinned to commit `095b6010` via the submodule gitlink; the
+  MIT-licensed. Pinned to commit `9f58ee88` via the submodule gitlink; the
   pinned commit and upstream URL are also recorded in `CUBIOMES_COMMIT` for
   readability. Only the files needed to link
   `setupGenerator`/`applySeed`/`genBiomes`/`mapApproxHeight`/
@@ -23,8 +23,9 @@ for what it predicts; this file is only the build/maintenance side.
   `mapEndSurfaceHeight`/`getChunkNaturalTreeCandidates`/`getStructurePos`/
   `isViableStructurePos`/`isViableEndCityTerrain`/stronghold iteration are compiled
   by `buildNativesHost`/`buildNativesAll` (`biomenoise`, `biomes`, `generator`,
-  `layers`, `noise`, `terrainnoise`, `finders`, `terrain_features`,
+  `layers`, `noise`, `xrms`, `sin`, `terrainnoise`, `finders`, `terrain_features`,
   `features/end_city`, `features/fortress`, `features/abandoned_camp`,
+  `features/mineshaft`, `features/ocean_ruin`, `features/overworld_fossil`,
   `features/stronghold`, `util`, `rng.h`, `tables/`, plus the fork's GPU
   executor `gpu.c`/`opencl_host.c` with headers `gpu.h`/`gpu_cl_kernels.h`/
   `opencl_host.h`). The loot library (`loot/` - hand-written roll machinery plus

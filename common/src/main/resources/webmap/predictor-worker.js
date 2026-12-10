@@ -12,12 +12,22 @@ async function predict(request) {
   const instance = await loadRuntime();
   const generator = `${request.version}:${request.seed}:${request.dimension}:${request.flags}`;
   if (generator !== activeGenerator) {
-    const result = instance.exports.cfxWebInit(
+    let result = instance.exports.cfxWebInit(
       request.version,
       BigInt(request.seed),
       request.dimension,
       request.flags
     );
+    // Prebuilt WASM binaries predating MC_26_4 (36) return CFX_WEB_BAD_ARGS (3); fall back to
+    // MC_26_3 (35) until buildWebPredictor refreshes predictor.wasm.
+    if (result === 3 && request.version === 36) {
+      result = instance.exports.cfxWebInit(
+        35,
+        BigInt(request.seed),
+        request.dimension,
+        request.flags
+      );
+    }
     if (result !== 0) throw new Error(`predictor initialization failed: ${result}`);
     activeGenerator = generator;
   }

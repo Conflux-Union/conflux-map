@@ -106,7 +106,7 @@ class BiomeTableTest {
     void nonGrassGroundsAreImmuneToGrassSampling() {
         // Badlands family, mushroom fields, stone shore, stony peaks, cave floors: their real
         // ground is terracotta/mycelium/stone, so the live-sampled grass tint must not apply.
-        for (final int id : new int[] {37, 38, 39, 165, 166, 167, 14, 15, 25, 182, 174, 183}) {
+        for (final int id : new int[] {37, 38, 39, 165, 166, 167, 14, 15, 25, 182, 174, 183, 189}) {
             assertFalse(BiomeTable.get(id).grassTinted(), "biome " + id + " must keep a fixed ground color");
         }
         assertTrue(BiomeTable.get(1).grassTinted(), "plains ground must stay grass-tinted");

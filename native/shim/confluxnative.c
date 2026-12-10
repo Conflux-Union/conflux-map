@@ -3752,6 +3752,14 @@ JNIEXPORT jint JNICALL Java_cn_net_rms_confluxmap_nativepredict_CubiomesNative_c
     if (structType < 0 || structType >= FEATURE_NUM) {
         return -1;
     }
+    /* Upstream cubiomes added piece/loot paths for Ocean_Ruin and Mineshaft that
+     * depend on per-structure biome sampling (warm vs cold ocean, mesa category)
+     * not yet wired into cfxStructureVariantBiome or StructureLootSupport. Gate
+     * them off here so we never compute wrong biome=-1 loot seeds and keep the
+     * frozen StructureLootSupport contract intact until they are integrated. */
+    if (structType == Ocean_Ruin || structType == Mineshaft) {
+        return -1;
+    }
     jint effectiveCap = maxChests;
     const jint positionCap = (*env)->GetArrayLength(env, outPositions) / 3;
     if (effectiveCap > positionCap) {
