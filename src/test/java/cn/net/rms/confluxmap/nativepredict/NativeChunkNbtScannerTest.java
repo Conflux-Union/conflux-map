@@ -216,12 +216,8 @@ class NativeChunkNbtScannerTest {
     }
 
     @Test
-    void scans264LowercaseStatusAndPerBlockBiomesWhenNativeSupportsIt() throws IOException {
+    void scans264LowercaseStatusAndPerBlockBiomes() throws IOException {
         Assumptions.assumeTrue(NativeLib.initForTests(), "native library unavailable");
-        Assumptions.assumeTrue(
-            NativeChunkNbtScanner.supports264ChunkFormat(),
-            "prebuilt native library does not yet include 26.4 chunk format support"
-        );
         final NbtCompound root = new NbtCompound();
         root.putString("status", "minecraft:full");
         root.putLong("LastUpdate", 9L);
