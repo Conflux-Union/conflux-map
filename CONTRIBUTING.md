@@ -15,7 +15,7 @@ For anything non-trivial, open an issue first, and keep each pull request focuse
 
 ## Setting up
 
-You need Git and JDK 21 or newer. Gradle downloads Minecraft, the mappings, Fabric API, and the JDK 25 toolchain the 26.x builds target, on demand.
+You need Git and JDK 25 or newer. Gradle downloads Minecraft, the mappings, Fabric API, and older JDK toolchains (17/21) for earlier versions on demand.
 
 ```sh
 git clone --recursive https://github.com/Conflux-Union/conflux-map

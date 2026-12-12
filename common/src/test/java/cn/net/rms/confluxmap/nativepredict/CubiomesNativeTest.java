@@ -124,6 +124,25 @@ class CubiomesNativeTest {
     }
 
     @Test
+    void mc264CreatesContextAndSamplesKnownOverworldBiomes() {
+        final OptionalInt mc = McVersions.toCubiomes("26.4");
+        assertTrue(mc.isPresent(), "McVersions must know \"26.4\"");
+        try (CubiomesContext ctx = CubiomesContext.create(
+            mc.getAsInt(), -3829811542736183482L, OVERWORLD, 0
+        )) {
+            assertNotNull(ctx, "context creation must succeed for MC_26_4");
+            final int[] out = new int[16];
+            assertEquals(0, ctx.biomes(4, 0, 0, 4, 4, out));
+            for (final int biome : out) {
+                assertTrue(
+                    cn.net.rms.confluxmap.core.predict.BiomeTable.knownIds().contains(biome),
+                    "sampled 26.4 biome id must exist in BiomeTable: " + biome
+                );
+            }
+        }
+    }
+
+    @Test
     void stridedQueriesMatchDenseGridSelection() {
         final int w = 5;
         final int h = 4;

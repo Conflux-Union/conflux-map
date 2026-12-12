@@ -24,7 +24,7 @@ Conflux Map is a **Fabric** minimap and world map mod. The client runs on its ow
 
     ---
 
-    Supports **Fabric servers** and **Paper plugins (1.21.1–26.3)** with shared maps, public waypoints, and permissions:
+    Supports **Fabric servers** and **Paper plugins (1.21.1–26.4)** with shared maps, public waypoints, and permissions:
 
     - [Server companion (Fabric)](technical/server-companion.md)
     - [Paper companion](technical/paper-companion.md)

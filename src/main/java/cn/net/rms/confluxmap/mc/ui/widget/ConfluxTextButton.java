@@ -66,7 +66,16 @@ public class ConfluxTextButton extends ButtonWidget {
     }
 
     @Override
-    //#if MC>=260100
+    //#if MC>=260400
+    //$$ protected void extractContents(final GuiGraphicsExtractor context) {
+    //$$     if (useVanillaButtonStyle()) {
+    //$$         extractDefaultSprite(context);
+    //$$         drawForeground(GuiDraw.of(context));
+    //$$         return;
+    //$$     }
+    //$$     drawContents(GuiDraw.of(context));
+    //$$ }
+    //#elseif MC>=260100
     //$$ protected void extractContents(
     //$$     final GuiGraphicsExtractor context,
     //$$     final int mouseX,
@@ -155,7 +164,7 @@ public class ConfluxTextButton extends ButtonWidget {
         final int y = Widgets.y(this);
         final int right = x + getWidth();
         final int bottom = y + getHeight();
-        final boolean highlighted = active && (isHovered() || isFocused());
+        final boolean highlighted = active && Widgets.isHoveredOrFocused(this);
         final int background = !active
             ? DISABLED_BACKGROUND
             : highlighted ? HOVER_BACKGROUND : BACKGROUND;
@@ -172,7 +181,14 @@ public class ConfluxTextButton extends ButtonWidget {
     /** The same Conflux paint for screen-owned popovers rendered after the widget pass. */
     public void drawStandalone(final GuiDraw draw, final boolean highlighted) {
         this.hovered = highlighted;
-        //#if MC>=260100
+        //#if MC>=260400
+        //$$ setOverrideRenderHighlightedSprite(() -> highlighted);
+        //$$ try {
+        //$$     extractContents(draw.context());
+        //$$ } finally {
+        //$$     setOverrideRenderHighlightedSprite(null);
+        //$$ }
+        //#elseif MC>=260100
         //$$ extractContents(draw.context(), 0, 0, 0f);
         //#else
         drawContents(draw);

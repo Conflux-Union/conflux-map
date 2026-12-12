@@ -27,7 +27,7 @@ import net.minecraft.client.gui.hud.InGameHud;
 //#if MC>=12000
 //$$ import net.minecraft.client.gui.DrawContext;
 //#endif
-//#if MC>=12100
+//#if MC>=12100 && MC<260400
 //$$ import net.minecraft.client.render.RenderTickCounter;
 //#elseif MC<12000
 import net.minecraft.client.util.math.MatrixStack;
@@ -66,53 +66,57 @@ public abstract class StatusEffectHudMixin {
         //$$ method = "renderStatusEffectOverlay"
         //#endif
     //$$ )
-    //#if MC>=260100
+    //#if MC>=260400
+    //$$ private void confluxmap$renderStatusEffects(
+    //$$     final GuiGraphicsExtractor context,
+    //$$     final Operation<Void> original
+    //$$ ) {
+    //#elseif MC>=260100
     //$$ private void confluxmap$renderStatusEffects(
     //$$     final GuiGraphicsExtractor context,
     //$$     final DeltaTracker tickCounter,
     //$$     final Operation<Void> original
     //$$ ) {
-    //$$     if (confluxmap$statusEffectShiftFaulted) {
-    //$$         original.call(context, tickCounter);
-    //$$         return;
-    //$$     }
-    //$$     float shift = 0f;
-    //$$     try {
-    //$$         shift = confluxmap$horizontalPush(
-    //$$             GuiTransforms.ambient(context), context.guiWidth(), context.guiHeight()
-    //$$         );
-    //$$     } catch (final Throwable fault) {
-    //$$         confluxmap$statusEffectShiftFaulted = true;
-    //$$         ConfluxMapMod.LOGGER.error(
-    //$$             "status effect HUD shift disabled after a fault", fault
-    //$$         );
-    //$$     }
     //#else
     //$$ private void confluxmap$renderStatusEffects(
     //$$     final DrawContext context,
     //$$     final RenderTickCounter tickCounter,
     //$$     final Operation<Void> original
     //$$ ) {
+    //#endif
     //$$     if (confluxmap$statusEffectShiftFaulted) {
+    //#if MC>=260400
+    //$$         original.call(context);
+    //#else
     //$$         original.call(context, tickCounter);
+    //#endif
     //$$         return;
     //$$     }
     //$$     float shift = 0f;
     //$$     try {
+    //#if MC>=260100
+    //$$         shift = confluxmap$horizontalPush(
+    //$$             GuiTransforms.ambient(context), context.guiWidth(), context.guiHeight()
+    //$$         );
+    //#else
     //$$         shift = confluxmap$horizontalPush(
     //$$             GuiTransforms.ambient(context),
     //$$             context.getScaledWindowWidth(),
     //$$             context.getScaledWindowHeight()
     //$$         );
+    //#endif
     //$$     } catch (final Throwable fault) {
     //$$         confluxmap$statusEffectShiftFaulted = true;
     //$$         ConfluxMapMod.LOGGER.error(
     //$$             "status effect HUD shift disabled after a fault", fault
     //$$         );
     //$$     }
-    //#endif
     //$$     if (shift == 0f) {
+    //#if MC>=260400
+    //$$         original.call(context);
+    //#else
     //$$         original.call(context, tickCounter);
+    //#endif
     //$$         return;
     //$$     }
     //#if MC>=260100
@@ -126,7 +130,11 @@ public abstract class StatusEffectHudMixin {
     //$$     context.getMatrices().translate(shift, 0, 0);
     //#endif
     //$$     try {
+    //#if MC>=260400
+    //$$         original.call(context);
+    //#else
     //$$         original.call(context, tickCounter);
+    //#endif
     //$$     } finally {
     //#if MC>=260100
     //$$         context.pose().popMatrix();

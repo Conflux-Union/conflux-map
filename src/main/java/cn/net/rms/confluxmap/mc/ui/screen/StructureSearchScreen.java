@@ -403,7 +403,7 @@ final class StructureSearchScreen extends SplitMapScreen {
         final List<StructureIndex.StructureType> filtered = filteredTypes();
         final List<Identifier> filteredBiomes = filteredBiomes();
         filteredCount = mode.itemCount(filtered.size(), filteredBiomes.size());
-        masterButton.visible = mode == MapSearchMode.STRUCTURE;
+        Widgets.setVisible(masterButton, mode == MapSearchMode.STRUCTURE);
         if (mode == MapSearchMode.STRUCTURE) {
             final StructureSelectionState selection = selectionState();
             masterButton.setMessage(Texts.literal(selection.mark()));
@@ -414,13 +414,13 @@ final class StructureSearchScreen extends SplitMapScreen {
             0, Math.min(scrollOffset, Math.max(0, filteredCount - visibleRows))
         );
         for (final ButtonWidget button : visibilityButtons.values()) {
-            button.visible = false;
+            Widgets.setVisible(button, false);
         }
         for (final ButtonWidget button : locateButtons.values()) {
-            button.visible = false;
+            Widgets.setVisible(button, false);
         }
         for (final ButtonWidget button : biomeLocateButtons.values()) {
-            button.visible = false;
+            Widgets.setVisible(button, false);
         }
         if (mode == MapSearchMode.STRUCTURE) {
             final int end = Math.min(filtered.size(), scrollOffset + visibleRows());
@@ -431,15 +431,15 @@ final class StructureSearchScreen extends SplitMapScreen {
                 final ButtonWidget locate = locateButtons.get(type);
                 Widgets.setY(visibility, y);
                 Widgets.setY(locate, y);
-                visibility.visible = true;
-                locate.visible = true;
+                Widgets.setVisible(visibility, true);
+                Widgets.setVisible(locate, true);
             }
         } else {
             final int end = Math.min(filteredBiomes.size(), scrollOffset + visibleRows());
             for (int index = scrollOffset; index < end; index++) {
                 final ButtonWidget locate = biomeLocateButtons.get(filteredBiomes.get(index));
                 Widgets.setY(locate, LIST_TOP + (index - scrollOffset) * ROW_HEIGHT);
-                locate.visible = true;
+                Widgets.setVisible(locate, true);
             }
         }
     }

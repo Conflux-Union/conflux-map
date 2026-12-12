@@ -25,7 +25,9 @@ final class ConfluxScreenRenderTest {
     //$$
     //$$     // Spelled per version rather than mapped, same as ConfluxScreen's own override: a rename
     //$$     // in versions/mapping-*.txt only reaches members resolved on the renamed class itself.
-    //#if MC>=260100
+    //#if MC>=260400
+    //$$     screen.extractRenderState(drawContextWithoutClient());
+    //#elseif MC>=260100
     //$$     screen.extractRenderState(drawContextWithoutClient(), 0, 0, 0f);
     //#else
     //$$     screen.render(drawContextWithoutClient(), 0, 0, 0f);
@@ -39,7 +41,9 @@ final class ConfluxScreenRenderTest {
     //$$ void explicitVanillaBackgroundRendersExactlyOnceBeforeWidgets() throws Exception {
     //$$     final ProbeScreen screen = probeScreen(true);
     //$$
-    //#if MC>=260100
+    //#if MC>=260400
+    //$$     screen.extractRenderState(drawContextWithoutClient());
+    //#elseif MC>=260100
     //$$     screen.extractRenderState(drawContextWithoutClient(), 0, 0, 0f);
     //#else
     //$$     screen.render(drawContextWithoutClient(), 0, 0, 0f);
@@ -88,6 +92,16 @@ final class ConfluxScreenRenderTest {
     //$$     matrices.setAccessible(true);
     //$$     matrices.set(context, new Matrix3x2fStack(4));
     //#endif
+    //#if MC>=260400
+    //$$     // 26.4's single-arg extractRenderState reads partialTicks() through context.minecraft.
+    //$$     final Minecraft client = allocate(Minecraft.class);
+    //$$     final var deltaTracker = Minecraft.class.getDeclaredField("deltaTracker");
+    //$$     deltaTracker.setAccessible(true);
+    //$$     deltaTracker.set(client, allocate(net.minecraft.client.DeltaTracker.Timer.class));
+    //$$     final var minecraft = GuiGraphicsExtractor.class.getDeclaredField("minecraft");
+    //$$     minecraft.setAccessible(true);
+    //$$     minecraft.set(context, client);
+    //#endif
     //$$     return context;
     //$$ }
     //$$
@@ -108,7 +122,11 @@ final class ConfluxScreenRenderTest {
     //$$     ProbeScreen(final boolean explicitBackground) {
     //$$         super(Text.empty());
     //$$         this.explicitBackground = explicitBackground;
+    //#if MC>=260400
+    //$$         addRenderableWidget(new ProbeRenderable(events));
+    //#else
     //$$         addDrawable((context, mouseX, mouseY, tickDelta) -> events.add("widget"));
+    //#endif
     //$$     }
     //$$
     //$$     @Override
@@ -150,6 +168,47 @@ final class ConfluxScreenRenderTest {
     //$$         events.add("background");
     //$$     }
     //$$ }
+    //#if MC>=260400
+    //$$
+    //$$ /** Minimal renderable widget for 26.4 after {@code Screen.addRenderableOnly} was removed. */
+    //$$ private static final class ProbeRenderable implements
+    //$$     net.minecraft.client.gui.components.events.GuiEventListener,
+    //$$     net.minecraft.client.gui.components.Renderable,
+    //$$     net.minecraft.client.gui.narration.NarratableEntry {
+    //$$     private final List<String> events;
+    //$$
+    //$$     ProbeRenderable(final List<String> events) {
+    //$$         this.events = events;
+    //$$     }
+    //$$
+    //$$     @Override
+    //$$     public void extractRenderState(final GuiGraphicsExtractor context) {
+    //$$         events.add("widget");
+    //$$     }
+    //$$
+    //$$     @Override
+    //$$     public void setFocused(final boolean focused) {
+    //$$     }
+    //$$
+    //$$     @Override
+    //$$     public boolean isFocused() {
+    //$$         return false;
+    //$$     }
+    //$$
+    //$$     @Override
+    //$$     public net.minecraft.client.gui.narration.NarratableEntry.NarrationPriority narrationPriority(
+    //$$         final net.minecraft.client.gui.narration.NarrationTrigger trigger
+    //$$     ) {
+    //$$         return net.minecraft.client.gui.narration.NarratableEntry.NarrationPriority.NONE;
+    //$$     }
+    //$$
+    //$$     @Override
+    //$$     public void updateNarration(
+    //$$         final net.minecraft.client.gui.narration.NarrationElementOutput output
+    //$$     ) {
+    //$$     }
+    //$$ }
+    //#endif
     //#else
     @Test
     void legacyScreenLifecycleDoesNotUseTheModernBackgroundContract() {

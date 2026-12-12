@@ -112,9 +112,9 @@ import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.widget.ClickableWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.render.GameRenderer;
-//#if MC>=12108
+//#if MC>=12108 && MC<12111
 //$$ import net.minecraft.client.gl.RenderPipelines;
-//#elseif MC>=12103
+//#elseif MC>=12103 && MC<12108
 //$$ import net.minecraft.client.render.RenderLayer;
 //#endif
 import net.minecraft.client.util.math.MatrixStack;
@@ -753,7 +753,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         for (final FullscreenMapToolPanel.FlyingButton flying : landed) {
-            flying.button().visible = false;
+            Widgets.setVisible(flying.button(), false);
             flying.button().active = false;
         }
     }
@@ -2068,25 +2068,25 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final Text annotationTooltip = annotations.hoveredAnnotationTooltip();
         final Text locationActionTooltip = locationMenu.hoveredLocationActionTooltip();
         final Text tooltip;
-        if (displayModeButton != null && displayModeButton.isHovered()) {
+        if (displayModeButton != null && Widgets.isHoveredOrFocused(displayModeButton)) {
             tooltip = displayModeTooltip();
-        } else if (localVisibilityButton != null && localVisibilityButton.isHovered()) {
+        } else if (localVisibilityButton != null && Widgets.isHoveredOrFocused(localVisibilityButton)) {
             tooltip = visibilityTooltip(true);
-        } else if (sharedVisibilityButton != null && sharedVisibilityButton.isHovered()) {
+        } else if (sharedVisibilityButton != null && Widgets.isHoveredOrFocused(sharedVisibilityButton)) {
             tooltip = sharedAvailability.disabledByServer()
                 ? Texts.translatable("confluxmap.shared_waypoints.disabled_by_server")
                 : sharedVisibilityButton.active
                     ? visibilityTooltip(false)
                     : Texts.translatable("confluxmap.map.waypoints.shared.unavailable");
-        } else if (structureVisibilityButton != null && structureVisibilityButton.isHovered()) {
+        } else if (structureVisibilityButton != null && Widgets.isHoveredOrFocused(structureVisibilityButton)) {
             tooltip = layerTooltip("structures", config.predictionShowStructures);
-        } else if (screenshotVisibilityButton != null && screenshotVisibilityButton.isHovered()) {
+        } else if (screenshotVisibilityButton != null && Widgets.isHoveredOrFocused(screenshotVisibilityButton)) {
             tooltip = screenshotVisibilityButton.getMessage();
-        } else if (netherPortalVisibilityButton != null && netherPortalVisibilityButton.isHovered()) {
+        } else if (netherPortalVisibilityButton != null && Widgets.isHoveredOrFocused(netherPortalVisibilityButton)) {
             tooltip = netherPortalVisibilityButton.getMessage();
-        } else if (endGatewayVisibilityButton != null && endGatewayVisibilityButton.isHovered()) {
+        } else if (endGatewayVisibilityButton != null && Widgets.isHoveredOrFocused(endGatewayVisibilityButton)) {
             tooltip = endGatewayVisibilityButton.getMessage();
-        } else if (manageWaypointsButton != null && manageWaypointsButton.isHovered()) {
+        } else if (manageWaypointsButton != null && Widgets.isHoveredOrFocused(manageWaypointsButton)) {
             tooltip = Texts.translatable("confluxmap.map.waypoints.manage.tooltip");
         } else if (locationMenu.locationActionHeightUnavailable()) {
             tooltip = Texts.translatable("confluxmap.map.location_menu.height_unavailable");
@@ -2094,7 +2094,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             tooltip = locationMenu.teleportUnavailableTooltip();
         } else if (locationActionTooltip != null) {
             tooltip = locationActionTooltip;
-        } else if (structureSearchButton != null && structureSearchButton.isHovered()) {
+        } else if (structureSearchButton != null && Widgets.isHoveredOrFocused(structureSearchButton)) {
             tooltip = Texts.translatable(
                 structureSearchButton.active
                     ? "confluxmap.map.search.tooltip"
@@ -2186,7 +2186,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
          * reuses this path at the vanilla 20px size so both icon-button groups stay consistent.
          */
         @Override
-        //#if MC>=260100
+        //#if MC>=260400
+        //$$ protected void extractContents(final GuiGraphicsExtractor context) {
+        //$$     extractDefaultSprite(context);
+        //$$     drawContents(GuiDraw.of(context), Widgets.x(this), Widgets.y(this));
+        //$$ }
+        //#elseif MC>=260100
         //$$ protected void extractContents(
         //$$     final GuiGraphicsExtractor context,
         //$$     final int mouseX,
@@ -2329,7 +2334,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             final MatrixStack matrices = draw.matrices();
             final UiIcon resolvedIcon = uiTheme.icon(icon);
             final MapIconButtonVisualState visual = MapIconButtonVisualState.of(
-                active, selected, isHovered(), resolvedIcon.colorMode(),
+                active, selected, Widgets.isHoveredOrFocused(this), resolvedIcon.colorMode(),
                 uiTheme.useVanillaButtonStyle()
             );
             // The tool-group reveal fades buttons through the widget alpha; the vanilla
@@ -3196,7 +3201,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return true;
         }
         for (final var child : children()) {
-            if (!(child instanceof ClickableWidget widget) || !widget.visible
+            if (!(child instanceof ClickableWidget widget) || !Widgets.isVisible(widget)
                 || locationMenu.ownsTooltipWidget(widget)) {
                 continue;
             }

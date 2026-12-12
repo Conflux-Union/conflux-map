@@ -21,7 +21,11 @@ public final class VelocityServerTextParser {
 
     public static Optional<String> parse(final Text message) {
         final List<VelocityServerListParser.Segment> segments = new ArrayList<>();
+        //#if MC>=260400
+        //$$ message.visitWithoutResult((style, text) -> {
+        //#else
         message.visit((style, text) -> {
+        //#endif
             segments.add(new VelocityServerListParser.Segment(
                 text,
                 color(style),

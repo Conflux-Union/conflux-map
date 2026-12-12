@@ -80,6 +80,8 @@ public final class McVersions {
         putSelection(selections, 34, "26.2", "26.2");
         // 26.3 adds abandoned camps and shifts the biome tree (btree263).
         putSelection(selections, 35, "26.3", "26.3");
+        // 26.4 adds ice caves (btree264) and fixes Climate.Parameter#distance (MC-262252).
+        putSelection(selections, 36, "26.4", "26.4");
         SELECTIONS = List.copyOf(selections);
     }
 

@@ -216,6 +216,70 @@ class NativeChunkNbtScannerTest {
     }
 
     @Test
+    void scans264LowercaseStatusAndPerBlockBiomes() throws IOException {
+        Assumptions.assumeTrue(NativeLib.initForTests(), "native library unavailable");
+        final NbtCompound root = new NbtCompound();
+        root.putString("status", "minecraft:full");
+        root.putLong("LastUpdate", 9L);
+        root.putInt("yPos", 0);
+        final long[] heights = new long[(256 + 6) / 7];
+        long packedOnes = 0L;
+        for (int i = 0; i < 7; i++) {
+            packedOnes |= 1L << (i * 9);
+        }
+        Arrays.fill(heights, packedOnes);
+        final NbtCompound heightmaps = new NbtCompound();
+        heightmaps.putLongArray("MOTION_BLOCKING", heights);
+        root.put("Heightmaps", heightmaps);
+
+        final NbtList blockPalette = new NbtList();
+        blockPalette.add(NbtString.of("minecraft:stone"));
+        final NbtCompound blockStates = new NbtCompound();
+        blockStates.put("palette", blockPalette);
+
+        final NbtList biomePalette = new NbtList();
+        biomePalette.add(NbtString.of("minecraft:ocean"));
+        biomePalette.add(NbtString.of("minecraft:desert"));
+        biomePalette.add(NbtString.of("minecraft:forest"));
+        // 3-entry palette -> 2 bits per block -> 32 entries per long -> 128 longs for 4096 blocks.
+        // Set (8, 0, 8) (index 136, LOD-4 sample) to desert (1) and adjacent (9, 0, 8) (index 137)
+        // in the same 4x4x4 quart to forest (2).
+        final long[] biomeData = new long[128];
+        biomeData[136 / 32] |= 1L << ((136 % 32) * 2);
+        biomeData[137 / 32] |= 2L << ((137 % 32) * 2);
+        final NbtCompound biomes = new NbtCompound();
+        biomes.put("palette", biomePalette);
+        biomes.putLongArray("data", biomeData);
+
+        final NbtCompound section = new NbtCompound();
+        section.putByte("Y", (byte) 0);
+        section.put("block_states", blockStates);
+        section.put("biomes", biomes);
+        final NbtList sections = new NbtList();
+        sections.add(section);
+        root.put("sections", sections);
+
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream output = new DataOutputStream(bytes)) {
+            NbtIo.write(root, output);
+        }
+
+        final NativeChunkNbtScanner.Chunk lod4 = NativeChunkNbtScanner.scan(bytes.toByteArray(), 4);
+        assertNotNull(lod4);
+        assertTrue(lod4.generated());
+        assertEquals(9L, lod4.revision());
+        assertEquals("minecraft:desert", lod4.samples()[0].biomeName());
+        assertEquals("minecraft:stone", lod4.samples()[0].surfaceBlock());
+
+        final NativeChunkNbtScanner.Chunk lod0 = NativeChunkNbtScanner.scan(bytes.toByteArray(), 0);
+        assertNotNull(lod0);
+        assertTrue(lod0.generated());
+        assertEquals("minecraft:ocean", lod0.samples()[0].biomeName());
+        assertEquals("minecraft:desert", lod0.samples()[8 * 16 + 8].biomeName());
+        assertEquals("minecraft:forest", lod0.samples()[8 * 16 + 9].biomeName());
+    }
+
+    @Test
     void malformedNbtFailsWithoutEscapingNativeParser() {
         Assumptions.assumeTrue(NativeLib.initForTests(), "native library unavailable");
         final java.util.Random random = new java.util.Random(0xC0FFEE);

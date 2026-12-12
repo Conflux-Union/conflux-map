@@ -7,6 +7,7 @@ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.radar.ServerPlayerRadarState;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderCatalog;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
@@ -22,7 +23,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 /**
@@ -322,7 +322,7 @@ public final class WaypointWorldRenderer {
 
     private double selectedLocationY(final WaypointHighlightState.Target target) {
         final double y = target.yKnown() ? target.y() : WaypointHighlightState.DEFAULT_LOCATION_Y;
-        return MathHelper.clamp(y, client.world.getBottomY(), client.world.getTopY() - 1.0);
+        return Clamp.clamp(y, client.world.getBottomY(), client.world.getTopY() - 1.0);
     }
 
     static LabelSelection selectLabels(
@@ -431,7 +431,7 @@ public final class WaypointWorldRenderer {
             lastAnimationNanos = now;
             return 0.0f;
         }
-        final float delta = MathHelper.clamp((now - lastAnimationNanos) / 1_000_000_000.0f, 0.0f, 0.1f);
+        final float delta = Clamp.clamp((now - lastAnimationNanos) / 1_000_000_000.0f, 0.0f, 0.1f);
         lastAnimationNanos = now;
         return delta;
     }

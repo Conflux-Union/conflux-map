@@ -228,7 +228,7 @@ int main(int argc, char **argv) {
         ctx.dim = DIM_OVERWORLD;
         setupGenerator(&ctx.g, ctx.mc, 0);
         applySeed(&ctx.g, ctx.dim, seeds[s]);
-        initSurfaceNoise(&ctx.sn, ctx.dim, seeds[s]);
+        initSurfaceNoise(&ctx.sn, ctx.dim, seeds[s], ctx.mc);
         test_surface_biome_sampling(p_env, &ctx);
         if (argc > 1 && strcmp(argv[1], "--sampling-only") == 0)
             return 0;

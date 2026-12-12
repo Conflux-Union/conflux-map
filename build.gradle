@@ -1,8 +1,8 @@
 import com.replaymod.gradle.preprocess.Node
 
 plugins {
-    id 'net.fabricmc.fabric-loom' version '1.17-SNAPSHOT' apply false
-    id 'net.fabricmc.fabric-loom-remap' version '1.17-SNAPSHOT' apply false
+    id 'net.fabricmc.fabric-loom' version '1.19.7' apply false
+    id 'net.fabricmc.fabric-loom-remap' version '1.19.7' apply false
     id 'com.replaymod.preprocess' version 'v1.0.1'
 }
 // Minecraft switched from three-segment (1.21.11) to two-segment (26.1) versions with the 26.x

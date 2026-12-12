@@ -20,7 +20,6 @@ import cn.net.rms.confluxmap.core.multiworld.ServerAliasResolver;
 import cn.net.rms.confluxmap.core.multiworld.TerrainFingerprintMatcher;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import cn.net.rms.confluxmap.mc.snapshot.ChunkCaptureService;
-import com.mojang.brigadier.tree.CommandNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -131,31 +130,42 @@ public final class ClientMultiworldService {
     }
 
     public void onGameJoin(final long observedSeedHash) {
+        onGameJoin(OptionalLong.of(observedSeedHash));
+    }
+
+    public void onGameJoin(final OptionalLong observedSeedHash) {
+        Objects.requireNonNull(observedSeedHash, "observedSeedHash");
         final OptionalLong departedSeedHash = seedHash;
         final boolean switchedUpstreamWorld = gameJoinObserved;
         resetObservation();
         gameJoinObserved = true;
         previousSeedHash = switchedUpstreamWorld ? departedSeedHash : OptionalLong.empty();
         proxyWorldJoin = switchedUpstreamWorld;
-        seedHash = OptionalLong.of(observedSeedHash);
+        seedHash = observedSeedHash;
         velocityQuery.arm(!switchedUpstreamWorld);
         if (switchedUpstreamWorld) {
             ConfluxMapMod.LOGGER.info(
                 "Client proxy world transition observed (seedChanged={})",
-                departedSeedHash.isEmpty() || departedSeedHash.getAsLong() != observedSeedHash
+                departedSeedHash.isEmpty() || observedSeedHash.isEmpty()
+                    || departedSeedHash.getAsLong() != observedSeedHash.getAsLong()
             );
         }
     }
 
     public void onRespawn(final long observedSeedHash) {
-        final boolean seedChanged = seedHash.isEmpty() || seedHash.getAsLong() != observedSeedHash;
+        onRespawn(OptionalLong.of(observedSeedHash));
+    }
+
+    public void onRespawn(final OptionalLong observedSeedHash) {
+        Objects.requireNonNull(observedSeedHash, "observedSeedHash");
+        final boolean seedChanged = !seedHash.equals(observedSeedHash);
         if (seedChanged) {
             previousSeedHash = seedHash;
             proxyWorldJoin = gameJoinObserved;
             clearProfileLock();
             resolution = ClientWorldResolution.collecting();
         }
-        seedHash = OptionalLong.of(observedSeedHash);
+        seedHash = observedSeedHash;
         signals = Map.of();
         signalTicks = 0;
         terrainAttempted = false;
@@ -578,9 +588,7 @@ public final class ClientMultiworldService {
             observed.put("brand", ClientWorldSignalHasher.hash(brand));
         }
 
-        final List<String> commands = client.getNetworkHandler().getCommandDispatcher().getRoot().getChildren().stream()
-            .map(CommandNode::getName)
-            .toList();
+        final List<String> commands = MinecraftAccess.rootCommandNames(client);
         if (!commands.isEmpty()) {
             observed.put("commands", ClientWorldSignalHasher.hashSorted(commands));
         }
@@ -608,7 +616,7 @@ public final class ClientMultiworldService {
             return;
         }
         final List<ClientWorldProfile> profiles = resolver.profiles(serverId);
-        if (profiles.size() < 2 || client.world == null) {
+        if (profiles.size() < 2 || client == null || client.world == null) {
             return;
         }
         final MapLayer layer = terrainProbeLayer();
@@ -697,7 +705,7 @@ public final class ClientMultiworldService {
     }
 
     private void notifyAmbiguity() {
-        if (ambiguityNotified || !shouldExposeAmbiguity() || client.player == null) {
+        if (ambiguityNotified || !shouldExposeAmbiguity() || client == null || client.player == null) {
             return;
         }
         ambiguityNotified = true;
@@ -831,16 +839,12 @@ public final class ClientMultiworldService {
         }
         //#if MC>=260100
         //$$ final String brand = client.getConnection().serverBrand();
-        //$$ final boolean hasServerCommand = client.getConnection().getCommands().getRoot().getChild("server") != null;
         //#elseif MC>=12002
         //$$ final String brand = client.getNetworkHandler().getBrand();
-        //$$ final boolean hasServerCommand = client.getNetworkHandler()
-        //$$     .getCommandDispatcher().getRoot().getChild("server") != null;
         //#else
         final String brand = client.player.getServerBrand();
-        final boolean hasServerCommand = client.getNetworkHandler()
-            .getCommandDispatcher().getRoot().getChild("server") != null;
         //#endif
+        final boolean hasServerCommand = MinecraftAccess.canSendCommand(client, "server");
         return brand != null && brand.toLowerCase(Locale.ROOT).contains("velocity") && hasServerCommand;
     }
 }

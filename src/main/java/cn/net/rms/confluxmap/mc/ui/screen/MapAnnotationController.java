@@ -43,11 +43,6 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.ClickableWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.render.GameRenderer;
-//#if MC>=12108
-//$$ import net.minecraft.client.gl.RenderPipelines;
-//#elseif MC>=12103
-//$$ import net.minecraft.client.render.RenderLayer;
-//#endif
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
@@ -416,7 +411,20 @@ final class MapAnnotationController {
         final int color,
         final boolean opensMenu
     ) {
-        //#if MC>=260100
+        //#if MC>=260400
+        //$$ final var button = screen.addWidget(new Button(
+        //$$     x, y, ANNOTATION_CONTROL_SIZE, ANNOTATION_CONTROL_SIZE, Texts.literal(""),
+        //$$     ignored -> activateAnnotationColorButton(color, opensMenu), narration -> narration.get()
+        //$$ ) {
+        //$$     @Override
+        //$$     protected void extractContents(final GuiGraphicsExtractor context) {
+        //$$         if (screen.uiTheme.useVanillaButtonStyle()) {
+        //$$             extractDefaultSprite(context);
+        //$$         }
+        //$$         renderAnnotationColorButton(GuiDraw.of(context), this, color, opensMenu, alpha);
+        //$$     }
+        //$$ });
+        //#elseif MC>=260100
         //$$ final var button = screen.addWidget(new Button(
         //$$     x, y, ANNOTATION_CONTROL_SIZE, ANNOTATION_CONTROL_SIZE, Texts.literal(""),
         //$$     ignored -> activateAnnotationColorButton(color, opensMenu), narration -> narration.get()
@@ -1068,7 +1076,7 @@ final class MapAnnotationController {
     }
     Text hoveredAnnotationTooltip() {
         for (final Map.Entry<ButtonWidget, String> entry : screen.annotationTooltips.entrySet()) {
-            if (!entry.getKey().isHovered()) {
+            if (!Widgets.isHoveredOrFocused(entry.getKey())) {
                 continue;
             }
             if (entry.getKey() == annotationPersistenceButton) {

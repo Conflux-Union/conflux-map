@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.mc.ui.world;
 
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
 //#if MC<260100
@@ -24,15 +25,11 @@ import java.util.UUID;
 //#endif
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
-//#if MC>=260100
-//$$ import net.minecraft.client.DeltaTracker;
-//$$ import net.minecraft.client.gui.GuiGraphicsExtractor;
-//#endif
-import net.minecraft.client.render.Camera;
 //#if MC>=12000
 //$$ import net.minecraft.client.gui.DrawContext;
 //#endif
-//#if MC>=12100
+import net.minecraft.client.render.Camera;
+//#if MC>=12100 && MC<260400
 //$$ import net.minecraft.client.render.RenderTickCounter;
 //#endif
 import net.minecraft.client.util.math.MatrixStack;
@@ -85,7 +82,10 @@ public final class WaypointItemHudRenderer {
         return labels;
     }
 
-    //#if MC>=260100
+    //#if MC>=260400
+    //$$ private void render(final GuiGraphicsExtractor context) {
+    //$$     draw(GuiDraw.of(context), 0f);
+    //#elseif MC>=260100
     //$$ private void render(final GuiGraphicsExtractor context, final DeltaTracker tickCounter) {
     //$$     draw(GuiDraw.of(context), 0f);
     //#elseif MC>=12104
@@ -191,7 +191,7 @@ public final class WaypointItemHudRenderer {
         final float easedProgress
     ) {
         final WaypointRenderEntry waypoint = label.waypoint();
-        final float nearFade = (float) MathHelper.clamp(
+        final float nearFade = (float) Clamp.clamp(
             label.distance3d() / WaypointLabelStyle.LABEL_NEAR_FADE_BLOCKS,
             0.0,
             1.0

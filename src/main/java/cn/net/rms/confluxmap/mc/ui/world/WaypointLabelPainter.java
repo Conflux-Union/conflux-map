@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.mc.ui.world;
 
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
@@ -59,7 +60,7 @@ final class WaypointLabelPainter {
         final WaypointVerticalRelation verticalRelation,
         final Sink sink
     ) {
-        final float nearFade = (float) MathHelper.clamp(
+        final float nearFade = (float) Clamp.clamp(
             distance3d / WaypointLabelStyle.LABEL_NEAR_FADE_BLOCKS, 0.0, 1.0
         );
         if (nearFade <= 0.01f) {

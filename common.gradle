@@ -109,6 +109,8 @@ dependencies {
 }
 test {
     useJUnitPlatform()
+    // Harness knobs (confluxmap.*) are read via System.getProperty in the forked test JVM.
+    systemProperties System.getProperties().findAll { it.key.toString().startsWith('confluxmap.') }
     dependsOn ':common:test'
 }
 loom {

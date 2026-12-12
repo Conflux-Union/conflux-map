@@ -1,6 +1,6 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
-import net.minecraft.util.math.MathHelper;
+import cn.net.rms.confluxmap.core.util.Clamp;
 
 /** Pure scroll calculations shared by the waypoint-set dropdown and its tests. */
 final class DropdownScroll {
@@ -12,7 +12,7 @@ final class DropdownScroll {
     }
 
     static int clamp(final int offset, final int optionCount, final int visibleRows) {
-        return MathHelper.clamp(offset, 0, maxOffset(optionCount, visibleRows));
+        return Clamp.clamp(offset, 0, maxOffset(optionCount, visibleRows));
     }
 
     static int afterWheel(
@@ -60,7 +60,7 @@ final class DropdownScroll {
             return 0;
         }
         final double thumbTop = mouseY - trackTop - thumbHeight / 2.0;
-        final double progress = MathHelper.clamp(thumbTop / travel, 0.0, 1.0);
+        final double progress = Clamp.clamp(thumbTop / travel, 0.0, 1.0);
         return (int) Math.round(progress * maxOffset);
     }
 }

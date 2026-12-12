@@ -6,7 +6,7 @@ title: 参与开发
 
 ## 从源码构建
 
-构建需要 **JDK 21** 或更高版本。Minecraft、映射表、Fabric API 以及 26.x 构建所需的 JDK 25 工具链均由 Gradle 按需自动下载。
+构建需要 **JDK 25** 或更高版本。Minecraft、映射表、Fabric API 以及旧版本构建所需的 JDK 17/21 工具链均由 Gradle 按需自动下载。
 
 ```sh
 ./gradlew :1.21.11:build
@@ -16,7 +16,7 @@ title: 参与开发
 
 - 将 `1.21.11` 替换为[支持的版本表](../getting-started/install.md#支持的版本)中的任意版本即可构建对应节点；
 - 构建产物分别输出至 `versions/<版本>/build/libs/` 与 `paper/build/libs/`；
-- `:paper:runServer` 会下载本地 Paper 1.21.1 开发服务器并加载构建好的插件（首次运行需在 `paper/run/eula.txt` 中同意 EULA 后重新执行）。
+- `:paper:runServer` 会下载本地 Paper 26.4 开发服务器并加载构建好的插件（首次运行需在 `paper/run/eula.txt` 中同意 EULA 后重新执行）。
 
 ## 模组开发者
 

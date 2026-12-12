@@ -217,6 +217,54 @@ class ChunkSummarizerTest {
         assertEquals(SurfaceKind.LAND.ordinal(), dryChunk.columns()[0].kind());
     }
 
+    @Test
+    void perBlockBiomeContainersIntroducedIn264AreDecodedAlongsideQuartContainers() {
+        final NbtCompound quartChunk = modernOceanChunk();
+        final NbtCompound quartBiomes = Nbts.compound(
+            Nbts.compound(Nbts.list(quartChunk, "sections", 10), 0),
+            "biomes"
+        );
+        final NbtList biomePalette = new NbtList();
+        biomePalette.add(NbtString.of("minecraft:ocean"));
+        biomePalette.add(NbtString.of("minecraft:desert"));
+        quartBiomes.put("palette", biomePalette);
+        // 4x4x4 quart container: quart (0, 3, 0) is ocean (0), quart (1, 3, 0) is desert (1).
+        quartBiomes.putLongArray("data", pack(1, 64, index -> {
+            final int quartX = index & 3;
+            final int quartZ = (index >>> 2) & 3;
+            final int quartY = index >>> 4;
+            return quartY == 3 && quartZ == 0 && quartX == 1 ? 1 : 0;
+        }));
+        final SummaryCodec.Chunk quartSummary = new ChunkSummarizer().summarize(quartChunk);
+        assertEquals(0, quartSummary.columns()[0].biomeId());
+        assertEquals(0, quartSummary.columns()[1].biomeId());
+        assertEquals(2, quartSummary.columns()[4].biomeId());
+
+        final NbtCompound blockChunk = modernOceanChunk();
+        // 26.4 lowercased the chunk root status key alongside widening biomes to 16x16x16.
+        blockChunk.remove("Status");
+        blockChunk.putString("status", "minecraft:full");
+        final NbtCompound blockBiomes = Nbts.compound(
+            Nbts.compound(Nbts.list(blockChunk, "sections", 10), 0),
+            "biomes"
+        );
+        final NbtList blockBiomePalette = new NbtList();
+        blockBiomePalette.add(NbtString.of("minecraft:ocean"));
+        blockBiomePalette.add(NbtString.of("minecraft:desert"));
+        blockBiomes.put("palette", blockBiomePalette);
+        // 26.4 16x16x16 per-block container: adjacent blocks (0, 14, 0) and (1, 14, 0) share
+        // the same 4x4x4 quart yet carry distinct biomes (world y 62 = section 3, localY 14).
+        blockBiomes.putLongArray("data", pack(1, 4096, index -> {
+            final int x = index & 15;
+            final int z = (index >>> 4) & 15;
+            final int localY = index >>> 8;
+            return localY == 14 && z == 0 && x == 1 ? 1 : 0;
+        }));
+        final SummaryCodec.Chunk blockSummary = new ChunkSummarizer().summarize(blockChunk);
+        assertEquals(0, blockSummary.columns()[0].biomeId());
+        assertEquals(2, blockSummary.columns()[1].biomeId());
+    }
+
     //#if MC>=12105
     //$$ @Test
     //$$ void mixedPalettesUnwrappedByVanillaAreSummarized() {

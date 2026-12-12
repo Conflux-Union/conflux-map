@@ -9,7 +9,7 @@ title: 服务端组件(Fabric)
 ## 安装方式
 
 - **Fabric 服务端**：将对应 Minecraft 版本的 Conflux Map JAR 放入服务端 `mods/` 目录。
-- **Paper 服务端**：将 `confluxmap-paper-<version>.jar` 放入 `plugins/` 目录（支持 Paper `1.21.1` 至 `26.3`，详见 [Paper 组件](../technical/paper-companion.md)）。
+- **Paper 服务端**：将 `confluxmap-paper-<version>.jar` 放入 `plugins/` 目录（支持 Paper `1.21.1` 至 `26.4`，详见 [Paper 组件](../technical/paper-companion.md)）。
 
 !!! info "跨版本兼容与同步机制"
     客户端与服务端可以分别独立升级：两侧预测算法一致时采用体积较小的**差分同步**，不一致时自动回退至**完整数据同步**，旧协议客户端始终可以获得基础地图服务。

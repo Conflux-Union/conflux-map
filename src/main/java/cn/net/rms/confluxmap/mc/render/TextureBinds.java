@@ -109,7 +109,10 @@ public final class TextureBinds {
      * drawn last (map tiles), which is exactly the "icons show dark terrain" bug.
      */
     public static void bindTexture(final MinecraftClient client, final Identifier id) {
-        //#if MC>=12111
+        //#if MC>=260400
+        //$$ final var texture = client.getTextureManager().getTexture(id);
+        //$$ bindTexture(texture.textureView(), texture.sampler());
+        //#elseif MC>=12111
         //$$ final var texture = client.getTextureManager().getTexture(id);
         //$$ bindTexture(texture.getGlTextureView(), texture.getSampler());
         //#elseif MC>=12108

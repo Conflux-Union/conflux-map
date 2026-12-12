@@ -10,6 +10,7 @@ import cn.net.rms.confluxmap.core.portal.PortalService;
 import cn.net.rms.confluxmap.core.trail.PlayerTrail;
 import cn.net.rms.confluxmap.core.trail.PlayerTrailProjection;
 import cn.net.rms.confluxmap.core.util.Argb;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderCatalog;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
@@ -24,7 +25,6 @@ import java.util.List;
 import java.util.Optional;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.util.math.MatrixStack;
-import net.minecraft.util.math.MathHelper;
 
 /**
  * Everything projected on top of the minimap tiles: the camera and local player
@@ -126,8 +126,8 @@ final class MinimapMarkerPainter {
                 screenDy *= limit / distance;
             }
         } else {
-            screenDx = MathHelper.clamp(screenDx, -limit, limit);
-            screenDy = MathHelper.clamp(screenDy, -limit, limit);
+            screenDx = Clamp.clamp(screenDx, -limit, limit);
+            screenDy = Clamp.clamp(screenDy, -limit, limit);
         }
         PlayerMarkerRenderer.draw(
             client,

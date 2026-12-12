@@ -225,7 +225,7 @@ final class ConfigRows {
     /** True when every fading widget of the field row is visibility-gated off. */
     private static boolean fieldGatedOff(final RowSlot slot) {
         for (final ClickableWidget widget : slot.widgets()) {
-            if (widget instanceof TextFieldWidget field && field.visible) {
+            if (widget instanceof TextFieldWidget field && Widgets.isVisible(field)) {
                 return false;
             }
         }

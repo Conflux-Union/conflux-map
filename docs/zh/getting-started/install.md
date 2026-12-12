@@ -21,7 +21,7 @@ title: 安装
 小地图、世界地图、路径点、绘图与导出功能**仅依赖客户端**即可在单人游戏或任意服务器中运行。如需解锁**全服实时地图校正、共享路径点、区块加载等级与浏览器网页地图**，请按服务端类型安装伴随组件：
 
 - **Fabric 服务端**：将对应版本的 Conflux Map JAR 放入服务端 `mods/` 目录。
-- **Paper 服务端**：将独立的 `confluxmap-paper-<version>.jar` 放入服务端 `plugins/` 目录（支持 Paper `1.21.1` 至 `26.3`）。
+- **Paper 服务端**：将独立的 `confluxmap-paper-<version>.jar` 放入服务端 `plugins/` 目录（支持 Paper `1.21.1` 至 `26.4`）。
 
 部署与配置详情参见 [服务端组件 (Fabric)](../technical/server-companion.md) 与 [Paper 组件](../technical/paper-companion.md)。
 
@@ -43,6 +43,7 @@ title: 安装
 | `26.1.2` | 26.1、26.1.1、26.1.2 | ✓ | ✓ |
 | `26.2` | 26.2 | ✓ | ✓ |
 | `26.3` | 26.3 | ✓ | ✓ |
+| `26.4` | 26.4 | ✓ | ✓ |
 
 自行从源码构建的方法参见 [参与开发](../technical/developing.md)。
 

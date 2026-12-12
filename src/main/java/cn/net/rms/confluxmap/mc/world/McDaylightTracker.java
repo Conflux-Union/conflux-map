@@ -6,6 +6,7 @@ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.tile.TileService;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.world.ClientWorld;
@@ -106,6 +107,6 @@ public final class McDaylightTracker {
         final float skyAngle = sunAngle;
         //#endif
         final float raw = MathHelper.cos(skyAngle) * 2.0f + 0.5f;
-        return MathHelper.clamp(raw, 0f, 1f);
+        return Clamp.clamp(raw, 0f, 1f);
     }
 }

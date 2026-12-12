@@ -15,9 +15,6 @@ import cn.net.rms.confluxmap.core.tile.ResidentTileHierarchy;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import cn.net.rms.confluxmap.core.util.Argb;
-//#if MC<12105
-import com.mojang.blaze3d.platform.GlStateManager;
-//#endif
 import com.mojang.blaze3d.systems.RenderSystem;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -26,14 +23,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.client.texture.NativeImage;
-import net.minecraft.client.texture.NativeImageBackedTexture;
 
 /**
  * Render-thread-only cache of {@link TileKey} to GPU texture, an LRU whose cap at
  * {@link ConfluxConfig#gpuTileCacheLimit} never evicts a tile a recent frame drew (see
  * {@link #evictOverLimit}). Pulls finished compositions off
  * {@link TileService}'s upload queue and writes their pixels into a
- * {@link NativeImageBackedTexture}; {@link NativeImages} normalizes the version-specific
+ * {@link MutableTexture}; {@link NativeImages} normalizes the version-specific
  * native pixel representation to the core's ARGB colors.
  *
  * <p>Each texture also remembers its {@link TileUpdate.Relight} inputs. Tiles whose backing
@@ -103,7 +99,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
      * is the per-pixel 0-15 block-light plane. Both stay null/NaN for tiles daylight never touches.
      */
     private static final class TileTexture {
-        final NativeImageBackedTexture texture;
+        final MutableTexture texture;
         /** Which of the tile's regions have been composed into {@link #texture} so far. */
         final RegionCoverageMask coverage;
         float appliedDaylight = Float.NaN;
@@ -111,7 +107,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
         byte[] lightLevels;
         MapColorStyle lightStyle = MapColorStyle.CONFLUX;
 
-        TileTexture(final NativeImageBackedTexture texture, final int lod) {
+        TileTexture(final MutableTexture texture, final int lod) {
             this.texture = texture;
             this.coverage = new RegionCoverageMask(lod);
         }
@@ -225,11 +221,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             }
         }
         if (fresh) {
-            //#if MC>=12105
-            //$$ entry = new TileTexture(new NativeImageBackedTexture("Conflux Map tile", TILE_SIZE, TILE_SIZE, false), update.key().lod());
-            //#else
-            entry = new TileTexture(new NativeImageBackedTexture(TILE_SIZE, TILE_SIZE, false), update.key().lod());
-            //#endif
+            entry = new TileTexture(new MutableTexture("Conflux Map tile", TILE_SIZE, TILE_SIZE), update.key().lod());
             textures.put(key, entry);
             residentHierarchy.onAdded(key);
             // Guard the fresh texture against same-frame eviction; tiles nothing draws lose
@@ -239,7 +231,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
                 tiles.retainTile(key);
             }
         }
-        final NativeImage image = entry.texture.getImage();
+        final NativeImage image = entry.texture.image();
         if (image == null) {
             return;
         }
@@ -299,7 +291,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             }
         }
         entry.texture.upload();
-        configureSampling(entry.texture);
+        entry.texture.configureNearestClamp();
         if (timed) {
             predictionTiles.onPredictedUploaded(update.key(), System.nanoTime() - uploadStartNanos);
         }
@@ -328,7 +320,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             )) {
                 continue;
             }
-            final NativeImage image = entry.texture.getImage();
+            final NativeImage image = entry.texture.image();
             if (image == null) {
                 continue;
             }
@@ -371,22 +363,6 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
                 }
             }
         }
-    }
-
-    /** Keep tile edges independent: repeat/linear state can leak from another texture or shader. */
-    private static void configureSampling(final NativeImageBackedTexture texture) {
-        //#if MC>=12111
-        //$$ // Sampling is selected explicitly when the render pass binds the texture.
-        //#else
-        texture.setFilter(false, false);
-        //#if MC>=12105
-        //$$ texture.setClamp(true);
-        //#else
-        GlStateManager._bindTexture(texture.getGlId());
-        GlStateManager._texParameter(3553, 10242, 33071);
-        GlStateManager._texParameter(3553, 10243, 33071);
-        //#endif
-        //#endif
     }
 
     /**
@@ -519,13 +495,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             return false;
         }
         drawnThisFrame.add(key);
-        //#if MC>=12108
-        //$$ TextureBinds.bindTexture(entry.texture.getGlTextureView());
-        //#elseif MC>=12105
-        //$$ TextureBinds.bindTexture(entry.texture.getGlTexture());
-        //#else
-        TextureBinds.bindTexture(entry.texture.getGlId());
-        //#endif
+        entry.texture.bind();
         return true;
     }
 

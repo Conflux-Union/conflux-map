@@ -1,12 +1,14 @@
 package cn.net.rms.confluxmap.mc.ui.world;
 
 import cn.net.rms.confluxmap.core.util.Argb;
+//#if MC<260200
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.render.Mesh;
 import cn.net.rms.confluxmap.mc.render.WorldMatrices;
 import net.minecraft.client.render.VertexFormats;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+//#endif
 //#if MC>=12109 && MC<260100
 //$$ import net.minecraft.client.render.RenderLayer;
 //$$ import net.minecraft.client.render.VertexConsumer;
@@ -22,7 +24,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 //$$ import net.minecraft.client.renderer.rendertype.RenderTypes;
 //#endif
 import net.minecraft.client.util.math.MatrixStack;
-//#if MC>=12105
+//#if MC>=12105 && MC<260200
 //$$ import net.minecraft.client.gl.RenderPipelines;
 //#endif
 //#if MC>=12108 && MC<12109
@@ -298,6 +300,7 @@ final class BeamPass implements WaypointBeamPainter.Sink {
         //#endif
     }
 
+    //#if MC<260200
     /**
      * Flat-colored filled triangle with three independent coordinates, for true 3D
      * world-space geometry drawn from a {@code WorldRenderEvents} callback (unlike
@@ -330,4 +333,5 @@ final class BeamPass implements WaypointBeamPainter.Sink {
         mesh.draw();
         //#endif
     }
+    //#endif
 }

@@ -39,11 +39,6 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.ClickableWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.render.GameRenderer;
-//#if MC>=12108
-//$$ import net.minecraft.client.gl.RenderPipelines;
-//#elseif MC>=12103
-//$$ import net.minecraft.client.render.RenderLayer;
-//#endif
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
@@ -159,7 +154,7 @@ final class MapLocationMenuController {
 
     Text teleportUnavailableTooltip() {
         if (teleportLocationButton == null
-            || !teleportLocationButton.isHovered()
+            || !Widgets.isHoveredOrFocused(teleportLocationButton)
             || teleportLocationButton.active) {
             return null;
         }
@@ -736,7 +731,7 @@ final class MapLocationMenuController {
     }
     Text hoveredLocationActionTooltip() {
         for (final Map.Entry<ButtonWidget, String> entry : locationActionTooltips.entrySet()) {
-            if (entry.getKey().isHovered()) {
+            if (Widgets.isHoveredOrFocused(entry.getKey())) {
                 return Texts.translatable(entry.getValue());
             }
         }
@@ -763,7 +758,7 @@ final class MapLocationMenuController {
         if (locationMenuTarget == null || locationMenuTarget.blockY().isPresent()) {
             return false;
         }
-        return (setWaypointLocationButton != null && setWaypointLocationButton.isHovered())
-            || (shareLocationButton != null && shareLocationButton.isHovered());
+        return (setWaypointLocationButton != null && Widgets.isHoveredOrFocused(setWaypointLocationButton))
+            || (shareLocationButton != null && Widgets.isHoveredOrFocused(shareLocationButton));
     }
 }
