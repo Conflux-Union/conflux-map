@@ -15,7 +15,7 @@ for what it predicts; this file is only the build/maintenance side.
   [`Conflux-Union/cubiomes`](https://github.com/Conflux-Union/cubiomes) (a fork
   of the active [`xpple/cubiomes`](https://github.com/xpple/cubiomes) line, which
   continues [`Cubitect/cubiomes`](https://github.com/Cubitect/cubiomes)),
-  MIT-licensed. Pinned to commit `9f58ee88` via the submodule gitlink; the
+  MIT-licensed. Pinned to commit `7ac096c9` via the submodule gitlink; the
   pinned commit and upstream URL are also recorded in `CUBIOMES_COMMIT` for
   readability. Only the files needed to link
   `setupGenerator`/`applySeed`/`genBiomes`/`mapApproxHeight`/

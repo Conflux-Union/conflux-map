@@ -1416,7 +1416,7 @@ JNIEXPORT jint JNICALL Java_cn_net_rms_confluxmap_nativepredict_CubiomesNative_c
  *
  * sampleTerrainParameters, sampleModernTerrainNoise, peaksAndValleys and
  * maintainPrecisionModern are static inside cubiomes' biomenoise.c, so the
- * three helpers below re-derive them from public primitives (samplePerlin,
+ * three helpers below re-derive them from public primitives (samplePerlin117,
  * sampleDoublePerlin, getSpline) and the public BiomeNoise/SurfaceNoise
  * layout - the same approach cfxLegacyOverviewHeight already takes for the
  * pre-1.18 terrain model. overviewHeightsTrackExactGeneration in
@@ -1561,7 +1561,7 @@ static double cfxModernTerrainNoise(
 
     for (i = detail->mainFirst; i < 8; i++)
     {
-        interpolation += samplePerlin(&sn->octmain.octaves[i],
+        interpolation += samplePerlin117(&sn->octmain.octaves[i],
             cfxMaintainPrecision(mainX * frequency),
             cfxMaintainPrecision(mainY * frequency),
             cfxMaintainPrecision(mainZ * frequency),
@@ -1581,10 +1581,10 @@ static double cfxModernTerrainNoise(
         const double sz = cfxMaintainPrecision(dz * frequency);
         const double yScale = smearY * frequency;
         if (blend < 1.0)
-            lower += samplePerlin(&sn->octmin.octaves[i],
+            lower += samplePerlin117(&sn->octmin.octaves[i],
                 sx, sy, sz, yScale, dy * frequency) / frequency;
         if (blend > 0.0)
-            upper += samplePerlin(&sn->octmax.octaves[i],
+            upper += samplePerlin117(&sn->octmax.octaves[i],
                 sx, sy, sz, yScale, dy * frequency) / frequency;
         frequency *= 0.5;
     }

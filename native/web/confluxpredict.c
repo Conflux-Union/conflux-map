@@ -526,7 +526,7 @@ static double cfxWebModernTerrainNoise(
 
     for (i = detail->mainFirst; i < 8; i++)
     {
-        interpolation += samplePerlin(&noise->octmain.octaves[i],
+        interpolation += samplePerlin117(&noise->octmain.octaves[i],
             cfxWebMaintainPrecision(mainX * frequency),
             cfxWebMaintainPrecision(mainY * frequency),
             cfxWebMaintainPrecision(mainZ * frequency),
@@ -546,10 +546,10 @@ static double cfxWebModernTerrainNoise(
         const double sz = cfxWebMaintainPrecision(dz * frequency);
         const double yScale = smearY * frequency;
         if (blend < 1.0)
-            lower += samplePerlin(&noise->octmin.octaves[i],
+            lower += samplePerlin117(&noise->octmin.octaves[i],
                 sx, sy, sz, yScale, dy * frequency) / frequency;
         if (blend > 0.0)
-            upper += samplePerlin(&noise->octmax.octaves[i],
+            upper += samplePerlin117(&noise->octmax.octaves[i],
                 sx, sy, sz, yScale, dy * frequency) / frequency;
         frequency *= 0.5;
     }

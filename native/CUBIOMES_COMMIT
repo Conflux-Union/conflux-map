@@ -1,16 +1,22 @@
 upstream: https://github.com/Cubitect/cubiomes (active line: xpple/cubiomes master)
 fork:     https://github.com/Conflux-Union/cubiomes (this project's fork)
-commit:   9f58ee882c42681c4e58a4ccbd5223b2fa879206
-commit date: 2026-12-10T10:20:54+08:00
+commit:   7ac096c96b87efa2fe0dc68870c6f34a0bf2c5f3
+commit date: 2026-12-12T19:42:41+08:00
 pinned via: native/cubiomes git submodule (converted from a vendored copy on 2026-07-17)
 license: MIT (see native/cubiomes/LICENSE)
 
-Merge state: fork feat/26.4-support = upstream xpple/master (c469489, including
+Merge state: fork master = upstream xpple/master (c469489, including
 6acba4b "26.4 update (#51)") merged on top of our GPU/feature line (954000e),
-plus GPU btree264 + MC-262252 distance bias support (9f58ee8). Upstream changes
-folded in: MC_26_4, ice_caves, btree264, MC-262252 distance fix, 26.4 ores and
-igloo loot, SHIFT_UP_EPSILON samplePerlin117, End rings removal on 26.3+,
-ocean ruin loot, mineshaft/fossil support, immutable LootTableContext +
+plus GPU btree264 + MC-262252 distance bias support (9f58ee8), 6d0d65f4
+(aligning 1.18+ modern terrain noise with vanilla's SHIFT_UP_EPSILON
+samplePerlin117, zero-initializing SurfaceNoise in initModernTerrainNoise
+to eliminate copyGenerator UB, rebasing in-struct Generator.entry, and
+adding MC-262252 GPU regression coverage), and 7ac096c9 (scaling the fp32
+OpenCL SHIFT_UP_EPSILON guard to 2-4 ULPs so integer ratios at q >= 2 do
+not round back below floor). Upstream changes folded in: MC_26_4,
+ice_caves, btree264, MC-262252 distance fix, 26.4 ores and igloo loot,
+SHIFT_UP_EPSILON samplePerlin117, End rings removal on 26.3+, ocean ruin
+loot, mineshaft/fossil support, immutable LootTableContext +
 LootTableState, and Voronoi/loot fixes.
 
 Fork contents kept on top of upstream master:

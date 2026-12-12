@@ -9,13 +9,17 @@ package cn.net.rms.confluxmap.nativepredict;
  */
 public final class PredictorVersion {
     /** First 12 hex characters of the pinned cubiomes commit (see {@code native/CUBIOMES_COMMIT}). */
-    public static final String CUBIOMES_COMMIT_12 = "9f58ee882c42";
+    public static final String CUBIOMES_COMMIT_12 = "7ac096c96b87";
 
     /** Must match {@code CFX_ABI} in {@code native/shim/confluxnative.c}. */
     public static final int CFX_ABI = 17;
 
     /**
      * Bumped whenever baseline sampling or derivation (LOD expansion, canopy, kind rules) changes.
+     * 28: 1.18+ modern terrain noise applies vanilla's SHIFT_UP_EPSILON guard (samplePerlin117,
+     * the 1.0e-7f offset in the Perlin y-wrap) across the shim, web predictor and GPU kernels,
+     * matching cubiomes' terrainnoise.c; 1.18+ predicted heights and exact columns re-solve on
+     * the same seeds, pre-1.18 output stays bit-identical.
      * 27: 1.18+ exact terrain columns start the surface search at an iterated slopedCheese fixed
      * point (two noise rounds, parameters shared with the cell solver) instead of the noise-free
      * crossing, and clear a 3-cell band instead of 16. A measured 0.009% of columns (0.0003%
@@ -33,7 +37,7 @@ public final class PredictorVersion {
      * 19: LOD2-4 overview heights on an every-second-pixel lattice; waterline pixels stay exact.
      * 18: dappled forest and sulfur caves gained real BiomeTable entries (26.2+ worlds).
      */
-    public static final int BASELINE_ALGO = 27;
+    public static final int BASELINE_ALGO = 28;
 
     private PredictorVersion() {
     }
