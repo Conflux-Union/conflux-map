@@ -149,15 +149,17 @@ public final class Argb {
         final int a1 = alpha(c1);
         final int a2 = alpha(c2);
         final int a3 = alpha(c3);
-        final int outA = (a0 + a1 + a2 + a3) >> 2;
         final int w = a0 + a1 + a2 + a3;
+        if (w == 4 * 255) {
+            return average4(c0, c1, c2, c3);
+        }
         if (w == 0) {
             return TRANSPARENT;
         }
         final int r = (red(c0) * a0 + red(c1) * a1 + red(c2) * a2 + red(c3) * a3) / w;
         final int g = (green(c0) * a0 + green(c1) * a1 + green(c2) * a2 + green(c3) * a3) / w;
         final int b = (blue(c0) * a0 + blue(c1) * a1 + blue(c2) * a2 + blue(c3) * a3) / w;
-        return pack(outA, r, g, b);
+        return pack(w >> 2, r, g, b);
     }
 
     private static int clampChannel(final int v) {
