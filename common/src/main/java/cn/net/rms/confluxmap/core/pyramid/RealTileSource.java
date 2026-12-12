@@ -272,163 +272,70 @@ public final class RealTileSource implements TileSource {
         }
         final boolean biomeMode = BiomeTileKeys.isBiome(key);
         final MapLayer layer = MapLayer.parse(BiomeTileKeys.realLayerId(key.layerId()));
-        final MapColorStyle mapColorStyle = config.mapColorStyle;
-        final int voidColor = config.voidColumnColor.argb();
-        final XaeroMapStyle.Shadow xaeroShadow = XaeroMapStyle.shadowFor(key.dimension());
         final ColumnStore store = world.store(layer);
-        // The roof view is block-accurate and lives around one almost-flat Y. Keep the shared,
-        // symmetric local relief there, but omit the fixed Y=80 absolute-height wash: on a
-        // nearly flat roof it would turn the whole bedrock roof pale.
-        final boolean applyAbsoluteHeight = layer.type() != MapLayer.Type.NETHER_CEILING;
-        // Dynamic daylight only touches SURFACE. NETHER_CEILING has no sky cycle, but its static
-        // per-column block light is applied separately below from ChunkSnapshot#light.
-        final boolean applyDaylight = !biomeMode
-            && layer.type() == MapLayer.Type.SURFACE
-            && dynamicLighting;
-        final float daylightFactor = applyDaylight ? requestedDaylightFactor : 1f;
-        // SURFACE tiles always carry their re-light inputs, even with dynamic lighting off
-        // (compose then leaves pixels undarkened, which is exactly "composed at factor 1.0"),
-        // so toggling the setting on relights already-uploaded tiles instead of stranding them.
+        // Keep block light even with daylight disabled, so a resident surface tile can be relit.
         final boolean carriesLight = !biomeMode && layer.type() == MapLayer.Type.SURFACE;
-        // Only the sub-rects actually composed from in-memory regions are claimed; the
-        // texture cache preserves its previous pixels everywhere else, so a recompose can
-        // never erase a quadrant whose backing region was evicted to disk in the meantime.
-        final List<TileUpdate.Rect> changed = new ArrayList<>();
-        final int[] pixels;
-        final byte[] lightPlane;
-        TileUpdate.Rect payloadBounds = null;
-        if (key.lod() == 0) {
-            final TileUpdate.Rect dirtyRect = work.lod0Rect() == null
-                ? DirtyWork.FULL_RECT
-                : work.lod0Rect();
-            final boolean packedPatch = work.lod0Rect() != null;
-            final ComposeScratch scratch = COMPOSE_SCRATCH.get();
-            final int[] composedPixels = packedPatch
-                ? scratch.outputPixels
-                : new int[RegionColumns.SIZE * RegionColumns.SIZE];
-            final byte[] composedLight = carriesLight
-                ? (packedPatch
-                    ? scratch.outputLight
-                    : new byte[RegionColumns.SIZE * RegionColumns.SIZE])
-                : null;
-            composeLod0(
-                store, key.tileX(), key.tileZ(), biomeMode, applyAbsoluteHeight,
-                layer.type(), applyDaylight, daylightFactor, gamma, composedLight,
-                mapColorStyle, xaeroShadow, voidColor, dirtyRect, composedPixels
-            );
-            if (store.region(key.tileX(), key.tileZ()) != null) {
-                changed.add(dirtyRect);
-            }
-            if (packedPatch && !changed.isEmpty()) {
-                pixels = packRect(composedPixels, dirtyRect);
-                lightPlane = composedLight == null ? null : packRect(composedLight, dirtyRect);
-                payloadBounds = dirtyRect;
-            } else {
-                pixels = composedPixels;
-                lightPlane = composedLight;
-            }
+        final boolean applyDaylight = carriesLight && dynamicLighting;
+        final ComposeSettings settings = new ComposeSettings(
+            biomeMode, layer.type(), config.mapColorStyle, XaeroMapStyle.shadowFor(key.dimension()),
+            config.voidColumnColor.argb(), applyDaylight, applyDaylight ? requestedDaylightFactor : 1f, gamma
+        );
+        final RegionColumns region = key.lod() == 0 ? store.region(key.tileX(), key.tileZ()) : null;
+        final TileUpdate.Rect patch = region == null ? null : work.lod0Rect();
+        final TileUpdate.Rect bounds = patch == null ? DirtyWork.FULL_RECT : patch;
+        final int[] pixels = new int[bounds.width() * bounds.height()];
+        final byte[] light = carriesLight ? new byte[pixels.length] : null;
+        final TileUpdate.Relight relight = carriesLight
+            ? new TileUpdate.Relight(settings.daylightFactor, gamma, light, settings.style)
+            : null;
+
+        // Claim only resident regions. The texture cache preserves all other quadrants.
+        final List<TileUpdate.Rect> changed;
+        if (key.lod() != 0) {
+            changed = composeLodN(store, key, settings, work.regions(), pixels, light);
+        } else if (region == null) {
+            changed = List.of();
         } else {
-            lightPlane = carriesLight
-                ? new byte[RegionColumns.SIZE * RegionColumns.SIZE]
-                : null;
-            pixels = composeLodN(
-                store, key, biomeMode, applyAbsoluteHeight,
-                layer.type(), applyDaylight, daylightFactor, gamma, lightPlane, changed,
-                mapColorStyle, xaeroShadow, voidColor, work.regions()
-            );
+            composeRegion(store, region, settings, bounds, pixels, light);
+            if (patch != null) {
+                return TileUpdate.patch(key, pixels, patch, relight);
+            }
+            changed = List.of(bounds);
         }
-        final TileUpdate.Relight relight = lightPlane == null
-            ? null
-            : new TileUpdate.Relight(daylightFactor, gamma, lightPlane, mapColorStyle);
-        // A full pass claims only the regions it found in memory, so its rect list alone cannot
-        // tell it from an incremental one: whether it covered the whole tile rides explicitly.
-        return payloadBounds == null
-            ? TileUpdate.composed(
-                key, pixels, List.copyOf(changed), relight, work.regions() == null
-            )
-            : TileUpdate.patch(key, pixels, payloadBounds, relight);
+        return TileUpdate.composed(key, pixels, changed, relight, work.regions() == null);
     }
 
-    /**
-     * One LOD-0 region (256x256 blocks, 1 pixel/block), fully transparent where untouched.
-     * {@code outLight}, when non-null, receives the region's per-pixel block-light plane
-     * (zeros where untouched) for the tile's {@link TileUpdate.Relight}.
-     */
-    private static void composeLod0(
-        final ColumnStore store,
-        final int regionX,
-        final int regionZ,
-        final boolean biomeMode,
-        final boolean applyAbsoluteHeight,
-        final MapLayer.Type layerType,
-        final boolean applyDaylight,
-        final float daylightFactor,
-        final float gamma,
-        final byte[] outLight,
-        final MapColorStyle mapColorStyle,
-        final XaeroMapStyle.Shadow xaeroShadow,
-        final int voidColor,
-        final TileUpdate.Rect dirtyRect,
-        final int[] pixels
+    /** One consistent snapshot of rendering options for every region in the tile. */
+    private record ComposeSettings(
+        boolean biomeMode,
+        MapLayer.Type layerType,
+        MapColorStyle style,
+        XaeroMapStyle.Shadow shadow,
+        int voidColor,
+        boolean applyDaylight,
+        float daylightFactor,
+        float gamma
     ) {
-        final RegionColumns region = store.region(regionX, regionZ);
-        if (region != null) {
-            final RegionNeighborhood neighborhood = new RegionNeighborhood(
-                region,
-                store.region(regionX, regionZ - 1),
-                store.region(regionX + 1, regionZ - 1),
-                store.region(regionX + 1, regionZ),
-                store.region(regionX + 1, regionZ + 1),
-                store.region(regionX, regionZ + 1),
-                store.region(regionX - 1, regionZ + 1),
-                store.region(regionX - 1, regionZ),
-                store.region(regionX - 1, regionZ - 1)
-            );
-            composeRegion(
-                neighborhood, pixels,
-                biomeMode, applyAbsoluteHeight, layerType,
-                applyDaylight, daylightFactor, gamma, outLight, mapColorStyle, xaeroShadow,
-                voidColor, dirtyRect
-            );
-        }
     }
 
-    /**
-     * A LOD-{@code key.lod()} tile covers {@code 2^lod x 2^lod} LOD-0 regions. Each
-     * affected covered region is composed exactly as at LOD0 (reusing {@link #composeLod0}, so
-     * cross-region slope shading at every LOD-0 boundary - including ones that fall
-     * inside this LOD's tile, not just at its own edges - stays correct), then
-     * box-averaged down by {@code 2^lod} (via repeated 2x2 alpha-weighted {@link Argb#average4Weighted}
-     * passes, i.e. a small mipmap chain, so a region that is only partly explored downsamples to a
-     * clean translucent value instead of darkening toward black) and stitched into its quadrant
-     * of the 256x256 output. A full request visits every covered region; an incremental request
-     * visits only its merged dirty-region set. Regions not in memory are skipped AND left out of
-     * {@code outChanged}, so the texture cache preserves those quadrants.
-     */
-    private static int[] composeLodN(
+    /** Shade each resident region at full resolution to preserve relief across region seams. */
+    private static List<TileUpdate.Rect> composeLodN(
         final ColumnStore store,
         final TileKey key,
-        final boolean biomeMode,
-        final boolean applyAbsoluteHeight,
-        final MapLayer.Type layerType,
-        final boolean applyDaylight,
-        final float daylightFactor,
-        final float gamma,
-        final byte[] outLight,
-        final List<TileUpdate.Rect> outChanged,
-        final MapColorStyle mapColorStyle,
-        final XaeroMapStyle.Shadow xaeroShadow,
-        final int voidColor,
-        final Set<Long> dirtyRegions
+        final ComposeSettings settings,
+        final Set<Long> dirtyRegions,
+        final int[] outPixels,
+        final byte[] outLight
     ) {
         final int lod = key.lod();
-        final int size = RegionColumns.SIZE;
         final int regionsPerSide = 1 << lod;
-        final int subSize = size >> lod;
+        final int subSize = RegionColumns.SIZE >> lod;
         final int baseRegionX = key.tileX() << lod;
         final int baseRegionZ = key.tileZ() << lod;
-        final int[] outPixels = new int[size * size];
+        final List<TileUpdate.Rect> changed = new ArrayList<>();
         final ComposeScratch scratch = COMPOSE_SCRATCH.get();
+        final int[] pixels = scratch.outputPixels;
+        final byte[] light = outLight == null ? null : scratch.outputLight;
         for (int dz = 0; dz < regionsPerSide; dz++) {
             for (int dx = 0; dx < regionsPerSide; dx++) {
                 final int regionX = baseRegionX + dx;
@@ -437,390 +344,202 @@ public final class RealTileSource implements TileSource {
                     && !dirtyRegions.contains(DirtyWork.regionKey(regionX, regionZ))) {
                     continue;
                 }
-                if (store.region(regionX, regionZ) == null) {
+                final RegionColumns region = store.region(regionX, regionZ);
+                if (region == null) {
                     continue;
                 }
-                final byte[] fullLight = outLight == null ? null : scratch.outputLight;
-                final int[] full = scratch.outputPixels;
-                composeLod0(
-                    store, regionX, regionZ, biomeMode, applyAbsoluteHeight,
-                    layerType, applyDaylight, daylightFactor, gamma, fullLight,
-                    mapColorStyle, xaeroShadow, voidColor, DirtyWork.FULL_RECT, full
-                );
-                final int[] downsampled = downsample(full, size, lod, scratch);
-                stitch(downsampled, subSize, outPixels, dx * subSize, dz * subSize);
-                if (outLight != null) {
-                    stitchLight(downsampleLight(fullLight, size, lod, scratch), subSize, outLight, dx * subSize, dz * subSize);
+                composeRegion(store, region, settings, DirtyWork.FULL_RECT, pixels, light);
+                downsampleInPlace(pixels, light, subSize);
+                final TileUpdate.Rect rect = new TileUpdate.Rect(dx * subSize, dz * subSize, subSize, subSize);
+                for (int row = 0; row < subSize; row++) {
+                    final int dest = (rect.y() + row) * RegionColumns.SIZE + rect.x();
+                    System.arraycopy(pixels, row * subSize, outPixels, dest, subSize);
+                    if (light != null) {
+                        System.arraycopy(light, row * subSize, outLight, dest, subSize);
+                    }
                 }
-                outChanged.add(new TileUpdate.Rect(dx * subSize, dz * subSize, subSize, subSize));
+                changed.add(rect);
             }
         }
-        return outPixels;
+        return List.copyOf(changed);
     }
 
     /**
-     * Repeated 2x2 box-average halving, {@code steps} times: {@code size -> size >> steps}.
-     *
-     * <p><b>Memory contract:</b> When {@code steps > 0}, the returned array is a borrowed
-     * worker-local scratch buffer ({@code downsampleA} or {@code downsampleB}) of fixed capacity
-     * {@code PIXELS / 4} (16384). Only the first {@code (size >> steps)^2} elements are valid.
-     * Callers must consume the contents immediately (e.g. via {@link #stitch}) and must never
-     * retain the array reference or use {@code array.length} as dimensions.
+     * Each 2x2 block is read before writing its result at or behind its first source pixel.
+     * Forward traversal therefore never overwrites unread data. Only worker scratch is compacted.
+     * Round light at each level independently of the alpha-weighted color.
      */
-    private static int[] downsample(final int[] src, final int size, final int steps, final ComposeScratch scratch) {
-        if (steps <= 0) {
-            return src;
-        }
-        int[] current = src;
-        int currentSize = size;
-        for (int step = 0; step < steps; step++) {
-            final int nextSize = currentSize / 2;
-            final int[] next = (step % 2 == 0) ? scratch.downsampleA : scratch.downsampleB;
-            for (int z = 0; z < nextSize; z++) {
-                final int z0 = z * 2;
-                final int z1 = z0 + 1;
-                for (int x = 0; x < nextSize; x++) {
-                    final int x0 = x * 2;
-                    final int x1 = x0 + 1;
-                    next[z * nextSize + x] = Argb.average4Weighted(
-                        current[z0 * currentSize + x0], current[z0 * currentSize + x1],
-                        current[z1 * currentSize + x0], current[z1 * currentSize + x1]
+    private static void downsampleInPlace(final int[] pixels, final byte[] light, final int targetSize) {
+        for (int size = RegionColumns.SIZE; size > targetSize; size /= 2) {
+            int dest = 0;
+            for (int z = 0; z < size; z += 2) {
+                for (int x = 0; x < size; x += 2) {
+                    final int top = z * size + x;
+                    final int bottom = top + size;
+                    pixels[dest] = Argb.average4Weighted(
+                        pixels[top], pixels[top + 1], pixels[bottom], pixels[bottom + 1]
                     );
+                    if (light != null) {
+                        final int sum = (light[top] & 0xFF) + (light[top + 1] & 0xFF)
+                            + (light[bottom] & 0xFF) + (light[bottom + 1] & 0xFF);
+                        light[dest] = (byte) ((sum + 2) >> 2);
+                    }
+                    dest++;
                 }
             }
-            current = next;
-            currentSize = nextSize;
-        }
-        return current;
-    }
-
-    /** Copies a {@code blockSize x blockSize} block into the 256x256 {@code out} at pixel offset (offsetX, offsetZ). */
-    private static void stitch(final int[] block, final int blockSize, final int[] out, final int offsetX, final int offsetZ) {
-        final int outSize = RegionColumns.SIZE;
-        for (int z = 0; z < blockSize; z++) {
-            System.arraycopy(block, z * blockSize, out, (offsetZ + z) * outSize + offsetX, blockSize);
         }
     }
 
-    /**
-     * Block-light counterpart of {@link #downsample}: repeated rounded 2x2 averaging of the
-     * 0-15 levels. A plain average (no alpha weighting) is enough here - the levels only
-     * steer how strongly a re-light darkens each pixel, and at coarse LODs a torch is a
-     * sub-pixel detail either way.
-     *
-     * <p><b>Memory contract:</b> Follows the same scratch-buffer pooling rules as {@link #downsample}.
-     * Block light levels are canonically in the range {@code 0..15}; {@code & 0xFF} defensively prevents
-     * negative sign extension if signed bytes are manipulated.
-     */
-    private static byte[] downsampleLight(final byte[] src, final int size, final int steps, final ComposeScratch scratch) {
-        if (steps <= 0) {
-            return src;
-        }
-        byte[] current = src;
-        int currentSize = size;
-        for (int step = 0; step < steps; step++) {
-            final int nextSize = currentSize / 2;
-            final byte[] next = (step % 2 == 0) ? scratch.downsampleLightA : scratch.downsampleLightB;
-            for (int z = 0; z < nextSize; z++) {
-                final int z0 = z * 2;
-                final int z1 = z0 + 1;
-                for (int x = 0; x < nextSize; x++) {
-                    final int x0 = x * 2;
-                    final int x1 = x0 + 1;
-                    final int sum = (current[z0 * currentSize + x0] & 0xFF) + (current[z0 * currentSize + x1] & 0xFF)
-                        + (current[z1 * currentSize + x0] & 0xFF) + (current[z1 * currentSize + x1] & 0xFF);
-                    next[z * nextSize + x] = (byte) ((sum + 2) >> 2);
-                }
-            }
-            current = next;
-            currentSize = nextSize;
-        }
-        return current;
-    }
-
-    private static void stitchLight(final byte[] block, final int blockSize, final byte[] out, final int offsetX, final int offsetZ) {
-        final int outSize = RegionColumns.SIZE;
-        for (int z = 0; z < blockSize; z++) {
-            System.arraycopy(block, z * blockSize, out, (offsetZ + z) * outSize + offsetX, blockSize);
-        }
-    }
-
-    private static int[] packRect(final int[] source, final TileUpdate.Rect rect) {
-        final int[] packed = new int[rect.width() * rect.height()];
-        for (int row = 0; row < rect.height(); row++) {
-            System.arraycopy(
-                source,
-                (rect.y() + row) * RegionColumns.SIZE + rect.x(),
-                packed,
-                row * rect.width(),
-                rect.width()
-            );
-        }
-        return packed;
-    }
-
-    private static byte[] packRect(final byte[] source, final TileUpdate.Rect rect) {
-        final byte[] packed = new byte[rect.width() * rect.height()];
-        for (int row = 0; row < rect.height(); row++) {
-            System.arraycopy(
-                source,
-                (rect.y() + row) * RegionColumns.SIZE + rect.x(),
-                packed,
-                row * rect.width(),
-                rect.width()
-            );
-        }
-        return packed;
-    }
-
+    /** Input indices remain region-relative. Output rows are packed directly into the requested bounds. */
     private static void composeRegion(
-        final RegionNeighborhood neighborhood,
-        final int[] outPixels,
-        final boolean biomeMode,
-        final boolean applyAbsoluteHeight,
-        final MapLayer.Type layerType,
-        final boolean applyDaylight,
-        final float daylightFactor,
-        final float gamma,
-        final byte[] outLight,
-        final MapColorStyle mapColorStyle,
-        final XaeroMapStyle.Shadow xaeroShadow,
-        final int voidColor,
-        final TileUpdate.Rect dirtyRect
+        final ColumnStore store,
+        final RegionColumns region,
+        final ComposeSettings settings,
+        final TileUpdate.Rect bounds,
+        final int[] pixels,
+        final byte[] light
     ) {
-        final int size = RegionColumns.SIZE;
-        final ComposeScratch scratch = COMPOSE_SCRATCH.get();
-        final short[] surfaceY = scratch.surfaceY;
-        final String[] biomeId = scratch.biomeId;
-        final byte[] fluidDepth = scratch.fluidDepth;
-        final int[] baseArgb = scratch.baseArgb;
-        final int[] xaeroBaseArgb = scratch.xaeroBaseArgb;
-        final int[] tintArgb = scratch.tintArgb;
-        final int[] overlayArgb = scratch.overlayArgb;
-        final int[] xaeroOverlayArgb = scratch.xaeroOverlayArgb;
-        final byte[] kind = scratch.kind;
-        final byte[] light = scratch.light;
-        final int firstSourceRow = Math.max(0, dirtyRect.y() - 1);
-        final int lastSourceRow = Math.min(size, dirtyRect.y() + dirtyRect.height() + 1);
-        neighborhood.center().copyRowsAtSameOffset(
-            firstSourceRow, lastSourceRow - firstSourceRow,
-            surfaceY, biomeId, fluidDepth,
-            baseArgb, xaeroBaseArgb, tintArgb, overlayArgb, xaeroOverlayArgb, kind, light
-        );
-        if (outLight != null) {
-            for (int z = dirtyRect.y(); z < dirtyRect.y() + dirtyRect.height(); z++) {
-                final int offset = z * size + dirtyRect.x();
-                System.arraycopy(light, offset, outLight, offset, dirtyRect.width());
+        final RegionColumns.TileRows rows = COMPOSE_SCRATCH.get().rows;
+        final boolean xaero = settings.style == MapColorStyle.XAERO;
+        if (settings.biomeMode) {
+            region.copyBiomeRows(bounds.y(), bounds.height(), rows);
+        } else {
+            // Include the one-row relief stencil above and below a partial update.
+            final int first = Math.max(0, bounds.y() - 1);
+            final int end = Math.min(RegionColumns.SIZE, bounds.y() + bounds.height() + 1);
+            region.copyTerrainRows(first, end - first, xaero, rows);
+        }
+        final RegionNeighborhood neighborhood = settings.biomeMode ? null : RegionNeighborhood.around(store, region);
+        int dest = 0;
+        for (int z = bounds.y(); z < bounds.y() + bounds.height(); z++) {
+            if (light != null) {
+                System.arraycopy(rows.light, z * RegionColumns.SIZE + bounds.x(), light, dest, bounds.width());
+            }
+            for (int x = bounds.x(); x < bounds.x() + bounds.width(); x++, dest++) {
+                final int idx = z * RegionColumns.SIZE + x;
+                final byte kind = rows.kind[idx];
+                if (kind == SurfaceKind.UNKNOWN.ordinal()) {
+                    pixels[dest] = Argb.TRANSPARENT;
+                } else if (kind == SurfaceKind.VOID.ordinal()) {
+                    pixels[dest] = settings.voidColor;
+                } else if (settings.biomeMode) {
+                    pixels[dest] = BiomeColorPalette.color(rows.biomeId[idx]);
+                } else {
+                    final boolean waterOrIce = kind == SurfaceKind.WATER.ordinal() || kind == SurfaceKind.ICE.ordinal();
+                    final int base = Argb.multiply(rows.baseArgb[idx], rows.tintArgb[idx]);
+                    final int overlay = rows.overlayArgb[idx];
+                    final int color = xaero
+                        ? composeXaeroColumn(x, z, rows, neighborhood, settings.shadow, waterOrIce, base, overlay)
+                        : composeConfluxColumn(x, z, rows, neighborhood, settings.layerType, waterOrIce, base, overlay);
+                    pixels[dest] = applyLighting(color, rows.light[idx], settings);
+                }
             }
         }
+    }
 
-        for (int z = dirtyRect.y(); z < dirtyRect.y() + dirtyRect.height(); z++) {
-            for (int x = dirtyRect.x(); x < dirtyRect.x() + dirtyRect.width(); x++) {
-                final int idx = z * size + x;
-                final byte k = kind[idx];
-                if (k == SurfaceKind.UNKNOWN.ordinal()) {
-                    outPixels[idx] = Argb.TRANSPARENT;
-                    continue;
-                }
-                if (k == SurfaceKind.VOID.ordinal()) {
-                    outPixels[idx] = voidColor;
-                    continue;
-                }
-                if (biomeMode) {
-                    outPixels[idx] = BiomeColorPalette.color(biomeId[idx]);
-                    continue;
-                }
-                if (mapColorStyle == MapColorStyle.XAERO) {
-                    outPixels[idx] = composeXaeroColumn(
-                        x, z, surfaceY, fluidDepth, kind, xaeroBaseArgb, tintArgb, xaeroOverlayArgb,
-                        neighborhood, xaeroShadow, layerType,
-                        applyDaylight, daylightFactor, gamma, light[idx]
-                    );
-                    continue;
-                }
-                final double surfaceHeightShade = applyAbsoluteHeight
-                    ? ShadingPipeline.detailedHeightShade(surfaceY[idx], ShadingPipeline.REFERENCE_HEIGHT)
-                    : 0.0;
-                final double surfaceRelief = reliefMultiplier(
-                    x, z, false, surfaceY, fluidDepth, kind, neighborhood
-                );
-                final int shadedBase = ShadingPipeline.applyBrightnessMultiplier(
-                    ShadingPipeline.applyShade(Argb.multiply(baseArgb[idx], tintArgb[idx]), surfaceHeightShade),
-                    surfaceRelief
-                );
-                final boolean waterOrIce = k == SurfaceKind.WATER.ordinal() || k == SurfaceKind.ICE.ordinal();
-                final int floorY = surfaceY[idx] - (fluidDepth[idx] & 0xFF);
-                final double overlayHeightShade = waterOrIce && applyAbsoluteHeight
-                    ? ShadingPipeline.detailedHeightShade(floorY, ShadingPipeline.REFERENCE_HEIGHT)
-                    : surfaceHeightShade;
-                final double overlayRelief = waterOrIce
-                    ? reliefMultiplier(x, z, true, surfaceY, fluidDepth, kind, neighborhood)
-                    : surfaceRelief;
-                int shadedOverlay = overlayArgb[idx] == Argb.TRANSPARENT
-                    ? Argb.TRANSPARENT
-                    : ShadingPipeline.applyBrightnessMultiplier(
-                        ShadingPipeline.applyShade(overlayArgb[idx], overlayHeightShade), overlayRelief
-                    );
-                if (waterOrIce && shadedOverlay != Argb.TRANSPARENT) {
-                    shadedOverlay = ShadingPipeline.applyBrightnessMultiplier(
-                        shadedOverlay, ShadingPipeline.seafloorBrightness(fluidDepth[idx] & 0xFF)
-                    );
-                }
-                int composed = waterOrIce
-                    ? ShadingPipeline.compositeOver(shadedBase, shadedOverlay)
-                    : ShadingPipeline.compositeOver(shadedOverlay, shadedBase);
-                if (applyDaylight) {
-                    composed = ShadingPipeline.applyDaylight(
-                        composed, daylightFactor, light[idx], gamma
-                    );
-                } else if (layerType == MapLayer.Type.NETHER_CEILING) {
-                    composed = LightTint.applyBlockLightOverAmbient(
-                        composed, light[idx] & 0xFF, true, gamma
-                    );
-                } else if (layerType == MapLayer.Type.END_SURFACE) {
-                    // END_SURFACE snapshots keep raw colours (no daylight model covers the End),
-                    // so the zero-sky-light curve - readability floor, warm tint, gamma - is
-                    // multiplied in here. Applying it at composition, not capture, also relights
-                    // every already-cached region.
-                    composed = LightTint.applyBlockLightTint(
-                        composed, light[idx] & 0xFF, false, gamma
-                    );
-                } else if (usesBakedLight(layerType)) {
-                    composed = LightTint.applyGammaOverBakedLight(
-                        composed,
-                        light[idx] & 0xFF,
-                        layerType.isNetherFloor(),
-                        gamma
-                    );
-                }
-                outPixels[idx] = composed;
-            }
+    private static int composeConfluxColumn(
+        final int x, final int z, final RegionColumns.TileRows rows, final RegionNeighborhood neighborhood,
+        final MapLayer.Type layerType, final boolean waterOrIce, final int base, final int overlay
+    ) {
+        final int idx = z * RegionColumns.SIZE + x;
+        // The nearly flat bedrock roof uses local relief only, without the fixed Y=80 wash.
+        final boolean absoluteHeight = layerType != MapLayer.Type.NETHER_CEILING;
+        final double height = absoluteHeight
+            ? ShadingPipeline.detailedHeightShade(rows.surfaceY[idx], ShadingPipeline.REFERENCE_HEIGHT)
+            : 0.0;
+        final double relief = reliefMultiplier(x, z, false, rows, neighborhood);
+        final int shadedBase = shade(base, height, relief);
+        if (overlay == Argb.TRANSPARENT) {
+            return shadedBase;
         }
+        if (!waterOrIce) {
+            return ShadingPipeline.compositeOver(shade(overlay, height, relief), shadedBase);
+        }
+        if (Argb.alpha(shadedBase) == 255) {
+            return shadedBase;
+        }
+        final int depth = rows.fluidDepth[idx] & 0xFF;
+        final double floorHeight = absoluteHeight
+            ? ShadingPipeline.detailedHeightShade(rows.surfaceY[idx] - depth, ShadingPipeline.REFERENCE_HEIGHT)
+            : 0.0;
+        final int floor = shade(overlay, floorHeight, reliefMultiplier(x, z, true, rows, neighborhood));
+        return ShadingPipeline.compositeOver(
+            shadedBase, ShadingPipeline.applyBrightnessMultiplier(floor, ShadingPipeline.seafloorBrightness(depth))
+        );
+    }
+
+    private static int shade(final int color, final double height, final double relief) {
+        return ShadingPipeline.applyBrightnessMultiplier(ShadingPipeline.applyShade(color, height), relief);
     }
 
     private static int composeXaeroColumn(
-        final int x,
-        final int z,
-        final short[] surfaceY,
-        final byte[] fluidDepth,
-        final byte[] kind,
-        final int[] baseArgb,
-        final int[] tintArgb,
-        final int[] overlayArgb,
-        final RegionNeighborhood neighborhood,
-        final XaeroMapStyle.Shadow shadow,
-        final MapLayer.Type layerType,
-        final boolean applyDaylight,
-        final float daylightFactor,
-        final float gamma,
-        final byte blockLight
+        final int x, final int z, final RegionColumns.TileRows rows, final RegionNeighborhood neighborhood,
+        final XaeroMapStyle.Shadow shadow, final boolean waterOrIce, final int base, final int overlay
     ) {
+        if (waterOrIce && (overlay == Argb.TRANSPARENT || Argb.alpha(base) == 255)) {
+            return base;
+        }
         final int idx = z * RegionColumns.SIZE + x;
-        final boolean waterOrIce = kind[idx] == SurfaceKind.WATER.ordinal()
-            || kind[idx] == SurfaceKind.ICE.ordinal();
-        final int surface = surfaceY[idx];
-        final int floor = surface - (fluidDepth[idx] & 0xFF);
-        final int tintedBase = Argb.multiply(baseArgb[idx], tintArgb[idx]);
-        final int composed;
-        if (waterOrIce) {
-            // Shoulders whose neighbour region is absent are filled from the axial
-            // opposite (see reliefMultiplier) so the floor keeps its slope light.
-            final int north =
-                reliefHeight(x, z - 1, true, surfaceY, fluidDepth, kind, neighborhood);
-            final int northWest =
-                reliefHeight(x - 1, z - 1, true, surfaceY, fluidDepth, kind, neighborhood);
-            final int south =
-                reliefHeight(x, z + 1, true, surfaceY, fluidDepth, kind, neighborhood);
-            final int southEast =
-                reliefHeight(x + 1, z + 1, true, surfaceY, fluidDepth, kind, neighborhood);
-            int shadedFloor = overlayArgb[idx] == Argb.TRANSPARENT
-                ? Argb.TRANSPARENT
-                : XaeroMapStyle.applyTerrain(
-                    overlayArgb[idx], floor,
-                    ShadingPipeline.filledShoulderWithSentinels(north, south, floor),
-                    ShadingPipeline.filledShoulderWithSentinels(northWest, southEast, floor),
-                    1, true, shadow
-                );
-            shadedFloor = ShadingPipeline.applyBrightnessMultiplier(
-                shadedFloor, XaeroMapStyle.transparentFloorBrightness(fluidDepth[idx] & 0xFF)
-            );
-            composed = ShadingPipeline.compositeOver(tintedBase, shadedFloor);
-        } else {
-            final int north =
-                reliefHeight(x, z - 1, false, surfaceY, fluidDepth, kind, neighborhood);
-            final int northWest =
-                reliefHeight(x - 1, z - 1, false, surfaceY, fluidDepth, kind, neighborhood);
-            final int south =
-                reliefHeight(x, z + 1, false, surfaceY, fluidDepth, kind, neighborhood);
-            final int southEast =
-                reliefHeight(x + 1, z + 1, false, surfaceY, fluidDepth, kind, neighborhood);
-            final int shadedBase = XaeroMapStyle.applyTerrain(
-                tintedBase, surface,
-                ShadingPipeline.filledShoulderWithSentinels(north, south, surface),
-                ShadingPipeline.filledShoulderWithSentinels(northWest, southEast, surface),
-                1, true, shadow
-            );
-            composed = ShadingPipeline.compositeOver(overlayArgb[idx], shadedBase);
+        final int depth = waterOrIce ? rows.fluidDepth[idx] & 0xFF : 0;
+        final int height = rows.surfaceY[idx] - depth;
+        final int north = reliefHeight(x, z - 1, waterOrIce, rows, neighborhood);
+        final int northWest = reliefHeight(x - 1, z - 1, waterOrIce, rows, neighborhood);
+        final int south = reliefHeight(x, z + 1, waterOrIce, rows, neighborhood);
+        final int southEast = reliefHeight(x + 1, z + 1, waterOrIce, rows, neighborhood);
+        final int terrain = XaeroMapStyle.applyTerrain(
+            waterOrIce ? overlay : base, height,
+            ShadingPipeline.filledShoulderWithSentinels(north, south, height),
+            ShadingPipeline.filledShoulderWithSentinels(northWest, southEast, height),
+            1, true, shadow
+        );
+        if (!waterOrIce) {
+            return ShadingPipeline.compositeOver(overlay, terrain);
         }
-        if (applyDaylight) {
-            return Argb.scale(
-                composed,
-                ShadingPipeline.applyGamma(
-                    XaeroMapStyle.daylightScale(daylightFactor, blockLight & 0xFF), gamma
-                )
-            );
-        }
-        if (layerType == MapLayer.Type.END_SURFACE) {
-            // Same raw-colour contract as the Conflux branch above: the curve is applied here,
-            // never baked into the snapshot, so the Xaero style darkens the End identically.
-            return LightTint.applyBlockLightTint(composed, blockLight & 0xFF, false, gamma);
-        }
-        return usesBakedLight(layerType)
-            ? LightTint.applyGammaOverBakedLight(
-                composed,
-                blockLight & 0xFF,
-                layerType.isNetherFloor(),
-                gamma
-            )
-            : composed;
+        return ShadingPipeline.compositeOver(
+            base, ShadingPipeline.applyBrightnessMultiplier(terrain, XaeroMapStyle.transparentFloorBrightness(depth))
+        );
     }
 
-    private static boolean usesBakedLight(final MapLayer.Type layerType) {
-        return layerType == MapLayer.Type.CAVE_AUTO
-            || layerType == MapLayer.Type.CAVE_SLICE
-            || layerType == MapLayer.Type.NETHER_CURRENT
-            || layerType == MapLayer.Type.NETHER_SLICE;
+    private static int applyLighting(final int color, final byte light, final ComposeSettings settings) {
+        final int level = light & 0xFF;
+        final boolean xaero = settings.style == MapColorStyle.XAERO;
+        if (settings.applyDaylight) {
+            final float scale = xaero
+                ? XaeroMapStyle.daylightScale(settings.daylightFactor, level)
+                : ShadingPipeline.daylightScale(settings.daylightFactor, light);
+            return Argb.scale(color, ShadingPipeline.applyGamma(scale, settings.gamma));
+        }
+        // End snapshots retain raw colors, while cave and Nether floor snapshots bake their tint.
+        return switch (settings.layerType) {
+            case SURFACE -> color;
+            case NETHER_CEILING -> xaero ? color
+                : LightTint.applyBlockLightOverAmbient(color, level, true, settings.gamma);
+            case END_SURFACE -> LightTint.applyBlockLightTint(color, level, false, settings.gamma);
+            case CAVE_AUTO, CAVE_SLICE, NETHER_CURRENT, NETHER_SLICE ->
+                LightTint.applyGammaOverBakedLight(color, level, settings.layerType.isNetherFloor(), settings.gamma);
+        };
     }
 
     private static double reliefMultiplier(
         final int x,
         final int z,
         final boolean bathymetry,
-        final short[] localSurfaceY,
-        final byte[] localFluidDepth,
-        final byte[] localKind,
+        final RegionColumns.TileRows rows,
         final RegionNeighborhood neighborhood
     ) {
-        final int centerHeight =
-            reliefHeight(x, z, bathymetry, localSurfaceY, localFluidDepth, localKind, neighborhood);
+        final int centerHeight = reliefHeight(x, z, bathymetry, rows, neighborhood);
         if (centerHeight == ShadingPipeline.NO_HEIGHT) {
             return 1.0;
         }
         // Region-edge columns lose shoulders to absent neighbour regions; filling them from
         // the axial opposite keeps slope shading alive to the last column instead of
         // collapsing the whole pixel flat (a one-texel bright band on region borders).
-        final int litWest =
-            reliefHeight(x - 1, z, bathymetry, localSurfaceY, localFluidDepth, localKind, neighborhood);
-        final int litSouth =
-            reliefHeight(x, z + 1, bathymetry, localSurfaceY, localFluidDepth, localKind, neighborhood);
-        final int litDiagonal =
-            reliefHeight(x - 1, z + 1, bathymetry, localSurfaceY, localFluidDepth, localKind, neighborhood);
-        final int darkEast =
-            reliefHeight(x + 1, z, bathymetry, localSurfaceY, localFluidDepth, localKind, neighborhood);
-        final int darkNorth =
-            reliefHeight(x, z - 1, bathymetry, localSurfaceY, localFluidDepth, localKind, neighborhood);
-        final int darkDiagonal =
-            reliefHeight(x + 1, z - 1, bathymetry, localSurfaceY, localFluidDepth, localKind, neighborhood);
+        final int litWest = reliefHeight(x - 1, z, bathymetry, rows, neighborhood);
+        final int litSouth = reliefHeight(x, z + 1, bathymetry, rows, neighborhood);
+        final int litDiagonal = reliefHeight(x - 1, z + 1, bathymetry, rows, neighborhood);
+        final int darkEast = reliefHeight(x + 1, z, bathymetry, rows, neighborhood);
+        final int darkNorth = reliefHeight(x, z - 1, bathymetry, rows, neighborhood);
+        final int darkDiagonal = reliefHeight(x + 1, z - 1, bathymetry, rows, neighborhood);
         return ShadingPipeline.directionalReliefMultiplierWithSentinels(
             ShadingPipeline.filledShoulderWithSentinels(litWest, darkEast, centerHeight),
             ShadingPipeline.filledShoulderWithSentinels(litSouth, darkNorth, centerHeight),
@@ -836,18 +555,16 @@ public final class RealTileSource implements TileSource {
         final int x,
         final int z,
         final boolean bathymetry,
-        final short[] localSurfaceY,
-        final byte[] localFluidDepth,
-        final byte[] localKind,
+        final RegionColumns.TileRows rows,
         final RegionNeighborhood neighborhood
     ) {
         if (x >= 0 && x < RegionColumns.SIZE && z >= 0 && z < RegionColumns.SIZE) {
             final int index = z * RegionColumns.SIZE + x;
-            final short value = localSurfaceY[index];
+            final short value = rows.surfaceY[index];
             // Void/unknown columns never provide relief height, matching RegionColumns.reliefYAt
             // and surfaceYAt: legacy cached void columns still carry a fabricated pivot-relative
             // Y, which must shade as an absent neighbor rather than a fake cliff.
-            final byte k = localKind[index];
+            final byte k = rows.kind[index];
             if (value == ChunkSnapshot.NO_SURFACE
                 || k == SurfaceKind.UNKNOWN.ordinal()
                 || k == SurfaceKind.VOID.ordinal()) {
@@ -858,7 +575,7 @@ public final class RealTileSource implements TileSource {
                     && k != SurfaceKind.ICE.ordinal())) {
                 return (int) value;
             }
-            return (int) value - (localFluidDepth[index] & 0xFF);
+            return (int) value - (rows.fluidDepth[index] & 0xFF);
         }
         final int regionDx = x < 0 ? -1 : x >= RegionColumns.SIZE ? 1 : 0;
         final int regionDz = z < 0 ? -1 : z >= RegionColumns.SIZE ? 1 : 0;
@@ -883,6 +600,18 @@ public final class RealTileSource implements TileSource {
         RegionColumns west,
         RegionColumns northWest
     ) {
+        static RegionNeighborhood around(final ColumnStore store, final RegionColumns center) {
+            final int x = center.regionX;
+            final int z = center.regionZ;
+            return new RegionNeighborhood(
+                center,
+                store.region(x, z - 1), store.region(x + 1, z - 1),
+                store.region(x + 1, z), store.region(x + 1, z + 1),
+                store.region(x, z + 1), store.region(x - 1, z + 1),
+                store.region(x - 1, z), store.region(x - 1, z - 1)
+            );
+        }
+
         RegionColumns at(final int dx, final int dz) {
             if (dx == 0 && dz == 0) {
                 return center;
@@ -916,22 +645,8 @@ public final class RealTileSource implements TileSource {
     private static final class ComposeScratch {
         private static final int PIXELS = RegionColumns.SIZE * RegionColumns.SIZE;
 
-        final short[] surfaceY = new short[PIXELS];
-        final String[] biomeId = new String[PIXELS];
-        final byte[] fluidDepth = new byte[PIXELS];
-        final int[] baseArgb = new int[PIXELS];
-        final int[] xaeroBaseArgb = new int[PIXELS];
-        final int[] tintArgb = new int[PIXELS];
-        final int[] overlayArgb = new int[PIXELS];
-        final int[] xaeroOverlayArgb = new int[PIXELS];
-        final byte[] kind = new byte[PIXELS];
-        final byte[] light = new byte[PIXELS];
+        final RegionColumns.TileRows rows = new RegionColumns.TileRows();
         final int[] outputPixels = new int[PIXELS];
         final byte[] outputLight = new byte[PIXELS];
-
-        final int[] downsampleA = new int[PIXELS / 4];
-        final int[] downsampleB = new int[PIXELS / 4];
-        final byte[] downsampleLightA = new byte[PIXELS / 4];
-        final byte[] downsampleLightB = new byte[PIXELS / 4];
     }
 }

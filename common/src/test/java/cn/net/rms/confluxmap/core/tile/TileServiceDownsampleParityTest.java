@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 
 class TileServiceDownsampleParityTest {
     @Test
-    void endToEndLod1ThroughLod3MatchesWeightedAverageFormulaAndExercisesPingPongScratch() throws InterruptedException {
+    void endToEndLod1ThroughLod3PreservesColorLightAndEarlierUploads() throws InterruptedException {
         final MapExecutors executors = new MapExecutors(1);
         try {
             final MapWorldService mapWorlds = new MapWorldService();
@@ -49,7 +49,7 @@ class TileServiceDownsampleParityTest {
                 mapWorlds, executors, config, new DaylightModel()
             );
 
-            // 1. Request LOD0 to inspect the base rendered pixel values for even and odd columns
+            // Request LOD0 to inspect the base rendered pixel values for even and odd columns
             final TileKey lod0Key = new TileKey(
                 session.world(), session.dimension(), MapLayer.SURFACE.cacheId(), 0, 0, 0
             );
@@ -62,7 +62,6 @@ class TileServiceDownsampleParityTest {
             // Hand-computed mathematical expectation for any 2x2 block mixing 2 even and 2 odd columns
             final int expectedDownsampled = Argb.average4Weighted(baseEven, baseOdd, baseEven, baseOdd);
 
-            // 2. Request LOD1 (steps = 1: writes to downsampleA).
             // Request twice to verify idempotence and absence of thread-local state drift.
             final TileKey lod1Key = new TileKey(
                 session.world(), session.dimension(), MapLayer.SURFACE.cacheId(), 1, 0, 0
@@ -85,8 +84,6 @@ class TileServiceDownsampleParityTest {
             final int[] retainedPixels = lod1First.argbPixels().clone();
             final byte[] retainedLight = lod1First.relight().lightLevels().clone();
 
-            // 3. Request LOD2 (steps = 2: step 0 writes A, step 1 writes downsampleB).
-            // Directly exercises the downsampleB ping-pong branch.
             final TileKey lod2Key = new TileKey(
                 session.world(), session.dimension(), MapLayer.SURFACE.cacheId(), 2, 0, 0
             );
@@ -94,11 +91,9 @@ class TileServiceDownsampleParityTest {
             final TileUpdate lod2Update = awaitUpdate(service, lod2Key);
             assertNotNull(lod2Update);
             assertEquals(expectedDownsampled, lod2Update.pixelAt(0, 0),
-                "LOD2 (2 ping-pong steps via downsampleB) must preserve expected downsampled pixel");
+                "LOD2 must preserve expected downsampled pixel");
             assertEquals(3, lod2Update.lightLevelAt(0, 0));
 
-            // 4. Request LOD3 (steps = 3: A -> B -> A).
-            // Exercises 3-step ping-pong alternation back into downsampleA.
             final TileKey lod3Key = new TileKey(
                 session.world(), session.dimension(), MapLayer.SURFACE.cacheId(), 3, 0, 0
             );
@@ -106,7 +101,7 @@ class TileServiceDownsampleParityTest {
             final TileUpdate lod3Update = awaitUpdate(service, lod3Key);
             assertNotNull(lod3Update);
             assertEquals(expectedDownsampled, lod3Update.pixelAt(0, 0),
-                "LOD3 (3 ping-pong steps A -> B -> A) must preserve expected downsampled pixel");
+                "LOD3 must preserve expected downsampled pixel");
             assertEquals(3, lod3Update.lightLevelAt(0, 0));
 
             assertTrue(mapWorlds.current().put(

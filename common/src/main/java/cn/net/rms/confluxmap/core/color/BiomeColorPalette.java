@@ -2,6 +2,9 @@ package cn.net.rms.confluxmap.core.color;
 
 import cn.net.rms.confluxmap.core.predict.CubiomesBiomeIds;
 import cn.net.rms.confluxmap.core.util.Argb;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Stable natural terrain palette keyed by biome resource identifier. Captured and predicted
@@ -9,6 +12,23 @@ import cn.net.rms.confluxmap.core.util.Argb;
  * position-dependent grass and foliage tinting.
  */
 public final class BiomeColorPalette {
+    // Resolve the byte-sized cubiomes palette and all vanilla aliases once, off the pixel path.
+    // Never retain arbitrary registry names supplied by a mod or server.
+    private static final int[] BY_ID = new int[256];
+    private static final Map<String, Integer> BY_NAME = new HashMap<>();
+
+    static {
+        for (int id = 0; id < BY_ID.length; id++) {
+            final List<String> names = CubiomesBiomeIds.namesForId(id);
+            final int natural = names.isEmpty() ? Argb.TRANSPARENT : naturalVanillaColor(names.get(0));
+            BY_ID[id] = natural == Argb.TRANSPARENT ? fallbackColor("cubiomes:" + id) : natural;
+            for (final String name : names) {
+                final String key = "minecraft:" + name;
+                BY_NAME.put(key, natural == Argb.TRANSPARENT ? fallbackColor(key) : natural);
+            }
+        }
+    }
+
     private BiomeColorPalette() {
     }
 
@@ -16,35 +36,23 @@ public final class BiomeColorPalette {
         if (biomeId == null || biomeId.isEmpty()) {
             return Argb.TRANSPARENT;
         }
-        String paletteKey = biomeId;
+        final Integer known = BY_NAME.get(biomeId);
+        if (known != null) {
+            return known;
+        }
         if (biomeId.startsWith("minecraft:")) {
-            final String name = biomeId.substring("minecraft:".length());
-            final java.util.OptionalInt cubiomesId = CubiomesBiomeIds.idForName(
-                name
-            );
-            if (cubiomesId.isPresent()) {
-                final int natural = naturalVanillaColor(
-                    CubiomesBiomeIds.nameForId(cubiomesId.getAsInt()).orElse(name)
-                );
-                if (natural != Argb.TRANSPARENT) {
-                    return natural;
-                }
-                return fallbackColor(paletteKey);
-            }
-            final int natural = naturalVanillaColor(name);
+            final int natural = naturalVanillaColor(biomeId.substring("minecraft:".length()));
             if (natural != Argb.TRANSPARENT) {
                 return natural;
             }
-            return fallbackColor(paletteKey);
         }
-        return fallbackColor(paletteKey);
+        return fallbackColor(biomeId);
     }
 
     public static int colorForCubiomes(final int cubiomesId) {
-        return CubiomesBiomeIds.nameForId(cubiomesId)
-            .map(BiomeColorPalette::naturalVanillaColor)
-            .filter(natural -> natural != Argb.TRANSPARENT)
-            .orElseGet(() -> fallbackColor("cubiomes:" + cubiomesId));
+        return cubiomesId >= 0 && cubiomesId < BY_ID.length
+            ? BY_ID[cubiomesId]
+            : fallbackColor("cubiomes:" + cubiomesId);
     }
 
     private static int fallbackColor(final String paletteKey) {

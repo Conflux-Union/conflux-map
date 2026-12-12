@@ -155,8 +155,8 @@ public final class RegionColumns {
 
     /**
      * Copies consecutive rows into their matching offsets in full-region destination arrays.
-     * Incremental tile composition uses this to retain native region coordinates while reading
-     * only the changed rows and the one-row relief stencil around them.
+     * For a single rendering mode, use {@link #copyTerrainRows} or {@link #copyBiomeRows}
+     * to skip the unused planes.
      */
     public synchronized void copyRowsAtSameOffset(
         final int startRow,
@@ -177,6 +177,44 @@ public final class RegionColumns {
             outSurfaceY, outBiomeId, outFluidDepth, outBaseArgb, outXaeroBaseArgb,
             outTintArgb, outOverlayArgb, outXaeroOverlayArgb, outKind, outLight
         );
+    }
+
+    /**
+     * Caller-owned rendering snapshot, indexed in region coordinates. Only the requested
+     * rows and planes are valid after a copy. The two terrain styles share the color buffers.
+     */
+    public static final class TileRows {
+        public final byte[] kind = new byte[SIZE * SIZE];
+        public final String[] biomeId = new String[SIZE * SIZE];
+        public final short[] surfaceY = new short[SIZE * SIZE];
+        public final byte[] fluidDepth = new byte[SIZE * SIZE];
+        public final int[] baseArgb = new int[SIZE * SIZE];
+        public final int[] tintArgb = new int[SIZE * SIZE];
+        public final int[] overlayArgb = new int[SIZE * SIZE];
+        public final byte[] light = new byte[SIZE * SIZE];
+    }
+
+    /** Flat biome maps need only the biome identifier and the unknown/void mask. */
+    public synchronized void copyBiomeRows(final int startRow, final int rows, final TileRows out) {
+        final int offset = startRow * SIZE;
+        final int length = rows * SIZE;
+        System.arraycopy(kind, offset, out.kind, offset, length);
+        System.arraycopy(biomeId, offset, out.biomeId, offset, length);
+    }
+
+    /** Copy only the active style's terrain planes, under one lock for a consistent snapshot. */
+    public synchronized void copyTerrainRows(
+        final int startRow, final int rows, final boolean xaero, final TileRows out
+    ) {
+        final int offset = startRow * SIZE;
+        final int length = rows * SIZE;
+        System.arraycopy(kind, offset, out.kind, offset, length);
+        System.arraycopy(surfaceY, offset, out.surfaceY, offset, length);
+        System.arraycopy(fluidDepth, offset, out.fluidDepth, offset, length);
+        System.arraycopy(xaero ? xaeroBaseArgb : baseArgb, offset, out.baseArgb, offset, length);
+        System.arraycopy(tintArgb, offset, out.tintArgb, offset, length);
+        System.arraycopy(xaero ? xaeroOverlayArgb : overlayArgb, offset, out.overlayArgb, offset, length);
+        System.arraycopy(light, offset, out.light, offset, length);
     }
 
     /** Copies biome identifiers and chunk provenance for read-only location searches. */

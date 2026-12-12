@@ -7,7 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cn.net.rms.confluxmap.core.color.BiomeColorPalette;
 import cn.net.rms.confluxmap.core.color.DaylightModel;
+import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -22,6 +24,7 @@ import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
+import cn.net.rms.confluxmap.core.tile.BiomeTileKeys;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import java.util.Arrays;
 import java.util.List;
@@ -172,6 +175,45 @@ class RealTileSourceTest {
             );
             assertEquals(17 * 17, update.argbPixels().length, "the patch plane is packed");
             assertSame(parked, node.pendingWork, "the payload rides the node into commit");
+        } finally {
+            fx.shutdown();
+        }
+    }
+
+    @Test
+    void packedEdgePatchesMatchFullTilesAcrossStyleAndBiomeSwitches() {
+        final Fixture fx = new Fixture();
+        try {
+            final ChunkSnapshot chunk = fx.snapshot(15, 7);
+            final int[] xaeroBase = new int[ChunkSnapshot.COLUMNS];
+            Arrays.fill(xaeroBase, 0xFF1349C2);
+            for (int i = 0; i < ChunkSnapshot.COLUMNS; i++) {
+                chunk.light[i] = (byte) (i % 16);
+                chunk.biomeId[i] = i < 128 ? "minecraft:plains" : "minecraft:snowy_plains";
+            }
+            fx.world.put(MapLayer.SURFACE, new ChunkSnapshot(
+                15, 7, 1L, 1L, chunk.surfaceY, chunk.biomeId, chunk.fluidDepth, chunk.baseArgb,
+                xaeroBase, chunk.tintArgb, chunk.overlayArgb, chunk.overlayArgb, chunk.kind, chunk.light
+            ), SampleSource.REAL_LIVE);
+            final TileKey terrain = fx.key(MapLayer.SURFACE.cacheId());
+            final DirtyWork patch = DirtyWork.chunk(1L, 15, 7, 0, 0);
+            final ConfluxConfig config = new ConfluxConfig();
+            final RealTileSource source = new RealTileSource(fx.mapWorlds, config, new DaylightModel());
+            for (final MapColorStyle style : MapColorStyle.values()) {
+                config.mapColorStyle = style;
+                final TileUpdate full = source.composeDirect(terrain, DirtyWork.full(1L), true, 0.4f, 0.2f);
+                final TileUpdate biomes = source.composeDirect(BiomeTileKeys.toBiome(terrain), patch, true, 0.4f, 0.2f);
+                assertNull(biomes.relight());
+                assertEquals(BiomeColorPalette.color("minecraft:snowy_plains"), biomes.pixelAt(255, 127));
+                final TileUpdate partial = source.composeDirect(terrain, patch, true, 0.4f, 0.2f);
+                assertEquals(new TileUpdate.Rect(239, 111, 17, 18), partial.payloadBounds());
+                for (int y = 111; y < 129; y++) {
+                    for (int x = 239; x < 256; x++) {
+                        assertEquals(full.pixelAt(x, y), partial.pixelAt(x, y));
+                        assertEquals(full.lightLevelAt(x, y), partial.lightLevelAt(x, y));
+                    }
+                }
+            }
         } finally {
             fx.shutdown();
         }

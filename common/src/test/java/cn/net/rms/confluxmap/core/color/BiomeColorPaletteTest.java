@@ -70,7 +70,7 @@ class BiomeColorPaletteTest {
             assertEquals(255, Argb.alpha(byId), "cubiomes id " + id);
             for (final String name : CubiomesBiomeIds.namesForId(id)) {
                 final int byName = BiomeColorPalette.color("minecraft:" + name);
-                assertNotEquals(Argb.TRANSPARENT, byName, "minecraft:" + name);
+                assertEquals(byId, byName, "minecraft:" + name);
                 assertEquals(255, Argb.alpha(byName), "minecraft:" + name);
             }
         }
@@ -86,6 +86,16 @@ class BiomeColorPaletteTest {
         final int unmappedId = BiomeColorPalette.colorForCubiomes(200);
         assertNotEquals(Argb.TRANSPARENT, unmappedId);
         assertEquals(255, Argb.alpha(unmappedId));
+    }
+
+    @Test
+    void fallbackColorsRemainStableOutsideTheVanillaPalette() {
+        assertEquals(Argb.TRANSPARENT, BiomeColorPalette.color(""));
+        assertEquals(0xFF97C2AD, BiomeColorPalette.colorForCubiomes(-1));
+        assertEquals(0xFFAF8BC4, BiomeColorPalette.colorForCubiomes(200));
+        assertEquals(0xFFC494A6, BiomeColorPalette.colorForCubiomes(256));
+        assertEquals(0xFF7E97A3, BiomeColorPalette.color("minecraft:the_void"));
+        assertEquals(0xFF889FB3, BiomeColorPalette.color("example:crystal_fields"));
     }
 
     @Test
