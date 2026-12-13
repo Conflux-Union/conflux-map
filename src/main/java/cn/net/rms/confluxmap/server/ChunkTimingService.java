@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.server;
 import cn.net.rms.confluxmap.compat.Dimensions;
 import cn.net.rms.confluxmap.core.net.LoadStateSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -48,11 +49,16 @@ public final class ChunkTimingService {
     }
 
     private void prune() {
-        for (final Samples samples : worlds.values()) samples.regions.clear();
+        final Map<ServerWorld, ArrayList<LoadStateSubscribeC2S>> next = new IdentityHashMap<>();
         for (final Viewer viewer : viewers.values()) {
-            worlds.get(viewer.world()).regions.add(viewer.viewport());
+            next.computeIfAbsent(viewer.world(), ignored -> new ArrayList<>()).add(viewer.viewport());
         }
-        worlds.values().removeIf(samples -> samples.regions.isEmpty());
+        worlds.entrySet().removeIf(entry -> {
+            final ArrayList<LoadStateSubscribeC2S> regions = next.get(entry.getKey());
+            if (regions == null || regions.isEmpty()) return true;
+            entry.getValue().replaceRegions(regions);
+            return false;
+        });
         active = viewers.isEmpty() ? null : this;
     }
 
@@ -67,28 +73,57 @@ public final class ChunkTimingService {
         if (viewers.values().removeIf(viewer -> !viewer.allowed().getAsBoolean())) prune();
         for (final var entry : worlds.entrySet()) {
             final Samples samples = entry.getValue();
-            if (++samples.ticks < WINDOW) continue;
-            for (final Viewer viewer : viewers.values()) {
-                if (viewer.world() == entry.getKey()) {
-                    viewer.sender().accept(samples.snapshot(viewer.viewport()));
+            if (++samples.ticks >= WINDOW) {
+                for (final Viewer viewer : viewers.values()) {
+                    if (viewer.world() == entry.getKey()) {
+                        viewer.sender().accept(samples.snapshot(viewer.viewport()));
+                    }
                 }
+                samples.resetWindow();
             }
-            samples.totals.clear();
-            samples.ticks = 0;
+            samples.sampleEpoch++;
         }
     }
 
     public static final class Samples {
         private final Long2LongOpenHashMap totals = new Long2LongOpenHashMap();
+        private final Long2IntOpenHashMap sampleTicks = new Long2IntOpenHashMap();
+        private final Long2LongOpenHashMap lastSampleEpoch = new Long2LongOpenHashMap();
         private final ArrayList<LoadStateSubscribeC2S> regions = new ArrayList<>();
         private int ticks;
+        private long sampleEpoch;
+
+        public Samples() {
+            lastSampleEpoch.defaultReturnValue(Long.MIN_VALUE);
+        }
+
+        private void replaceRegions(final ArrayList<LoadStateSubscribeC2S> next) {
+            if (regions.size() == next.size() && regions.containsAll(next)) return;
+            regions.clear();
+            regions.addAll(next);
+            resetWindow();
+        }
+
+        private void resetWindow() {
+            totals.clear();
+            sampleTicks.clear();
+            lastSampleEpoch.clear();
+            ticks = 0;
+        }
 
         /** Skip even the clock reads outside the union of active viewports. */
         public long start(final int x, final int z) {
             for (int i = 0; i < regions.size(); i++) {
                 final LoadStateSubscribeC2S region = regions.get(i);
                 if (x >= region.minChunkX() && x <= region.maxChunkX()
-                    && z >= region.minChunkZ() && z <= region.maxChunkZ()) return System.nanoTime();
+                    && z >= region.minChunkZ() && z <= region.maxChunkZ()) {
+                    final long key = ((long) x << 32) | (z & 0xffffffffL);
+                    if (lastSampleEpoch.get(key) != sampleEpoch) {
+                        lastSampleEpoch.put(key, sampleEpoch);
+                        sampleTicks.addTo(key, 1);
+                    }
+                    return System.nanoTime();
+                }
             }
             return 0;
         }
@@ -107,6 +142,10 @@ public final class ChunkTimingService {
                 final int z = (int) entry.getLongKey();
                 if (x < viewport.minChunkX() || x > viewport.maxChunkX()
                     || z < viewport.minChunkZ() || z > viewport.maxChunkZ()) continue;
+                // A chunk that entered the union after a window started has fewer than
+                // WINDOW observations. Do not present its partial total as a low average.
+                if (sampleTicks.containsKey(entry.getLongKey())
+                    && sampleTicks.get(entry.getLongKey()) < WINDOW) continue;
                 final int nanos = (int) Math.min(Integer.MAX_VALUE, entry.getLongValue() / WINDOW);
                 entries.add(new TimingSnapshotS2C.Entry(x, z, nanos));
             }
