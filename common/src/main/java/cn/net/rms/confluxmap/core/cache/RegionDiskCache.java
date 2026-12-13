@@ -525,6 +525,22 @@ public final class RegionDiskCache {
     /** Runs in the same IO task as the copy, after any already queued cache loads. */
     void flushForSnapshot(final MapWorld world) throws IOException {
         for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
+            // Snapshot flushing runs on the IO executor itself. Drain any region files that
+            // are still absent from the live world synchronously here, instead of enqueueing a
+            // load behind this task and replacing the file with only newly captured regions.
+            final Path directory = baseDir.resolve(new MapLayer(type, 0).cacheId());
+            if (Files.isDirectory(directory)) {
+                try (var files = Files.list(directory)) {
+                    files.filter(path -> path.getFileName().toString().startsWith("r.")
+                            && path.getFileName().toString().endsWith(".cfr"))
+                        .forEach(path -> {
+                            final String[] parts = path.getFileName().toString().split("\\.");
+                            if (parts.length == 4) {
+                                loadRegion(type, Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
+                            }
+                        });
+                }
+            }
             for (final RegionColumns region : world.store(new MapLayer(type, 0)).allRegions()) {
                 if (flushIfDirty(region, type).diskVersion() < 0) {
                     throw new IOException("Could not persist region for snapshot");
