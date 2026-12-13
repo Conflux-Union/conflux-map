@@ -3,6 +3,13 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 import cn.net.rms.confluxmap.compat.MouseButtons;
 import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.core.selection.ChunkSelectionMath;
+import cn.net.rms.confluxmap.core.annotation.Annotation;
+import cn.net.rms.confluxmap.core.annotation.AnnotationPersistence;
+import cn.net.rms.confluxmap.core.annotation.AnnotationPoint;
+import cn.net.rms.confluxmap.core.annotation.AnnotationStyle;
+import cn.net.rms.confluxmap.core.annotation.LineAnnotationGeometry;
+import cn.net.rms.confluxmap.core.export.MapExportBounds;
+import cn.net.rms.confluxmap.core.export.MapExportResolution;
 import cn.net.rms.confluxmap.core.tile.ReliefMap;
 import cn.net.rms.confluxmap.relief.Facing;
 import cn.net.rms.confluxmap.relief.Projection;
@@ -388,6 +395,55 @@ final class ReliefInteractionTest {
         }
     }
 
+    private static void checkQuality(ClientGameTestContext ctx, ReliefExportScreen page,
+                                     MapExportBounds bounds, MapExportResolution quality, int originalHeight) {
+        var pos = ctx.computeOnClient(mc -> {
+            String label = MapExportQuality.fraction(quality);
+            for (var child : page.children()) {
+                if (child instanceof net.minecraft.client.gui.components.Button w && w.getMessage().getString().equals(label))
+                    return new int[]{w.getX()+w.getWidth()/2,w.getY()+9};
+            }
+            throw new AssertionError("Missing quality " + label);
+        });
+        move(ctx,pos[0],pos[1]);
+        long start = System.nanoTime();
+        ctx.getInput().pressMouse(MouseButtons.LEFT);
+        ctx.waitFor(mc -> page.quality() == quality && page.ready() && page.canSubmit(),1200);
+        long elapsed = (System.nanoTime()-start)/1_000_000;
+        var size = ctx.computeOnClient(mc -> page.imageSize(bounds,quality));
+        if (size.width() != Math.ceilDiv(bounds.blockHeight()*Projection.PIXELS_PER_UNIT,quality.blocksPerPixel())
+            || size.height() != Math.ceilDiv(originalHeight,quality.blocksPerPixel()))
+            throw new AssertionError("Wrong east preview " + size);
+        System.out.println("PNG_QUALITY " + MapExportQuality.fraction(quality) + " " + size+" click_to_ready_ms="+elapsed);
+    }
+
+    private static void reselectEast(ClientGameTestContext ctx, FullscreenMapScreen map, ReliefExportScreen page) {
+        ctx.clickScreenButton("confluxmap.screen.map_export.select_on_map");
+        ctx.waitFor(mc -> mc.gui.screen() == map && map.showingRelief() && Projection.facing() == Facing.EAST);
+        ctx.waitTicks(12);
+        int x = map.width/2, y = map.height/2;
+        var selected = ctx.computeOnClient(mc -> {
+            var start = map.reliefPoint(x-45,y-14);
+            var end = map.reliefPoint(x+38,y+12);
+            if (start == null || end == null || !map.exportControls.selectingRelief() || map.rotation.degrees() != 90)
+                throw new AssertionError("Lost east view when selecting");
+            var left = new MouseButtonInfo(MouseButtons.LEFT,0);
+            for (var event : java.util.List.of(new MouseButtonEvent(x-45,y-14,left),new MouseButtonEvent(x+38,y+12,left))) {
+                map.mouseClicked(event,false);
+                map.mouseReleased(event);
+            }
+            return MapExportBounds.between(start.x(),start.z(),end.x(),end.z());
+        });
+        ctx.waitTicks(6);
+        checkBorder(ctx.takeScreenshot("relief-east-reselect"),true);
+        ctx.clickScreenButton("confluxmap.screen.map_export.use_selection");
+        ctx.waitFor(mc -> mc.gui.screen() == page && page.ready(),1200);
+        ctx.runOnClient(mc -> {
+            if (!selected.equals(page.parsedBounds())) throw new AssertionError("Reselection lost terrain hit coordinates");
+        });
+        System.out.println("PNG_RESELECT east " + selected);
+    }
+
     private static void exportEast(ClientGameTestContext ctx, FullscreenMapScreen map) {
         ctx.runOnClient(mc -> dragBy(map, 46));
         ctx.waitFor(mc -> Projection.facing() == Facing.EAST && map.rotation.degrees() == 90);
@@ -416,26 +472,66 @@ final class ReliefInteractionTest {
         });
         ctx.waitTicks(10);
         checkBorder(ctx.takeScreenshot("relief-east-menu"), true);
+        var mark = java.util.UUID.randomUUID();
+        ctx.runOnClient(mc -> {
+            double z = (bounds.minZ()+bounds.maxZ()+1)*.5;
+            map.viewAnnotationStore().add(new Annotation(mark,map.viewSession().dimension(),
+                new LineAnnotationGeometry(new AnnotationPoint(bounds.minX(),z),new AnnotationPoint(bounds.maxX(),z)),
+                new AnnotationStyle(0xffff00ff),"",AnnotationPersistence.TRANSIENT,1));
+        });
         exportButton(ctx,map);
         ctx.waitFor(mc -> !map.locationMenu.isOpen());
         ctx.waitFor(mc -> mc.gui.screen() instanceof ReliefExportScreen page && page.ready(), 1200);
         ctx.waitTicks(8);
         ctx.takeScreenshot("relief-east-export-form");
-        ctx.clickScreenButton("confluxmap.relief.png.save");
+        var page = ctx.computeOnClient(mc -> (ReliefExportScreen)mc.gui.screen());
+        int originalHeight = ctx.computeOnClient(mc -> page.imageSize(bounds,page.quality()).height());
+        for (var quality : MapExportResolution.values()) {
+            if (quality != MapExportResolution.ONE_BLOCK) checkQuality(ctx,page,bounds,quality,originalHeight);
+        }
+        checkQuality(ctx,page,bounds,MapExportResolution.ONE_BLOCK,originalHeight);
+        // Exercise the real encoder without asking the desktop to overwrite the user's clipboard.
+        ctx.runOnClient(mc -> page.startJob(page.requestFor(bounds)));
         ctx.waitFor(mc -> exports().stream().anyMatch(p -> !before.contains(p)), 1200);
         ctx.waitTicks(10);
         var png = exports().stream().filter(p -> !before.contains(p)).findFirst().orElseThrow();
         try {
             var image = ImageIO.read(png.toFile());
-            int opaque = 0;
-            for (int y=0; y<image.getHeight(); y++) for (int x=0; x<image.getWidth(); x++)
-                if ((image.getRGB(x,y) >>> 24) != 0) opaque++;
+            int opaque = 0, ink = 0;
+            for (int y=0; y<image.getHeight(); y++) for (int x=0; x<image.getWidth(); x++) {
+                int pixel = image.getRGB(x,y);
+                if ((pixel >>> 24) != 0) opaque++;
+                if (pixel == 0xffff00ff) {
+                    ink++;
+                    if (Math.abs(x-image.getWidth()/2) > 2) throw new AssertionError("Drawing missed east rotation");
+                }
+            }
+            if (ink == 0) throw new AssertionError("Missing drawing in 2.5D export");
             if (image.getWidth() != bounds.blockHeight() * Projection.PIXELS_PER_UNIT || opaque == 0)
                 throw new AssertionError("Wrong PNG dimensions or empty terrain");
             System.out.println("PNG_EAST " + bounds + " " + image.getWidth() + "x" + image.getHeight() + " pixels=" + opaque);
         } catch (IOException ex) {
             throw new AssertionError(ex);
         }
+        var withDrawings = exports();
+        move(ctx,page.width/2-50,165);
+        ctx.getInput().pressMouse(MouseButtons.LEFT);
+        ctx.waitFor(mc -> page.ready() && page.canSubmit() && page.requestFor(bounds).annotations().isEmpty(),1200);
+        ctx.runOnClient(mc -> page.startJob(page.requestFor(bounds)));
+        ctx.waitFor(mc -> exports().stream().anyMatch(p -> !withDrawings.contains(p)),1200);
+        var plain = exports().stream().filter(p -> !withDrawings.contains(p)).findFirst().orElseThrow();
+        try {
+            var image = ImageIO.read(plain.toFile());
+            if (image.getWidth() != bounds.blockHeight()*Projection.PIXELS_PER_UNIT
+                || image.getHeight()!=originalHeight) throw new AssertionError("Drawing changed PNG size");
+            for (int y=0; y<image.getHeight(); y++) for (int x=0; x<image.getWidth(); x++)
+                if (image.getRGB(x,y)==0xffff00ff) throw new AssertionError("Stale drawing on terrain");
+            System.out.println("PNG_DRAWINGS off, no stale drawing");
+        } catch (IOException ex) {
+            throw new AssertionError(ex);
+        }
+        ctx.runOnClient(mc -> map.viewAnnotationStore().remove(mark));
+        reselectEast(ctx,map,page);
         ctx.getInput().pressKey(InputConstants.KEY_ESCAPE);
         ctx.waitFor(mc -> mc.gui.screen() == map && Projection.facing() == Facing.EAST);
         for (var facing : new Facing[]{Facing.SOUTH, Facing.WEST, Facing.NORTH}) {
@@ -527,6 +623,11 @@ final class ReliefInteractionTest {
             ctx.runOnClient(mc -> cfg.reliefLightweight = true);
             ctx.waitTicks(45);
             ctx.takeScreenshot("light-surface");
+            ctx.runOnClient(mc -> map.setScaleForTest(1));
+            ctx.waitTicks(44);
+            ctx.takeScreenshot("light-one");
+            ctx.runOnClient(mc -> map.setScaleForTest(.5));
+            ctx.waitTicks(24);
             ctx.runOnClient(mc -> {
                 cfg.regionBorderColor = 0xffdf37bc;
                 cfg.regionFillColor = 0xff7229bb;

@@ -314,7 +314,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     private boolean reliefAvailable() {
         //#if MC==260300
-        //$$ return embeddedLayout == null && !exportControls.selecting() && viewingLiveSession()
+        //$$ return embeddedLayout == null && (!exportControls.selecting() || exportControls.selectingRelief()) && viewingLiveSession()
         //$$     && companion.worldMapAllowed();
         //#else
         return false;
@@ -581,6 +581,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             scale = config.clampFullscreenMapScale(Math.min(scale, DEFAULT_SCALE));
         }
         if (exportControls.selecting()) {
+            if (resumeRelief && exportControls.selectingRelief() && reliefAvailable()) {
+                resumeRelief = false;
+                relief = new ReliefMapView();
+            }
             exportControls.rebuildExportSelectionControls();
             return;
         }
@@ -1325,6 +1329,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             toggleRelief();
             return;
         }
+        if (exportControls.selecting()) return;
         if (reliefButton != null && reliefButton.active != reliefAvailable()) {
             rebuildWaypointControls();
         }
@@ -1499,7 +1504,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return true;
         }
         if (keyCode == cn.net.rms.confluxmap.compat.Keys.V && modifiers == 0
-            && (relief != null || reliefAvailable()) && !locationMenu.isOpen()) {
+            && !exportControls.selecting() && (relief != null || reliefAvailable()) && !locationMenu.isOpen()) {
             toggleRelief();
             return true;
         }
@@ -1910,7 +1915,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         matrices.translate(-width * .5f, -height * .5f, 0);
     }
 
-    private ReliefMap.Point selectionPoint(double x, double y) {
+    ReliefMap.Point selectionPoint(double x, double y) {
         if (relief != null) return reliefPoint(x, y);
         return new ReliefMap.Point((int) Math.floor(flatX(x, y)),
             (int) Math.floor(flatZ(x, y)));
@@ -3385,6 +3390,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (world == null || this.client.world == null || !reliefAvailable()) return;
         relief.draw(draw, reliefCamera(), rotation.facing(), rotation.groundTurn(), world.store(MapLayer.SURFACE),
             viewTiles(), this.client.world.getBottomY(), this.client.world.getTopY(), config, viewLayer());
+        if (exportControls.selectingRelief()) {
+            relief.drawSelection(draw, exportControls.preview(mouseX, mouseY), 0, config.regionFill(), config.regionBorder());
+            exportControls.drawExportSelection(draw, mouseX, mouseY);
+            infoLabels.drawScaleLabel(draw);
+            return;
+        }
         int grid = regionSelectDragging && !rotatingGesture ? Argb.withAlphaPercent(0, config.fullmapChunkGridOpacity) : 0;
         int[] label = relief.drawSelection(draw, regionSelection, grid, config.regionFill(), config.regionBorder());
         drawRadar(draw, tickDelta, mouseX, mouseY);

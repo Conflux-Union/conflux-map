@@ -53,6 +53,10 @@ final class MapExportSelectionController {
         return exportSelectionScreen != null;
     }
 
+    boolean selectingRelief() {
+        return selecting() && exportSelectionScreen.angled();
+    }
+
     boolean selectionComplete() {
         return exportSelection.bounds().isPresent();
     }
@@ -110,7 +114,7 @@ final class MapExportSelectionController {
         final MapExportScreen form,
         final boolean returnsToForm
     ) {
-        screen.rotation.setEnabled(false);
+        if (!form.angled()) screen.rotation.setEnabled(false);
         exportSelectionScreen = form;
         exportSelectionReturnsToForm = returnsToForm;
         exportSelection.reset();
@@ -163,13 +167,9 @@ final class MapExportSelectionController {
     }
 
     void selectExportCorner(final double mouseX, final double mouseY) {
-        final int blockX = (int) Math.floor(screen.centerX + (mouseX - screen.width / 2.0) * screen.scale);
-        final int blockZ = (int) Math.floor(screen.centerZ + (mouseY - screen.height / 2.0) * screen.scale);
-        final Optional<MapExportBounds> completed = exportSelection.select(blockX, blockZ);
-        if (completed.isEmpty()) {
-            rebuildExportSelectionControls();
-            return;
-        }
+        var point = screen.selectionPoint(mouseX, mouseY);
+        if (point == null) return;
+        exportSelection.select(point.x(), point.z());
         rebuildExportSelectionControls();
     }
 
@@ -185,6 +185,14 @@ final class MapExportSelectionController {
         form.applySelection(completed.get());
         MinecraftAccess.setScreen(MinecraftClient.getInstance(), form);
     }
+    MapExportBounds preview(double mouseX, double mouseY) {
+        if (exportSelection.bounds().isPresent()) return exportSelection.bounds().get();
+        var first = exportSelection.first().orElse(null);
+        if (first == null) return null;
+        var cursor = screen.selectionPoint(mouseX, mouseY);
+        return cursor == null ? null : MapExportBounds.between(first.x(), first.z(), cursor.x(), cursor.z());
+    }
+
     void drawExportSelection(final GuiDraw draw, final int mouseX, final int mouseY) {
         if (exportSelectionScreen == null) {
             return;
@@ -203,15 +211,9 @@ final class MapExportSelectionController {
             MARGIN,
             TEXT_COLOR
         );
-        final Optional<MapExportSelection.Point> first = exportSelection.first();
-        if (first.isEmpty()) {
-            return;
-        }
-        final int cursorX = (int) Math.floor(screen.centerX + (mouseX - screen.width / 2.0) * screen.scale);
-        final int cursorZ = (int) Math.floor(screen.centerZ + (mouseY - screen.height / 2.0) * screen.scale);
-        final MapExportBounds preview = exportSelection.bounds().orElseGet(() -> MapExportBounds.between(
-            first.get().x(), first.get().z(), cursorX, cursorZ
-        ));
+        if (selectingRelief()) return; // Projected by the terrain renderer alongside its hit grid.
+        final MapExportBounds preview = preview(mouseX, mouseY);
+        if (preview == null) return;
         final int minX = preview.minX();
         final int minZ = preview.minZ();
         final int maxX = preview.maxX();

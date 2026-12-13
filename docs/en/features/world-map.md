@@ -20,7 +20,9 @@ Right-click to open the location menu on release. Right-drag to select whole chu
 
 Under **Settings → Map**, choose the selection border and fill colors for flat maps, 2.5D and PNG selection. To restore the defaults, enter `#66CCFF` for the border and `#3399FF` for the fill. The fill remains translucent.
 
-Choose **Export as PNG** to open the flat map export form with the selection filled in. In 2.5D, review the terrain at the current bearing. Edit the X and Z coordinates of either corner, select 1, 2 or 4 pixels per block, then refresh the preview and save the PNG. The background is transparent. Markers, entities and controls are omitted. Empty selections produce no file. For oversized selections, lower the resolution or shrink the selection.
+Choose **Export as PNG** in either view. Edit the X and Z coordinates of each corner or select the area again on the map. Choose the image quality and whether to include drawings. Check the pixel dimensions and file size estimate, then choose **Export**.
+
+2.5D keeps the current bearing. Quality **1** uses the native four pixels per block. **1/2, 1/4, 1/8 and 1/16** scale that image down. The preview updates automatically and appears below the form when space permits. The dimensions update once the terrain height is known. Drawings follow the terrain. The background is transparent, and markers, entities and controls are omitted. Empty selections produce no file. For oversized selections, lower the resolution or shrink the selection.
 
 ## Map cache in 26.3
 

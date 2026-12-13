@@ -1,209 +1,182 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
-import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.core.export.MapExportBounds;
+import cn.net.rms.confluxmap.core.export.MapExportRequest;
+import cn.net.rms.confluxmap.core.export.MapExportResolution;
+import cn.net.rms.confluxmap.core.export.MapExportStatus;
+import cn.net.rms.confluxmap.core.export.MapExportStatus.State;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.relief.ReliefPngExport;
 import cn.net.rms.confluxmap.relief.render.gpu.MapCanvas;
 import cn.net.rms.confluxmap.relief.render.gpu.MapTexture;
 import cn.net.rms.confluxmap.relief.render.gpu.Sampling;
 import java.awt.image.BufferedImage;
-import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
 import org.slf4j.LoggerFactory;
 
-/** Edits a terrain-only export. Preview and save share the very same rendered pixels. */
-final class ReliefExportScreen extends ConfluxScreen {
+/** Same controls and completion flow as flat PNGs, with a preview of the actual projected pixels. */
+final class ReliefExportScreen extends MapExportScreen {
     private static final String KEY = "confluxmap.relief.png.";
     private static final int EDGE = 256;
-    private final FullscreenMapScreen parent;
-    private final ReliefPngExport request;
-    private final MapExportDesktopActions desktop = MapExportDesktopActions.system();
-    private final String[] coordinates;
-    private final Button[] resolutions = new Button[3];
-    private final EditBox[] inputs = new EditBox[4];
-    private int density = 4, left, top, panel;
-    private volatile int generation, progress;
-    private Button refresh, save;
-    private Component status;
-    private boolean rendering, saving;
+    private static final int INPUT_SETTLE_TICKS = 4;
+    private final ReliefPngExport terrain;
+    private MapExportStatus state = MapExportStatus.idle();
+    private MapExportRequest prepared;
+    private MapExportRequest sourceRequest;
+    private CompletableFuture<BufferedImage> source;
+    private volatile int generation, sourceGeneration, progress;
+    private int settle;
+    private String error;
     private BufferedImage image;
     private MapTexture preview;
-    private Path output;
 
-    ReliefExportScreen(FullscreenMapScreen parent, ReliefPngExport request, MapExportBounds b) {
-        super(Component.translatable(KEY+"title"));
-        this.parent = parent;
-        this.request = request;
-        coordinates = new String[]{""+b.minX(), ""+b.minZ(), ""+b.maxX(), ""+b.maxZ()};
+    ReliefExportScreen(FullscreenMapScreen parent, ReliefPngExport terrain, MapExportBounds bounds) {
+        super(parent,bounds,MapExportResolution.ONE_BLOCK);
+        this.terrain = terrain;
     }
 
-    @Override protected void init() {
-        clearWidgets();
-        panel = Math.min(218, width/2 - 12);
-        left = width/2 - panel - 4;
-        top = Math.max(4, (height-174)/2);
-        for (int i=0; i<4; i++) {
-            int field = i;
-            var input = new EditBox(font, left + (i%2)*(panel/2+2), top+36+(i/2)*23, panel/2-3, 19,
-                Component.literal((i%2 == 0 ? "X" : "Z") + (i/2+1)));
-            input.setMaxLength(10);
-            input.setValue(coordinates[i]);
-            input.setResponder(value -> { coordinates[field] = value; changed(); });
-            inputs[i] = addRenderableWidget(input);
-        }
-        for (int i=0; i<3; i++) {
-            int value = 1 << i;
-            resolutions[i] = addRenderableWidget(Widgets.button(left+i*(panel/3+1), top+97, panel/3-2, 20,
-                Component.literal(value+"×"), b -> { density = value; changed(); start(); }));
-        }
-        int w = (2*panel+8)/3;
-        refresh = addRenderableWidget(Widgets.button(left, top+149, w-2, 20, Component.translatable(KEY+"preview"), b -> start()));
-        save = addRenderableWidget(Widgets.button(left+w+1, top+149, w-2, 20, Component.translatable(KEY+"save"),
-            b -> { if (output == null) saveImage(); else desktop.openDirectory(output); }));
-        addRenderableWidget(Widgets.button(left+2*w+2, top+149, w-2, 20, Component.translatable("gui.back"), b -> onClose()));
-        if (generation == 0) start();
-        else controls();
+    @Override boolean angled() { return true; }
+    @Override MapExportStatus status() { return state; }
+    @Override String invalidSizeKey() { return "confluxmap.map.relief.export_limit"; }
+    @Override ImageSize imageSize(MapExportBounds selection, MapExportResolution quality) {
+        if (image != null && prepared.bounds().equals(selection) && prepared.resolution() == quality)
+            return new ImageSize(image.getWidth(),image.getHeight());
+        var upper = terrain.size(selection,quality);
+        return new ImageSize(upper.width(),upper.height());
     }
 
-    private MapExportBounds bounds() {
-        int[] values = new int[4];
-        for (int i=0; i<4; i++) {
-            try {
-                values[i] = Integer.parseInt(coordinates[i]);
-            } catch (NumberFormatException invalid) {
-                return null;
+    @Override boolean canSubmit() {
+        var b = parsedBounds();
+        return image != null && b != null && b.equals(prepared.bounds()) && prepared.equals(requestFor(b));
+    }
+
+    boolean ready() { return editing() && image != null; }
+
+    @Override public void tick() {
+        if (!terrain.active()) {
+            requestClose(null);
+            return;
+        }
+        if (editing()) {
+            var selection = parsedBounds();
+            if (selection != null) {
+                try {
+                    terrain.size(selection,quality());
+                } catch (IllegalArgumentException invalid) {
+                    selection = null; // The common form disables Export and displays the size warning.
+                }
             }
-            if (Math.abs((long)values[i]) > 30_000_000) return null;
+            var next = selection == null ? null : requestFor(selection);
+            if (!java.util.Objects.equals(prepared,next)) {
+                boolean sameSource = source != null && next != null && sourceRequest.bounds().equals(next.bounds())
+                    && sourceRequest.annotations().equals(next.annotations());
+                if (sameSource) clearPreview();
+                else reset();
+                prepared = next;
+                settle = sameSource ? 1 : INPUT_SETTLE_TICKS;
+            }
+            if (prepared != null && settle > 0 && --settle == 0) prepare(prepared);
         }
-        return MapExportBounds.between(values[0], values[1], values[2], values[3]);
+        super.tick();
     }
 
-    private void changed() {
-        generation++;
-        rendering = false;
-        release();
-        output = null;
-        var b = bounds();
-        status = Component.translatable(b == null ? KEY+"invalid" : !request.fits(b,density) ? "confluxmap.map.relief.export_limit" : KEY+"changed");
-        controls();
-    }
-
-    private void controls() {
-        var b = bounds();
-        refresh.active = !rendering && !saving && b != null && request.fits(b,density);
-        save.active = ready();
-        save.setMessage(Component.translatable(output == null ? KEY+"save" : "confluxmap.screen.map_export.open_folder"));
-        for (int i=0; i<3; i++) resolutions[i].active = !saving && (1 << i) != density;
-        for (var input : inputs) input.setEditable(!saving);
-    }
-
-    boolean ready() { return image != null && !saving; }
-
-    private void start() {
-        var b = bounds();
-        if (b == null || !request.fits(b,density)) { changed(); return; }
-        int job = ++generation;
-        int resolution = density;
-        release();
-        output = null;
-        desktop.resetForExport();
-        progress = 0;
-        rendering = true;
-        controls();
-        CompletableFuture.supplyAsync(() -> request.render(b, resolution,
-            percent -> { if (job == generation) progress = percent; }, () -> job != generation))
-            .whenCompleteAsync((result, error) -> {
+    private void prepare(MapExportRequest request) {
+        int job = generation;
+        if (source == null) {
+            int token = sourceGeneration;
+            var base = terrain.sourceFor(request);
+            sourceRequest = base;
+            source = CompletableFuture.supplyAsync(() -> terrain.render(base,
+                percent -> { if (token == sourceGeneration) progress = percent; }, () -> token != sourceGeneration));
+        }
+        int factor = request.resolution().blocksPerPixel()/sourceRequest.resolution().blocksPerPixel();
+        source.thenApplyAsync(raw -> raw == null || job != generation ? null
+                : ReliefPngExport.reduce(raw,factor,() -> job != generation))
+            .whenCompleteAsync((result, failure) -> {
                 if (job != generation) return;
-                rendering = false;
-                if (error != null) failed(error);
-                else if (result == null) status = Component.translatable("confluxmap.map.relief.export_empty");
+                if (failure != null) error = failureMessage(failure);
+                else if (result == null) error = Component.translatable("confluxmap.map.relief.export_empty").getString();
                 else {
                     image = result;
                     upload();
-                    status = Component.translatable(KEY+"size",image.getWidth(),image.getHeight());
                 }
-                controls();
             }, Minecraft.getInstance());
     }
 
     private void upload() {
         int[] pixels = new int[EDGE*EDGE];
         for (int y=0; y<EDGE; y++) for (int x=0; x<EDGE; x++) {
-            int c = image.getRGB(x*image.getWidth()/EDGE, y*image.getHeight()/EDGE);
+            int c = image.getRGB((int)((long)x*image.getWidth()/EDGE), (int)((long)y*image.getHeight()/EDGE));
             pixels[y*EDGE+x] = (c & 0xff00ff00) | (c & 255) << 16 | (c >>> 16 & 255);
         }
         preview = MapTexture.create("Conflux PNG preview",EDGE,1);
         preview.write(0,0,0,EDGE,pixels);
     }
 
-    private void failed(Throwable error) {
-        LoggerFactory.getLogger(ReliefExportScreen.class).error("Could not export 2.5D terrain", error);
-        status = Component.translatable("confluxmap.map.relief.export_failed");
+    private static String failureMessage(Throwable failure) {
+        LoggerFactory.getLogger(ReliefExportScreen.class).error("Could not export 2.5D terrain",failure);
+        return Component.translatable("confluxmap.map.relief.export_failed").getString();
     }
 
-    private void saveImage() {
-        if (!ready()) return;
-        var snapshot = image;
+    @Override void startJob(MapExportRequest request) {
+        if (!request.equals(prepared) || image == null) {
+            state = new MapExportStatus(State.FAILED,0,0,null,Component.translatable(KEY+"changed").getString());
+            return;
+        }
         int job = generation;
-        saving = true;
-        status = Component.translatable("confluxmap.map.relief.export_busy");
-        controls();
-        CompletableFuture.supplyAsync(() -> request.save(snapshot)).whenCompleteAsync((path,error) -> {
-            if (error != null) failed(error);
-            if (generation != job) return;
-            saving = false;
-            if (path != null) {
-                output = path;
-                status = Component.translatable("confluxmap.map.relief.export_done",path.getFileName().toString());
-            }
-            controls();
-        }, Minecraft.getInstance());
+        var snapshot = image;
+        state = new MapExportStatus(State.ENCODING,0,0,null,null);
+        CompletableFuture.supplyAsync(() -> terrain.save(snapshot, () -> job != generation))
+            .whenCompleteAsync((path,failure) -> {
+                if (job != generation) return;
+                state = failure == null ? new MapExportStatus(State.COMPLETED,1,1,path,null)
+                    : new MapExportStatus(State.FAILED,0,0,null,failureMessage(failure));
+            }, Minecraft.getInstance());
     }
 
-    private void release() {
+    @Override void cancelJob() {
+        reset();
+        state = new MapExportStatus(State.CANCELLED,0,0,null,null);
+    }
+
+    private void reset() {
+        sourceGeneration++;
+        source = null;
+        sourceRequest = null;
+        progress = 0;
+        clearPreview();
+    }
+
+    private void clearPreview() {
+        generation++;
+        prepared = null;
+        image = null;
+        error = null;
         if (preview != null) preview.close();
         preview = null;
-        image = null;
     }
 
-    @Override public void tick() {
-        super.tick();
-        if (!request.active()) requestClose(null);
+    @Override public void removed() {
+        reset();
+        super.removed();
     }
-
-    @Override public boolean isPauseScreen() { return false; }
-    @Override public void onClose() { requestClose(parent); }
-    @Override public void removed() { generation++; release(); super.removed(); }
 
     @Override protected void renderContents(GuiDraw draw, int mx, int my, float delta) {
-        int right = width/2 + 4;
-        centered(draw,getTitle(),width/2,top,width-8,0xffffffff);
-        centered(draw,Component.translatable(KEY+"range"),left+panel/2,top+21,panel,0xffeeeeee);
-        centered(draw,Component.translatable(KEY+"density"),left+panel/2,top+84,panel,0xffeeeeee);
-        centered(draw,Component.translatable(KEY+"angle",request.angle(),
-            Component.translatable(KEY+(request.cave() ? "cave" : "surface"))),right+panel/2,top+21,panel,0xffeeeeee);
-        draw.fill(right,top+35,right+panel,top+119,0x990a0c12);
-        if (preview != null) {
-            float scale = Math.min((panel-4f)/image.getWidth(),80f/image.getHeight());
-            float w = scale*image.getWidth(), h = scale*image.getHeight();
-            float x = right+(panel-w)/2, y = top+77-h/2;
-            MapCanvas.of(draw.context()).rect(preview,Sampling.CLAMP_CRISP,x,y,x+w,y+h,0,0,1,1,-1);
-        } else {
-            centered(draw,Component.translatable(KEY+"note"),right+panel/2,top+73,panel,0xffaaaaaa);
-        }
-        var label = rendering ? Component.translatable(KEY+"preparing", progress) : status;
-        if (desktop.openState() == MapExportDesktopActions.OpenState.FAILED)
-            label = Component.translatable("confluxmap.screen.map_export.open_folder_failed");
-        if (label != null) centered(draw,label,width/2,top+129,width-8,output != null ? 0xff99ff99 : 0xffeeeeee);
-    }
-
-    private void centered(GuiDraw draw, Component text, int x, int y, int w, int color) {
-        String line = font.plainSubstrByWidth(text.getString(),w);
-        draw.drawTextWithShadow(font,line,x-font.width(line)/2,y,color);
+        super.renderContents(draw,mx,my,delta);
+        if (!editing() || prepared == null) return;
+        String message = error != null ? error : preview == null
+            ? Component.translatable(KEY+"preparing",progress).getString()
+            : Component.translatable(KEY+"angle",terrain.angle(),
+                Component.translatable(KEY+(terrain.cave() ? "cave" : "surface"))).getString();
+        // Keep the shared coordinate fields and controls in place even at minimum GUI height.
+        drawCentered(draw,message,height >= 266 ? 214 : 9,error == null ? 0xffdddddd : 0xffff7777);
+        if (preview == null || height < 318) return;
+        float scale = Math.min(276f/image.getWidth(), Math.min(160,height-270)/(float)image.getHeight());
+        float w = scale*image.getWidth(), h = scale*image.getHeight();
+        float x = (width-w)/2, y = 232;
+        draw.fill((int)x-2,(int)y-2,(int)Math.ceil(x+w)+2,(int)Math.ceil(y+h)+2,0x990a0c12);
+        MapCanvas.of(draw.context()).rect(preview,Sampling.CLAMP_CRISP,x,y,x+w,y+h,0,0,1,1,-1);
     }
 }
