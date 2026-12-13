@@ -21,7 +21,7 @@ import net.minecraft.text.Text;
 //#endif
 
 /** Native alternative layout for the waypoint list. Every gesture re-resolves world/source/UUID. */
-final class CompactWaypointScreen extends ConfluxScreen {
+final class CompactWaypointScreen extends WaypointTabScreen {
     private static final int CELL_CONTROL_WIDTH = 12;
     private static final int ACTION_HEIGHT = 16;
     private static final int ACTION_GAP = 2;
@@ -65,7 +65,6 @@ final class CompactWaypointScreen extends ConfluxScreen {
     private boolean pinnedPanel;
 
     CompactWaypointScreen(WaypointListScreen normal, Screen parent, WaypointListMemory.State state) {
-        super(Texts.translatable("confluxmap.screen.waypoints.title"));
         this.normal = normal; this.parent = parent; world = app.gameBridge().session().world();
         shared = "PUBLIC".equals(state.tab()); filterShared = shared;
         query = state.search(); scroll = state.compactScroll(); filterGroup = state.set();
@@ -116,18 +115,7 @@ final class CompactWaypointScreen extends ConfluxScreen {
             Math.max(0, height - 34 - listTop), true, this.textRenderer.fontHeight, scroll,
             options.compactWidthPercent(), options.compactHeightPercent());
         scroll = layout.scroll(); moveTarget = Math.min(moveTarget, Math.max(0, groups.size() - 1));
-        final boolean publicVisible = app.sharedWaypoints().availability().visible();
-        int count = publicVisible ? 3 : 2;
-        int tabWidth = Math.max(80, Math.min(140, (chrome.right() - chrome.left() - 4 * (count - 1)) / count));
-        int tabX = (width - count * tabWidth - 4 * (count - 1)) / 2;
-        for (int i = 0; i < count - 1; i++) {
-            final boolean source = i == 1;
-            String text = Texts.translatable("confluxmap.screen.waypoints.tab." + (source ? "public" : "local")).getString();
-            addDrawableChild(Widgets.button(tabX + i * (tabWidth + 4), 28, tabWidth, 20,
-                Texts.literal(source == shared ? "[" + text + "]" : text), b -> { shared = source; filterGroup = null; selected.clear(); reset(); }))
-                .active = !source || app.sharedWaypoints().availability().enabled();
-        }
-        addDrawableChild(TravelNodeListScreen.tab(this, tabX + (count - 1) * (tabWidth + 4), tabWidth));
+        addWaypointTabs(shared ? Page.PUBLIC : Page.LOCAL, app.sharedWaypoints().availability());
         int hx = (width - chrome.headerWidth()) / 2;
         String dimensionName = dimension.mode() == WaypointDimensionFilter.Mode.ONLY ? dimension.dimension().toString()
             : Texts.translatable(dimension.mode() == WaypointDimensionFilter.Mode.ALL ? "confluxmap.screen.waypoints.dimension_all" : "confluxmap.compact.current_dimension").getString();
@@ -184,6 +172,13 @@ final class CompactWaypointScreen extends ConfluxScreen {
             Texts.translatable("confluxmap.screen.waypoint.done"), b -> onClose()));
         localRevision = model(false).stateVersion(); publicRevision = model(true).stateVersion(); lastDimension = current;
     }
+    @Override void selectSource(final boolean source) {
+        shared = source;
+        filterGroup = null;
+        selected.clear();
+        reset();
+    }
+
     private void reset() { scroll = 0; pinnedPanel = false; hovered = null; pendingDelete = null; preview.show(null); rebuild(); }
     private void cycleDimension() {
         LinkedHashSet<DimensionId> dimensions = new LinkedHashSet<>(); dimensions.add(app.gameBridge().session().dimension());

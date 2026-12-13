@@ -170,6 +170,19 @@ final class WaypointEditLayout {
         return new Rows(nameFieldY, coordsY, groupY, swatchesY, optionsY, markerY, imageY, titleY, statusY, gap);
     }
 
+    /** Five labeled controls with the same column, captions and fixed footer as a waypoint. */
+    record TravelRows(int nameY, int coordsY, int typeY, int dimensionY, int pairingY, int statusY) {
+    }
+
+    static TravelRows travelRows(final int height) {
+        final int room = footerY(height) - CONTENT_TOP - FOOTER_CLEARANCE - STATUS_RESERVED;
+        final int gap = Math.max(MIN_ROW_GAP, Math.min(MAX_ROW_GAP, (room - 5 * LABELED_ROW_HEIGHT) / 4));
+        final int first = CONTENT_TOP + LABEL_HEIGHT + LABEL_CONTROL_GAP;
+        final int step = LABELED_ROW_HEIGHT + gap;
+        return new TravelRows(first, first + step, first + 2 * step, first + 3 * step,
+            first + 4 * step, footerY(height) - STATUS_FOOTER_OFFSET);
+    }
+
     static int footerY(final int screenHeight) {
         return screenHeight - FOOTER_MARGIN;
     }

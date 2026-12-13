@@ -13,6 +13,21 @@ final class WaypointEditLayoutTest {
     private static final int MAX_GUI_HEIGHT = 480;
 
     @Test
+    void travelRowsKeepCaptionsAndValidationClearOfTheFixedFooter() {
+        for (int height = MIN_GUI_HEIGHT; height <= MAX_GUI_HEIGHT; height++) {
+            final var rows = WaypointEditLayout.travelRows(height);
+            assertEquals(WaypointEditLayout.CONTENT_TOP, WaypointEditLayout.labelY(rows.nameY()));
+            int end = WaypointEditLayout.TITLE_Y + WaypointEditLayout.LABEL_HEIGHT;
+            for (final int y : List.of(rows.nameY(), rows.coordsY(), rows.typeY(), rows.dimensionY(), rows.pairingY())) {
+                assertTrue(WaypointEditLayout.labelY(y) > end);
+                end = y + WaypointEditLayout.FIELD_HEIGHT;
+            }
+            assertTrue(rows.statusY() > end);
+            assertTrue(rows.statusY() + WaypointEditLayout.LABEL_HEIGHT < WaypointEditLayout.footerY(height));
+        }
+    }
+
+    @Test
     void fullFormAtMinimumSizeStaysSeparateAndClearsTheFooter() {
         final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(MIN_GUI_HEIGHT, true);
 

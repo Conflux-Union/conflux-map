@@ -16,6 +16,8 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.Text;
 
+import static cn.net.rms.confluxmap.mc.ui.screen.WaypointEditLayout.*;
+
 final class TravelNodeEditScreen extends ConfluxScreen {
     private final Screen parent;
     private final TravelNode original;
@@ -28,7 +30,9 @@ final class TravelNodeEditScreen extends ConfluxScreen {
     private TravelNode partner;
     private TextFieldWidget name, x, y, z;
     private ButtonWidget typeButton, dimensionButton, pairButton, save;
-    private int left, top, span;
+    private WaypointEditLayout.TravelRows rows;
+    private boolean confirmDelete;
+    private String errorKey;
 
     TravelNodeEditScreen(final Screen parent, final TravelNode node) {
         super(Texts.translatable(ConfluxMapClient.get().navigation().store().network().nodes().containsKey(node.id())
@@ -42,15 +46,15 @@ final class TravelNodeEditScreen extends ConfluxScreen {
 
     @Override
     protected void init() {
-        span = Math.min(width - 32, 320);
-        left = (width - span) / 2;
-        top = Math.max(4, (height - 166) / 2);
-        final int unit = (span - 8) / 3;
-        name = field(name, left, top + 24, span, Texts.translatable("confluxmap.screen.waypoint.name"), original.name());
-        x = field(x, left, top + 88, unit, Texts.literal("X"), Integer.toString(original.x()));
-        y = field(y, left + unit + 4, top + 88, unit, Texts.literal("Y"), Integer.toString(original.y()));
-        z = field(z, left + 2 * unit + 8, top + 88, unit, Texts.literal("Z"), Integer.toString(original.z()));
-        typeButton = addDrawableChild(Widgets.button(left, top + 48, span / 2 - 2, 20, typeLabel(), button -> {
+        rows = travelRows(height);
+        final int left = (width - FORM_WIDTH) / 2;
+        final int stride = COORD_WIDTH + COORD_GAP;
+        name = field(name, left, rows.nameY(), FORM_WIDTH,
+            Texts.translatable("confluxmap.screen.waypoint.name"), original.name());
+        x = field(x, left, rows.coordsY(), COORD_WIDTH, Texts.literal("X"), Integer.toString(original.x()));
+        y = field(y, left + stride, rows.coordsY(), COORD_WIDTH, Texts.literal("Y"), Integer.toString(original.y()));
+        z = field(z, left + 2 * stride, rows.coordsY(), COORD_WIDTH, Texts.literal("Z"), Integer.toString(original.z()));
+        typeButton = addDrawableChild(Widgets.button(left, rows.typeY(), FORM_WIDTH, FIELD_HEIGHT, typeLabel(), button -> {
             final String oldDefault = typeLabel().getString();
             kind = kind == Kind.PORTAL ? Kind.HOLE : Kind.PORTAL;
             if (kind == Kind.HOLE) dimension = DimensionId.NETHER;
@@ -58,17 +62,36 @@ final class TravelNodeEditScreen extends ConfluxScreen {
             partner = null;
             refresh();
         }));
-        dimensionButton = addDrawableChild(Widgets.button(left + span / 2 + 2, top + 48, span / 2 - 2, 20,
+        dimensionButton = addDrawableChild(Widgets.button(left, rows.dimensionY(), FORM_WIDTH, FIELD_HEIGHT,
             dimensionLabel(), button -> {
                 dimension = dimension.equals(DimensionId.NETHER) ? DimensionId.OVERWORLD : DimensionId.NETHER;
                 partner = null;
                 refresh();
             }));
-        pairButton = addDrawableChild(Widgets.button(left, top + 112, span, 20, pairLabel(), button -> cyclePartner()));
-        addDrawableChild(Widgets.button(left, top + 144, span / 2 - 2, 20,
-            Texts.translatable("gui.cancel"), button -> onClose()));
-        save = addDrawableChild(Widgets.button(left + span / 2 + 2, top + 144, span / 2 - 2, 20,
-            Texts.translatable("gui.done"), button -> commit()));
+        pairButton = addDrawableChild(Widgets.button(left, rows.pairingY(), FORM_WIDTH, FIELD_HEIGHT,
+            pairLabel(), button -> cyclePartner()));
+        final boolean editing = snapshot.nodes().containsKey(original.id());
+        final int buttonWidth = editing ? FOOTER_EDIT_WIDTH : FOOTER_CREATE_WIDTH;
+        final int gap = editing ? FOOTER_GAP : FOOTER_CREATE_GAP;
+        final int footer = footerY(height);
+        confirmDelete = false;
+        if (editing) {
+            addDrawableChild(Widgets.button(left, footer, buttonWidth, FIELD_HEIGHT,
+                Texts.translatable("confluxmap.screen.waypoints.delete"), button -> {
+                    if (!confirmDelete) {
+                        confirmDelete = true;
+                        button.setMessage(Texts.translatable("confluxmap.screen.waypoints.confirm"));
+                    } else if (!isClosing() && app.companionSession().waypointsAllowed()
+                        && store.update(owner, snapshot, snapshot.remove(original.id()))) {
+                        onClose();
+                    }
+                }));
+        }
+        final int doneX = editing ? left + buttonWidth + gap : left;
+        save = addDrawableChild(Widgets.button(doneX, footer, buttonWidth, FIELD_HEIGHT,
+            Texts.translatable("confluxmap.screen.waypoint.done"), button -> commit()));
+        addDrawableChild(Widgets.button(doneX + buttonWidth + gap, footer, buttonWidth, FIELD_HEIGHT,
+            Texts.translatable("confluxmap.screen.waypoint.cancel"), button -> onClose()));
         for (final var field : List.of(name, x, y, z)) {
             Widgets.setChangedListener(field, ignored -> validateForm());
         }
@@ -78,7 +101,7 @@ final class TravelNodeEditScreen extends ConfluxScreen {
 
     private TextFieldWidget field(final TextFieldWidget old, final int x, final int y, final int width,
                                   final Text label, final String initial) {
-        final var field = addDrawableChild(new TextFieldWidget(this.textRenderer, x, y, width, 20, label));
+        final var field = addDrawableChild(new TextFieldWidget(this.textRenderer, x, y, width, FIELD_HEIGHT, label));
         field.setMaxLength(64);
         Widgets.setText(field, old == null ? initial : Widgets.text(old));
         return field;
@@ -100,7 +123,7 @@ final class TravelNodeEditScreen extends ConfluxScreen {
     private Text pairLabel() {
         if (kind == Kind.HOLE) return Texts.translatable("confluxmap.travel.layers");
         if (partner == null) return Texts.translatable("confluxmap.travel.unpaired");
-        return Texts.literal(this.textRenderer.trimToWidth("↔ " + coordinates(partner) + " · " + partner.name(), span - 12));
+        return Texts.literal(trimWithEllipsis("↔ " + coordinates(partner) + " · " + partner.name(), FORM_WIDTH - 12));
     }
 
     private void cyclePartner() {
@@ -128,8 +151,16 @@ final class TravelNodeEditScreen extends ConfluxScreen {
     }
 
     private void validateForm() {
-        save.active = store.writable() && snapshot == store.network() && !Widgets.text(name).isBlank()
-            && coordinate(x) != null && coordinate(y) != null && coordinate(z) != null;
+        if (!store.writable() || snapshot != store.network()) {
+            errorKey = "confluxmap.travel.changed";
+        } else if (Widgets.text(name).isBlank()) {
+            errorKey = "confluxmap.screen.waypoint.error.name_required";
+        } else if (coordinate(x) == null || coordinate(y) == null || coordinate(z) == null) {
+            errorKey = "confluxmap.screen.waypoint.error.invalid_coordinates";
+        } else {
+            errorKey = null;
+        }
+        save.active = errorKey == null;
     }
 
     private void commit() {
@@ -148,7 +179,7 @@ final class TravelNodeEditScreen extends ConfluxScreen {
             requestClose(null);
             return;
         }
-        if (snapshot != store.network()) save.active = false;
+        if (snapshot != store.network()) validateForm();
         Widgets.tick(name);
         Widgets.tick(x);
         Widgets.tick(y);
@@ -158,14 +189,20 @@ final class TravelNodeEditScreen extends ConfluxScreen {
     @Override
     protected void renderContents(final GuiDraw draw, final int mouseX, final int mouseY, final float delta) {
         draw.renderBackground(this, mouseX, mouseY, delta);
-        final String title = getTitle().getString();
-        draw.drawTextWithShadow(this.textRenderer, title, (width - this.textRenderer.getWidth(title)) / 2, top, 0xFFFFFFFF);
-        draw.drawTextWithShadow(this.textRenderer, Texts.translatable("confluxmap.screen.waypoint.name").getString(),
-            left, top + 13, 0xFFBBBBBB);
-        final int stride = (span - 8) / 3 + 4;
-        draw.drawTextWithShadow(this.textRenderer, "X", left, top + 76, 0xFFBBBBBB);
-        draw.drawTextWithShadow(this.textRenderer, "Y", left + stride, top + 76, 0xFFBBBBBB);
-        draw.drawTextWithShadow(this.textRenderer, "Z", left + stride * 2, top + 76, 0xFFBBBBBB);
+        centered(draw, getTitle(), TITLE_Y);
+        centered(draw, Texts.translatable("confluxmap.screen.waypoint.name"), labelY(rows.nameY()));
+        centered(draw, Texts.translatable("confluxmap.screen.waypoint.coords"), labelY(rows.coordsY()));
+        centered(draw, Texts.translatable("confluxmap.travel.type"), labelY(rows.typeY()));
+        centered(draw, Texts.translatable("confluxmap.travel.dimension"), labelY(rows.dimensionY()));
+        centered(draw, Texts.translatable("confluxmap.travel.link"), labelY(rows.pairingY()));
+        if (errorKey != null) {
+            centered(draw, Texts.translatable(errorKey), rows.statusY());
+        }
+    }
+
+    private void centered(final GuiDraw draw, final Text label, final int y) {
+        final String text = this.textRenderer.trimToWidth(label.getString(), width - 16);
+        draw.drawTextWithShadow(this.textRenderer, text, (width - this.textRenderer.getWidth(text)) / 2, y, 0xFFFFFFFF);
     }
 
     @Override public void onClose() { requestClose(parent); }
