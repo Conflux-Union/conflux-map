@@ -7,12 +7,49 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
+import cn.net.rms.confluxmap.core.model.ChunkSnapshotArrays;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 class ColumnStoreTest {
+    @Test
+    void stylePlanesSplitIndependentlyAndKeepEarlierChunks() {
+        final ColumnStore store = new ColumnStore();
+        final ChunkSnapshotArrays shared = new ChunkSnapshotArrays();
+        shared.baseArgb[0] = shared.xaeroBaseArgb[0] = 11;
+        shared.overlayArgb[0] = shared.xaeroOverlayArgb[0] = 22;
+        final ChunkSnapshot initial = shared.toSnapshot(0, 0, 1L, 1L);
+        assertTrue(store.put(initial, SampleSource.REAL_LIVE));
+
+        final ChunkSnapshotArrays base = new ChunkSnapshotArrays();
+        base.baseArgb[0] = 33;
+        base.xaeroBaseArgb[0] = 44;
+        assertTrue(store.put(base.toSnapshot(1, 0, 1L, 1L), SampleSource.REAL_LIVE));
+
+        final ChunkSnapshotArrays overlay = new ChunkSnapshotArrays();
+        overlay.overlayArgb[0] = 55;
+        overlay.xaeroOverlayArgb[0] = 66;
+        final ChunkSnapshot split = overlay.toSnapshot(2, 0, 1L, 1L);
+        assertTrue(store.put(split, SampleSource.REAL_LIVE));
+        assertFalse(store.put(split, SampleSource.REAL_LIVE));
+
+        final RegionColumns region = store.region(0, 0);
+        final RegionColumns.TileRows rows = new RegionColumns.TileRows();
+        for (final boolean xaero : new boolean[] {false, true}) {
+            region.copyTerrainRows(0, 1, xaero, rows);
+            assertEquals(11, rows.baseArgb[0]);
+            assertEquals(22, rows.overlayArgb[0]);
+            assertEquals(xaero ? 44 : 33, rows.baseArgb[16]);
+            assertEquals(xaero ? 66 : 55, rows.overlayArgb[32]);
+        }
+        assertTrue(store.put(shared.toSnapshot(2, 0, 1L, 2L), SampleSource.REAL_LIVE));
+        region.copyTerrainRows(0, 1, true, rows);
+        assertEquals(11, rows.baseArgb[32]);
+        assertEquals(22, rows.overlayArgb[32]);
+    }
+
     @Test
     void evictionRejectsARegionChangedAfterItsFlushSnapshot() {
         final ColumnStore store = new ColumnStore();

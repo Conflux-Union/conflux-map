@@ -56,11 +56,14 @@ public record DirtyWork(long token, Set<Long> regions, TileUpdate.Rect lod0Rect)
         if (newer.regions == null || older.regions == null) {
             return full(newer.token);
         }
-        final Set<Long> merged = new HashSet<>(older.regions);
-        merged.addAll(newer.regions);
-        return new DirtyWork(
-            newer.token, Set.copyOf(merged), mergeRects(older.lod0Rect, newer.lod0Rect)
-        );
+        // Most capture batches update the same region repeatedly. Keep its immutable set
+        // and expand only the LOD-0 rectangle until a new region joins the batch.
+        Set<Long> merged = older.regions;
+        if (!merged.containsAll(newer.regions)) {
+            merged = new HashSet<>(merged);
+            merged.addAll(newer.regions);
+        }
+        return new DirtyWork(newer.token, Set.copyOf(merged), mergeRects(older.lod0Rect, newer.lod0Rect));
     }
 
     private static TileUpdate.Rect mergeRects(

@@ -219,6 +219,63 @@ class RealTileSourceTest {
         }
     }
 
+    @Test
+    void negativeCornerPatchesMatchInteriorTerrainAcrossLightingChanges() {
+        final Fixture fx = new Fixture();
+        try {
+            final ConfluxConfig config = new ConfluxConfig();
+            final RealTileSource source = new RealTileSource(fx.mapWorlds, config, new DaylightModel());
+            for (final MapLayer layer : List.of(
+                MapLayer.SURFACE, MapLayer.CAVE_AUTO, MapLayer.caveSlice(-42), MapLayer.NETHER_CURRENT,
+                MapLayer.NETHER_CEILING, MapLayer.netherSlice(-15), MapLayer.END_SURFACE
+            )) {
+                // Place identical terrain at a four-region junction and inside a single region.
+                for (final int origin : new int[] {-16, 4}) {
+                    for (int dz = -1; dz <= 0; dz++) {
+                        for (int dx = -1; dx <= 0; dx++) {
+                            final ChunkSnapshot chunk = fx.snapshot(origin + dx, origin + dz);
+                            for (int i = 0; i < ChunkSnapshot.COLUMNS; i++) {
+                                chunk.surfaceY[i] = (short) (-32 + dx - dz + i % 3);
+                                chunk.light[i] = (byte) (i % 16);
+                                if (i % 4 == 0) {
+                                    chunk.kind[i] = (byte) SurfaceKind.WATER.ordinal();
+                                    chunk.baseArgb[i] = 0x804080D0;
+                                    chunk.overlayArgb[i] = 0xFFAA8888;
+                                    chunk.fluidDepth[i] = (byte) (1 + i % 7);
+                                }
+                            }
+                            fx.world.put(layer, chunk, SampleSource.REAL_LIVE);
+                        }
+                    }
+                }
+                final TileKey interior = fx.key(layer.cacheId());
+                final TileKey edge = new TileKey(interior.world(), interior.dimension(), layer.cacheId(), 0, -1, -1);
+                final DirtyWork work = DirtyWork.chunk(1L, -16, -16, -1, -1);
+                for (final MapColorStyle style : MapColorStyle.values()) {
+                    config.mapColorStyle = style;
+                    // A small patch with changed settings takes the direct lighting path.
+                    final TileUpdate patch = source.composeDirect(edge, work, true, 0.3f, 0.65f);
+                    final TileUpdate full = source.composeDirect(interior, DirtyWork.full(1L), true, 0.3f, 0.65f);
+                    assertFalse(patch.fullComposition());
+                    assertTrue(full.fullComposition());
+                    assertEquals(new TileUpdate.Rect(0, 0, 17, 17), patch.payloadBounds());
+                    assertEquals(List.of(patch.payloadBounds()), patch.changed());
+                    assertEquals(layer == MapLayer.SURFACE, patch.relight() != null);
+                    for (int z = 0; z < 17; z++) {
+                        for (int x = 0; x < 17; x++) {
+                            assertEquals(full.pixelAt(64 + x, 64 + z), patch.pixelAt(x, z));
+                            if (patch.relight() != null) {
+                                assertEquals(full.lightLevelAt(64 + x, 64 + z), patch.lightLevelAt(x, z));
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            fx.shutdown();
+        }
+    }
+
     /** One live session over an in-memory world, the fixture every TileService test builds. */
     private static final class Fixture {
         final MapExecutors executors = new MapExecutors();

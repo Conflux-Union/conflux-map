@@ -7,7 +7,6 @@ import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.color.ShadingPipeline;
 import cn.net.rms.confluxmap.core.color.XaeroMapStyle;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
-import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
@@ -23,6 +22,7 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,11 +30,8 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 
 /**
- * The real plane's compose machinery: the three composeTile paths, the LOD
- * downsample/stitch pipeline, the incremental {@link DirtyWork} payload, the capture events'
- * consumer computation, and the demand-free direct compose path behind the facade's
- * {@code snapshotTile}. Scheduling and demand live in the facade {@code TileService} and its
- * {@link TilePyramid}; this class only composes.
+ * Composes captured terrain and biome tiles, including incremental updates and snapshots.
+ * The facade {@code TileService} and {@link TilePyramid} own demand and scheduling.
  */
 public final class RealTileSource implements TileSource {
     private static final ThreadLocal<ComposeScratch> COMPOSE_SCRATCH =
@@ -46,10 +43,8 @@ public final class RealTileSource implements TileSource {
     /** The admission order the pyramid's scheduler dispatches this plane through. */
     private AdmissionPolicy admission;
     /**
-     * Per-key parked incremental payloads from capture events: {@code TilePyramid.markStale}
-     * carries no payload, so the capture path parks the computed {@link DirtyWork} here and
-     * {@link #compose} pops it into {@link TileNode#pendingWork} at compose start, so a compose
-     * reads its payload once. Guarded by its own monitor; cleared with the session.
+     * Capture events park work here because {@code markStale} carries no payload.
+     * Workers consume it once at compose start. Guarded by its own monitor.
      */
     private final Map<TileKey, DirtyWork> parkedWork = new HashMap<>();
 
@@ -75,8 +70,7 @@ public final class RealTileSource implements TileSource {
      */
     public void parkIncremental(final TileKey key, final DirtyWork work) {
         synchronized (parkedWork) {
-            final DirtyWork existing = parkedWork.get(key);
-            parkedWork.put(key, existing == null ? work : DirtyWork.merge(existing, work));
+            parkedWork.merge(key, work, DirtyWork::merge);
         }
     }
 
@@ -129,12 +123,9 @@ public final class RealTileSource implements TileSource {
     @Override
     public TileUpdate compose(final TileNode node) {
         final DirtyWork parked = popIncremental(node.key);
-        if (!node.gpu) {
-            node.pendingWork = null;
-            return composeTile(node.key, DirtyWork.full(currentSessionToken()));
-        }
-        node.pendingWork = parked;
-        return composeTile(node.key, parked != null ? parked : DirtyWork.full(currentSessionToken()));
+        final DirtyWork work = node.gpu ? parked : null;
+        node.pendingWork = work;
+        return composeTile(node.key, work != null ? work : DirtyWork.full(currentSessionToken()));
     }
 
     private long currentSessionToken() {
@@ -165,30 +156,31 @@ public final class RealTileSource implements TileSource {
         final Set<TileKey> coverage,
         final BiConsumer<TileKey, DirtyWork> sink
     ) {
-        final int regionX = Math.floorDiv(chunkX, RegionColumns.CHUNKS);
-        final int regionZ = Math.floorDiv(chunkZ, RegionColumns.CHUNKS);
-        final int localX = Math.floorMod(chunkX, RegionColumns.CHUNKS);
-        final int localZ = Math.floorMod(chunkZ, RegionColumns.CHUNKS);
+        final int regionX = TileMath.chunkToTile(chunkX);
+        final int regionZ = TileMath.chunkToTile(chunkZ);
+        final int localX = TileMath.chunkInTile(chunkX);
+        final int localZ = TileMath.chunkInTile(chunkZ);
         final int minDx = localX == 0 ? -1 : 0;
         final int maxDx = localX == RegionColumns.CHUNKS - 1 ? 1 : 0;
         final int minDz = localZ == 0 ? -1 : 0;
         final int maxDz = localZ == RegionColumns.CHUNKS - 1 ? 1 : 0;
+        final String layerId = layer.cacheId();
+        final DirtyWork work = DirtyWork.chunk(token, chunkX, chunkZ, regionX, regionZ);
         for (int lod = 0; lod <= TileMath.MAX_LOD; lod++) {
+            final TileKey center = tileKey(session, dimensionId, layerId, lod, regionX, regionZ);
             for (int dz = minDz; dz <= maxDz; dz++) {
                 for (int dx = minDx; dx <= maxDx; dx++) {
-                    sink.accept(
-                        tileKey(session, dimensionId, layer, lod, regionX + dx, regionZ + dz),
-                        DirtyWork.chunk(token, chunkX, chunkZ, regionX + dx, regionZ + dz)
-                    );
+                    if (dx == 0 && dz == 0) {
+                        sink.accept(center, work);
+                    } else {
+                        sink.accept(
+                            tileKey(session, dimensionId, layerId, lod, regionX + dx, regionZ + dz),
+                            DirtyWork.chunk(token, chunkX, chunkZ, regionX + dx, regionZ + dz)
+                        );
+                    }
                 }
             }
-            final TileKey center = tileKey(
-                session, dimensionId, layer, lod, regionX, regionZ
-            );
-            sink.accept(
-                BiomeTileKeys.toBiome(center),
-                DirtyWork.chunk(token, chunkX, chunkZ, regionX, regionZ)
-            );
+            sink.accept(BiomeTileKeys.toBiome(center), work);
             coverage.add(center);
         }
     }
@@ -208,19 +200,23 @@ public final class RealTileSource implements TileSource {
         final Set<TileKey> coverage,
         final BiConsumer<TileKey, DirtyWork> sink
     ) {
+        final String layerId = layer.cacheId();
+        // Reuse the same 3x3 region claims at each LOD, in row-major order.
+        final DirtyWork[] claims = new DirtyWork[9];
         for (int lod = 0; lod <= TileMath.MAX_LOD; lod++) {
+            int index = 0;
             for (int dz = -1; dz <= 1; dz++) {
                 for (int dx = -1; dx <= 1; dx++) {
-                    sink.accept(
-                        tileKey(session, dimensionId, layer, lod, regionX + dx, regionZ + dz),
-                        DirtyWork.regions(token, regionX + dx, regionZ + dz)
-                    );
+                    final int x = regionX + dx;
+                    final int z = regionZ + dz;
+                    if (lod == 0) {
+                        claims[index] = DirtyWork.regions(token, x, z);
+                    }
+                    sink.accept(tileKey(session, dimensionId, layerId, lod, x, z), claims[index++]);
                 }
             }
-            final TileKey center = tileKey(
-                session, dimensionId, layer, lod, regionX, regionZ
-            );
-            sink.accept(BiomeTileKeys.toBiome(center), DirtyWork.regions(token, regionX, regionZ));
+            final TileKey center = tileKey(session, dimensionId, layerId, lod, regionX, regionZ);
+            sink.accept(BiomeTileKeys.toBiome(center), claims[claims.length / 2]);
             coverage.add(center);
         }
     }
@@ -228,14 +224,13 @@ public final class RealTileSource implements TileSource {
     private static TileKey tileKey(
         final SessionGuard.Session session,
         final DimensionId dimensionId,
-        final MapLayer layer,
+        final String layerId,
         final int lod,
         final int regionX,
         final int regionZ
     ) {
         return new TileKey(
-            session.world(), dimensionId, layer.cacheId(), lod,
-            Math.floorDiv(regionX, 1 << lod), Math.floorDiv(regionZ, 1 << lod)
+            session.world(), dimensionId, layerId, lod, regionX >> lod, regionZ >> lod
         );
     }
 
@@ -334,8 +329,10 @@ public final class RealTileSource implements TileSource {
         final int baseRegionZ = key.tileZ() << lod;
         final List<TileUpdate.Rect> changed = new ArrayList<>();
         final ComposeScratch scratch = COMPOSE_SCRATCH.get();
-        final int[] pixels = scratch.outputPixels;
-        final byte[] light = outLight == null ? null : scratch.outputLight;
+        // A column's base color is consumed only by that column. Reuse the snapshot for
+        // shaded pixels and downsample both planes before copying to the independent upload.
+        final int[] pixels = scratch.rows.baseArgb;
+        final byte[] light = outLight == null ? null : scratch.rows.light;
         for (int dz = 0; dz < regionsPerSide; dz++) {
             for (int dx = 0; dx < regionsPerSide; dx++) {
                 final int regionX = baseRegionX + dx;
@@ -399,21 +396,30 @@ public final class RealTileSource implements TileSource {
         final int[] pixels,
         final byte[] light
     ) {
-        final RegionColumns.TileRows rows = COMPOSE_SCRATCH.get().rows;
-        final boolean xaero = settings.style == MapColorStyle.XAERO;
+        final ComposeScratch scratch = COMPOSE_SCRATCH.get();
+        final RegionColumns.TileRows rows = scratch.rows;
         if (settings.biomeMode) {
             region.copyBiomeRows(bounds.y(), bounds.height(), rows);
-        } else {
-            // Include the one-row relief stencil above and below a partial update.
-            final int first = Math.max(0, bounds.y() - 1);
-            final int end = Math.min(RegionColumns.SIZE, bounds.y() + bounds.height() + 1);
-            region.copyTerrainRows(first, end - first, xaero, rows);
+            composeBiomes(rows, bounds, pixels, settings.voidColor);
+            return;
         }
-        final RegionNeighborhood neighborhood = settings.biomeMode ? null : RegionNeighborhood.around(store, region);
+        final boolean xaero = settings.style == MapColorStyle.XAERO;
+        // Include the one-row relief stencil above and below a partial update.
+        final int first = Math.max(0, bounds.y() - 1);
+        final int end = Math.min(RegionColumns.SIZE, bounds.y() + bounds.height() + 1);
+        region.copyTerrainRows(first, end - first, xaero, rows);
+        final ReliefRows relief = new ReliefRows(store, region, bounds, rows, scratch.heights);
+        final int[] lighting = scratch.lighting(settings, pixels.length);
         int dest = 0;
         for (int z = bounds.y(); z < bounds.y() + bounds.height(); z++) {
-            if (light != null) {
+            relief.advance(z);
+            if (light != null && light != rows.light) {
                 System.arraycopy(rows.light, z * RegionColumns.SIZE + bounds.x(), light, dest, bounds.width());
+            }
+            if (relief.empty()) {
+                Arrays.fill(pixels, dest, dest + bounds.width(), Argb.TRANSPARENT);
+                dest += bounds.width();
+                continue;
             }
             for (int x = bounds.x(); x < bounds.x() + bounds.width(); x++, dest++) {
                 final int idx = z * RegionColumns.SIZE + x;
@@ -422,47 +428,69 @@ public final class RealTileSource implements TileSource {
                     pixels[dest] = Argb.TRANSPARENT;
                 } else if (kind == SurfaceKind.VOID.ordinal()) {
                     pixels[dest] = settings.voidColor;
-                } else if (settings.biomeMode) {
-                    pixels[dest] = BiomeColorPalette.color(rows.biomeId[idx]);
                 } else {
-                    final boolean waterOrIce = kind == SurfaceKind.WATER.ordinal() || kind == SurfaceKind.ICE.ordinal();
+                    final boolean waterOrIce = ReliefRows.isWaterOrIce(kind);
                     final int base = Argb.multiply(rows.baseArgb[idx], rows.tintArgb[idx]);
                     final int overlay = rows.overlayArgb[idx];
                     final int color = xaero
-                        ? composeXaeroColumn(x, z, rows, neighborhood, settings.shadow, waterOrIce, base, overlay)
-                        : composeConfluxColumn(x, z, rows, neighborhood, settings.layerType, waterOrIce, base, overlay);
-                    pixels[dest] = applyLighting(color, rows.light[idx], settings);
+                        ? composeXaeroColumn(idx, x + 1, rows, relief, settings.shadow, waterOrIce, base, overlay)
+                        : composeConfluxColumn(idx, x + 1, rows, relief, settings.layerType, waterOrIce, base, overlay);
+                    pixels[dest] = lightColor(color, rows.light[idx], settings, lighting);
+                }
+            }
+        }
+    }
+
+    private static void composeBiomes(
+        final RegionColumns.TileRows rows, final TileUpdate.Rect bounds, final int[] pixels, final int voidColor
+    ) {
+        String last = null;
+        int color = Argb.TRANSPARENT;
+        for (int dest = 0, z = bounds.y(); z < bounds.y() + bounds.height(); z++) {
+            int idx = z * RegionColumns.SIZE + bounds.x();
+            for (int x = 0; x < bounds.width(); x++, idx++, dest++) {
+                final byte kind = rows.kind[idx];
+                if (kind == SurfaceKind.UNKNOWN.ordinal()) {
+                    pixels[dest] = Argb.TRANSPARENT;
+                } else if (kind == SurfaceKind.VOID.ordinal()) {
+                    pixels[dest] = voidColor;
+                } else {
+                    // Captures commonly share a registry string across a run of columns.
+                    if (rows.biomeId[idx] != last) {
+                        last = rows.biomeId[idx];
+                        color = BiomeColorPalette.color(last);
+                    }
+                    pixels[dest] = color;
                 }
             }
         }
     }
 
     private static int composeConfluxColumn(
-        final int x, final int z, final RegionColumns.TileRows rows, final RegionNeighborhood neighborhood,
+        final int idx, final int x, final RegionColumns.TileRows rows, final ReliefRows heights,
         final MapLayer.Type layerType, final boolean waterOrIce, final int base, final int overlay
     ) {
-        final int idx = z * RegionColumns.SIZE + x;
         // The nearly flat bedrock roof uses local relief only, without the fixed Y=80 wash.
         final boolean absoluteHeight = layerType != MapLayer.Type.NETHER_CEILING;
         final double height = absoluteHeight
             ? ShadingPipeline.detailedHeightShade(rows.surfaceY[idx], ShadingPipeline.REFERENCE_HEIGHT)
             : 0.0;
-        final double relief = reliefMultiplier(x, z, false, rows, neighborhood);
+        final double relief = heights.multiplier(x, false);
+        if (!waterOrIce && Argb.alpha(overlay) == 255) {
+            return shade(overlay, height, relief);
+        }
         final int shadedBase = shade(base, height, relief);
-        if (overlay == Argb.TRANSPARENT) {
+        if (overlay == Argb.TRANSPARENT || (waterOrIce && Argb.alpha(shadedBase) == 255)) {
             return shadedBase;
         }
         if (!waterOrIce) {
             return ShadingPipeline.compositeOver(shade(overlay, height, relief), shadedBase);
         }
-        if (Argb.alpha(shadedBase) == 255) {
-            return shadedBase;
-        }
         final int depth = rows.fluidDepth[idx] & 0xFF;
         final double floorHeight = absoluteHeight
             ? ShadingPipeline.detailedHeightShade(rows.surfaceY[idx] - depth, ShadingPipeline.REFERENCE_HEIGHT)
             : 0.0;
-        final int floor = shade(overlay, floorHeight, reliefMultiplier(x, z, true, rows, neighborhood));
+        final int floor = shade(overlay, floorHeight, heights.multiplier(x, true));
         return ShadingPipeline.compositeOver(
             shadedBase, ShadingPipeline.applyBrightnessMultiplier(floor, ShadingPipeline.seafloorBrightness(depth))
         );
@@ -473,31 +501,39 @@ public final class RealTileSource implements TileSource {
     }
 
     private static int composeXaeroColumn(
-        final int x, final int z, final RegionColumns.TileRows rows, final RegionNeighborhood neighborhood,
+        final int idx, final int x, final RegionColumns.TileRows rows, final ReliefRows heights,
         final XaeroMapStyle.Shadow shadow, final boolean waterOrIce, final int base, final int overlay
     ) {
+        if (!waterOrIce && Argb.alpha(overlay) == 255) {
+            return overlay;
+        }
         if (waterOrIce && (overlay == Argb.TRANSPARENT || Argb.alpha(base) == 255)) {
             return base;
         }
-        final int idx = z * RegionColumns.SIZE + x;
         final int depth = waterOrIce ? rows.fluidDepth[idx] & 0xFF : 0;
         final int height = rows.surfaceY[idx] - depth;
-        final int north = reliefHeight(x, z - 1, waterOrIce, rows, neighborhood);
-        final int northWest = reliefHeight(x - 1, z - 1, waterOrIce, rows, neighborhood);
-        final int south = reliefHeight(x, z + 1, waterOrIce, rows, neighborhood);
-        final int southEast = reliefHeight(x + 1, z + 1, waterOrIce, rows, neighborhood);
-        final int terrain = XaeroMapStyle.applyTerrain(
-            waterOrIce ? overlay : base, height,
-            ShadingPipeline.filledShoulderWithSentinels(north, south, height),
-            ShadingPipeline.filledShoulderWithSentinels(northWest, southEast, height),
-            1, true, shadow
-        );
+        final int terrain = heights.xaeroTerrain(x, waterOrIce, waterOrIce ? overlay : base, height, shadow);
         if (!waterOrIce) {
             return ShadingPipeline.compositeOver(overlay, terrain);
         }
         return ShadingPipeline.compositeOver(
             base, ShadingPipeline.applyBrightnessMultiplier(terrain, XaeroMapStyle.transparentFloorBrightness(depth))
         );
+    }
+
+    private static int lightColor(
+        final int color, final byte light, final ComposeSettings settings, final int[] table
+    ) {
+        // Small patches may bypass the table. Preserve the original signed/unsigned
+        // handling for light bytes outside the normal range.
+        if (table == null || light < 0 || light > 15) {
+            return applyLighting(color, light, settings);
+        }
+        final int offset = light << 8;
+        return (color & 0xFF000000)
+            | (table[offset + Argb.red(color)] & 0xFF0000)
+            | (table[offset + Argb.green(color)] & 0xFF00)
+            | (table[offset + Argb.blue(color)] & 0xFF);
     }
 
     private static int applyLighting(final int color, final byte light, final ComposeSettings settings) {
@@ -520,133 +556,29 @@ public final class RealTileSource implements TileSource {
         };
     }
 
-    private static double reliefMultiplier(
-        final int x,
-        final int z,
-        final boolean bathymetry,
-        final RegionColumns.TileRows rows,
-        final RegionNeighborhood neighborhood
-    ) {
-        final int centerHeight = reliefHeight(x, z, bathymetry, rows, neighborhood);
-        if (centerHeight == ShadingPipeline.NO_HEIGHT) {
-            return 1.0;
-        }
-        // Region-edge columns lose shoulders to absent neighbour regions; filling them from
-        // the axial opposite keeps slope shading alive to the last column instead of
-        // collapsing the whole pixel flat (a one-texel bright band on region borders).
-        final int litWest = reliefHeight(x - 1, z, bathymetry, rows, neighborhood);
-        final int litSouth = reliefHeight(x, z + 1, bathymetry, rows, neighborhood);
-        final int litDiagonal = reliefHeight(x - 1, z + 1, bathymetry, rows, neighborhood);
-        final int darkEast = reliefHeight(x + 1, z, bathymetry, rows, neighborhood);
-        final int darkNorth = reliefHeight(x, z - 1, bathymetry, rows, neighborhood);
-        final int darkDiagonal = reliefHeight(x + 1, z - 1, bathymetry, rows, neighborhood);
-        return ShadingPipeline.directionalReliefMultiplierWithSentinels(
-            ShadingPipeline.filledShoulderWithSentinels(litWest, darkEast, centerHeight),
-            ShadingPipeline.filledShoulderWithSentinels(litSouth, darkNorth, centerHeight),
-            ShadingPipeline.filledShoulderWithSentinels(litDiagonal, darkDiagonal, centerHeight),
-            ShadingPipeline.filledShoulderWithSentinels(darkEast, litWest, centerHeight),
-            ShadingPipeline.filledShoulderWithSentinels(darkNorth, litSouth, centerHeight),
-            ShadingPipeline.filledShoulderWithSentinels(darkDiagonal, litDiagonal, centerHeight),
-            1
-        );
-    }
-
-    private static int reliefHeight(
-        final int x,
-        final int z,
-        final boolean bathymetry,
-        final RegionColumns.TileRows rows,
-        final RegionNeighborhood neighborhood
-    ) {
-        if (x >= 0 && x < RegionColumns.SIZE && z >= 0 && z < RegionColumns.SIZE) {
-            final int index = z * RegionColumns.SIZE + x;
-            final short value = rows.surfaceY[index];
-            // Void/unknown columns never provide relief height, matching RegionColumns.reliefYAt
-            // and surfaceYAt: legacy cached void columns still carry a fabricated pivot-relative
-            // Y, which must shade as an absent neighbor rather than a fake cliff.
-            final byte k = rows.kind[index];
-            if (value == ChunkSnapshot.NO_SURFACE
-                || k == SurfaceKind.UNKNOWN.ordinal()
-                || k == SurfaceKind.VOID.ordinal()) {
-                return ShadingPipeline.NO_HEIGHT;
-            }
-            if (!bathymetry
-                || (k != SurfaceKind.WATER.ordinal()
-                    && k != SurfaceKind.ICE.ordinal())) {
-                return (int) value;
-            }
-            return (int) value - (rows.fluidDepth[index] & 0xFF);
-        }
-        final int regionDx = x < 0 ? -1 : x >= RegionColumns.SIZE ? 1 : 0;
-        final int regionDz = z < 0 ? -1 : z >= RegionColumns.SIZE ? 1 : 0;
-        final RegionColumns region = neighborhood.at(regionDx, regionDz);
-        if (region == null) {
-            return ShadingPipeline.NO_HEIGHT;
-        }
-        final int localX = Math.floorMod(x, RegionColumns.SIZE);
-        final int localZ = Math.floorMod(z, RegionColumns.SIZE);
-        final short value = region.reliefYAt(localX, localZ, bathymetry);
-        return value == ChunkSnapshot.NO_SURFACE ? ShadingPipeline.NO_HEIGHT : (int) value;
-    }
-
-    private record RegionNeighborhood(
-        RegionColumns center,
-        RegionColumns north,
-        RegionColumns northEast,
-        RegionColumns east,
-        RegionColumns southEast,
-        RegionColumns south,
-        RegionColumns southWest,
-        RegionColumns west,
-        RegionColumns northWest
-    ) {
-        static RegionNeighborhood around(final ColumnStore store, final RegionColumns center) {
-            final int x = center.regionX;
-            final int z = center.regionZ;
-            return new RegionNeighborhood(
-                center,
-                store.region(x, z - 1), store.region(x + 1, z - 1),
-                store.region(x + 1, z), store.region(x + 1, z + 1),
-                store.region(x, z + 1), store.region(x - 1, z + 1),
-                store.region(x - 1, z), store.region(x - 1, z - 1)
-            );
-        }
-
-        RegionColumns at(final int dx, final int dz) {
-            if (dx == 0 && dz == 0) {
-                return center;
-            }
-            if (dx == 0 && dz < 0) {
-                return north;
-            }
-            if (dx > 0 && dz < 0) {
-                return northEast;
-            }
-            if (dx > 0 && dz == 0) {
-                return east;
-            }
-            if (dx > 0) {
-                return southEast;
-            }
-            if (dx == 0) {
-                return south;
-            }
-            if (dz > 0) {
-                return southWest;
-            }
-            if (dz == 0) {
-                return west;
-            }
-            return northWest;
-        }
-    }
-
     /** Worker-local planes reused across compositions; no instance escapes into an upload. */
     private static final class ComposeScratch {
-        private static final int PIXELS = RegionColumns.SIZE * RegionColumns.SIZE;
-
         final RegionColumns.TileRows rows = new RegionColumns.TileRows();
-        final int[] outputPixels = new int[PIXELS];
-        final byte[] outputLight = new byte[PIXELS];
+        final ReliefRows.Row[] heights = {new ReliefRows.Row(), new ReliefRows.Row(), new ReliefRows.Row()};
+        private final int[] table = new int[16 * 256];
+        private ComposeSettings previous;
+
+        // Each channel depends only on its own byte and the block-light level. Feeding gray
+        // through the original operators tabulates all three channels with identical rounding.
+        int[] lighting(final ComposeSettings settings, final int pixelCount) {
+            if (settings.equals(previous)) {
+                return table;
+            }
+            if (pixelCount < table.length) {
+                return null;
+            }
+            for (byte level = 0; level < 16; level++) {
+                for (int value = 0; value < 256; value++) {
+                    table[level * 256 + value] = applyLighting(value * 0x010101, level, settings);
+                }
+            }
+            previous = settings;
+            return table;
+        }
     }
 }
