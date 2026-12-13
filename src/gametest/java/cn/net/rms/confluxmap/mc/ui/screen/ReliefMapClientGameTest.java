@@ -154,7 +154,26 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$                     throw new AssertionError("Expected map settings");
 //$$             });
 //$$             context.takeScreenshot("conflux-relief-map-settings");
+//$$             context.clickScreenButton("confluxmap.config.map.selection_border");
+//$$             context.waitForScreen(WaypointColorPickerScreen.class);
+//$$             context.waitTicks(6);
+//$$             context.takeScreenshot("selection-color-picker");
+//$$             context.getInput().pressKey(InputConstants.KEY_ESCAPE);
+//$$             context.waitForScreen(ConfigScreen.class);
 //$$             String autoRange = "confluxmap.config.relief.auto_range";
+//$$             context.runOnClient(client -> {
+//$$                 var settings = (ConfigScreen)MinecraftAccess.screen(client);
+//$$                 String name = ConfigValueLabels.boolLabel(autoRange, true).getString();
+//$$                 for (int i = 0; i < 10; i++) {
+//$$                     var toggle = settings.children().stream()
+//$$                         .filter(w -> w instanceof net.minecraft.client.gui.components.AbstractWidget widget
+//$$                             && widget.getMessage().getString().equals(name))
+//$$                         .map(w -> (net.minecraft.client.gui.components.AbstractWidget)w).findFirst();
+//$$                     if (toggle.isPresent() && toggle.get().getY() + 2 * ConfigScreen.ROW_HEIGHT <= settings.height - 34) break;
+//$$                     settings.mouseScrolled(settings.width / 2.0, settings.height / 2.0, 0, -1);
+//$$                 }
+//$$             });
+//$$             context.waitTicks(4);
 //$$             context.clickScreenButton(context.computeOnClient(client -> ConfigValueLabels.boolLabel(autoRange, true).getString()));
 //$$             context.waitFor(client -> !ConfluxMapClient.get().config().reliefAutoRange);
 //$$             context.runOnClient(client -> {

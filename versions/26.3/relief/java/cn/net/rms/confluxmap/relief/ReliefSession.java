@@ -3,6 +3,9 @@ package cn.net.rms.confluxmap.relief;
 import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.store.MapWorld;
+import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.DimensionId;
+import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.relief.bake.BlockLooks;
 import cn.net.rms.confluxmap.relief.bake.TileBaker;
 import cn.net.rms.confluxmap.relief.bake.TileKey;
@@ -68,8 +71,21 @@ public final class ReliefSession {
 
     public static MapLevel map() { return current == null ? null : current.map; }
 
+    static MapLayer surfaceLayer() {
+        return current != null && DimensionId.END.equals(current.owner.session().dimension())
+            ? MapLayer.END_SURFACE : MapLayer.SURFACE;
+    }
+
+    static ColumnStore surfaceColumns() {
+        return current.owner.store(surfaceLayer());
+    }
+
     // Independent masks and camera, shared dimension tiles, workers and saved terrain.
     private final MapViewport hud = new MapViewport();
+    private final cn.net.rms.confluxmap.relief.render.TerrainPreview hudSurface =
+        new cn.net.rms.confluxmap.relief.render.TerrainPreview(true);
+
+    public static boolean lightweightHud() { return current != null && current.hud.preview != null; }
 
     public static boolean drawHud(net.minecraft.client.gui.GuiGraphicsExtractor gui, int x, int y, int size,
                                   double px, double py, double pz, double scale, boolean circle, float angle,
@@ -83,8 +99,22 @@ public final class ReliefSession {
         int layer = config.reliefCaves ? caveLayer((int)Math.floor(py)) : TileKey.SURFACE;
         var view = new MapViewport.View(x, y, size, size, px,
             Projection.v(py, pz), 1.0 / scale, layer, circle, true, (float)Math.toRadians(angle));
-        current.map.takeFinished(3);
-        hud.draw(gui, current.map, view);
+        var session = current;
+        boolean light = layer == TileKey.SURFACE && !session.map.roofless()
+            && config.minimapRotate && config.minimapLightRotation;
+        if (light) {
+            var ground = view.ground();
+            var terrain = surfaceColumns();
+            hud.preview = session.hudSurface;
+            hud.drawPreview = () -> session.hudSurface.draw(session.map,0,terrain,session.map.minY(),session.map.maxY(),
+                ground.canvas(gui),ground,alpha);
+        } else if (hud.preview != null) {
+            hud.preview.close();
+            hud.preview = null;
+        }
+        session.map.takeFinished(3);
+        hud.draw(gui, session.map, view);
+        hud.drawPreview = null;
         return true;
     }
 
@@ -110,6 +140,7 @@ public final class ReliefSession {
             if (current.savedChunks != null) current.savedChunks.stop();
             current.map.saveSeen();
             current.hud.close();
+            current.hudSurface.close();
             var path = current.dir;
             closing.values().removeIf(java.util.concurrent.CompletableFuture::isDone);
             closing.put(path, current.map.retire().whenComplete((ignored, error) -> {
@@ -274,7 +305,8 @@ public final class ReliefSession {
             int[] box = sight.spread(BlockLooks.get(), mc.player.getEyePosition(), map.seen());
             if (box[0] != Integer.MAX_VALUE) map.revealed(box[0],box[1],box[2],box[3],box[4],box[5]);
         }
-        if (mc.gui.screen() == null) warmOpeningView(mc, config);
+        if (mc.gui.screen() == null && (config.reliefCaves || map.roofless()
+            || !config.reliefLightweight && !lightweightHud())) warmOpeningView(mc, config);
         map.update();
         if (++ticks % 600 == 0) map.saveSeen();
     }

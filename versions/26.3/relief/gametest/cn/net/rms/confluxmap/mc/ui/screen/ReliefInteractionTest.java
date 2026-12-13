@@ -6,6 +6,7 @@ import cn.net.rms.confluxmap.core.selection.ChunkSelectionMath;
 import cn.net.rms.confluxmap.core.tile.ReliefMap;
 import cn.net.rms.confluxmap.relief.Facing;
 import cn.net.rms.confluxmap.relief.Projection;
+import cn.net.rms.confluxmap.relief.ReliefSession;
 import com.mojang.blaze3d.platform.InputConstants;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -56,7 +57,7 @@ final class ReliefInteractionTest {
         var a = ctx.computeOnClient(mc -> point(map, bx, by));
         var b = ctx.computeOnClient(mc -> point(map, ax, ay));
         var expected = ChunkSelectionMath.betweenBlocks(a.x(), a.z(), b.x(), b.z());
-        String kind = map.showingRelief() ? "relief" : "flat";
+        String kind = !map.showingRelief() ? "flat" : map.config.reliefLightweight ? "light" : "relief";
         ctx.getInput().holdMouse(MouseButtons.RIGHT);
         try {
             ctx.waitTicks(2);
@@ -125,7 +126,7 @@ final class ReliefInteractionTest {
             var image = ImageIO.read(screenshot.toFile());
             int count = 0;
             for (int y = 0; y < image.getHeight(); y++) for (int x = 0; x < image.getWidth(); x++) {
-                if (image.getRGB(x, y) == FullscreenMapScreen.REGION_SELECT_BORDER) count++;
+                if (image.getRGB(x, y) == ConfluxMapClient.get().config().regionBorder()) count++;
             }
             System.out.println("SELECTION_BORDER " + screenshot.getFileName() + " pixels=" + count);
             if ((count > 0) != expected) throw new AssertionError("Selection visibility in " + screenshot);
@@ -309,7 +310,22 @@ final class ReliefInteractionTest {
                 cfg.minimapRotate = true;
             });
             ctx.waitTicks(18);
+            ctx.waitFor(mc -> ReliefSession.lightweightHud(),200);
             ctx.takeScreenshot("hud-follow-circle");
+            float yaw = ctx.computeOnClient(mc -> mc.player.getYRot());
+            ctx.runOnClient(mc -> mc.player.setYRot(yaw+57));
+            ctx.waitTicks(6);
+            ctx.takeScreenshot("hud-light-turned");
+            ctx.runOnClient(mc -> cfg.minimapShape = cn.net.rms.confluxmap.core.config.ConfluxConfig.Shape.SQUARE);
+            ctx.waitTicks(12);
+            ctx.takeScreenshot("hud-light-square");
+            ctx.runOnClient(mc -> {
+                mc.player.setYRot(yaw);
+                cfg.minimapLightRotation = false;
+            });
+            ctx.waitFor(mc -> !ReliefSession.lightweightHud(),200);
+            ctx.runOnClient(mc -> cfg.minimapLightRotation = before.minimapLightRotation);
+            System.out.println("LIGHT_HUD circle square and HD override");
             ctx.runOnClient(mc -> {
                 cfg.minimapShape = cn.net.rms.confluxmap.core.config.ConfluxConfig.Shape.SQUARE;
                 cfg.minimapFollowRelief = false;
@@ -328,6 +344,7 @@ final class ReliefInteractionTest {
                 cfg.minimapRelief = before.minimapRelief;
                 cfg.minimapShape = before.minimapShape;
                 cfg.minimapRotate = before.minimapRotate;
+                cfg.minimapLightRotation = before.minimapLightRotation;
             });
         }
     }
@@ -434,6 +451,27 @@ final class ReliefInteractionTest {
         }
     }
 
+    private static void rotationHint(ClientGameTestContext ctx, FullscreenMapScreen map) {
+        var button = ctx.computeOnClient(mc -> {
+            var name = cn.net.rms.confluxmap.compat.Texts.translatable("confluxmap.map.relief.rotate").getString();
+            for (var child : map.children()) {
+                if (child instanceof net.minecraft.client.gui.components.AbstractWidget w
+                    && w.getMessage().getString().equals(name)) return w;
+            }
+            throw new AssertionError("Rotation button missing");
+        });
+        move(ctx,button.getX()+6,button.getY()+6);
+        ctx.getInput().pressMouse(MouseButtons.RIGHT);
+        ctx.waitTicks(2);
+        ctx.takeScreenshot("rotation-hover");
+        move(ctx,map.width/2,map.height/2);
+        ctx.runOnClient(mc -> {
+            if (map.locationMenu.isOpen() || map.rotation.enabled() || map.rotation.hintVisible(false)
+                || map.annotationTooltips.containsKey(button)) throw new AssertionError("Sticky rotation hint");
+        });
+        ctx.takeScreenshot("rotation-right-away");
+    }
+
     private static void rotate(ClientGameTestContext ctx, FullscreenMapScreen map) {
         ctx.clickScreenButton("confluxmap.map.relief.rotate");
         ctx.waitFor(mc -> map.rotation.enabled());
@@ -456,6 +494,9 @@ final class ReliefInteractionTest {
             System.out.println("ROTATION degrees=" + map.rotation.degrees() + " pick=" + point);
         });
         ctx.takeScreenshot("relief-bearing");
+        ctx.waitFor(mc -> !map.rotation.hintVisible(false), 400);
+        ctx.takeScreenshot("rotation-timeout");
+        System.out.println("ROTATION_HINT cleared after pointer exit and timeout");
         click(ctx,map,x,y);
         ctx.getInput().pressKey(InputConstants.KEY_ESCAPE);
         ctx.waitFor(mc -> !map.locationMenu.isOpen());
@@ -477,8 +518,28 @@ final class ReliefInteractionTest {
         ctx.waitFor(mc -> map.showingRelief());
         ctx.runOnClient(mc -> map.setScaleForTest(.5));
         ctx.waitTicks(4);
+        rotationHint(ctx,map);
         rotate(ctx,map);
         gestures(ctx, map);
+        var cfg = ConfluxMapClient.get().config();
+        var before = cfg.copy();
+        try {
+            ctx.runOnClient(mc -> cfg.reliefLightweight = true);
+            ctx.waitTicks(45);
+            ctx.takeScreenshot("light-surface");
+            ctx.runOnClient(mc -> {
+                cfg.regionBorderColor = 0xffdf37bc;
+                cfg.regionFillColor = 0xff7229bb;
+            });
+            gestures(ctx, map);
+            System.out.println("LIGHT_SELECTION customized border and terrain hit grid");
+        } finally {
+            ctx.runOnClient(mc -> {
+                cfg.reliefLightweight = before.reliefLightweight;
+                cfg.regionBorderColor = before.regionBorderColor;
+                cfg.regionFillColor = before.regionFillColor;
+            });
+        }
         var restored = reopen(ctx, map, .5, true);
         ctx.getInput().pressKey(InputConstants.KEY_V);
         ctx.waitFor(mc -> !restored.showingRelief() && restored.scale == 1.5);

@@ -242,6 +242,11 @@ public final class MapViewport {
 		}
 
 		if (!cave && drawPreview != null) drawPreview.run();
+        if (!cave && preview != null && preview.lightweight()) {
+            if (fog) this.drawFog(graphics,level,view,frame,night);
+            graphics.disableScissor();
+            return;
+        }
 		int alpha = Math.round(this.opacity * 255);
 		MapMemory memory = cave ? null : level.memory();
 		if (memory != null) {
@@ -727,13 +732,14 @@ public final class MapViewport {
 		// Once a texel spans a chunk there are no chunk steps left to smooth, and rounding would
 		// only eat small explored areas that are a few texels across.
 		boolean rounded = MapStyle.get().roundedFog() && view.layer() == TileKey.SURFACE && texel < 16;
-		MapMemory memory = view.layer() == TileKey.SURFACE ? level.memory() : null;
+		boolean light = preview != null && preview.lightweight();
+        MapMemory memory = !light && view.layer() == TileKey.SURFACE ? level.memory() : null;
 		boolean drawsNear = this.drawsNear(view, lod);
 		int nearU = drawsNear ? (int) Math.floor(view.centerU() / Projection.TILE_UNITS) : Integer.MIN_VALUE;
 		int nearV = drawsNear ? (int) Math.floor(view.centerV() / Projection.TILE_UNITS) : Integer.MIN_VALUE;
 		// The memory's level can change with the zoom while the real tiles' doesn't.
 		int memoryLod = memory == null ? -1 : memory.lod(view, lod);
-		MaskInputs inputs = new MaskInputs(level.coverageVersion() + (preview == null ? 0 : preview.revision()), memory == null ? 0 : memory.version(), view.layer(), lod, memoryLod, originU, originV, texel, rounded, scaleSteps, fraction, fast, nearU, nearV);
+		MaskInputs inputs = new MaskInputs(light ? ~preview.revision() : level.coverageVersion() + (preview == null ? 0 : preview.revision()), memory == null ? 0 : memory.version(), view.layer(), lod, memoryLod, originU, originV, texel, rounded, scaleSteps, fraction, fast, nearU, nearV);
 		boolean sameLevel = this.maskLevel.get() == level;
 		this.takeFinished();
 		if (sameLevel && inputs.equals(this.maskInputs)) {
@@ -773,6 +779,10 @@ public final class MapViewport {
 					for (int spot = 0; spot < spots.length && most < 1; spot += 2) {
 						double u = originU + (i + spots[spot]) * texel;
 						double v = originV + (j + spots[spot + 1]) * texel;
+                        if (light) {
+                            if (preview.known(u,v)) most = 1;
+                            continue;
+                        }
 						float known = tiles.coverageAt(layer, lod, u, v);
 						// Sample the same resident levels drawn underneath this tile, including partial parents.
 						for (int remaining = otherLevels; known < 1 && remaining != 0; remaining &= remaining - 1) {

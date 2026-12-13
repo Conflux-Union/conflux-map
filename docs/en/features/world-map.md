@@ -14,7 +14,11 @@ In 26.3, click the rotation button above the settings gear in Terrain, Biomes, C
 
 In **Settings → Minimap**, **Follow world map 2.5D mode** is on by default. The minimap switches to 2.5D or flat mode with the world map. Turn off following to choose **Use 2.5D on the minimap** independently. The minimap keeps its own zoom and player rotation settings.
 
-Right-click to open the location menu on release. Right-drag to select whole chunks, or use **Shift + right-drag** while rotating. Release to open the actions menu and keep the selection and its dimensions visible.
+The rotating 2.5D minimap defaults to lightweight rendering. You can turn this off in **Settings → Minimap**. The world map keeps its current quality until you choose **Lightweight (surface)** under **Settings → Map → 2.5D view → Map quality**. This mode shades explored surface heights and reuses the same tiles as you turn. Use high or low quality to see details under tree canopies and bridges. Caves and roofed dimensions keep the original renderer.
+
+Right-click to open the location menu on release. Right-drag to select whole chunks, or use **Shift + right-drag** while rotating. The hint below the compass disappears after three seconds. Hover over the rotation button to show it again. Release to open the actions menu and keep the selection and its dimensions visible.
+
+Under **Settings → Map**, choose the selection border and fill colors for flat maps, 2.5D and PNG selection. To restore the defaults, enter `#66CCFF` for the border and `#3399FF` for the fill. The fill remains translucent.
 
 Choose **Export as PNG** to open the flat map export form with the selection filled in. In 2.5D, review the terrain at the current bearing. Edit the X and Z coordinates of either corner, select 1, 2 or 4 pixels per block, then refresh the preview and save the PNG. The background is transparent. Markers, entities and controls are omitted. Empty selections produce no file. For oversized selections, lower the resolution or shrink the selection.
 

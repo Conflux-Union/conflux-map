@@ -393,6 +393,7 @@ final class ConfigRows {
                         config.minimapFollowRelief = v;
                         screen.rebuild();
                     });
+                    y = addToggleRow(y, "confluxmap.config.minimap.light_rotation", () -> config.minimapLightRotation, v -> config.minimapLightRotation = v);
                     if (!config.minimapFollowRelief) {
                         y = addToggleRow(y, "confluxmap.config.minimap.relief", () -> config.minimapRelief, v -> config.minimapRelief = v);
                     }
@@ -408,6 +409,8 @@ final class ConfigRows {
                     //$$ y = addActionRow(y, "confluxmap.cache.export", () -> MapCacheExportScreen.open(screen),
                     //$$     cn.net.rms.confluxmap.ConfluxMapClient.get().mapWorlds().current() != null, "confluxmap.cache.no_world");
                     //#endif
+                    y = addActionRow(y, "confluxmap.config.map.selection_border", () -> editSelectionColor(true));
+                    y = addActionRow(y, "confluxmap.config.map.selection_fill", () -> editSelectionColor(false));
                     y = addSectionRow(y, "confluxmap.screen.config.section.relief");
                     y = addToggleRow(y, "confluxmap.config.relief.default", () -> config.reliefDefaultView, v -> config.reliefDefaultView = v);
                     y = addToggleRow(y, "confluxmap.config.relief.auto_range", () -> config.reliefAutoRange, v -> {
@@ -418,9 +421,12 @@ final class ConfigRows {
                         ConfluxConfig.MIN_RELIEF_RADIUS, ConfluxConfig.MAX_RELIEF_RADIUS, () -> config.reliefRadius,
                         v -> config.reliefRadius = v, v -> v + " (" + (2 * v + 1) + "×" + (2 * v + 1) + ")",
                         !config.reliefAutoRange, "confluxmap.config.relief.radius.auto");
-                    y = addEnumRow(y, "confluxmap.config.relief.quality", new Boolean[]{true, false},
-                        () -> config.reliefFancy, v -> config.reliefFancy = v,
-                        v -> v ? "confluxmap.value.relief.fancy" : "confluxmap.value.relief.fast");
+                    y = addEnumRow(y, "confluxmap.config.relief.quality", ReliefQuality.values(),
+                        () -> config.reliefLightweight ? ReliefQuality.LIGHT : config.reliefFancy ? ReliefQuality.HIGH : ReliefQuality.FAST,
+                        v -> {
+                            config.reliefLightweight = v == ReliefQuality.LIGHT;
+                            if (!config.reliefLightweight) config.reliefFancy = v == ReliefQuality.HIGH;
+                        }, v -> v.key);
                     y = addToggleRow(y, "confluxmap.config.relief.fill_from_save", () -> config.reliefFillFromSave, v -> config.reliefFillFromSave = v);
                     y = addToggleRow(y, "confluxmap.config.relief.save_north", () -> config.reliefSaveNorth, v -> config.reliefSaveNorth = v);
                     y = addToggleRow(y, "confluxmap.config.relief.save_east", () -> config.reliefSaveEast, v -> config.reliefSaveEast = v);
@@ -1311,6 +1317,21 @@ final class ConfigRows {
             rowSlots.add(new RowSlot(y, button, List.of(button)));
         }
         return y + ConfigScreen.ROW_HEIGHT;
+    }
+
+    private enum ReliefQuality {
+        HIGH("confluxmap.value.relief.fancy"), FAST("confluxmap.value.relief.fast"), LIGHT("confluxmap.value.relief.light");
+        final String key;
+        ReliefQuality(String key) { this.key = key; }
+    }
+
+    private void editSelectionColor(boolean border) {
+        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointColorPickerScreen(
+            screen, border ? config.regionBorderColor : config.regionFillColor, value -> {
+                if (border) config.regionBorderColor = value;
+                else config.regionFillColor = value;
+                configIo.save(config);
+            }));
     }
 
     private int addActionRow(final int y, final String labelKey, final Runnable action) {

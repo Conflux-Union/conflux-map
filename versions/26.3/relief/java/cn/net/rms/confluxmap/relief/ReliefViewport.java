@@ -15,7 +15,8 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 public final class ReliefViewport implements AutoCloseable {
     private MapViewport renderer = new MapViewport();
     private MapLevel owner;
-    private final TerrainPreview preview = new TerrainPreview();
+    private TerrainPreview preview = new TerrainPreview();
+    private boolean light;
     private final ReliefSelection selection = new ReliefSelection();
     private MapViewport.View view;
     private ReliefMap.Camera coordinatePlane;
@@ -41,6 +42,13 @@ public final class ReliefViewport implements AutoCloseable {
             default -> config.reliefCaves ? ReliefSession.caveLayer(player.getBlockY()) : TileKey.SURFACE;
         };
         if (cut != TileKey.SURFACE) cut = Math.clamp(cut, minY, maxY);
+        boolean nextLight = config.reliefLightweight && cut == TileKey.SURFACE && !map.roofless();
+        if (light != nextLight) {
+            preview.close();
+            selection.close();
+            light = nextLight;
+            preview = new TerrainPreview(light);
+        }
         // A blank column still has X/Z. Keep protected, unexplored cave cells unpickable.
         coordinatePlane = cut != TileKey.SURFACE && map.fogOfWar() ? null : camera;
         view = new MapViewport.View(0,0,camera.width(),camera.height(),Projection.u(camera.x(), camera.z()),
@@ -53,12 +61,13 @@ public final class ReliefViewport implements AutoCloseable {
             int z1 = (int)Math.ceil(Projection.zAt(ground.minV() + ground.height() / ground.zoom(), maxY + 1.0)) >> 8;
             int ax = facing.worldBlockX(x0, z0), az = facing.worldBlockZ(x0, z0);
             int bx = facing.worldBlockX(x1, z1), bz = facing.worldBlockZ(x1, z1);
-            tiles.setViewport(MapLayer.SURFACE, 0, Math.min(ax,bx), Math.max(ax,bx), Math.min(az,bz), Math.max(az,bz));
+            tiles.setViewport(ReliefSession.surfaceLayer(), 0, Math.min(ax,bx), Math.max(ax,bx), Math.min(az,bz), Math.max(az,bz));
         }
         renderer.fog = config.reliefFog;
         renderer.detailRadius = config.reliefAutoRange ? Double.POSITIVE_INFINITY : config.reliefRadius * 16.0;
         renderer.preview = cut == TileKey.SURFACE ? preview : null;
-        renderer.drawPreview = () -> preview.draw(map,renderer.detailRadius,store,minY,maxY,ground.canvas(gui),ground);
+        var terrain = layer.type() == MapLayer.Type.END_SURFACE ? ReliefSession.surfaceColumns() : store;
+        renderer.drawPreview = () -> preview.draw(map,renderer.detailRadius,terrain,minY,maxY,ground.canvas(gui),ground,1);
         map.takeFinished(3);
         renderer.draw(gui,map,view);
         renderer.drawPreview = null;
@@ -78,7 +87,7 @@ public final class ReliefViewport implements AutoCloseable {
         var key = new TileKey(view.layer(),(int)Math.floor(u/Projection.TILE_UNITS),(int)Math.floor(v/Projection.TILE_UNITS));
         var tile = map.peek(key);
         int cells = Projection.COVERAGE_CELLS;
-        if (Math.abs(u-view.centerU()) <= renderer.detailRadius && Math.abs(v-view.centerV()) <= renderer.detailRadius*Projection.sin()
+        if (!light && Math.abs(u-view.centerU()) <= renderer.detailRadius && Math.abs(v-view.centerV()) <= renderer.detailRadius*Projection.sin()
                 && tile != null && tile.coverage((int)((u-key.minU()) / key.units()*cells),(int)((v-key.minV())/key.units()*cells)) > 0) {
             var pos = MapPick.standingSpot(map,BlockLooks.get(),u,v,view.layer(),map.fogOfWar());
             if (pos == null && view.layer() == TileKey.SURFACE) {

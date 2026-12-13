@@ -221,10 +221,10 @@ final class MapExportSelectionController {
         final float right = (float) (screen.width / 2.0 + ((long) maxX + 1L - screen.centerX) / screen.scale);
         final float bottom = (float) (screen.height / 2.0 + ((long) maxZ + 1L - screen.centerZ) / screen.scale);
         final MatrixStack matrices = draw.matrices();
-        GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, 0x303399FF);
-        GuiShapes.fillRect(matrices, left, top, right - left, 1f, 0xFF66CCFF);
-        GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, 0xFF66CCFF);
-        GuiShapes.fillRect(matrices, left, top, 1f, bottom - top, 0xFF66CCFF);
-        GuiShapes.fillRect(matrices, right - 1f, top, 1f, bottom - top, 0xFF66CCFF);
+        GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, screen.config.regionFill());
+        GuiShapes.fillRect(matrices, left, top, right - left, 1f, screen.config.regionBorder());
+        GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, screen.config.regionBorder());
+        GuiShapes.fillRect(matrices, left, top, 1f, bottom - top, screen.config.regionBorder());
+        GuiShapes.fillRect(matrices, right - 1f, top, 1f, bottom - top, screen.config.regionBorder());
     }
 }

@@ -44,6 +44,14 @@ class ConfigIoTest {
         var config = io.load();
         assertTrue(config.reliefAutoRange && config.reliefFancy && config.reliefOutlines && config.reliefRoundedFog);
         assertTrue(config.reliefFillFromSave);
+        assertTrue(config.minimapLightRotation);
+        assertFalse(config.reliefLightweight);
+        assertEquals(0xFF66CCFF, config.regionBorder());
+        assertEquals(0x303399FF, config.regionFill());
+        config.minimapLightRotation = false;
+        config.reliefLightweight = true;
+        config.regionBorderColor = 0xFFE42819;
+        config.regionFillColor = 0xFF008855;
         assertTrue(config.reliefSaveNorth);
         assertFalse(config.reliefSaveEast || config.reliefSaveSouth || config.reliefSaveWest);
         config.reliefSaveNorth = false;
@@ -75,6 +83,10 @@ class ConfigIoTest {
         assertTrue(saved.minimapRelief);
         assertFalse(saved.reliefAutoRange);
         assertFalse(saved.reliefFillFromSave);
+        assertFalse(saved.minimapLightRotation);
+        assertTrue(saved.reliefLightweight);
+        assertEquals(0xFFE42819, saved.regionBorder());
+        assertEquals(0x30008855, saved.regionFill());
         assertFalse(saved.reliefSaveNorth || saved.reliefSaveSouth);
         assertTrue(saved.reliefSaveEast && saved.reliefSaveWest);
         assertTrue(saved.reliefCaves && saved.reliefFogOfWar);

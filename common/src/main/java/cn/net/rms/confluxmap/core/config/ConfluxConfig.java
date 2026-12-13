@@ -315,6 +315,14 @@ public final class ConfluxConfig {
     public boolean reliefDefaultView = false;
     public boolean minimapFollowRelief = true;
     public boolean minimapRelief = false;
+    public boolean minimapLightRotation = true;
+    public boolean reliefLightweight;
+    public int regionBorderColor = 0xFF66CCFF;
+    public int regionFillColor = 0xFF3399FF;
+
+    public int regionBorder() { return 0xFF000000 | regionBorderColor; }
+    public int regionFill() { return 0x30000000 | (regionFillColor & 0xFFFFFF); }
+
     public boolean reliefAutoRange = true;
     public int reliefRadius = 12;
     public boolean reliefFancy = true;
@@ -569,6 +577,10 @@ public final class ConfluxConfig {
         c.reliefDefaultView = reliefDefaultView;
         c.minimapFollowRelief = minimapFollowRelief;
         c.minimapRelief = minimapRelief;
+        c.minimapLightRotation = minimapLightRotation;
+        c.reliefLightweight = reliefLightweight;
+        c.regionBorderColor = regionBorderColor;
+        c.regionFillColor = regionFillColor;
         c.reliefAutoRange = reliefAutoRange;
         c.reliefRadius = reliefRadius;
         c.reliefFancy = reliefFancy;

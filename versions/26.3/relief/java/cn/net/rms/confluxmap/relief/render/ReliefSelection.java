@@ -28,7 +28,7 @@ public final class ReliefSelection implements AutoCloseable {
     private MapViewport.View lastView;
     private ReliefMap.Camera lastPlane;
     private MapExportBounds lastSelection;
-    private int lastGrid;
+    private int lastGrid, lastFill, lastBorder;
     private long previewRevision;
     private int labelX, labelY;
 
@@ -72,13 +72,13 @@ public final class ReliefSelection implements AutoCloseable {
         frame++;
         long stamp = preview == null ? 0 : preview.revision();
         boolean moved = !view.equals(lastView) || !java.util.Objects.equals(plane, lastPlane) || stamp != previewRevision;
-        boolean changed = moved || !java.util.Objects.equals(bounds, lastSelection) || grid != lastGrid;
+        boolean changed = moved || !java.util.Objects.equals(bounds, lastSelection) || grid != lastGrid || fill != lastFill || border != lastBorder;
         int u0 = (int)Math.floor(view.minU() / SPAN), v0 = (int)Math.floor(view.minV() / SPAN);
         int u1 = (int)Math.ceil((view.minU() + width / view.zoom()) / SPAN);
         int v1 = (int)Math.ceil((view.minV() + height / view.zoom()) / SPAN);
         for (int j = v0; j < v1; j++) for (int i = u0; i < u1; i++) {
             TileKey key = new TileKey(view.layer(), i, j);
-            MapTile tile = level.peek(key);
+            MapTile tile = preview != null && preview.lightweight() ? null : level.peek(key);
             Ground ground = tiles.computeIfAbsent(key, k -> new Ground());
             boolean refresh = moved || ground.used == 0;
             ground.used = frame;
@@ -119,6 +119,8 @@ public final class ReliefSelection implements AutoCloseable {
             lastPlane = plane;
             lastSelection = bounds;
             lastGrid = grid;
+            lastFill = fill;
+            lastBorder = border;
             previewRevision = stamp;
         }
         canvas.rect(texture, Sampling.CLAMP_CRISP, view.x(), view.y(), view.x() + width, view.y() + height, 0, 0, (float)width / size, (float)height / size, -1);

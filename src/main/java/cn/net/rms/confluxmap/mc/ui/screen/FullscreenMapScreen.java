@@ -222,10 +222,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         "confluxmap", "textures/gui/annotation_drawing.png"
     );
     static final int TEXT_COLOR = 0xFFFFFFFF;
-    /** Measure overlay: teal line reads over green/brown terrain without clashing with the amber annotation palette. */
-    /** Region selection: amber stays distinct from the teal measure and blue export overlays. */
-    private static final int REGION_SELECT_FILL = 0x26FFE066;
-    static final int REGION_SELECT_BORDER = 0xFFFFE066;
     private static final int REGION_SELECT_LABEL_BACKGROUND = 0xD0181822;
     private static final int REGION_SELECT_LABEL_PADDING = 3;
     private static final int REGION_SELECT_LABEL_LINE_GAP = 2;
@@ -313,6 +309,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private double reliefScale = 1.0;
     private FullscreenDisplayMode flatMode;
     private ButtonWidget reliefButton;
+    private ButtonWidget rotationButton;
     final ReliefRotation rotation = new ReliefRotation();
 
     private boolean reliefAvailable() {
@@ -630,6 +627,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         drawingGroupButton = null;
         actionsGroupButton = null;
         reliefButton = null;
+        rotationButton = null;
         if (relief == null && displayMode() == FullscreenDisplayMode.TERRAIN) {
             selectors.addTargetSelectors();
         } else {
@@ -674,7 +672,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     ((MapIconButton)button).setSelected(rotation.enabled());
                 }));
             rotate.setSelected(rotation.enabled());
-            annotationTooltips.put(rotate, key);
+            rotationButton = rotate;
             y += step;
         }
         final MapIconButton settingsButton = addDrawableChild(new MapIconButton(
@@ -2178,7 +2176,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         infoLabels.drawScaleLabel(draw);
         infoLabels.drawCursorCoords(draw, mouseX, mouseY);
         infoLabels.drawUpdateBadge(draw);
-        rotation.draw(draw, this);
+        rotation.draw(draw, this, rotationButton != null && rotationButton.isMouseOver(mouseX, mouseY));
         locationMenu.drawLocationMenu(draw);
     }
 
@@ -2197,11 +2195,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final float bottom = (float) (height / 2.0 + ((long) bounds.maxZ() + 1L - centerZ) / scale);
         final MatrixStack matrices = draw.matrices();
         pushGround(matrices);
-        GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, REGION_SELECT_FILL);
-        GuiShapes.fillRect(matrices, left, top, right - left, 1f, REGION_SELECT_BORDER);
-        GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, REGION_SELECT_BORDER);
-        GuiShapes.fillRect(matrices, left, top, 1f, bottom - top, REGION_SELECT_BORDER);
-        GuiShapes.fillRect(matrices, right - 1f, top, 1f, bottom - top, REGION_SELECT_BORDER);
+        GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, config.regionFill());
+        GuiShapes.fillRect(matrices, left, top, right - left, 1f, config.regionBorder());
+        GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, config.regionBorder());
+        GuiShapes.fillRect(matrices, left, top, 1f, bottom - top, config.regionBorder());
+        GuiShapes.fillRect(matrices, right - 1f, top, 1f, bottom - top, config.regionBorder());
         matrices.pop();
         double dx = (left + right - width) * .5, dy = (top + bottom - height) * .5;
         drawRegionSelectionLabel(draw, width * .5 + rotation.x(dx, dy), height * .5 + rotation.y(dx, dy), bounds);
@@ -3388,7 +3386,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         relief.draw(draw, reliefCamera(), rotation.facing(), rotation.groundTurn(), world.store(MapLayer.SURFACE),
             viewTiles(), this.client.world.getBottomY(), this.client.world.getTopY(), config, viewLayer());
         int grid = regionSelectDragging && !rotatingGesture ? Argb.withAlphaPercent(0, config.fullmapChunkGridOpacity) : 0;
-        int[] label = relief.drawSelection(draw, regionSelection, grid, REGION_SELECT_FILL, REGION_SELECT_BORDER);
+        int[] label = relief.drawSelection(draw, regionSelection, grid, config.regionFill(), config.regionBorder());
         drawRadar(draw, tickDelta, mouseX, mouseY);
         mapPhotoMarkers.beginFrame(width, height);
         waypointPhotoOverlay.beginFrame(viewSession().world());
@@ -3401,7 +3399,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         //$$ if (progress >= 0) draw.drawTextWithShadow(this.font,
         //$$     Texts.translatable("confluxmap.map.relief.fill_progress", progress).getString(), MARGIN, MARGIN, 0xFFFFFFFF);
         //#endif
-        rotation.draw(draw, this);
+        rotation.draw(draw, this, rotationButton != null && rotationButton.isMouseOver(mouseX, mouseY));
         ReliefMap.Point hit = reliefPoint(mouseX, mouseY);
         if (hit != null) {
             draw.drawTextWithShadow(this.textRenderer, "X " + hit.x() + "   Z " + hit.z(), MARGIN, height - 16, 0xFFFFFFFF);

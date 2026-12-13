@@ -8,6 +8,8 @@ import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 final class ReliefRotation {
     private static final String[] DIRECTIONS = {"north", "east", "south", "west"};
     private static final double SNAP_DEGREES = 2.5;
+    private static final long HINT_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+    private long enabledAt;
     private boolean enabled;
     private int facing;
     private double start;
@@ -21,6 +23,7 @@ final class ReliefRotation {
 
     void setEnabled(boolean enabled) {
         this.enabled = enabled;
+        if (enabled) enabledAt = System.nanoTime();
         facing = 0;
         setBearing(0);
     }
@@ -77,12 +80,27 @@ final class ReliefRotation {
     double unrotateX(double dx, double dy) { return cos * dx + sin * dy; }
     double unrotateY(double dx, double dy) { return cos * dy - sin * dx; }
 
-    void draw(GuiDraw draw, FullscreenMapScreen screen) {
-        if (!enabled) return;
+    // Mouse focus can outlive a right click. Only actual pointer hover extends the hint.
+    boolean hintVisible(boolean hovered) {
+        return hovered || enabled && System.nanoTime() - enabledAt < HINT_NANOS;
+    }
+
+    void draw(GuiDraw draw, FullscreenMapScreen screen, boolean hovered) {
+        if (!enabled && !hovered) return;
         var font = screen.font();
         int cx = screen.width / 2, radius = 32, cy = FullscreenMapScreen.MARGIN + radius;
         if (!screen.showingRelief()) cy += FullscreenMapScreen.CONTROL_SIZE + FullscreenMapScreen.CONTROL_GAP;
         var matrices = draw.matrices();
+        if (hintVisible(hovered)) {
+            String instruction = Texts.translatable(enabled ? "confluxmap.map.relief.rotate_hint"
+                : "confluxmap.map.relief.rotate").getString();
+            int half = font.getWidth(instruction) / 2;
+            int top = enabled ? cy + radius + 4 : cy - radius;
+            draw.fill(cx-half-6, top, cx+half+6, top+16, 0xDD101118);
+            draw.fill(cx-half-6, top, cx-half-4, top+16, 0xFF66CCFF);
+            draw.drawTextWithShadow(font, instruction, cx-half, top+4, 0xFFF3F9FF);
+        }
+        if (!enabled) return;
         GuiShapes.drawRing(matrices, cx, cy, radius, radius, 0xC0101118);
         GuiShapes.drawRing(matrices, cx, cy, radius, 1, 0xC0FFFFFF);
         GuiShapes.fillTriangle(matrices, cx - 3, cy - radius, cx + 3, cy - radius, cx, cy - radius + 4, 0xFFFFE066);
