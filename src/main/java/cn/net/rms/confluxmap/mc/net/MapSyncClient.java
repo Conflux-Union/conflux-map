@@ -585,7 +585,8 @@ public final class MapSyncClient {
         }
         // An invalidation during a cropped request also covers the omitted borders.
         final boolean accepted = !request.superseded.contains(stamp) && applyRegionPatch(request.dimension, patch);
-        if (accepted) {
+        if (accepted && lastChunkViewport != null && stamp.dimension().equals(lastDimension)
+            && stamp.lod() == lastLod && isVisibleRegionSlice(stamp.slice(), lastChunkViewport, lastExcludedChunkViewport)) {
             invalidatedRegions.remove(stamp);
             settledRegions.add(stamp);
         }
@@ -751,33 +752,32 @@ public final class MapSyncClient {
             return;
         }
         final String dimension = policy.dims().get(invalidation.dimIndex()).dimId();
-        final Map<Long, List<ChunkRegionSlice>> visible = new HashMap<>();
-        for (final ChunkRegionSlice slice : visibleRegionSlices(
-            lastChunkViewport, lastExcludedChunkViewport
-        )) {
-            visible.computeIfAbsent(
-                regionKey(slice.regionX(), slice.regionZ()), ignored -> new ArrayList<>()
-            ).add(slice);
-        }
+        // The server invalidates a region, even when a pan changed the visible rectangle
+        // since the request. Drop freshness for omitted borders as well as the current view.
+        final Set<Long> changed = new HashSet<>();
+        final int last = ChunkRegionSlice.REGION_CHUNKS - 1;
         for (final MapRegionInvalidateS2C.Region region : invalidation.regions()) {
-            final List<ChunkRegionSlice> slices = visible.get(
-                regionKey(region.regionX(), region.regionZ())
-            );
-            if (slices == null) {
-                continue;
+            if (changed.add(regionKey(region.regionX(), region.regionZ()))) {
+                predictionTiles.invalidateRegionCorrection(dimension, invalidation.lod(),
+                    new ChunkRegionSlice(region.regionX(), region.regionZ(), 0, 0, last, last));
             }
-            for (final ChunkRegionSlice slice : slices) {
+        }
+        for (final ChunkRegionSlice slice : visibleRegionSlices(lastChunkViewport, lastExcludedChunkViewport)) {
+            if (changed.contains(regionKey(slice.regionX(), slice.regionZ()))) {
                 final RegionStamp stamp = new RegionStamp(dimension, invalidation.lod(), slice);
                 settledRegions.remove(stamp);
                 invalidatedRegions.add(stamp);
-                for (final RegionInFlightRequest request : regionInFlightRequests.values()) {
-                    if (!request.fullSync && !request.pending.containsKey(slice)
-                        && request.pending.containsValue(stamp)) {
-                        request.superseded.add(stamp);
-                    }
-                }
-                predictionTiles.invalidateRegionCorrection(dimension, invalidation.lod(), slice);
             }
+        }
+        for (final RegionInFlightRequest request : regionInFlightRequests.values()) {
+            if (request.fullSync || request.lod != invalidation.lod() || !dimension.equals(request.dimension)) {
+                continue;
+            }
+            request.pending.forEach((wire, stamp) -> {
+                if (!wire.equals(stamp.slice()) && changed.contains(regionKey(wire.regionX(), wire.regionZ()))) {
+                    request.superseded.add(stamp);
+                }
+            });
         }
     }
 
