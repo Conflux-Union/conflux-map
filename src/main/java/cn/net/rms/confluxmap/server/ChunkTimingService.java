@@ -101,7 +101,6 @@ public final class ChunkTimingService {
             if (regions.size() == next.size() && regions.containsAll(next)) return;
             regions.clear();
             regions.addAll(next);
-            resetWindow();
         }
 
         private void resetWindow() {
