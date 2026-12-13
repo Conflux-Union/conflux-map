@@ -781,6 +781,10 @@ public final class MapSyncClient {
 
     /** Stops server-side source watching when the predicted map viewport is no longer active. */
     public synchronized void clearViewport() {
+        // Other fullscreen tools, including the timeline from PR #217, use this lifecycle
+        // boundary when leaving the live map. Stop timing collection before that tool can
+        // return early from the screen tick loop.
+        ConfluxMapClient.get().clientNetworking().timings().deactivate();
         final HelloPolicyS2C policy = companion.policy();
         if (lastDimIndex >= 0 && lastLod >= 0 && companion.isActive() && policy != null
             && lastChunkViewport != null && policy.flags().chunkRangeCorrectionEnabled()) {
