@@ -2499,6 +2499,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final SessionGuard.Session previous = viewSession();
         final boolean targetChanged = !target.world().equals(previous.world())
             || !target.dimension().equals(previous.dimension());
+        if (targetChanged) {
+            cancelRegionSelection();
+        }
         viewState.rememberScale(previous.dimension(), scale);
         final double previousCenterX = centerX;
         final double previousCenterZ = centerZ;
@@ -2531,6 +2534,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         loadedRange.clear();
         locationMenu.dismissLocationMenu();
         rebuildWaypointControls();
+    }
+
+    private void cancelRegionSelection() {
+        regionSelectPress = false;
+        regionSelectDragging = false;
+        regionSelection = null;
     }
 
     SessionGuard.Session viewSession() {
