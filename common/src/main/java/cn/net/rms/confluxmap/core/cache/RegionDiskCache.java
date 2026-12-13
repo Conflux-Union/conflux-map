@@ -73,6 +73,7 @@ public final class RegionDiskCache {
     private final Executor io;
     private final TileService tiles;
     private final Logger logger;
+    private final boolean quarantineCorruptFiles;
 
     /** Regions {@link #ensureRegionLoaded} has already claimed, per (layer, region), this session. */
     private final Set<RegionSlot> regionLoadTouched = ConcurrentHashMap.newKeySet();
@@ -131,6 +132,14 @@ public final class RegionDiskCache {
         final SessionGuard.Session session, final Path worldDir, final MapWorldService mapWorlds,
         final Executor io, final TileService tiles, final Logger logger
     ) {
+        this(session, worldDir, mapWorlds, io, tiles, logger, true);
+    }
+
+    RegionDiskCache(
+        final SessionGuard.Session session, final Path worldDir, final MapWorldService mapWorlds,
+        final Executor io, final TileService tiles, final Logger logger,
+        final boolean quarantineCorruptFiles
+    ) {
         this.baseDir = worldDir.resolve(session.dimension().fileName());
         this.token = session.token();
         this.dimension = session.dimension();
@@ -138,6 +147,7 @@ public final class RegionDiskCache {
         this.io = io;
         this.tiles = tiles;
         this.logger = logger;
+        this.quarantineCorruptFiles = quarantineCorruptFiles;
     }
 
     /**
@@ -354,7 +364,7 @@ public final class RegionDiskCache {
             data = RegionFileCodec.decode(in, regionX, regionZ, layerType.ordinal());
         } catch (final IOException | RegionFileCodec.RegionFileException e) {
             logger.warn("cache: region file {} unreadable ({}), quarantining and treating as empty", file, e.toString());
-            quarantine(file);
+            if (quarantineCorruptFiles) quarantine(file);
             return false;
         }
 

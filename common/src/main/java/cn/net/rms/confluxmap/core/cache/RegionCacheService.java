@@ -88,7 +88,7 @@ public final class RegionCacheService {
         if (!readOnly) throw new IllegalStateException("Cannot replace the live cache");
         mapWorlds.switchSession(session);
         current = new RegionDiskCache(session, new MapSnapshots(root, session.world()).at(timestamp),
-            mapWorlds, executors.io(), tiles, logger);
+            mapWorlds, executors.io(), tiles, logger, false);
         currentSession = session;
     }
 
