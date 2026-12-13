@@ -770,18 +770,16 @@ public abstract class ConfluxScreen extends Screen {
         init();
     }
 
+    protected void drawHoverTooltip(final GuiDraw draw, final Text tooltip, final int mouseX, final int mouseY) {
+        draw.drawTooltip(this, this.textRenderer, tooltip, mouseX, mouseY);
+    }
+
     private void renderLocationMenuTooltip(final GuiDraw draw, final int mouseX, final int mouseY) {
         hoverTooltips.entrySet().removeIf(entry -> !children().contains(entry.getKey()));
         for (final Map.Entry<ClickableWidget, Supplier<Text>> entry : hoverTooltips.entrySet()) {
             final ClickableWidget widget = entry.getKey();
             if (widget.visible && pointerOver(widget, mouseX, mouseY)) {
-                draw.drawTooltip(
-                    this,
-                    this.textRenderer,
-                    entry.getValue().get(),
-                    mouseX,
-                    mouseY
-                );
+                drawHoverTooltip(draw, entry.getValue().get(), mouseX, mouseY);
                 return;
             }
         }

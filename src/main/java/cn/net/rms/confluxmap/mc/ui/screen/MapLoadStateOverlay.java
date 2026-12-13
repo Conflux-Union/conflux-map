@@ -59,8 +59,9 @@ final class MapLoadStateOverlay {
         return loadStateDetailButton != null;
     }
 
-        void addLoadStateDetailControl() {
+    void addLoadStateDetailControl() {
         if (!screen.loadStateMode()) {
+            loadStateDetailButton = null;
             return;
         }
         final int buttonWidth = Math.min(180, Math.max(90, screen.width - 2 * (MARGIN + 80)));

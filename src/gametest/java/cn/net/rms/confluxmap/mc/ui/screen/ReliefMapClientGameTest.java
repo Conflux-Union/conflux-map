@@ -74,6 +74,11 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             context.takeScreenshot("conflux-biome-view-menu");
 //$$             context.clickScreenButton("confluxmap.map.relief.title");
 //$$             context.waitFor(client -> map.showingRelief() && map.scale == 1.0);
+//$$             context.runOnClient(client -> {
+//$$                 if (!map.toolPanel.isOpen(FullscreenMapToolPanel.Group.VIEW))
+//$$                     throw new AssertionError("2.5D closed the view panel with animations disabled");
+//$$             });
+//$$             context.clickScreenButton("confluxmap.map.tools.view");
 //$$             context.waitFor(client -> fullscreenDetailed(map), 3600);
 //$$             context.takeScreenshot("conflux-relief-1x-fullscreen");
 //$$             context.runOnClient(client -> map.setScaleForTest(0.25));
@@ -172,7 +177,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             context.clickScreenButton("confluxmap.map.relief.title");
 //$$             context.waitFor(client -> map.showingRelief());
 //$$             context.getInput().pressKey(InputConstants.KEY_V);
-//$$             context.waitFor(client -> !map.showingRelief());
+//$$             context.waitFor(client -> !map.showingRelief() && map.toolPanel.isOpen(FullscreenMapToolPanel.Group.VIEW));
 //$$         }
 //$$         // A normal seed exercises the same 1x acceptance check across hills, trees and water.
 //$$         try (var terrain = context.worldBuilder().setUseConsistentSettings(false).adjustSettings(creator -> {
@@ -186,6 +191,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             var map = context.computeOnClient(client -> (FullscreenMapScreen) MinecraftAccess.screen(client));
 //$$             context.waitFor(client -> map.showingRelief() && map.scale == 1.0 && fullscreenDetailed(map), 6000);
 //$$             context.takeScreenshot("conflux-relief-natural-1x");
+//$$             ReliefViewControlsTest.verify(context, map);
 //$$             context.runOnClient(client -> ConfluxMapClient.get().config().reliefDefaultView = false);
 //$$         }
 //$$     }

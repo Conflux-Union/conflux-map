@@ -324,7 +324,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         waypointHover.clear();
         mapPhotoMarkers.clear();
         selectors.closeDropdown();
-        toolPanel.close();
+        // Changing the projection is a view selection, not a request to collapse its flyout.
+        if (!toolPanel.isOpen(FullscreenMapToolPanel.Group.VIEW)) toolPanel.close();
         annotations.resetForTargetChange();
         locationMenu.reset();
         rebuildWaypointControls();
@@ -425,6 +426,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private FullscreenDisplayMode controlsDisplayMode;
     private boolean controlsLoadStateAvailable;
     private boolean controlsBiomeAvailable;
+    private boolean controlsCavesAvailable;
     /** Buttons of the currently expanded tool group with their settle slots, where each rebuild creates them. */
     private final List<FullscreenMapToolPanel.FlyingButton> expansionButtons = new ArrayList<>();
     /** True once the expansion flight has displaced buttons and the settle restore still pends. */
@@ -635,11 +637,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             FullscreenMapToolPanel.Group.ACTIONS
         );
         y += CONTROL_SIZE + CONTROL_GAP;
-        if (relief != null) {
-            drawingGroupButton.active = false;
-            actionsGroupButton.active = false;
-            waypointGroupButton.active = false;
-        }
+        requireFlatMap(drawingGroupButton);
         final MapIconButton settingsButton = addDrawableChild(new MapIconButton(
             x,
             y,
@@ -654,6 +652,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         controlsDisplayMode = displayMode();
         controlsLoadStateAvailable = displayModeAvailable(FullscreenDisplayMode.CHUNK_LOAD_STATE);
         controlsBiomeAvailable = displayModeAvailable(FullscreenDisplayMode.BIOME);
+        controlsCavesAvailable = canToggleReliefCaves();
 
         final FullscreenMapToolPanel.Group openGroup = toolPanel.openGroup();
         if (openGroup != null) {
@@ -982,28 +981,42 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
         }
 
-        if (relief != null) {
-            if (viewLayer().type() == MapLayer.Type.SURFACE || viewLayer().type() == MapLayer.Type.END_SURFACE
-                || viewLayer().type() == MapLayer.Type.NETHER_CEILING) {
-                addViewToggle(x, top, Ids.of("minecraft", "textures/block/pointed_dripstone_down_tip.png"),
-                    "confluxmap.map.relief.caves", config.reliefCaves, "confluxmap.map.relief.caves", this::toggleReliefCaves);
-            }
-            layoutExpandedControls(x, top);
-            return;
-        }
+        // Keep each action under the same pointer position across all projections.
         final boolean loadedRangeVisible = config.fullscreenLoadedRangeVisible;
-        addViewToggle(x, top, MAP_LOADED_RANGE_ICON, "confluxmap.map.loaded_range", loadedRangeVisible,
+        requireFlatMap(addViewToggle(x, top, MAP_LOADED_RANGE_ICON, "confluxmap.map.loaded_range", loadedRangeVisible,
             loadedRangeVisible ? "confluxmap.map.loaded_range.on" : "confluxmap.map.loaded_range.off",
-            this::toggleLoadedRange);
+            this::toggleLoadedRange));
         final boolean chunkGridVisible = config.fullmapChunkGrid;
-        addViewToggle(x, top, MAP_CHUNK_GRID_ICON, "confluxmap.map.chunk_grid", chunkGridVisible,
+        requireFlatMap(addViewToggle(x, top, MAP_CHUNK_GRID_ICON, "confluxmap.map.chunk_grid", chunkGridVisible,
             chunkGridVisible ? "confluxmap.map.chunk_grid.on" : "confluxmap.map.chunk_grid.off",
-            this::toggleChunkGrid);
+            this::toggleChunkGrid));
+        if (supportsRelief()) {
+            var caves = addViewToggle(x, top, Ids.of("minecraft", "textures/block/pointed_dripstone_down_tip.png"),
+                "confluxmap.map.relief.caves", config.reliefCaves, "confluxmap.map.relief.caves", this::toggleReliefCaves);
+            if (!controlsCavesAvailable) disableShortcut(caves, "confluxmap.map.relief.requires_surface");
+        }
         layoutExpandedControls(x, top);
         refreshDisplayModeButton();
     }
 
-    private void addViewToggle(
+    private boolean canToggleReliefCaves() {
+        return relief != null && switch (viewLayer().type()) {
+            case SURFACE, END_SURFACE, NETHER_CEILING -> true;
+            default -> false;
+        };
+    }
+
+    private void requireFlatMap(final MapIconButton button) {
+        if (relief != null && button != null) disableShortcut(button, "confluxmap.map.relief.requires_flat");
+    }
+
+    private void disableShortcut(final MapIconButton button, final String reason) {
+        button.active = false;
+        annotationTooltips.remove(button);
+        setDynamicHoverTooltip(button, () -> Texts.translatable(reason, button.getMessage().getString()));
+    }
+
+    private MapIconButton addViewToggle(
         final int x, final int top, final Identifier icon, final String key,
         final boolean selected, final String tooltipKey, final Runnable toggle
     ) {
@@ -1013,6 +1026,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         trackExpansionButton(button);
         button.setSelected(selected);
         setHoverTooltip(button, tooltipKey);
+        return button;
     }
 
     private void rebuildWaypointGroupControls(final int top) {
@@ -1084,6 +1098,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }));
         trackExpansionButton(endGatewayVisibilityButton);
         refreshLayerButtons();
+        requireFlatMap(structureVisibilityButton);
+        requireFlatMap(screenshotVisibilityButton);
+        requireFlatMap(netherPortalVisibilityButton);
+        requireFlatMap(endGatewayVisibilityButton);
         manageWaypointsButton.active = viewingLiveWorld()
             && ConfluxMapClient.get().companionSession().waypointsAllowed();
         layoutExpandedControls(x, top);
@@ -1178,6 +1196,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         trackExpansionButton(mapExportButton);
         mapExportButton.active = !mapBrowser.browsing();
         annotationTooltips.put(mapExportButton, "confluxmap.screen.map_export.tooltip");
+        requireFlatMap(mapExportButton);
         y += CONTROL_SIZE + CONTROL_GAP;
         mapImportButton = addDrawableChild(new MapIconButton(
             x, y, MAP_IMPORT_ICON, Texts.translatable("confluxmap.screen.map_import.tooltip"),
@@ -1252,8 +1271,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (applyServerRestriction()) {
             return;
         }
-        if (relief != null) {
-            if (!reliefAvailable()) toggleRelief();
+        if (relief != null && !reliefAvailable()) {
+            toggleRelief();
             return;
         }
         if (reliefButton != null && reliefButton.active != reliefAvailable()) {
@@ -1263,6 +1282,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             chunkLoadStates.reset();
         }
         if (controlsDisplayMode != displayMode()
+            || controlsCavesAvailable != canToggleReliefCaves()
             || controlsLoadStateAvailable != displayModeAvailable(FullscreenDisplayMode.CHUNK_LOAD_STATE)
             || controlsBiomeAvailable != displayModeAvailable(FullscreenDisplayMode.BIOME)) {
             rebuildWaypointControls();
@@ -1272,7 +1292,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             rebuildWaypointControls();
             return;
         }
-        loadedRange.refresh();
+        if (relief == null) loadedRange.refresh();
         refreshDisplayModeButton();
         final SharedWaypointAvailability availability = viewSharedAvailability();
         if (sharedAvailability == null || availability.visible() != sharedAvailability.visible()) {
@@ -1281,7 +1301,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         sharedAvailability = availability;
         refreshWaypointVisibilityButtons();
-        if (locationMenu.refreshGroundTarget()) {
+        if (relief == null && locationMenu.refreshGroundTarget()) {
             rebuildWaypointControls();
         }
         refreshStructureSearchButton();
@@ -2217,13 +2237,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 : sharedVisibilityButton.active
                     ? visibilityTooltip(false)
                     : Texts.translatable("confluxmap.map.waypoints.shared.unavailable");
-        } else if (structureVisibilityButton != null && structureVisibilityButton.isHovered()) {
+        } else if (relief == null && structureVisibilityButton != null && structureVisibilityButton.isHovered()) {
             tooltip = layerTooltip("structures", config.predictionShowStructures);
-        } else if (screenshotVisibilityButton != null && screenshotVisibilityButton.isHovered()) {
+        } else if (relief == null && screenshotVisibilityButton != null && screenshotVisibilityButton.isHovered()) {
             tooltip = screenshotVisibilityButton.getMessage();
-        } else if (netherPortalVisibilityButton != null && netherPortalVisibilityButton.isHovered()) {
+        } else if (relief == null && netherPortalVisibilityButton != null && netherPortalVisibilityButton.isHovered()) {
             tooltip = netherPortalVisibilityButton.getMessage();
-        } else if (endGatewayVisibilityButton != null && endGatewayVisibilityButton.isHovered()) {
+        } else if (relief == null && endGatewayVisibilityButton != null && endGatewayVisibilityButton.isHovered()) {
             tooltip = endGatewayVisibilityButton.getMessage();
         } else if (manageWaypointsButton != null && manageWaypointsButton.isHovered()) {
             tooltip = Texts.translatable("confluxmap.map.waypoints.manage.tooltip");
@@ -2253,9 +2273,26 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         } else {
             return;
         }
-        draw.drawTooltip(this, this.textRenderer, tooltip, mouseX, mouseY);
+        drawHoverTooltip(draw, tooltip, mouseX, mouseY);
     }
 
+    //#if MC==260300
+    //$$ @Override
+    //$$ protected void drawHoverTooltip(final GuiDraw draw, final net.minecraft.network.chat.Component tooltip, final int mouseX, final int mouseY) {
+    //$$     if (toolPanel.openGroup() == null || annotationToolbarBounds == null
+    //$$         || !isOverMapControls(mouseX, mouseY)) {
+    //$$         super.drawHoverTooltip(draw, tooltip, mouseX, mouseY);
+    //$$         return;
+    //$$     }
+    //$$     // Keep even short labels (e.g. "View") clear of the entire flyout, including wrapped columns.
+    //$$     int right = annotationToolbarBounds.x() - MARGIN;
+    //$$     var lines = this.font.split(tooltip, Math.max(1, Math.min(width / 2, right - MARGIN)));
+    //$$     draw.context().setTooltipForNextFrame(this.font, lines,
+    //$$         (w, h, x, y, tw, th) -> new org.joml.Vector2i(Math.max(MARGIN, right - tw),
+    //$$             Math.clamp(y - th / 2, MARGIN, Math.max(MARGIN, h - th - MARGIN))),
+    //$$         mouseX, mouseY, false);
+    //$$ }
+    //#endif
 
 
 
