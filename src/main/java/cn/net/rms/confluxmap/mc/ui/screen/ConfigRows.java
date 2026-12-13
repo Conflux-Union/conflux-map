@@ -388,6 +388,15 @@ final class ConfigRows {
                     () -> config.minimapSize, v -> config.minimapSize = v, ConfigValueLabels::pxText
                 );
                 y = addToggleRow(y, "confluxmap.config.minimap.rotate", () -> config.minimapRotate, v -> config.minimapRotate = v);
+                if (FullscreenMapScreen.supportsRelief()) {
+                    y = addToggleRow(y, "confluxmap.config.minimap.follow_relief", () -> config.minimapFollowRelief, v -> {
+                        config.minimapFollowRelief = v;
+                        screen.rebuild();
+                    });
+                    if (!config.minimapFollowRelief) {
+                        y = addToggleRow(y, "confluxmap.config.minimap.relief", () -> config.minimapRelief, v -> config.minimapRelief = v);
+                    }
+                }
                 y = addZoomRow(y);
                 y = addToggleRow(y, "confluxmap.config.minimap.show_coordinates", () -> config.showCoordinates, v -> config.showCoordinates = v);
                 y = addToggleRow(y, "confluxmap.config.minimap.show_biome", () -> config.showBiome, v -> config.showBiome = v);

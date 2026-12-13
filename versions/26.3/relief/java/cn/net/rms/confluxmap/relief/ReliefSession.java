@@ -8,6 +8,7 @@ import cn.net.rms.confluxmap.relief.bake.TileBaker;
 import cn.net.rms.confluxmap.relief.bake.TileKey;
 import cn.net.rms.confluxmap.relief.data.ChunkSnapshot;
 import cn.net.rms.confluxmap.relief.render.MapLevel;
+import cn.net.rms.confluxmap.relief.render.MapViewport;
 import cn.net.rms.confluxmap.relief.render.SavedChunkImport;
 import cn.net.rms.confluxmap.relief.render.gpu.GpuBakeCheck;
 import java.nio.file.Path;
@@ -54,10 +55,30 @@ public final class ReliefSession {
 
     public static MapLevel map() { return current == null ? null : current.map; }
 
+    // Independent masks and camera, shared dimension tiles, workers and saved terrain.
+    private final MapViewport hud = new MapViewport();
+
+    public static boolean drawHud(net.minecraft.client.gui.GuiGraphicsExtractor gui, int x, int y, int size,
+                                  double px, double py, double pz, double scale, boolean circle, float angle,
+                                  float alpha, ConfluxConfig config) {
+        if (current == null || BlockLooks.get() == null || current.level != Minecraft.getInstance().level || size <= 0)
+            return false;
+        var hud = current.hud;
+        hud.fog = config.reliefFog;
+        hud.opacity(alpha);
+        int layer = config.reliefCaves ? caveLayer((int)Math.floor(py)) : TileKey.SURFACE;
+        var view = new MapViewport.View(x, y, size, size, px,
+            Projection.v(py, pz), 1.0 / scale, layer, circle, true, (float)Math.toRadians(angle));
+        current.map.takeFinished(3);
+        hud.draw(gui, current.map, view);
+        return true;
+    }
+
     public static void close() {
         if (current != null) {
             if (current.savedChunks != null) current.savedChunks.stop();
             current.map.saveSeen();
+            current.hud.close();
             current.map.close();
             current = null;
         }

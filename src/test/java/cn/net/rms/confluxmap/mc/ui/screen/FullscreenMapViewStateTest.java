@@ -10,6 +10,37 @@ import org.junit.jupiter.api.Test;
 
 class FullscreenMapViewStateTest {
     @Test
+    void minimapFollowsBothWaysOrUsesIndependentPreference() {
+        var state = new FullscreenMapViewState();
+        var dim = DimensionId.OVERWORLD;
+        assertEquals(true, state.minimapRelief(dim, true, false, true));
+        for (boolean relief : new boolean[] {true, false}) {
+            state.rememberDisplay(dim, new FullscreenMapViewState.Display(FullscreenDisplayMode.TERRAIN, relief, 1));
+            assertEquals(relief, state.minimapRelief(dim, true, !relief, !relief));
+            assertEquals(!relief, state.minimapRelief(dim, false, !relief, relief));
+        }
+    }
+
+    @Test
+    void bearingWrapsAndRotatedPointsRoundTrip() {
+        var rotation = new ReliefRotation();
+        rotation.setEnabled(true);
+        rotation.begin();
+        rotation.drag(100, 400);
+        assertEquals(90, rotation.degrees());
+        assertEquals(-1, rotation.y(1, 0), 1e-6);
+        rotation.begin();
+        rotation.drag(-150, 400);
+        assertEquals(315, rotation.degrees());
+        double x = rotation.x(-24, 70), y = rotation.y(-24, 70);
+        assertEquals(-24, rotation.unrotateX(x, y), 1e-6);
+        assertEquals(70, rotation.unrotateY(x, y), 1e-6);
+        rotation.setEnabled(false);
+        assertEquals(0, rotation.degrees());
+        assertEquals(-24, rotation.x(-24, 70));
+    }
+
+    @Test
     void reliefAndFlatZoomStaySeparateAndExpireOnDisconnect() {
         var state = new FullscreenMapViewState();
         var world = WorldIdentity.singleplayer("terrain");

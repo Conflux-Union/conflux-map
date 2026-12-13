@@ -18,8 +18,9 @@ public final class ReliefViewport implements AutoCloseable {
     private final TerrainPreview preview = new TerrainPreview();
     private final ReliefSelection selection = new ReliefSelection();
     private MapViewport.View view;
+    private ReliefMap.Camera coordinatePlane;
 
-    public void draw(GuiGraphicsExtractor gui, ReliefMap.Camera camera, ColumnStore store, TileService tiles,
+    public void draw(GuiGraphicsExtractor gui, ReliefMap.Camera camera, float turn, ColumnStore store, TileService tiles,
                      int minY, int maxY, ConfluxConfig config, MapLayer layer) {
         MapLevel map = ReliefSession.map();
         if (map != owner) {
@@ -38,15 +39,20 @@ public final class ReliefViewport implements AutoCloseable {
             default -> config.reliefCaves ? ReliefSession.caveLayer(player.getBlockY()) : TileKey.SURFACE;
         };
         if (cut != TileKey.SURFACE) cut = Math.clamp(cut, minY, maxY);
+        // A blank column still has X/Z. Keep protected, unexplored cave cells unpickable.
+        coordinatePlane = cut != TileKey.SURFACE && map.fogOfWar() ? null : camera;
         view = new MapViewport.View(0,0,camera.width(),camera.height(),camera.x(),
-            Projection.v(camera.referenceY(),camera.z()),1/camera.scale(),cut);
-        int x0 = (int)Math.floor(camera.worldX(0)) >> 8, x1 = (int)Math.floor(camera.worldX(camera.width())) >> 8;
-        int z0 = (int)Math.floor(camera.worldZ(0,minY)) >> 8, z1 = (int)Math.ceil(camera.worldZ(camera.height(),maxY+1.0)) >> 8;
+            Projection.v(camera.referenceY(),camera.z()),1/camera.scale(),cut,false,false,turn);
+        var ground = view.ground();
+        int x0 = (int)Math.floor(camera.worldX(ground.x())) >> 8;
+        int x1 = (int)Math.floor(camera.worldX(ground.x() + ground.width())) >> 8;
+        int z0 = (int)Math.floor(camera.worldZ(ground.y(),minY)) >> 8;
+        int z1 = (int)Math.ceil(camera.worldZ(ground.y() + ground.height(),maxY+1.0)) >> 8;
         if (cut == TileKey.SURFACE) tiles.setViewport(MapLayer.SURFACE,0,x0,x1,z0,z1);
         renderer.fog = config.reliefFog;
         renderer.detailRadius = config.reliefAutoRange ? Double.POSITIVE_INFINITY : config.reliefRadius * 16.0;
         renderer.preview = cut == TileKey.SURFACE ? preview : null;
-        renderer.drawPreview = () -> preview.draw(map,renderer.detailRadius,store,minY,maxY,view.canvas(gui),view);
+        renderer.drawPreview = () -> preview.draw(map,renderer.detailRadius,store,minY,maxY,ground.canvas(gui),ground);
         map.takeFinished(3);
         renderer.draw(gui,map,view);
         renderer.drawPreview = null;
@@ -54,7 +60,14 @@ public final class ReliefViewport implements AutoCloseable {
 
     public ReliefMap.Point pick(double x,double y) {
         var map = ReliefSession.map();
-        if (map == null || map != owner || view == null || x < 0 || y < 0 || x >= view.width() || y >= view.height()) return null;
+        if (map == null || map != owner || view == null || !Double.isFinite(x) || !Double.isFinite(y)
+                || x < 0 || y < 0 || x >= view.width() || y >= view.height()) return null;
+        if (view.turn() != 0) {
+            double dx = x - view.width() * .5, dy = y - view.height() * .5;
+            double cos = Math.cos(view.turn()), sin = Math.sin(view.turn());
+            x = view.width() * .5 + cos * dx + sin * dy;
+            y = view.height() * .5 + cos * dy - sin * dx;
+        }
         double u = view.minU() + x/view.zoom(), v = view.minV() + y/view.zoom();
         var key = new TileKey(view.layer(),(int)Math.floor(u/Projection.TILE_UNITS),(int)Math.floor(v/Projection.TILE_UNITS));
         var tile = map.peek(key);
@@ -71,11 +84,15 @@ public final class ReliefViewport implements AutoCloseable {
             }
             if (pos != null) return new ReliefMap.Point(pos.getX(),pos.getZ(),pos.getY()-1);
         }
-        return view.layer() == TileKey.SURFACE ? preview.pick(u,v) : null;
+        var coarse = view.layer() == TileKey.SURFACE ? preview.pick(u,v) : null;
+        if (coarse != null || coordinatePlane == null) return coarse;
+        // Do not invent a landing height. Conflux resolves it after the destination loads.
+        return new ReliefMap.Point((int)Math.floor(u),
+            (int)Math.floor(coordinatePlane.worldZ(y, coordinatePlane.referenceY())));
     }
     public int[] drawSelection(GuiGraphicsExtractor gui, MapExportBounds bounds, int grid, int fill, int border) {
         if (view == null || owner == null || owner != ReliefSession.map()) return null;
-        selection.draw(view.canvas(gui), owner, view, renderer.preview, bounds, Argb.toAbgr(grid),
+        selection.draw(view.canvas(gui), owner, view, renderer.preview, coordinatePlane, bounds, Argb.toAbgr(grid),
             Argb.toAbgr(fill), Argb.toAbgr(border));
         return bounds == null || selection.labelX() < 0 ? null : new int[]{selection.labelX(), selection.labelY()};
     }

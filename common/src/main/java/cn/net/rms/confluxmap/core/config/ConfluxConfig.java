@@ -313,6 +313,8 @@ public final class ConfluxConfig {
     public int fullscreenMaxZoomPercent = DEFAULT_FULLSCREEN_ZOOM_LIMIT_PERCENT;
     public boolean fullscreenLoadedRangeVisible = false;
     public boolean reliefDefaultView = false;
+    public boolean minimapFollowRelief = true;
+    public boolean minimapRelief = false;
     public boolean reliefAutoRange = true;
     public int reliefRadius = 12;
     public boolean reliefFancy = true;
@@ -561,6 +563,8 @@ public final class ConfluxConfig {
         c.fullscreenMaxZoomPercent = fullscreenMaxZoomPercent;
         c.fullscreenLoadedRangeVisible = fullscreenLoadedRangeVisible;
         c.reliefDefaultView = reliefDefaultView;
+        c.minimapFollowRelief = minimapFollowRelief;
+        c.minimapRelief = minimapRelief;
         c.reliefAutoRange = reliefAutoRange;
         c.reliefRadius = reliefRadius;
         c.reliefFancy = reliefFancy;

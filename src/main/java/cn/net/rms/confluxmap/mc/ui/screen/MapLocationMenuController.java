@@ -312,7 +312,7 @@ final class MapLocationMenuController {
     }
     void openLocationMenu(final double mouseX, final double mouseY) {
         final var hit = screen.reliefPoint(mouseX, mouseY);
-        if (screen.showingRelief() && hit == null && screen.hoveredWaypoint == null) {
+        if (screen.showingRelief() && hit == null && screen.hoveredWaypoint == null && screen.hoveredRadarPlayer == null) {
             if (isOpen()) dismissLocationMenu();
             return;
         }
@@ -354,10 +354,10 @@ final class MapLocationMenuController {
     ) {
         final ServerPlayerRadarState.PlayerView playerTarget = screen.hoveredRadarPlayer;
         final var pin = screen.showingRelief() ? screen.hoveredWaypoint : null;
-        final double worldX = pin != null ? pin.x() : hit != null ? hit.x() : playerTarget == null
-            ? screen.centerX + (mouseX - mapCenterX) * screen.scale : playerTarget.x();
-        final double worldZ = pin != null ? pin.z() : hit != null ? hit.z() : playerTarget == null
-            ? screen.centerZ + (mouseY - mapCenterY) * screen.scale : playerTarget.z();
+        final double worldX = playerTarget != null ? playerTarget.x() : pin != null ? pin.x() : hit != null
+            ? hit.x() : screen.centerX + (mouseX - mapCenterX) * screen.scale;
+        final double worldZ = playerTarget != null ? playerTarget.z() : pin != null ? pin.z() : hit != null
+            ? hit.z() : screen.centerZ + (mouseY - mapCenterY) * screen.scale;
         final StructureIndex.Marker structure = playerTarget == null
             ? screen.hoveredStructure : null;
         final FullscreenMapLocationMenu.Point point = FullscreenMapLocationMenu.pointAt(

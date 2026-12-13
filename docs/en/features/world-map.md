@@ -10,7 +10,13 @@ On Fabric 26.3, open **View → 2.5D** from any display mode on the live Overwor
 
 Each dimension remembers the last view during the current session. Flat views and 2.5D keep separate zoom levels. Reopening the map centers it on the player with the tools collapsed and no selection. Leaving the world clears this memory.
 
-Release the right mouse button to show the location menu, including when clicking elsewhere with a menu open. Hold and drag to select whole chunks. The selection and its dimensions in chunks and blocks remain visible after release. In 2.5D both ends must land on visible terrain. Fog without a known position cannot anchor a selection.
+In 2.5D, click the rotation button below the settings gear and drag horizontally with the right mouse button. The compass shows the four cardinal directions and the bearing at the top of the screen, with north at 0° and east at 90°. A right click still opens the menu. Click the rotation button again to return to north up and restore right-drag selection.
+
+In **Settings → Minimap**, **Follow world map 2.5D mode** is on by default. The minimap switches to 2.5D or flat mode with the world map. Turn off following to choose **Use 2.5D on the minimap** independently. The minimap keeps its own zoom and player rotation settings.
+
+Release the right mouse button to show the location menu, including when clicking elsewhere with a menu open. Hold and drag to select whole chunks. The selection and its dimensions in chunks and blocks remain visible after release.
+
+2.5D uses the world map's radar settings and positions icons at each entity's elevation. Clicks and selections follow visible blocks. In blank areas such as the End void, the map uses its reference plane for X/Z so you can still select chunks and open the teleport menu. Teleporting requires the usual permissions. Over the void it normally keeps your previous height and creates no platform. Hidden caves remain unavailable when explored-only mode is on.
 
 Under **Settings → Map → 2.5D view**, you can make this the default view, choose Fancy or Fast shading, and toggle terrain outlines and rounded exploration edges. Turn off automatic detail range to choose a radius of 4–24 chunks around the map center. The initial manual radius is 12 chunks, covering 25×25 chunks.
 

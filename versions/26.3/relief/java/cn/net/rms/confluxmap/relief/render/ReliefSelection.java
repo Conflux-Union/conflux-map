@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.relief.render;
 
 import cn.net.rms.confluxmap.core.export.MapExportBounds;
+import cn.net.rms.confluxmap.core.tile.ReliefMap;
 import cn.net.rms.confluxmap.relief.Projection;
 import cn.net.rms.confluxmap.relief.bake.BlockLooks;
 import cn.net.rms.confluxmap.relief.bake.MapPick;
@@ -25,6 +26,7 @@ public final class ReliefSelection implements AutoCloseable {
     private int[] pixels, rows;
     private int size, frame;
     private MapViewport.View lastView;
+    private ReliefMap.Camera lastPlane;
     private MapExportBounds lastSelection;
     private int lastGrid;
     private long previewRevision;
@@ -52,7 +54,7 @@ public final class ReliefSelection implements AutoCloseable {
     }
 
     public void draw(MapCanvas canvas, MapLevel level, MapViewport.View view, TerrainPreview preview,
-                     MapExportBounds bounds, int grid, int fill, int border) {
+                     ReliefMap.Camera plane, MapExportBounds bounds, int grid, int fill, int border) {
         if (bounds == null && grid == 0) {
             if (texture != null) close();
             return;
@@ -69,7 +71,7 @@ public final class ReliefSelection implements AutoCloseable {
         }
         frame++;
         long stamp = preview == null ? 0 : preview.revision();
-        boolean moved = !view.equals(lastView) || stamp != previewRevision;
+        boolean moved = !view.equals(lastView) || !java.util.Objects.equals(plane, lastPlane) || stamp != previewRevision;
         boolean changed = moved || !java.util.Objects.equals(bounds, lastSelection) || grid != lastGrid;
         int u0 = (int)Math.floor(view.minU() / SPAN), v0 = (int)Math.floor(view.minV() / SPAN);
         int u1 = (int)Math.ceil((view.minU() + width / view.zoom()) / SPAN);
@@ -105,7 +107,7 @@ public final class ReliefSelection implements AutoCloseable {
                 refresh |= ground.spots != null;
             }
             if (refresh) {
-                sample(view, key, ground, preview);
+                sample(view, key, ground, preview, plane);
                 changed = true;
             }
         }
@@ -114,6 +116,7 @@ public final class ReliefSelection implements AutoCloseable {
             paint(view, bounds, grid, fill, border);
             texture.write(0, 0, 0, size, pixels);
             lastView = view;
+            lastPlane = plane;
             lastSelection = bounds;
             lastGrid = grid;
             previewRevision = stamp;
@@ -121,13 +124,14 @@ public final class ReliefSelection implements AutoCloseable {
         canvas.rect(texture, Sampling.CLAMP_CRISP, 0, 0, width, height, 0, 0, (float)width / size, (float)height / size, -1);
     }
 
-    private void sample(MapViewport.View view, TileKey key, Ground ground, TerrainPreview preview) {
+    private void sample(MapViewport.View view, TileKey key, Ground ground, TerrainPreview preview, ReliefMap.Camera plane) {
         int left = Math.max(0, Math.round(view.screenX(key.minU())));
         int top = Math.max(0, Math.round(view.screenY(key.minV())));
         int right = Math.min(view.width(), Math.round(view.screenX(key.minU() + SPAN)));
         int bottom = Math.min(view.height(), Math.round(view.screenY(key.minV() + SPAN)));
         for (int y = top; y < bottom; y++) {
             double v = view.minV() + (y + .5) / view.zoom();
+            int planeZ = plane == null ? UNKNOWN : (int)Math.floor(plane.worldZ(y + .5, plane.referenceY()));
             int row = Math.clamp((int)((v - key.minV()) * Projection.PIXELS_PER_UNIT), 0, TileSpots.ROWS - 1);
             for (int x = left; x < right; x++) {
                 double u = view.minU() + (x + .5) / view.zoom();
@@ -135,7 +139,7 @@ public final class ReliefSelection implements AutoCloseable {
                 int z = ground.spots == null ? UNKNOWN : ground.traced == null
                     ? TileSpots.z(key, ground.spots, col, row) : ground.spots[row / Projection.PIXELS_PER_UNIT * SPAN + col];
                 if (z == UNKNOWN && preview != null) z = preview.groundZ(u, v);
-                rows[y * size + x] = z;
+                rows[y * size + x] = z == UNKNOWN ? planeZ : z;
             }
         }
     }
@@ -187,5 +191,6 @@ public final class ReliefSelection implements AutoCloseable {
         size = 0;
         pixels = rows = null;
         lastView = null;
+        lastPlane = null;
     }
 }

@@ -55,6 +55,12 @@ public final class FullscreenMapViewState {
         displays.put(dimension, display);
     }
 
+    public boolean minimapRelief(DimensionId dimension, boolean follow, boolean independent, boolean defaultRelief) {
+        if (!follow) return independent;
+        Display display = displays.get(dimension);
+        return display == null ? defaultRelief : display.relief();
+    }
+
     /** Session listener: keep view choices across dimensions, never across world identities. */
     public void onSessionChanged(final SessionGuard.Session session) {
         if (!session.active() || !Objects.equals(currentWorld, session.world())) {

@@ -313,6 +313,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private double reliefScale = 1.0;
     private FullscreenDisplayMode flatMode;
     private ButtonWidget reliefButton;
+    final ReliefRotation rotation = new ReliefRotation();
 
     private boolean reliefAvailable() {
         //#if MC==260300
@@ -361,6 +362,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     private void closeRelief() {
         if (relief == null) return;
+        rotation.setEnabled(false);
         reliefScale = scale;
         relief.close();
         relief = null;
@@ -671,6 +673,19 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             )
         ));
         annotationTooltips.put(settingsButton, "confluxmap.screen.config.title");
+        if (relief != null) {
+            y += step;
+            String key = "confluxmap.map.relief.rotate";
+            var rotate = addDrawableChild(new MapIconButton(x, y,
+                Ids.of("confluxmap", "textures/gui/annotation_redo.png"), Texts.translatable(key), button -> {
+                    rotation.setEnabled(!rotation.enabled());
+                    regionSelectPress = regionSelectDragging = mapPointerPress = false;
+                    regionSelection = null;
+                    ((MapIconButton)button).setSelected(rotation.enabled());
+                }));
+            rotate.setSelected(rotation.enabled());
+            annotationTooltips.put(rotate, key);
+        }
         waypointControlsBottom = y + CONTROL_SIZE;
         controlsDisplayMode = displayMode();
         controlsLoadStateAvailable = displayModeAvailable(FullscreenDisplayMode.CHUNK_LOAD_STATE);
@@ -1669,7 +1684,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             regionSelectDragging = false;
             regionSelectPressX = mouseX;
             regionSelectPressY = mouseY;
-            regionSelectAnchor = selectionPoint(mouseX, mouseY);
+            if (rotation.enabled()) rotation.begin();
+            else regionSelectAnchor = selectionPoint(mouseX, mouseY);
             return true;
         }
         if (button == MouseButtons.LEFT) {
@@ -1830,8 +1846,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         if (button == MouseButtons.LEFT && mapPointerPress) {
             // Opposite the drag direction, 1:1 in world-space at the current scale.
-            centerX -= deltaX * scale;
-            centerZ -= deltaY * scale / (relief == null ? 1 : ReliefMap.Z_SCALE);
+            centerX -= rotation.unrotateX(deltaX, deltaY) * scale;
+            centerZ -= rotation.unrotateY(deltaX, deltaY) * scale / (relief == null ? 1 : ReliefMap.Z_SCALE);
             return true;
         }
         //#if MC>=12109
@@ -1852,7 +1868,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         regionSelectDragging = true;
-        // Never substitute flat coordinates for a ray that hit fog.
+        if (rotation.enabled()) {
+            rotation.drag(x - regionSelectPressX, width);
+            return;
+        }
+        // The viewport can still be initializing, or an explored-only cave can hide the anchor.
         if (regionSelectAnchor == null) regionSelectAnchor = selectionPoint(regionSelectPressX, regionSelectPressY);
         var end = selectionPoint(x, y);
         regionSelection = regionSelectAnchor == null || end == null ? null
@@ -1943,9 +1963,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final double newScale = relief == null ? requestedScale : Math.min(MAX_RELIEF_BLOCKS_PER_PIXEL, requestedScale);
         if (newScale != oldScale) {
             // Cursor-anchored: keep the world point under the cursor fixed on screen.
-            final double cursorWorldX = centerX + (mouseX - viewportCenterX) * oldScale;
-            centerX = cursorWorldX - (mouseX - viewportCenterX) * newScale;
-            centerZ += (mouseY - viewportCenterY) * (oldScale - newScale) / (relief == null ? 1 : ReliefMap.Z_SCALE);
+            double dx = mouseX - viewportCenterX, dy = mouseY - viewportCenterY;
+            centerX += rotation.unrotateX(dx, dy) * (oldScale - newScale);
+            centerZ += rotation.unrotateY(dx, dy) * (oldScale - newScale) / (relief == null ? 1 : ReliefMap.Z_SCALE);
             scale = newScale;
         }
         return true;
@@ -2046,8 +2066,17 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             : Optional.empty();
         if (radarObserver.isPresent()) {
             final PlayerView observer = radarObserver.get();
+            // On a tilted map the far edge can contain an entity high above the reference plane.
+            double scanHeight = height;
+            if (relief != null && this.client.world != null) {
+                final var camera = reliefCamera();
+                double near = camera.worldZ(0, this.client.world.getBottomY());
+                double far = camera.worldZ(height, this.client.world.getTopY() + 1.0);
+                scanHeight = 2 * Math.max(centerZ - near, far - centerZ) / scale;
+                if (rotation.enabled()) scanHeight += Math.hypot(width, height) / ReliefMap.Z_SCALE;
+            }
             radarViewRange.setForAxisAlignedViewport(
-                observer.x(), observer.z(), centerX, centerZ, width, height, scale
+                observer.x(), observer.z(), centerX, centerZ, width, scanHeight, scale
             );
         } else {
             radarViewRange.set(0);
@@ -2911,6 +2940,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         } else {
             visibleEntries = entries;
         }
+        final ReliefMap.Camera camera = relief == null ? null : reliefCamera();
         for (final RadarEntry entry : visibleEntries) {
             double ex = entry.x();
             double ez = entry.z();
@@ -2923,7 +2953,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
 
             float screenX = (float) (width / 2.0 + (ex - centerX) * pxPerBlock);
-            float screenY = (float) (height / 2.0 + (ez - centerZ) * pxPerBlock);
+            float screenY = (float) (camera == null ? height / 2.0 + (ez - centerZ) * pxPerBlock
+                : camera.screenY(ez, live == null ? player.y() + yDelta
+                    : MathHelper.lerp(tickDelta, live.prevY, live.getY())));
+            if (rotation.enabled()) {
+                double dx = screenX - width * .5, dy = screenY - height * .5;
+                screenX = (float)(width * .5 + rotation.x(dx, dy));
+                screenY = (float)(height * .5 + rotation.y(dx, dy));
+            }
             final boolean highlighted = entry.playerId() != null
                 && serverPlayerRadar.isHighlighted(entry.playerId());
             final boolean outside =
@@ -3257,9 +3294,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         final PlayerView player = playerView.get();
         final double pxPerBlock = 1.0 / scale;
-        final float screenX = (float) (width / 2.0 + (player.x() - centerX) * pxPerBlock);
-        final float screenY = (float) (relief == null ? height / 2.0 + (player.z() - centerZ) * pxPerBlock
-            : reliefCamera().screenY(player.z(), player.y()));
+        double dx = (player.x() - centerX) * pxPerBlock;
+        double dy = relief == null ? (player.z() - centerZ) * pxPerBlock
+            : reliefCamera().screenY(player.z(), player.y()) - height * .5;
+        final float screenX = (float)(width * .5 + rotation.x(dx, dy));
+        final float screenY = (float)(height * .5 + rotation.y(dx, dy));
         PlayerMarkerRenderer.draw(
             this.client,
             matrices,
@@ -3267,7 +3306,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             config.playerMarkerStyle,
             screenX,
             screenY,
-            player.yawDegrees() + 180f,
+            player.yawDegrees() + 180f + (float)Math.toDegrees(rotation.turn()),
             PLAYER_MARKER_COLOR
         );
     }
@@ -3275,10 +3314,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private void drawRelief(GuiDraw draw, int mouseX, int mouseY, float tickDelta, Optional<PlayerView> observer) {
         MapWorld world = viewMapWorlds().current();
         if (world == null || this.client.world == null || !reliefAvailable()) return;
-        relief.draw(draw, reliefCamera(), world.store(MapLayer.SURFACE),
+        relief.draw(draw, reliefCamera(), rotation.turn(), world.store(MapLayer.SURFACE),
             viewTiles(), this.client.world.getBottomY(), this.client.world.getTopY(), config, viewLayer());
-        int grid = regionSelectDragging ? Argb.withAlphaPercent(0, config.fullmapChunkGridOpacity) : 0;
+        int grid = regionSelectDragging && !rotation.enabled() ? Argb.withAlphaPercent(0, config.fullmapChunkGridOpacity) : 0;
         int[] label = relief.drawSelection(draw, regionSelection, grid, REGION_SELECT_FILL, REGION_SELECT_BORDER);
+        drawRadar(draw, tickDelta, mouseX, mouseY);
         mapPhotoMarkers.beginFrame(width, height);
         waypointPhotoOverlay.beginFrame(viewSession().world());
         drawWaypoints(draw, mouseX, mouseY, observer);
@@ -3290,6 +3330,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         //$$ if (progress >= 0) draw.drawTextWithShadow(this.font,
         //$$     Texts.translatable("confluxmap.map.relief.fill_progress", progress).getString(), MARGIN, MARGIN, 0xFFFFFFFF);
         //#endif
+        rotation.draw(draw, this);
         ReliefMap.Point hit = reliefPoint(mouseX, mouseY);
         if (hit != null) {
             draw.drawTextWithShadow(this.textRenderer, "X " + hit.x() + "   Z " + hit.z(), MARGIN, height - 16, 0xFFFFFFFF);
@@ -3319,9 +3360,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final List<ScreenMarker> markers = new ArrayList<>();
         final List<WaypointRenderEntry> waypoints = waypointsForRender(currentDimension);
         for (final WaypointRenderEntry waypoint : waypoints) {
-            final float screenX = (float) (width / 2.0 + (waypoint.x() - centerX) * pxPerBlock);
-            final float screenY = (float) (relief == null ? height / 2.0 + (waypoint.z() - centerZ) * pxPerBlock
-                : reliefCamera().screenY(waypoint.z(), waypoint.y()));
+            double dx = (waypoint.x() - centerX) * pxPerBlock;
+            double dy = relief == null ? (waypoint.z() - centerZ) * pxPerBlock
+                : reliefCamera().screenY(waypoint.z(), waypoint.y()) - height * .5;
+            final float screenX = (float)(width * .5 + rotation.x(dx, dy));
+            final float screenY = (float)(height * .5 + rotation.y(dx, dy));
             if (screenX < -markerHalfSize || screenX > width + markerHalfSize
                 || screenY < -markerHalfSize || screenY > height + markerHalfSize) {
                 continue;

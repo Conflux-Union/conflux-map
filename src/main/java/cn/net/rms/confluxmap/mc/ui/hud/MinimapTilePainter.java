@@ -79,6 +79,13 @@ final class MinimapTilePainter {
         captureViewportPublisher.accept(null);
     }
 
+    void reliefViewport(PlayerView player, int size, float scale, boolean circle, float angle) {
+        clearViewport();
+        captureViewportPublisher.accept(captureViewport(player.x(), player.z(), size,
+            (float)(scale / cn.net.rms.confluxmap.core.tile.ReliefMap.Z_SCALE),
+            circle ? ConfluxConfig.Shape.CIRCLE : ConfluxConfig.Shape.SQUARE, angle));
+    }
+
     /**
      * Tiles are drawn as full LOD-scaled tile quads ({@code 256 << lod} blocks per edge)
      * positioned relative to the player, in a coordinate space whose origin is the minimap

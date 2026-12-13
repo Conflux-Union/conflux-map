@@ -17,7 +17,7 @@ public final class ReliefModesTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext ctx) {
         var cfg=ConfluxMapClient.get().config();
         var before=cfg.copy();
-        try (var fixture=ctx.worldBuilder().create()) {
+        try (var fixture=ctx.worldBuilder().adjustSettings(settings -> settings.setAllowCommands(true)).create()) {
             var server=fixture.getServer();
             server.runCommand("gamemode creative @p");
             server.runCommand("fill -22 70 -12 22 79 12 minecraft:stone");
@@ -64,6 +64,16 @@ public final class ReliefModesTest implements FabricClientGameTest {
             ctx.waitFor(mc -> cn.net.rms.confluxmap.relief.render.gpu.GpuTileBaker.drewFastTile()
                     || GpuBakeCheck.failed(), 2400);
             ctx.takeScreenshot("relief-low-surface");
+            ctx.runOnClient(mc -> map.onClose());
+            ctx.waitFor(mc -> mc.gui.screen() == null);
+            server.runCommand("gamemode spectator @a");
+            server.runCommand("execute in minecraft:the_end run tp @a 512.5 90 0.5");
+            ctx.waitFor(mc -> mc.level != null && mc.level.dimension().equals(net.minecraft.world.level.Level.END)
+                && mc.player != null && mc.player.getX() > 500 && mc.gui.screen() == null
+                && ReliefSession.map() != null && ReliefSession.map().worldChunk(32,0) != null, 1200);
+            server.runCommand("execute in minecraft:the_end run setblock 532 97 10 minecraft:stone");
+            server.runCommand("execute in minecraft:the_end run summon minecraft:pig 532.5 98 10.5 {NoAI:1b}");
+            ReliefInteractionTest.voidAndRadar(ctx);
         } finally {
             ctx.runOnClient(mc -> {
                 cfg.reliefDefaultView=before.reliefDefaultView;
@@ -72,6 +82,8 @@ public final class ReliefModesTest implements FabricClientGameTest {
                 cfg.reliefFogOfWar=before.reliefFogOfWar;
                 cfg.reliefFancy=before.reliefFancy;
                 cfg.reliefGpuBaking=before.reliefGpuBaking;
+                cfg.radarEnabled=before.radarEnabled;
+                cfg.radarShowPassive=before.radarShowPassive;
             });
         }
     }
