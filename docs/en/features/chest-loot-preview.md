@@ -24,7 +24,7 @@ Loot preview covers vanilla structures whose chests are placed at fixed, seed-de
 |---|---|
 | Desert Pyramid, Jungle Temple, Igloo, Shipwreck | Villages, Ocean Ruins, Woodland Mansions |
 | Pillager Outpost, Ruined Portal (Nether variants from 1.18.2+), Buried Treasure | Ancient Cities, Mineshafts, Trial Chambers, Monster Rooms |
-| Nether Fortress, Bastion Remnant, End City, Stronghold, Abandoned Camp (`26.3`) | — |
+| Nether Fortress, Bastion Remnant, End City, Stronghold, Abandoned Camp (`26.3+`) | — |
 
 !!! warning "Datapack Limitation"
     Only vanilla loot tables are supported. Loot tables modified by datapacks are not predicted; unsimulatable chests still display their block coordinates and loot table name.

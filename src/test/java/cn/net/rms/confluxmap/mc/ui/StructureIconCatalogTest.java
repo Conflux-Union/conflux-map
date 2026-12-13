@@ -60,6 +60,37 @@ class StructureIconCatalogTest {
     }
 
     @Test
+    void customStructureBordersRespectColorsThicknessAndDisabledState() {
+        final int candidateArgb = 0xFFE5A02B;
+        final int verifiedArgb = 0xFF37C9D6;
+
+        assertEquals(
+            candidateArgb,
+            StructureMarkerRenderer.borderColor(
+                StructureIndex.State.CANDIDATE, false, candidateArgb, verifiedArgb
+            )
+        );
+        assertEquals(
+            verifiedArgb,
+            StructureMarkerRenderer.borderColor(
+                StructureIndex.State.VERIFIED, false, candidateArgb, verifiedArgb
+            )
+        );
+        final int hovered = StructureMarkerRenderer.borderColor(
+            StructureIndex.State.CANDIDATE, true, candidateArgb, verifiedArgb
+        );
+        assertNotEquals(candidateArgb, hovered);
+        assertEquals(0xFF000000, hovered & 0xFF000000);
+
+        assertEquals(0f, StructureMarkerRenderer.iconInset(false, 2));
+        assertEquals(2f, StructureMarkerRenderer.iconInset(true, 1));
+        assertEquals(3f, StructureMarkerRenderer.iconInset(true, 2));
+        assertEquals(4f, StructureMarkerRenderer.iconInset(true, 3));
+        assertEquals(2f, StructureMarkerRenderer.iconInset(true, 0));
+        assertEquals(4f, StructureMarkerRenderer.iconInset(true, 99));
+    }
+
+    @Test
     void visibleVariantsUseDistinctVanillaTextures() {
         assertNotEquals(
             StructureIconCatalog.icon(StructureIndex.StructureType.VILLAGE, 0),

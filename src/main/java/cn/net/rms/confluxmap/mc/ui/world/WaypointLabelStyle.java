@@ -2,11 +2,11 @@ package cn.net.rms.confluxmap.mc.ui.world;
 
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.util.Argb;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.mc.ui.WaypointMarkerRenderer;
 import net.minecraft.client.font.TextRenderer;
-import net.minecraft.util.math.MathHelper;
 
 /**
  * Colors, sizes, and reveal constants for the in-world waypoint labels, plus the
@@ -48,7 +48,7 @@ final class WaypointLabelStyle {
     }
 
     static int withAlpha(final int argb, final float alpha) {
-        final int a = Math.round(Argb.alpha(argb) * MathHelper.clamp(alpha, 0f, 1f));
+        final int a = Math.round(Argb.alpha(argb) * Clamp.clamp(alpha, 0f, 1f));
         return (a << 24) | (argb & 0x00FFFFFF);
     }
 
@@ -94,8 +94,8 @@ final class WaypointLabelStyle {
                 nameSuffix,
                 distanceText,
                 Math.max(nameWidth + suffixWidth, distanceWidth) + LABEL_PANEL_PADDING * 2f,
-                MathHelper.clamp(easedProgress / LABEL_TEXT_REVEAL_START, 0f, 1f),
-                MathHelper.clamp(
+                Clamp.clamp(easedProgress / LABEL_TEXT_REVEAL_START, 0f, 1f),
+                Clamp.clamp(
                     (easedProgress - LABEL_TEXT_REVEAL_START) / (1f - LABEL_TEXT_REVEAL_START),
                     0f, 1f
                 )

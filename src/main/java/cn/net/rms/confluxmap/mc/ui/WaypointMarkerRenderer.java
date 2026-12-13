@@ -4,6 +4,7 @@ import cn.net.rms.confluxmap.compat.Ids;
 import cn.net.rms.confluxmap.compat.Regs;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.util.Argb;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
@@ -12,7 +13,6 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.item.ItemStack;
-import net.minecraft.util.math.MathHelper;
 
 /**
  * VoxelMap-style waypoint marker drawing shared by {@code MinimapHudRenderer} and
@@ -268,7 +268,7 @@ public final class WaypointMarkerRenderer {
     }
 
     private static int withAlpha(final int argb, final float alpha) {
-        final int a = Math.round(Argb.alpha(argb) * MathHelper.clamp(alpha, 0f, 1f));
+        final int a = Math.round(Argb.alpha(argb) * Clamp.clamp(alpha, 0f, 1f));
         return (a << 24) | (argb & 0x00FFFFFF);
     }
 }

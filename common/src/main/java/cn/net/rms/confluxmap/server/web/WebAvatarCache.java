@@ -39,10 +39,17 @@ public final class WebAvatarCache {
             return now - started < (result.getNow(null) == null ? MISSING_PROFILE_TTL_NANOS : PROFILE_TTL_NANOS);
         }
     }
-    private final HttpClient client = HttpClient.newBuilder()
+    private static final HttpClient SHARED_CLIENT = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5))
         .followRedirects(HttpClient.Redirect.NEVER)
+        .executor(java.util.concurrent.Executors.newFixedThreadPool(2, task -> {
+            final Thread thread = new Thread(task, "confluxmap-web-avatar-http");
+            thread.setDaemon(true);
+            return thread;
+        }))
         .build();
+
+    private final HttpClient client = SHARED_CLIENT;
     private final Function<URI, CompletableFuture<byte[]>> loader;
     private final Function<String, CompletableFuture<URI>> profiles;
     private final Map<String, ProfileFace> profileFaces = new LinkedHashMap<>(32, 0.75f, true) {

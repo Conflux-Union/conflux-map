@@ -26,14 +26,26 @@ Predicted tile textures contain time-independent terrain colours. Dynamic day/ni
 applied as one render-time tint across the whole predicted plane, so composition order cannot leave
 adjacent tiles at different brightness levels.
 
-Recent composed prediction tiles also form a bounded CPU mip cache. One coarse tile is rebuilt
-recursively from four complete lower-LOD children with the captured map's alpha-weighted 2x2 box
-filter. The cached result includes committed correction colours plus biome/surface cursor metadata;
-changing any child invalidates every cached ancestor. A bounded background reducer can rebuild a
-coarse tile from persisted correction children even when the required fine tiles exceed the CPU
-LRU; it promotes each four-child group immediately instead of retaining the whole fine coverage.
-Local deterministic prediction has no wall-clock expiry inside a world session. Skipping companion
-work is stricter: every contributing child must carry a final server validation no older than 30
+Prediction keeps two bounded CPU caches, and both are plane stores rather than pixel stores. The
+derived-plane cache holds one entry per tile: the packed surface kind/height plane, fluid depths,
+biomes, block light, and the correction planes - all parameter-independent, so pixels are re-shaded
+at read time through the same composer call a fresh composition makes, and map colour style,
+daylight, gamma, and the view mode can never stale an entry. The sampled-baseline cache holds the
+directly sampled planes, keyed by session token, reload generation, seed, game version, world
+preset, flat-world baseline, quadrant layout, Nether Y, and the serving engine, so a derived
+eviction or an expired correction window does not re-pay the sampler. Each cache is bounded by a
+per-quality-preset byte budget with plain least-recently-used eviction and no entry clamp - 16.2 /
+32.4 / 64.8 / 129.6 / 259.2 MiB sampled and 20.7 / 41.4 / 82.8 / 165.6 / 331.2 MiB derived for
+ULTRA_PERFORMANCE, PERFORMANCE, BALANCED, QUALITY, and ULTRA_QUALITY, each budget sized on a
+measured per-entry cost (the sample worst case, the uncorrected derived entry) - so the 512- and
+1024-tile tiers pass through unscaled. Presentation changes (colour style, void colour, lighting,
+view mode) bump an input version and re-shade without clearing either cache, and a manual reload
+is a re-shade, not a cache clear. Reducing lower-LOD children into a parent writes the derived
+cache only: the parent's texture comes from a scheduled compose that re-shades the planes just
+written, never from a direct upload. A bounded background reducer can rebuild a coarse tile from
+persisted correction children when the required fine tiles are no longer resident. Local
+deterministic prediction has no wall-clock expiry inside a world session. Skipping companion work
+is stricter: every contributing child must carry a final server validation no older than 30
 minutes. Progressive, missing, future-dated, expired, or persistently invalidated entries cannot
 suppress a request.
 

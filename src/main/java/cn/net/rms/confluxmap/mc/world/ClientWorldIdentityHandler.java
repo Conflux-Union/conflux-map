@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.mc.world;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
+import java.util.OptionalLong;
 import net.minecraft.text.Text;
 
 /**
@@ -20,6 +21,10 @@ public final class ClientWorldIdentityHandler {
     }
 
     public static void gameJoin(final long seedHash) {
+        gameJoin(OptionalLong.of(seedHash));
+    }
+
+    public static void gameJoin(final OptionalLong seedHash) {
         final ClientMultiworldService current = service;
         if (current != null) {
             try {
@@ -31,6 +36,10 @@ public final class ClientWorldIdentityHandler {
     }
 
     public static void respawn(final long seedHash) {
+        respawn(OptionalLong.of(seedHash));
+    }
+
+    public static void respawn(final OptionalLong seedHash) {
         final ClientMultiworldService current = service;
         if (current != null) {
             try {

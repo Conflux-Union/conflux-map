@@ -52,7 +52,7 @@ class BiomeTableTest {
         // Swamp.
         6, 134,
         // Modern Overworld biomes with distinct numeric ids.
-        174, 175, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188,
+        174, 175, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189,
         // The Nether.
         8, 170, 171, 172, 173,
         // The End.
@@ -84,8 +84,8 @@ class BiomeTableTest {
 
     @Test
     void expectedIdCountMatchesTheDocumentedTotal() {
-        // 80 distinct Overworld ids across supported versions + 5 Nether + 5 End ids.
-        assertEquals(90, EXPECTED_IDS.size());
+        // 81 distinct Overworld ids across supported versions + 5 Nether + 5 End ids.
+        assertEquals(91, EXPECTED_IDS.size());
     }
 
     @Test
@@ -106,7 +106,7 @@ class BiomeTableTest {
     void nonGrassGroundsAreImmuneToGrassSampling() {
         // Badlands family, mushroom fields, stone shore, stony peaks, cave floors: their real
         // ground is terracotta/mycelium/stone, so the live-sampled grass tint must not apply.
-        for (final int id : new int[] {37, 38, 39, 165, 166, 167, 14, 15, 25, 182, 174, 183}) {
+        for (final int id : new int[] {37, 38, 39, 165, 166, 167, 14, 15, 25, 182, 174, 183, 189}) {
             assertFalse(BiomeTable.get(id).grassTinted(), "biome " + id + " must keep a fixed ground color");
         }
         assertTrue(BiomeTable.get(1).grassTinted(), "plains ground must stay grass-tinted");

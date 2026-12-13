@@ -30,11 +30,6 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.ClickableWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.render.GameRenderer;
-//#if MC>=12108
-//$$ import net.minecraft.client.gl.RenderPipelines;
-//#elseif MC>=12103
-//$$ import net.minecraft.client.render.RenderLayer;
-//#endif
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;

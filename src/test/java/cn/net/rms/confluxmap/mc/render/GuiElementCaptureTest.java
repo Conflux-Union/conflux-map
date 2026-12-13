@@ -9,7 +9,11 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 //$$ import java.lang.reflect.Proxy;
 //$$ import java.util.ArrayList;
 //$$ import java.util.List;
+//#if MC>=260400
+//$$ import net.minecraft.client.gui.GuiPipeline;
+//#else
 //$$ import net.minecraft.client.gl.RenderPipelines;
+//#endif
 //$$ import net.minecraft.client.gui.ScreenRect;
 //$$ import net.minecraft.client.gui.render.state.GuiRenderState;
 //$$ import net.minecraft.client.gui.render.state.SimpleGuiElementRenderState;
@@ -47,7 +51,11 @@ final class GuiElementCaptureTest {
     //$$
     //$$     assertEquals(1, state.elements.size());
     //$$     final SimpleGuiElementRenderState element = state.elements.get(0);
+    //#if MC>=260400
+    //$$     assertSame(GuiPipeline.DEFAULT, element.pipeline());
+    //#else
     //$$     assertSame(RenderPipelines.GUI, element.pipeline());
+    //#endif
     //$$     assertEquals(new ScreenRect(10, 20, 30, 40), element.bounds());
     //$$ }
     //$$

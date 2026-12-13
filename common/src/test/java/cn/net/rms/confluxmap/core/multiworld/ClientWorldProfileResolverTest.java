@@ -75,6 +75,19 @@ class ClientWorldProfileResolverTest {
     }
 
     @Test
+    void proxyJoinWithoutASeedHashStaysAmbiguousInsteadOfMatchingTheDepartedWorld() {
+        final ClientWorldProfileResolver resolver = resolver();
+        final ClientWorldObservation shared = noSeed("vanilla", "commands-a", "dimensions-a");
+        resolver.resolve(SERVER, shared);
+
+        final ClientWorldResolution switched = resolver.resolveAfterProxyWorldJoin(
+            SERVER, OptionalLong.empty(), shared
+        );
+
+        assertEquals(ClientWorldResolution.State.AMBIGUOUS, switched.state());
+    }
+
+    @Test
     void manualCorrectionMovesTheObservationToTheSelectedProfile() {
         final ClientWorldProfileResolver resolver = resolver();
         final ClientWorldObservation firstWorld = observation(11L, "survival");

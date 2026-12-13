@@ -1,8 +1,8 @@
 package cn.net.rms.confluxmap.mc.ui.world;
 
 import cn.net.rms.confluxmap.core.util.Argb;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import net.minecraft.client.util.math.MatrixStack;
-import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 /**
@@ -53,8 +53,8 @@ final class WaypointBeamPainter {
         final double maxDistance,
         final float visibilityAlpha
     ) {
-        final float nearFade = (float) MathHelper.clamp(horizontalDistance / BEAM_NEAR_FADE_BLOCKS, 0.0, 1.0);
-        final float farFactor = (float) MathHelper.clamp(1.0 - horizontalDistance / maxDistance, 0.0, 1.0);
+        final float nearFade = (float) Clamp.clamp(horizontalDistance / BEAM_NEAR_FADE_BLOCKS, 0.0, 1.0);
+        final float farFactor = (float) Clamp.clamp(1.0 - horizontalDistance / maxDistance, 0.0, 1.0);
         final float intensify = BEAM_FAR_FLOOR + (1f - BEAM_FAR_FLOOR) * farFactor;
         final float alpha = BEAM_CORE_ALPHA * nearFade * intensify * visibilityAlpha;
         if (alpha <= 0.01f) {

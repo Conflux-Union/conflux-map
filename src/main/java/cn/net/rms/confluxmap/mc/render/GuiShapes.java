@@ -7,7 +7,10 @@ import java.util.Optional;
 //#if MC>=260100
 //$$ import com.mojang.blaze3d.pipeline.ColorTargetState;
 //#endif
-//#if MC>=12105
+//#if MC>=260400
+//$$ import net.minecraft.client.gui.GuiPipeline;
+//$$ import net.minecraft.client.renderer.pipeline.variant.GuiRenderPipelineVariant;
+//#elseif MC>=12105
 //$$ import com.mojang.blaze3d.pipeline.RenderPipeline;
 //#if MC>=260100 && MC<260200
 //$$ import com.mojang.blaze3d.shaders.UniformType;
@@ -44,7 +47,15 @@ import net.minecraft.util.math.Vec3f;
  * copy across every supported Minecraft version.
  */
 public final class GuiShapes {
-    //#if MC>=12105
+    //#if MC>=260400
+    //$$ private static final GuiPipeline GUI_PIPELINE = GuiPipeline.DEFAULT;
+    //$$ private static final GuiPipeline GUI_TEXTURED_PIPELINE = GuiPipeline.TEXTURED;
+    //$$ private static final GuiPipeline GUI_PRESERVE_DESTINATION_ALPHA =
+    //$$     createGuiPreserveDestinationAlphaPipeline();
+    //$$ private static final GuiPipeline GUI_REPLACE = createGuiReplacePipeline();
+    //#elseif MC>=12105
+    //$$ private static final RenderPipeline GUI_PIPELINE = RenderPipelines.GUI;
+    //$$ private static final RenderPipeline GUI_TEXTURED_PIPELINE = RenderPipelines.GUI_TEXTURED;
     //$$ private static final RenderPipeline GUI_PRESERVE_DESTINATION_ALPHA =
     //$$     createGuiPreserveDestinationAlphaPipeline();
     //$$ private static final RenderPipeline GUI_REPLACE = createGuiReplacePipeline();
@@ -123,7 +134,7 @@ public final class GuiShapes {
         //$$ mesh.tintedVertex(model, x + width, y + height, 0, u1, v1, 1f, 1f, 1f, 1f);
         //$$ mesh.tintedVertex(model, x + width, y, 0, u1, v0, 1f, 1f, 1f, 1f);
         //$$ mesh.tintedVertex(model, x, y, 0, u0, v0, 1f, 1f, 1f, 1f);
-        //$$ mesh.drawGui(RenderPipelines.GUI_TEXTURED);
+        //$$ mesh.drawGui(GUI_TEXTURED_PIPELINE);
         //#else
         final Mesh mesh = Mesh.begin(Mesh.Mode.QUADS, VertexFormats.POSITION_TEXTURE);
         mesh.vertex(model, x, y + height, 0).texture(u0, v1).next();
@@ -171,7 +182,7 @@ public final class GuiShapes {
         mesh.tintedVertex(model, x + width, y, 0, u1, v0, r, g, b, a);
         mesh.tintedVertex(model, x, y, 0, u0, v0, r, g, b, a);
         //#if MC>=12105
-        //$$ mesh.drawGui(RenderPipelines.GUI_TEXTURED);
+        //$$ mesh.drawGui(GUI_TEXTURED_PIPELINE);
         //#else
         mesh.draw();
         //#endif
@@ -226,7 +237,7 @@ public final class GuiShapes {
             }
         }
         //#if MC>=12105
-        //$$ mesh.drawGui(RenderPipelines.GUI_TEXTURED);
+        //$$ mesh.drawGui(GUI_TEXTURED_PIPELINE);
         //#else
         mesh.draw();
         //#endif
@@ -316,7 +327,7 @@ public final class GuiShapes {
 
     private static void drawGuiTexturedMesh(final Mesh mesh) {
         //#if MC>=12105
-        //$$ mesh.drawGui(RenderPipelines.GUI_TEXTURED);
+        //$$ mesh.drawGui(GUI_TEXTURED_PIPELINE);
         //#else
         mesh.draw();
         //#endif
@@ -356,7 +367,7 @@ public final class GuiShapes {
             );
         }
         //#if MC>=12105
-        //$$ mesh.drawGui(RenderPipelines.GUI_TEXTURED);
+        //$$ mesh.drawGui(GUI_TEXTURED_PIPELINE);
         //#else
         mesh.draw();
         //#endif
@@ -422,7 +433,7 @@ public final class GuiShapes {
         //$$ mesh.vertex(model, x1, y1, 0).color(r, g, b, a).next();
         //$$ mesh.vertex(model, x0, y0, 0).color(r, g, b, a).next();
         //$$ mesh.vertex(model, x0, y0, 0).color(r, g, b, a).next();
-        //$$ mesh.drawGui(RenderPipelines.GUI);
+        //$$ mesh.drawGui(GUI_PIPELINE);
         //#else
         // Callers pass either winding, and this immediate path inherits the global cull state
         // (enabled during HUD passes). Disable it for the draw like the disk fan below does.
@@ -491,7 +502,7 @@ public final class GuiShapes {
             bottomLeft
         );
         //#if MC>=12105
-        //$$ mesh.drawGui(RenderPipelines.GUI);
+        //$$ mesh.drawGui(GUI_PIPELINE);
         //#else
         mesh.draw();
         //#endif
@@ -621,7 +632,7 @@ public final class GuiShapes {
         //$$         mesh.tintedVertex(model, centerX, centerY, 0, 0.5f, 0.5f, r, g, b, a);
         //$$     }
         //$$ }
-        //$$ mesh.drawGui(RenderPipelines.GUI_TEXTURED);
+        //$$ mesh.drawGui(GUI_TEXTURED_PIPELINE);
         //#else
         RenderSystem.disableCull();
         if (opaque) {
@@ -700,7 +711,7 @@ public final class GuiShapes {
         //$$     mesh.vertex(model, centerX + cos1 * outerRadius, centerY + sin1 * outerRadius, 0).color(r, g, b, a).next();
         //$$     mesh.vertex(model, centerX + cos0 * outerRadius, centerY + sin0 * outerRadius, 0).color(r, g, b, a).next();
         //$$ }
-        //$$ mesh.drawGui(RenderPipelines.GUI);
+        //$$ mesh.drawGui(GUI_PIPELINE);
         //#else
         for (int i = 0; i <= segments; i++) {
             final double angle = 2.0 * Math.PI * i / segments;
@@ -763,7 +774,7 @@ public final class GuiShapes {
         }
         //#if MC>=12105
         //$$ mesh.drawGui(
-        //$$     preserveDestinationAlpha ? GUI_PRESERVE_DESTINATION_ALPHA : RenderPipelines.GUI
+        //$$     preserveDestinationAlpha ? GUI_PRESERVE_DESTINATION_ALPHA : GUI_PIPELINE
         //$$ );
         //#else
         mesh.draw();
@@ -773,7 +784,24 @@ public final class GuiShapes {
         //#endif
     }
 
-    //#if MC>=12105
+    //#if MC>=260400
+    //$$ private static GuiPipeline createGuiPreserveDestinationAlphaPipeline() {
+    //$$     final ColorTargetState defaults = GuiRenderPipelineVariant.DEFAULT.colorTargetState();
+    //$$     return GuiPipeline.of(new GuiRenderPipelineVariant(
+    //$$         "confluxmap_gui_preserve_destination_alpha",
+    //$$         false,
+    //$$         new ColorTargetState(defaults.blendFunction(), ColorTargetState.WRITE_COLOR)
+    //$$     ));
+    //$$ }
+    //$$
+    //$$ private static GuiPipeline createGuiReplacePipeline() {
+    //$$     return GuiPipeline.of(new GuiRenderPipelineVariant(
+    //$$         "confluxmap_gui_replace",
+    //$$         false,
+    //$$         new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL)
+    //$$     ));
+    //$$ }
+    //#elseif MC>=12105
     //$$ private static RenderPipeline createGuiPreserveDestinationAlphaPipeline() {
     //$$     final RenderPipeline gui = RenderPipelines.GUI;
     //#if MC>=260200
@@ -929,11 +957,17 @@ public final class GuiShapes {
             ? Mesh.beginGui(Mesh.Mode.QUADS, VertexFormats.POSITION_COLOR)
             : Mesh.begin(Mesh.Mode.QUADS, VertexFormats.POSITION_COLOR);
         appendRect(mesh, model, x, y, width, height, reveal(argbColor));
-        //#if MC>=12105
+        //#if MC>=260400
         //$$ if (gui) {
-        //$$     mesh.drawGui(RenderPipelines.GUI);
+        //$$     mesh.drawGui(GUI_PIPELINE);
         //$$ } else {
-        //$$     mesh.draw(RenderPipelines.GUI);
+        //$$     mesh.draw(GUI_PIPELINE.pipeline());
+        //$$ }
+        //#elseif MC>=12105
+        //$$ if (gui) {
+        //$$     mesh.drawGui(GUI_PIPELINE);
+        //$$ } else {
+        //$$     mesh.draw(GUI_PIPELINE);
         //$$ }
         //#else
         mesh.draw();

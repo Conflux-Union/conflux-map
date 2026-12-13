@@ -10,6 +10,7 @@ import cn.net.rms.confluxmap.core.predict.PredictionDimensions;
 import cn.net.rms.confluxmap.core.predict.WorldPreset;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.update.UpdateCheckService;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import cn.net.rms.confluxmap.mc.ui.BiomeLabels;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.ui.MapLayerText;
@@ -30,18 +31,12 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.ClickableWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.render.GameRenderer;
-//#if MC>=12108
-//$$ import net.minecraft.client.gl.RenderPipelines;
-//#elseif MC>=12103
-//$$ import net.minecraft.client.render.RenderLayer;
-//#endif
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.MathHelper;
 import static cn.net.rms.confluxmap.mc.ui.screen.FullscreenMapScreen.*;
 
 /** The informational text readouts around the map edge: dimension, layer, prediction, sync, scale, cursor, update. */
@@ -229,7 +224,7 @@ final class MapInfoLabels {
                 layer, playerY, screen.layerSelector.current().pivotY()
             );
             final BlockPos pos = new BlockPos(
-                blockX, MathHelper.clamp(biomeY, world.getBottomY(), world.getTopY() - 1), blockZ
+                blockX, Clamp.clamp(biomeY, world.getBottomY(), world.getTopY() - 1), blockZ
             );
             if (ClientChunkLookup.isLoaded(world, blockX, blockZ)) {
                 final Identifier biomeId = Regs.biomeIdAt(world, pos);

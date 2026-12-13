@@ -6,6 +6,7 @@ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.tile.TileService;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.world.ClientWorld;
@@ -27,8 +28,9 @@ import net.minecraft.util.math.MathHelper;
  * to 1.0 when the setting or dimension makes the factor pin again - the currently active
  * world's SURFACE tiles are relit via {@link TileService#markSurfaceRelit}, so toggling the
  * setting off promptly clears any existing night-darkening instead of leaving it stale.
- * Gamma bucket changes additionally clear resident textures and prediction mips so layers
- * whose base light tint was baked into stored columns recompose from their gamma-free data.
+ * Gamma bucket changes additionally bump the lighting epochs of both planes, so layers
+ * whose base light tint was baked into stored columns recompose from their gamma-free
+ * data; resident textures stay until each tile's recomposed replacement uploads.
  */
 public final class McDaylightTracker {
     private final MinecraftClient client;
@@ -105,6 +107,6 @@ public final class McDaylightTracker {
         final float skyAngle = sunAngle;
         //#endif
         final float raw = MathHelper.cos(skyAngle) * 2.0f + 0.5f;
-        return MathHelper.clamp(raw, 0f, 1f);
+        return Clamp.clamp(raw, 0f, 1f);
     }
 }

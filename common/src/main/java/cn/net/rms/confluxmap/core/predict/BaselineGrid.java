@@ -74,7 +74,7 @@ public final class BaselineGrid {
         this(0, 0, 0);
     }
 
-    BaselineGrid(final int lod, final int tileOriginX, final int tileOriginZ) {
+    public BaselineGrid(final int lod, final int tileOriginX, final int tileOriginZ) {
         this(lod, tileOriginX, tileOriginZ, NO_SUPERSAMPLING);
     }
 

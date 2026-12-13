@@ -54,7 +54,7 @@ public final class StructureMarkerService {
         this.structureSearchAllowed = structureSearchAllowed;
         this.executors = executors;
         viewportQueries = new StructureViewportQuery(
-            executors.workers(),
+            executors.side(),
             request -> request.index().query(
                 request.minBlockX(),
                 request.maxBlockX(),
@@ -423,7 +423,7 @@ public final class StructureMarkerService {
         }
         return CompletableFuture.supplyAsync(
             () -> lootPreview(marker, mcVersion, seed, nativeDim, flags, generationAtStart),
-            executors.workers()
+            executors.side()
         );
     }
 

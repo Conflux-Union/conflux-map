@@ -1,0 +1,11 @@
+# Mapping file for version 26.3 to 26.4
+# Format: old_version_class new_version_class
+#
+# 26.4 moves RenderPipeline and VertexFormat back into blaze3d and relocates RenderPipelines
+# into the pipeline subpackage. API shape changes (GuiPipeline, RenderPassLayout, DynamicTexture
+# removal, single-arg Screen/Button/Hud extraction, Mth.clamp removal, per-block ChunkAccess.getBiome,
+# CommandBox suggestions, CommonPlayerSpawnInfo without seed) belong in preprocessor branches or
+# compat seams, not here.
+com.mojang.renderpearl.api.pipeline.RenderPipeline com.mojang.blaze3d.pipeline.RenderPipeline
+com.mojang.renderpearl.api.vertex.VertexFormat com.mojang.blaze3d.vertex.VertexFormat
+net.minecraft.client.renderer.RenderPipelines net.minecraft.client.renderer.pipeline.RenderPipelines

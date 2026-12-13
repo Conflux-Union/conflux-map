@@ -48,6 +48,17 @@ final class RowScrollPaneTest {
     }
 
     @Test
+    void scrollingBlursFocusedRowFieldButPreservesSearchField() throws Exception {
+        final RowScrollPane pane = new RowScrollPane(ConfigScreen.ROW_HEIGHT);
+        final Object rowField = focusedTextField();
+        final Object searchField = focusedTextField();
+
+        assertTrue(pane.shouldBlurOnScroll(rowField, searchField));
+        assertFalse(pane.shouldBlurOnScroll(searchField, searchField));
+        assertFalse(pane.shouldBlurOnScroll(NOTHING_FOCUSED, searchField));
+    }
+
+    @Test
     void scrollIsIgnoredWhenTheContentFits() {
         final RowScrollPane pane = new RowScrollPane(ConfigScreen.ROW_HEIGHT);
 

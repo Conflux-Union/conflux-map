@@ -2,6 +2,8 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 //#if MC>=260300
 //$$ import java.util.ArrayList;
@@ -15,11 +17,36 @@ import java.util.function.Consumer;
 //$$ import org.lwjgl.sdl.SDL_DialogFileFilter;
 //$$ import org.lwjgl.system.MemoryUtil;
 //$$ import org.lwjgl.system.Pointer;
+//#else
+import net.minecraft.client.MinecraftClient;
 //#endif
 
 /** Minecraft sets java.awt.headless=true. Use its SDL platform, never an AWT window. */
 final class WaypointImageFilePicker {
     private WaypointImageFilePicker() {}
+    //#if MC<260300
+    private static final AtomicBoolean DIALOG_OPEN = new AtomicBoolean(false);
+
+    private static boolean isMacOs() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
+    }
+
+    private static void openTinyFileDialog(Consumer<List<Path>> success, Consumer<Throwable> failure) {
+        try (var stack = org.lwjgl.system.MemoryStack.stackPush()) {
+            final var filters = stack.pointers(stack.UTF8("*.png"), stack.UTF8("*.jpg"), stack.UTF8("*.jpeg"));
+            final String selected = org.lwjgl.util.tinyfd.TinyFileDialogs.tinyfd_openFileDialog(
+                "PNG / JPEG", "", filters, "PNG / JPEG", true
+            );
+            final List<Path> paths = selected == null ? List.of()
+                : java.util.Arrays.stream(selected.split("\\|")).map(Path::of).toList();
+            MinecraftClient.getInstance().execute(() -> success.accept(paths));
+        } catch (Throwable error) {
+            MinecraftClient.getInstance().execute(() -> failure.accept(error));
+        } finally {
+            DIALOG_OPEN.set(false);
+        }
+    }
+    //#endif
     //#if MC>=260300
     //$$ private static final Set<Dialog> PENDING = ConcurrentHashMap.newKeySet();
     //$$ private static boolean registered;
@@ -65,17 +92,19 @@ final class WaypointImageFilePicker {
         //$$ try { SDLDialog.SDL_ShowOpenFileDialog(dialog.callback, 0, Minecraft.getInstance().getWindow().handle(), dialog.filters, (CharSequence) null, true); }
         //$$ catch (RuntimeException error) { PENDING.remove(dialog); dialog.close(); failure.accept(error); }
         //#else
-        try (var stack = org.lwjgl.system.MemoryStack.stackPush()) {
-            final var filters = stack.pointers(stack.UTF8("*.png"), stack.UTF8("*.jpg"), stack.UTF8("*.jpeg"));
-            final String selected = org.lwjgl.util.tinyfd.TinyFileDialogs.tinyfd_openFileDialog(
-                "PNG / JPEG", "", filters, "PNG / JPEG", true
-            );
-            final List<Path> paths = selected == null ? List.of()
-                : java.util.Arrays.stream(selected.split("\\|")).map(Path::of).toList();
-            success.accept(paths);
-        } catch (RuntimeException error) {
-            failure.accept(error);
+        if (!DIALOG_OPEN.compareAndSet(false, true)) {
+            success.accept(List.of());
+            return;
         }
+        // Cocoa file dialogs must run on the main thread on macOS; Linux/Windows run on a daemon
+        // thread so the Minecraft render and network loop stays alive while the dialog is open.
+        if (isMacOs()) {
+            openTinyFileDialog(success, failure);
+            return;
+        }
+        final Thread picker = new Thread(() -> openTinyFileDialog(success, failure), "confluxmap-file-picker");
+        picker.setDaemon(true);
+        picker.start();
         //#endif
     }
 }

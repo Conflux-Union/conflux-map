@@ -2,7 +2,6 @@ package cn.net.rms.confluxmap.mc.render;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 //#if MC>=12105
-//$$ import com.mojang.blaze3d.pipeline.RenderPipeline;
 //$$ import com.mojang.blaze3d.systems.RenderPass;
 //$$ import net.minecraft.client.gl.Framebuffer;
 //#if MC>=12108
@@ -86,12 +85,14 @@ public final class RenderTargetState {
     //$$ }
     //#endif
 
-    //#if MC>=260300
+    //#if MC>=260300 && MC<260400
     //$$ /**
     //$$  * 26.3 pipelines must be compiled before a render pass accepts them; the game's
     //$$  * fallback cache owns the live compiler and is refreshed on every shader reload.
     //$$  */
-    //$$ static com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline compiled(final RenderPipeline pipeline) {
+    //$$ static com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline compiled(
+    //$$     final com.mojang.renderpearl.api.pipeline.RenderPipeline pipeline
+    //$$ ) {
     //$$     return RenderSystem.fallbackPipelineCache.get(pipeline);
     //$$ }
     //#endif

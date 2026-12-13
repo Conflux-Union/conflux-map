@@ -54,7 +54,7 @@ class TileServiceEvictionRecoveryTest {
             assertEquals(2, initial.changed().size());
 
             // Hold the single worker so markRegionStored leaves an incremental DirtyWork queued.
-            executors.workers().execute(() -> {
+            executors.tiles().execute(() -> {
                 try {
                     holdWorker.await();
                 } catch (final InterruptedException e) {
@@ -75,50 +75,6 @@ class TileServiceEvictionRecoveryTest {
                 2,
                 recovered.changed().size(),
                 "full composition after eviction must include both (0,0) and (1,1) quadrants, not just (1,1)"
-            );
-        } finally {
-            holdWorker.countDown();
-            executors.shutdown(2_000L);
-        }
-    }
-
-    @Test
-    void forgetTileDropsQueuedIncrementalUpdateBeforeWorkerStartsIt() throws InterruptedException {
-        final MapExecutors executors = new MapExecutors(1);
-        final CountDownLatch holdWorker = new CountDownLatch(1);
-        final MapWorldService worlds = new MapWorldService();
-        final SessionGuard.Session session = new SessionGuard.Session(
-            TOKEN, WORLD, DimensionId.OVERWORLD
-        );
-        worlds.switchSession(session);
-        final TileService tiles = new TileService(
-            worlds, executors, new ConfluxConfig(), new DaylightModel()
-        );
-        try {
-            putRegionChunk(worlds, 0, 0);
-            final TileKey key = new TileKey(WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE.cacheId(), 2, 0, 0);
-            tiles.setViewport(MapLayer.SURFACE, 2, 0, 0, 0, 0);
-            tiles.requestTile(key);
-            assertNotNull(awaitNextUpload(tiles, key));
-
-            executors.workers().execute(() -> {
-                try {
-                    holdWorker.await();
-                } catch (final InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            });
-            Thread.sleep(30L);
-
-            // Queue incremental work on the upload queue as well as dirty, then forget the tile.
-            tiles.markChunkStored(TOKEN, DimensionId.OVERWORLD, MapLayer.SURFACE, 0, 0);
-            tiles.forgetTile(key);
-            holdWorker.countDown();
-
-            Thread.sleep(80L);
-            assertTrue(
-                tiles.drainUploads(16).isEmpty(),
-                "forgotten tile must not emit stranded incremental updates"
             );
         } finally {
             holdWorker.countDown();

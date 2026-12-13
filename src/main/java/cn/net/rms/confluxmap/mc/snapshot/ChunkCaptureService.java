@@ -453,7 +453,7 @@ public final class ChunkCaptureService {
             }
         }
         if (!captured.isEmpty()) {
-            executors.workers().execute(() -> storeSnapshots(captured));
+            executors.tiles().execute(() -> storeSnapshots(captured));
         }
         final RegionDiskCache cache = regionCache.current();
         if (cache != null) {

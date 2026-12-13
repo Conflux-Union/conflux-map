@@ -1,7 +1,7 @@
 # Paper companion
 
 The standalone `confluxmap-paper` plugin provides the same public companion protocols as the
-Fabric server entrypoint. One Paper artifact targets Paper 1.21.1 through 26.3. It is deliberately
+Fabric server entrypoint. One Paper artifact targets Paper 1.21.1 through 26.4. It is deliberately
 separate from the version-specific Fabric client artifacts: bundling Bukkit classes into every
 remapped Fabric jar would enlarge every client download and create avoidable class-loading and
 compatibility surfaces.
@@ -14,7 +14,7 @@ compatibility surfaces.
 4. Start the server once to create `config/confluxmap/server.json`, then adjust the opt-in policy.
 
 For local development, run `./gradlew :paper:runServer`. The task builds the plugin, downloads a
-Paper 1.21.1 development server, installs the new jar, and keeps its disposable state under the
+Paper 26.4 development server, installs the new jar, and keeps its disposable state under the
 ignored `paper/run/` directory. The first invocation writes `paper/run/eula.txt`; review the
 Minecraft EULA, change that file to `eula=true`, and invoke the task again.
 

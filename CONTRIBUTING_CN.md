@@ -15,7 +15,7 @@
 
 ## 环境搭建
 
-需要 Git 和 JDK 21 或更高版本。Minecraft、映射表、Fabric API，以及 26.x 构建所需的 JDK 25 工具链均由 Gradle 按需下载。
+需要 Git 和 JDK 25 或更高版本。Minecraft、映射表、Fabric API，以及旧版本构建所需的 JDK 17/21 工具链均由 Gradle 按需下载。
 
 ```sh
 git clone --recursive https://github.com/Conflux-Union/conflux-map

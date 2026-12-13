@@ -37,8 +37,8 @@ class TileServiceUploadQueueTest {
         final Fixture fixture = new Fixture();
         final CountDownLatch release = new CountDownLatch(1);
         try {
-            for (int worker = 0; worker < fixture.executors.workerCount(); worker++) {
-                fixture.executors.workers().execute(() -> {
+            for (int worker = 0; worker < fixture.executors.tileThreads(); worker++) {
+                fixture.executors.tiles().execute(() -> {
                     try {
                         release.await();
                     } catch (final InterruptedException e) {
@@ -47,14 +47,14 @@ class TileServiceUploadQueueTest {
                 });
             }
             fixture.tiles.setViewport(
-                MapLayer.SURFACE, 0, 0, fixture.executors.workerCount() - 1, 0, 0
+                MapLayer.SURFACE, 0, 0, fixture.executors.tileThreads() - 1, 0, 0
             );
-            for (int tileX = 0; tileX < fixture.executors.workerCount(); tileX++) {
+            for (int tileX = 0; tileX < fixture.executors.tileThreads(); tileX++) {
                 fixture.tiles.requestTile(fixture.key(0, tileX, 0));
             }
 
             assertEquals(
-                fixture.executors.workerCount(),
+                fixture.executors.tileThreads(),
                 fixture.tiles.inFlightCountForTest(),
                 "publishing a viewport must retain worker-pool parallelism"
             );
@@ -120,14 +120,18 @@ class TileServiceUploadQueueTest {
     }
 
     @Test
-    void lightingReloadDropsQueuedCompositions() {
+    void lightingReloadKeepsQueuedCompositions() {
         final Fixture fixture = new Fixture();
         try {
             fixture.tiles.submitUpload(TileUpdate.fullTile(fixture.key(0, 0, 0), blankTile()));
 
             fixture.tiles.reloadLighting();
 
-            assertTrue(fixture.tiles.drainUploads(1).isEmpty());
+            assertEquals(
+                fixture.key(0, 0, 0),
+                fixture.tiles.drainUploads(1).get(0).key(),
+                "a reload re-shades in place; the queued upload survives for the render thread"
+            );
         } finally {
             fixture.close();
         }

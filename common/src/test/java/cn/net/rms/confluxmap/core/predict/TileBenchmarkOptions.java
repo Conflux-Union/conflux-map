@@ -4,22 +4,24 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * System-property configuration of {@link WaveCompositionBenchmarkTest}: fixed-seed/origin
- * scenarios, viewport filters, round counts, and backend ordering, all with the historical
- * defaults baked in so an unconfigured run reproduces the original matrix. Garbage input falls
- * back to the default per field (with a note on stdout) instead of failing the run - a benchmark
- * harness should measure, not reject.
+ * System-property configuration of {@link TileCompositionBenchmarkTest}: fixed-seed/origin
+ * scenarios, viewport filters, round counts, backend ordering, and pool sizing, all with the
+ * historical defaults baked in so an unconfigured run reproduces the original matrix. Garbage
+ * input falls back to the default per field (with a note on stdout) instead of failing the run -
+ * a benchmark harness should measure, not reject.
  *
  * <p>Properties: {@code confluxmap.bench.scenario} ({@code coast}/{@code inland}/{@code mixed}
  * pin seed+origin together), {@code confluxmap.bench.seed}, {@code confluxmap.bench.originX},
  * {@code confluxmap.bench.originZ} (tile coordinates of the viewport square's corner),
  * {@code confluxmap.bench.lods}, {@code confluxmap.bench.sides} (comma-separated),
  * {@code confluxmap.bench.rounds} (measured rounds per cell), {@code confluxmap.bench.warmup},
- * and {@code confluxmap.bench.order} ({@code gpu-first}, the historical order, or {@code
- * cpu-first} to alternate the leg order across independent trials). An explicit seed or origin
- * always beats the scenario preset.
+ * {@code confluxmap.bench.order} ({@code gpu-first}, the historical order, or {@code cpu-first}
+ * to alternate the leg order across independent trials), {@code confluxmap.bench.workers} (size
+ * of both worker pools, clamped into 1..64), and {@code confluxmap.bench.sideLoad} (CPU-bound
+ * tasks held on the side pool during a measured round, clamped into 0..64). An explicit seed
+ * or origin always beats the scenario preset.
  */
-final class WaveBenchmarkOptions {
+final class TileBenchmarkOptions {
     /** A named fixed (seed, origin) pairing; {@code default} is the historical benchmark cell. */
     record Scenario(String name, long seed, int originTileX, int originTileZ) {
     }
@@ -43,7 +45,7 @@ final class WaveBenchmarkOptions {
 
     private static final String PREFIX = "confluxmap.bench.";
 
-    private WaveBenchmarkOptions() {
+    private TileBenchmarkOptions() {
     }
 
     static Scenario scenario() {
@@ -55,7 +57,7 @@ final class WaveBenchmarkOptions {
         if (preset != null) {
             return preset;
         }
-        System.out.println("[wave-bench] unknown scenario \"" + name + "\", using default");
+        System.out.println("[tile-bench] unknown scenario \"" + name + "\", using default");
         return DEFAULT_SCENARIO;
     }
 
@@ -115,6 +117,16 @@ final class WaveBenchmarkOptions {
         return bounded("warmup", 1, 0, 100);
     }
 
+    /** Size of both worker pools. */
+    static int workers() {
+        return poolSize("workers", 6, 1, 64);
+    }
+
+    /** Side-pool tasks held busy during a measured round. */
+    static int sideLoad() {
+        return poolSize("sideLoad", 0, 0, 64);
+    }
+
     /** False = the historical GPU-leg-first order; true alternates it across independent runs. */
     static boolean cpuFirst() {
         final String raw = System.getProperty(PREFIX + "order");
@@ -138,6 +150,25 @@ final class WaveBenchmarkOptions {
         return fallback;
     }
 
+    /**
+     * Pool-size parse of the same shape as {@link #bounded}: garbage falls back to the default,
+     * but a parsed value clamps into {@code [min, max]} instead of falling back, so
+     * {@code workers=0} means one worker and {@code workers=100000} means the cap - a benchmark
+     * run must not build an unbounded pool.
+     */
+    private static int poolSize(final String key, final int fallback, final int min, final int max) {
+        final String raw = System.getProperty(PREFIX + key);
+        if (raw == null) {
+            return fallback;
+        }
+        try {
+            return Math.min(max, Math.max(min, Integer.parseInt(raw.trim())));
+        } catch (final NumberFormatException e) {
+            note(key, raw);
+            return fallback;
+        }
+    }
+
     /** Comma-separated ints; unparseable entries are skipped, an empty result falls back. */
     private static int[] intList(final String key, final int[] fallback, final int min, final int max) {
         final String raw = System.getProperty(PREFIX + key);
@@ -152,7 +183,7 @@ final class WaveBenchmarkOptions {
                     parsed.add(value);
                 }
             } catch (final NumberFormatException e) {
-                System.out.println("[wave-bench] skipping unparsable " + key + " entry \"" + part + "\"");
+                System.out.println("[tile-bench] skipping unparsable " + key + " entry \"" + part + "\"");
             }
         }
         if (parsed.isEmpty()) {
@@ -167,6 +198,6 @@ final class WaveBenchmarkOptions {
     }
 
     private static void note(final String key, final String raw) {
-        System.out.println("[wave-bench] ignoring unparsable " + key + " \"" + raw + "\", using default");
+        System.out.println("[tile-bench] ignoring unparsable " + key + " \"" + raw + "\", using default");
     }
 }

@@ -138,7 +138,7 @@ final class StructureCandidateScreen extends CandidateQueryScreen<StructureIndex
         scrollOffset = 0;
         rebuild();
         try {
-            ConfluxMapClient.get().executors().workers().execute(() -> {
+            ConfluxMapClient.get().executors().side().execute(() -> {
                 final StructureIndex.CandidateSearch found;
                 try {
                     found = structures.searchCandidates(

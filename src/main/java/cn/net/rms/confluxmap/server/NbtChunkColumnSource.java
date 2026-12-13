@@ -24,7 +24,11 @@ final class NbtChunkColumnSource extends DecodedChunkColumn {
     private static Parsed parse(final NbtCompound root) {
         final boolean legacy = Nbts.hasCompound(root, "Level");
         final NbtCompound level = legacy ? Nbts.compound(root, "Level") : root;
-        final String status = Nbts.string(level, "Status");
+        // 26.4 lowercased the root chunk status key from "Status" to "status".
+        String status = Nbts.string(level, "Status");
+        if (status.isEmpty()) {
+            status = Nbts.string(level, "status");
+        }
         final NbtCompound heightmaps = Nbts.compound(level, "Heightmaps");
         final long[] motionBlocking = Nbts.longArray(heightmaps, "MOTION_BLOCKING");
         final boolean generated = ("full".equals(status) || "minecraft:full".equals(status))

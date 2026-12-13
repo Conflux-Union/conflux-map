@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //#if MC>=260100
 //$$ import cn.net.rms.confluxmap.ConfluxMapClient;
 //$$ import cn.net.rms.confluxmap.compat.MinecraftAccess;
+//$$ import cn.net.rms.confluxmap.compat.Widgets;
 //$$ import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 //$$ import cn.net.rms.confluxmap.core.waypoint.library.*;
 //$$ import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -676,7 +677,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             if (layout.noteY() <= form.imageY() || layout.productY() <= layout.noteY()) throw new AssertionError("Detail rows are out of order");
 //$$             for (var child : screen.children()) {
 //$$                 if (child instanceof net.minecraft.client.gui.components.AbstractWidget button
-//$$                     && button.visible && button.getMessage().getString().equals("+")) {
+//$$                     && Widgets.isVisible(button) && button.getMessage().getString().equals("+")) {
 //$$                     int scale = client.getWindow().getGuiScale();
 //$$                     return new int[]{(button.getX() + 5) * scale, (button.getY() + 5) * scale};
 //$$                 }
@@ -694,7 +695,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             for (var entry : buttons.entrySet()) {
 //$$                 var button = (net.minecraft.client.gui.components.AbstractWidget) entry.getKey();
 //$$                 var data = (WaypointIconSearch.Entry) field(entry.getValue(), "entry");
-//$$                 if (button.visible && data.itemId().equals(item)) {
+//$$                 if (Widgets.isVisible(button) && data.itemId().equals(item)) {
 //$$                     int scale = client.getWindow().getGuiScale();
 //$$                     return new int[]{(button.getX() + 5) * scale, (button.getY() + 5) * scale};
 //$$                 }

@@ -83,6 +83,48 @@ class TileServiceCoverageTest {
         }
     }
 
+    /**
+     * A LOD1 tile composed while one of its two regions is absent recomposes only the missing
+     * quadrant when that region arrives - the incremental payload rides through unchanged, so
+     * the resident quadrant's pixels are never rewritten. {@link
+     * #lodComposeClaimsOnlyResidentQuadrants} is this test's discriminating twin on the compose
+     * side.
+     */
+    @Test
+    void regionArrivalFillsOnlyTheMissingQuadrant() throws InterruptedException {
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final SessionGuard.Session session =
+                new SessionGuard.Session(1L, new WorldIdentity("local", "region-arrival"), DimensionId.OVERWORLD);
+            mapWorlds.switchSession(session);
+            final MapWorld world = mapWorlds.current();
+            world.put(MapLayer.SURFACE, snapshot(8, 8), SampleSource.REAL_LIVE);
+            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+            final TileKey lod1 = new TileKey(session.world(), session.dimension(), MapLayer.SURFACE.cacheId(), 1, 0, 0);
+
+            tiles.setViewport(MapLayer.SURFACE, 1, 0, 0, 0, 0);
+            tiles.requestTile(lod1);
+            assertEquals(
+                List.of(new TileUpdate.Rect(0, 0, HALF, HALF)),
+                drainOne(tiles, lod1).changed(),
+                "only the resident region's quadrant is composed on first demand"
+            );
+
+            // The missing region arrives (its first captured chunk lands); the tile recomposes
+            // incrementally and claims just the quadrant that was absent.
+            world.put(MapLayer.SURFACE, snapshot(16 + 8, 8), SampleSource.REAL_LIVE);
+            tiles.markChunkStored(session.token(), session.dimension(), MapLayer.SURFACE, 16 + 8, 8);
+            assertEquals(
+                List.of(new TileUpdate.Rect(HALF, 0, HALF, HALF)),
+                drainOne(tiles, lod1).changed(),
+                "the arrived region must fill only its own quadrant"
+            );
+        } finally {
+            executors.shutdown(1000L);
+        }
+    }
+
     @Test
     void lod4ChunkInvalidationRecomposesOnlyItsRegion() throws InterruptedException {
         final MapExecutors executors = new MapExecutors();

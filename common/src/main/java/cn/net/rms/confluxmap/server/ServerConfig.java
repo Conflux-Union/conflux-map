@@ -42,63 +42,63 @@ public final class ServerConfig {
      * shared. This is a UI policy, not a secrecy boundary: a client that knows the seed can
      * derive biome locations independently.
      */
-    public boolean allowBiomeMap = true;
+    public volatile boolean allowBiomeMap = true;
     /**
      * Whether cooperating clients may render or search seed-derived structure candidates while
      * the seed is shared. This cannot prevent a modified client from deriving the same data.
      */
-    public boolean allowStructureSearch = true;
+    public volatile boolean allowStructureSearch = true;
     /** Whether the server will serve map corrections (MAP_PATCH). S3 frames the channel; S4 fills it. */
-    public boolean shareCorrections = true;
+    public volatile boolean shareCorrections = true;
     /** Whether clients may see the server's currently loaded chunks and effective ticket levels. */
-    public boolean shareChunkLoadState = false;
+    public volatile boolean shareChunkLoadState = false;
     /**
      * Whether cooperating clients may use entity radar. When enabled, the companion also sends
      * every online player's position; disabling it stops that stream and hides the client radar.
      */
-    public boolean allowEntityRadar = true;
+    public volatile boolean allowEntityRadar = true;
     /**
      * Whether cooperating clients may render the HUD minimap. Honest-client enforcement only,
      * like {@link #allowEntityRadar}: a modified client can ignore it.
      */
-    public boolean allowMinimap = true;
+    public volatile boolean allowMinimap = true;
     /**
      * Whether cooperating clients may open the fullscreen world map (including map export,
      * annotations, and map markers reached through it).
      */
-    public boolean allowWorldMap = true;
+    public volatile boolean allowWorldMap = true;
     /**
      * Whether cooperating clients may use local waypoints: the list and editor screens plus
      * in-world beam/label rendering. Independent of {@link #shareWaypoints}, which governs the
      * server-owned shared catalog.
      */
-    public boolean allowWaypoints = true;
+    public volatile boolean allowWaypoints = true;
     /**
      * Whether cooperating clients may display the seed-prediction underlay. Disabling this hides
      * predicted tiles even on servers that share the seed for map-sync corrections.
      */
-    public boolean allowPrediction = true;
-    public String restrictionMessage = "";
+    public volatile boolean allowPrediction = true;
+    public volatile String restrictionMessage = "";
     /** Whether the server-owned shared waypoint catalog is enabled. */
-    public boolean shareWaypoints = true;
+    public volatile boolean shareWaypoints = true;
     /** Whether non-operators may create and manage shared waypoints they published. */
-    public boolean allowNonOperatorSharedWaypointManagement = true;
+    public volatile boolean allowNonOperatorSharedWaypointManagement = true;
     /** Maximum shared waypoints retained for one world. */
-    public int maxSharedWaypointsPerWorld = SharedWaypointProto.MAX_SNAPSHOT_WAYPOINTS;
+    public volatile int maxSharedWaypointsPerWorld = SharedWaypointProto.MAX_SNAPSHOT_WAYPOINTS;
     /** Maximum shared waypoints published by one player in one world. */
-    public int maxSharedWaypointsPerPlayer = 64;
+    public volatile int maxSharedWaypointsPerPlayer = 64;
     /** Per-player shared-waypoint mutation rate; a small burst is allowed. */
-    public int sharedWaypointMutationsPerMinute = 30;
+    public volatile int sharedWaypointMutationsPerMinute = 30;
     /** One MAP_VIEW_REQ carries at most this many tiles. */
-    public int maxTilesPerRequest = Proto.DEFAULT_MAX_TILES_PER_REQ;
+    public volatile int maxTilesPerRequest = Proto.DEFAULT_MAX_TILES_PER_REQ;
     /** Per-player cap on tiles queued for paced delivery; defaults to one full subscribed viewport. */
-    public int maxPendingTilesPerPlayer = Proto.MAX_MAP_SYNC_VIEW_TILES;
+    public volatile int maxPendingTilesPerPlayer = Proto.MAX_MAP_SYNC_VIEW_TILES;
     /** Per-player token-bucket rate, bytes/sec. */
-    public int maxBytesPerSecondPerPlayer = Proto.DEFAULT_MAX_BYTES_PER_SEC;
+    public volatile int maxBytesPerSecondPerPlayer = Proto.DEFAULT_MAX_BYTES_PER_SEC;
     /** Per-player minimum spacing between MAP_VIEW_REQ packets, milliseconds. */
-    public int minRequestIntervalMs = Proto.DEFAULT_MIN_REQ_INTERVAL_MS;
+    public volatile int minRequestIntervalMs = Proto.DEFAULT_MIN_REQ_INTERVAL_MS;
     /** Global live-summary refresh budget in chunks/sec. */
-    public int maxChunkSummariesPerSecond = 4_000;
+    public volatile int maxChunkSummariesPerSecond = 4_000;
     /** Loopback-only HTTP map by default; remote exposure still requires an explicit safe setup. */
     public WebMapConfig webMap = new WebMapConfig();
 

@@ -192,7 +192,10 @@ public final class Regs {
         final int y,
         final int z
     ) {
-        //#if MC>=11903
+        //#if MC>=260400
+        //$$ // 26.4 stores per-block biomes in each section and queries them directly in block coords.
+        //$$ return chunk.getBiome(x, y, z).unwrapKey().map(ResourceKey::identifier).orElse(null);
+        //#elseif MC>=11903
         //$$ return chunk.getBiomeForNoiseGen(x >> 2, y >> 2, z >> 2).getKey().map(RegistryKey::getValue).orElse(null);
         //#elseif MC>=11800
         //$$ return biomes(world).getId(chunk.getBiomeForNoiseGen(x >> 2, y >> 2, z >> 2).value());

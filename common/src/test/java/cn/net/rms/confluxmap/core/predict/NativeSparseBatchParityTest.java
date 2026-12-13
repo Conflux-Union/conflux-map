@@ -36,7 +36,7 @@ class NativeSparseBatchParityTest {
     private static final long SEED = 146008555L;
     private static final int LOD2 = 2;
     private static final int LOD4 = 4;
-    /** Probe-picked waterline and mixed scenes for this seed (WaveBenchmarkOptions' presets). */
+    /** Probe-picked waterline and mixed scenes for this seed (TileBenchmarkOptions' presets). */
     private static final int COAST_X = -32;
     private static final int COAST_Z = -16;
     private static final int MIXED_X = -288;

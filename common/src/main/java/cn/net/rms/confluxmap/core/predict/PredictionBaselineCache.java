@@ -2,28 +2,38 @@ package cn.net.rms.confluxmap.core.predict;
 
 import cn.net.rms.confluxmap.core.model.TileKey;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 
 /**
  * Bounded, exact native baselines independent of server corrections and their validation times.
  * Only directly sampled planes enter this cache; reduced child coverage must remain in the mip
- * cache, whose correction invalidation and freshness rules are deliberately separate.
+ * cache, whose correction invalidation and freshness rules are deliberately separate. The bound
+ * is a byte budget with plain LRU eviction: per-entry bytes are computed from the cached planes,
+ * and budgets are sized on the measured per-entry worst case.
  */
-final class PredictionBaselineCache {
-    static final int DEFAULT_MIN_TILES = 32;
-    static final int MAX_TILES = 256;
+public final class PredictionBaselineCache {
+    /**
+     * Measured worst case per entry (HotSpot Java 16, compressed oops): fixed planes 133,320 B,
+     * plus both RLE planes raw at 66,584 B (fluid over 258^2 cells) and 65,552 B (biomes over
+     * 256^2 pixels). Budgets are sized on this ceiling, not on the measured mean.
+     */
+    public static final long SAMPLE_ENTRY_BYTES = 265_456L;
+
+    /** Key 64 + TileKey 40 + Planes 24 + 2x GuardedRle 24 bytes around the cached arrays. */
+    private static final long ENTRY_OVERHEAD_BYTES = 176L;
 
     /** Effective serving identities a cache entry can be keyed under; {@code 0} is "no data". */
-    static final int ENGINE_NONE = 0;
-    static final int ENGINE_CPU = 1;
-    static final int ENGINE_GPU = 2;
+    public static final int ENGINE_NONE = 0;
+    public static final int ENGINE_CPU = 1;
+    public static final int ENGINE_GPU = 2;
 
     /**
      * The {@code servingEngine} dimension keeps CPU-reference and FP32-GPU planes apart: the two
      * backends agree only within the recalibrated drift bounds near waterlines, so a hit must
      * reconstruct planes the requesting session's own engine produced, never the other one's.
      */
-    record Key(
+    public record Key(
         TileKey tile, long token, long generation, long seed, int version,
         WorldPreset preset, FlatBaseline flat, QuadrantLayout quadrants, int netherY,
         int servingEngine
@@ -37,8 +47,8 @@ final class PredictionBaselineCache {
      * Compact baseline planes: preserves surface heights and kinds as raw shorts for zero-overhead
      * hillshading, while storing fluid depths and biomes in guarded run-length encoding.
      */
-    record Planes(short[] surfaceKind, GuardedRle fluidRle, GuardedRle biomeRle) {
-        void reconstruct(final BaselineGrid grid, final DerivedGrid derived) {
+    public record Planes(short[] surfaceKind, GuardedRle fluidRle, GuardedRle biomeRle) {
+        public void reconstruct(final BaselineGrid grid, final DerivedGrid derived) {
             PackedSurfacePlane.unpackPlane(surfaceKind, derived.surfaceY, derived.kind);
             decompressFluidZeroAlloc(fluidRle, derived.fluidDepth);
             decompressBiomesZeroAlloc(biomeRle, grid.biomeId);
@@ -46,27 +56,43 @@ final class PredictionBaselineCache {
     }
 
     private final LinkedHashMap<Key, Planes> entries = new LinkedHashMap<>(16, 0.75f, true);
-    private int configuredLimit;
-    private int limit;
+    private long budgetBytes;
 
-    PredictionBaselineCache(final int maxCapacity) {
-        this.configuredLimit = Math.max(1, Math.min(MAX_TILES, maxCapacity));
-        this.limit = Math.min(DEFAULT_MIN_TILES, this.configuredLimit);
+    public PredictionBaselineCache(final long budgetBytes) {
+        if (budgetBytes <= 0) {
+            throw new IllegalArgumentException("prediction baseline cache budget must be positive");
+        }
+        this.budgetBytes = budgetBytes;
     }
 
-    synchronized int limit() {
-        return limit;
+    /** One entry's live bytes: the fixed planes plus the two RLE arrays at their stored length. */
+    static long sampleEntryBytes(final short[] surfaceKind, final GuardedRle fluid, final GuardedRle biome) {
+        return ENTRY_OVERHEAD_BYTES
+            + arrayBytes(surfaceKind.length, Short.BYTES)
+            + arrayBytes(fluid.data().length, Byte.BYTES)
+            + arrayBytes(biome.data().length, Byte.BYTES);
     }
 
-    synchronized int configuredLimit() {
-        return configuredLimit;
+    /** HotSpot array cost (compressed oops): 16-byte header, 8-byte alignment. */
+    private static long arrayBytes(final int length, final int elementBytes) {
+        final long raw = 16L + (long) length * elementBytes;
+        return (raw + 7L) & ~7L;
     }
 
-    synchronized Planes get(final Key key) {
+    public synchronized long budgetForTest() {
+        return budgetBytes;
+    }
+
+    public synchronized void setBudget(final long budgetBytes) {
+        this.budgetBytes = budgetBytes;
+        trim();
+    }
+
+    public synchronized Planes get(final Key key) {
         return entries.get(key);
     }
 
-    synchronized void put(final Key key, final PredictionMipCache.Tile tile) {
+    public synchronized void put(final Key key, final PredictionMipCache.Tile tile) {
         if (tile != null) {
             final GuardedRle fluidRle = compressWithGuard(tile.fluidDepth());
             final GuardedRle biomeRle = compressWithGuard(tile.biomes());
@@ -75,41 +101,28 @@ final class PredictionBaselineCache {
         }
     }
 
-    synchronized void setLimit(final int requestedLimit) {
-        configuredLimit = Math.max(1, Math.min(MAX_TILES, requestedLimit));
-        limit = Math.min(limit, configuredLimit);
-        trim();
-    }
-
-    /**
-     * Dynamically adapts the active baseline cache capacity to the visible viewport plus a buffer
-     * ring (ceil(viewportTiles * 1.5)), bounded by [DEFAULT_MIN_TILES, configuredLimit].
-     * Expansion is instantaneous to avoid LRU thrashing under small GUI scales or 4K screens;
-     * shrinkage is deferred to avoid cache churn during zooming.
-     */
-    synchronized void adaptToViewport(final int activeViewportTiles) {
-        if (activeViewportTiles <= 0) {
-            return;
-        }
-        final int needed = (int) Math.ceil(activeViewportTiles * 1.5);
-        final int target = Math.min(configuredLimit, Math.max(DEFAULT_MIN_TILES, needed));
-        if (target > limit) {
-            limit = target;
-        }
-    }
-
-    synchronized void clear() {
+    public synchronized void clear() {
         entries.clear();
     }
 
-    synchronized int size() {
+    public synchronized int size() {
         return entries.size();
     }
 
     private void trim() {
-        while (entries.size() > limit) {
-            entries.remove(entries.keySet().iterator().next());
+        long used = 0L;
+        for (final Planes planes : entries.values()) {
+            used += entryBytes(planes);
         }
+        final Iterator<Planes> lru = entries.values().iterator();
+        while (used > budgetBytes && lru.hasNext()) {
+            used -= entryBytes(lru.next());
+            lru.remove();
+        }
+    }
+
+    private static long entryBytes(final Planes planes) {
+        return sampleEntryBytes(planes.surfaceKind(), planes.fluidRle(), planes.biomeRle());
     }
 
     static GuardedRle compressWithGuard(final byte[] input) {

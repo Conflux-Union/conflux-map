@@ -111,7 +111,7 @@ static int smoke_type(Piece *pieces, int type, int mc,
     SurfaceNoise endNoise;
     const SurfaceNoise *endNoisePtr = NULL;
     if (type == End_City) {
-        initSurfaceNoise(&endNoise, DIM_END, SEED);
+        initSurfaceNoise(&endNoise, DIM_END, SEED, mc);
         endNoisePtr = &endNoise;
     }
 
@@ -151,7 +151,7 @@ static int smoke_type(Piece *pieces, int type, int mc,
                         piece->name, struct2str(type));
                     return 1;
                 }
-                LootTableContext *ltc = NULL;
+                const LootTableContext *ltc = NULL;
                 // init_loot_table_name returns static singletons for its
                 // generated tables; free_loot_table is only for the JSON
                 // parser path and aborts on these, so never free.
@@ -159,11 +159,13 @@ static int smoke_type(Piece *pieces, int type, int mc,
                     unrollable++;
                     continue;
                 }
-                set_loot_seed(ltc, piece->lootSeeds[c]);
-                generate_loot(ltc);
-                if (ltc->generated_item_count < 0 || ltc->generated_item_count > STACKS_MAX) {
+                LootTableState lootState = {0};
+                set_loot_prng_type(&lootState, JAVA_RANDOM);
+                set_loot_seed(&lootState, piece->lootSeeds[c]);
+                generate_loot(ltc, &lootState);
+                if (lootState.generated_item_count < 0 || lootState.generated_item_count > STACKS_MAX) {
                     fprintf(stderr, "FATAL: %d generated stacks for %s\n",
-                        ltc->generated_item_count, table);
+                        lootState.generated_item_count, table);
                     return 1;
                 }
                 rollable++;
@@ -205,16 +207,18 @@ static void known_answer(void) {
     REQUIRE(piece.chestPoses[0].z > z - 32 && piece.chestPoses[0].z < z + 32);
     REQUIRE(piece.pos.y > 0 && piece.pos.y < 320);
 
-    LootTableContext *ltc = NULL;
+    const LootTableContext *ltc = NULL;
     REQUIRE(init_loot_table_name(&ltc, piece.lootTables[0], mc));
-    set_loot_seed(ltc, piece.lootSeeds[0]);
-    generate_loot(ltc);
+    LootTableState lootState = {0};
+    set_loot_prng_type(&lootState, JAVA_RANDOM);
+    set_loot_seed(&lootState, piece.lootSeeds[0]);
+    generate_loot(ltc, &lootState);
 
     int hasFortune1Book = 0;
-    const int lootCount = ltc->generated_item_count;
+    const int lootCount = lootState.generated_item_count;
     REQUIRE(lootCount >= 0 && lootCount <= STACKS_MAX);
     for (int lootIdx = 0; lootIdx < lootCount; lootIdx++) {
-        const ItemStack itemStack = ltc->generated_items[lootIdx];
+        const ItemStack itemStack = lootState.generated_items[lootIdx];
         printf("  stack %d: %s x%d enchantments=%d\n", lootIdx,
             get_item_name(ltc, itemStack.item), itemStack.count,
             itemStack.enchantment_count);

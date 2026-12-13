@@ -45,7 +45,7 @@ class GpuBenchmarkStoreTest {
         store.save(new GpuBenchmarkStore.Entry(KEY, PredictionBackend.GPU, 1, 2, 3L));
 
         final Stream<GpuBenchmarkStore.Key> mismatches = Stream.of(
-            new GpuBenchmarkStore.Key(2, KEY.cpuBrand, KEY.logicalProcessors, KEY.gpuDevice, KEY.cfxAbi, KEY.baselineAlgo),
+            new GpuBenchmarkStore.Key(KEY.workloadVersion + 1, KEY.cpuBrand, KEY.logicalProcessors, KEY.gpuDevice, KEY.cfxAbi, KEY.baselineAlgo),
             new GpuBenchmarkStore.Key(KEY.workloadVersion, "Other CPU", KEY.logicalProcessors, KEY.gpuDevice, KEY.cfxAbi, KEY.baselineAlgo),
             new GpuBenchmarkStore.Key(KEY.workloadVersion, KEY.cpuBrand, 8, KEY.gpuDevice, KEY.cfxAbi, KEY.baselineAlgo),
             new GpuBenchmarkStore.Key(KEY.workloadVersion, KEY.cpuBrand, KEY.logicalProcessors, "AMD Radeon 780M", KEY.cfxAbi, KEY.baselineAlgo),

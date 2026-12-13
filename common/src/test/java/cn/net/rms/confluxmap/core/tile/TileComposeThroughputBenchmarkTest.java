@@ -47,7 +47,7 @@ class TileComposeThroughputBenchmarkTest {
             );
 
             System.out.println();
-            System.out.println("workers=" + executors.workerCount() + ", regions resident=" + (REGIONS_PER_SIDE * REGIONS_PER_SIDE));
+            System.out.println("workers=" + executors.tileThreads() + ", regions resident=" + (REGIONS_PER_SIDE * REGIONS_PER_SIDE));
 
             final List<TileKey> lod0 = new ArrayList<>();
             for (int z = 0; z < REGIONS_PER_SIDE; z++) {

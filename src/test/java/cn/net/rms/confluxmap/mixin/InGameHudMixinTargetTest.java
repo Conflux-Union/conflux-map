@@ -81,13 +81,17 @@ final class InGameHudMixinTargetTest {
             "renderStatusEffectOverlay"
         );
     }
-    //#elseif MC<260100
+    //#else
     //$$ @Test
     //$$ void statusEffectWrapCapturesTheVanillaOverlayParameters() throws IOException {
     //$$     assertCapturedParamsMatchVanilla(
     //$$         StatusEffectHudMixin.class,
     //$$         "confluxmap$renderStatusEffects",
+    //#if MC>=260100
+    //$$         "extractEffects"
+    //#else
     //$$         "renderStatusEffectOverlay"
+    //#endif
     //$$     );
     //$$ }
     //#endif

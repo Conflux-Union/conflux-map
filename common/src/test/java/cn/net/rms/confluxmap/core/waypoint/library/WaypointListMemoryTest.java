@@ -126,4 +126,14 @@ class WaypointListMemoryTest {
         assertFalse(restored.listPhotoPreview); assertEquals(WaypointListMemory.MapPhotoMode.OFF, restored.waypointPhotoMode); assertFalse(restored.hoverActions);
         assertFalse(restored.sourcePriority); assertFalse(restored.temporaryWaypoint); assertFalse(restored.unknownHeightFallback);
     }
+
+    @Test void invalidOnlyDimensionFallsBackToCurrentWithoutThrowing() {
+        final var invalid = new WaypointListMemory.State("LOCAL", "ONLY", "not a valid dimension", null, "", 0, 0);
+        assertEquals("CURRENT", invalid.dimensionMode());
+        assertNull(invalid.dimension());
+
+        final var valid = new WaypointListMemory.State("LOCAL", "ONLY", "minecraft:the_nether", null, "", 0, 0);
+        assertEquals("ONLY", valid.dimensionMode());
+        assertEquals("minecraft:the_nether", valid.dimension());
+    }
 }

@@ -1,10 +1,19 @@
 package cn.net.rms.confluxmap.server;
 
+//#if MC>=260400
+//$$ // 26.4 requires Commands.argument() to wrap Brigadier types in SerializableArgument.
+//$$ import static net.minecraft.commands.arguments.IntegerArgument.getInteger;
+//$$ import static net.minecraft.commands.arguments.IntegerArgument.integer;
+//$$ import static net.minecraft.commands.arguments.StringArgument.getString;
+//$$ import static net.minecraft.commands.arguments.StringArgument.greedyString;
+//$$ import static net.minecraft.commands.arguments.StringArgument.word;
+//#else
 import static com.mojang.brigadier.arguments.IntegerArgumentType.getInteger;
 import static com.mojang.brigadier.arguments.IntegerArgumentType.integer;
 import static com.mojang.brigadier.arguments.StringArgumentType.getString;
 import static com.mojang.brigadier.arguments.StringArgumentType.greedyString;
 import static com.mojang.brigadier.arguments.StringArgumentType.word;
+//#endif
 import static net.minecraft.server.command.CommandManager.argument;
 import static net.minecraft.server.command.CommandManager.literal;
 
@@ -19,6 +28,7 @@ import cn.net.rms.confluxmap.server.shared.SharedWaypointCommandService;
 import cn.net.rms.confluxmap.server.shared.SharedWaypointService;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.function.Predicate;
 //#if MC>=12108
 //$$ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 //#else
@@ -54,7 +64,7 @@ final class ConfluxMapCommands {
                             getInteger(context, "page")
                         ))))
                     .then(literal("add")
-                        .requires(source -> source.getEntity() instanceof ServerPlayerEntity)
+                        .requires(requirePlayer())
                         .then(argument("name", greedyString()).executes(context -> createHere(
                             companion,
                             context.getSource(),
@@ -69,7 +79,7 @@ final class ConfluxMapCommands {
                                 getString(context, "name")
                             )))))
                     .then(literal("move")
-                        .requires(source -> source.getEntity() instanceof ServerPlayerEntity)
+                        .requires(requirePlayer())
                         .then(argument("id", word()).executes(context -> moveHere(
                             companion,
                             context.getSource(),
@@ -117,36 +127,69 @@ final class ConfluxMapCommands {
                     .then(literal("status").executes(context -> status(
                         companion,
                         context.getSource()
-                    )).requires(source -> MinecraftAccess.hasPermission(source, 2)))
+                    )).requires(requireOperator()))
                     .then(literal("enable")
-                        .requires(source -> MinecraftAccess.hasPermission(source, 2))
+                        .requires(requireOperator())
                         .executes(context -> enable(companion, context.getSource())))
                     .then(literal("disable")
-                        .requires(source -> MinecraftAccess.hasPermission(source, 2))
+                        .requires(requireOperator())
                         .executes(context -> disable(companion, context.getSource()))))
                 .then(literal("performance")
-                    .requires(source -> source.getEntity() instanceof ServerPlayerEntity)
+                    .requires(requirePlayer())
                     .executes(context -> performance(companion, context.getSource())))
                 .then(literal("webmap")
-                    .requires(source -> source.getEntity() instanceof ServerPlayerEntity)
+                    .requires(requirePlayer())
                     .then(literal("hide").executes(context -> webMapPrivacy(
                         companion, context.getSource(), true
                     )))
                     .then(literal("show").executes(context -> webMapPrivacy(
                         companion, context.getSource(), false
                     )))
-                    .then(literal("approve").requires(source -> MinecraftAccess.hasPermission(source,2)).then(argument("image",word()).executes(context -> moderateImage(companion,context.getSource(),getString(context,"image"),"image-approve"))))
-                    .then(literal("reject").requires(source -> MinecraftAccess.hasPermission(source,2)).then(argument("image",word()).executes(context -> moderateImage(companion,context.getSource(),getString(context,"image"),"image-reject"))))
-                    .then(literal("delete-image").requires(source -> MinecraftAccess.hasPermission(source,2)).then(argument("image",word()).executes(context -> moderateImage(companion,context.getSource(),getString(context,"image"),"image-delete"))))
-                    .then(literal("pending-images").requires(source -> MinecraftAccess.hasPermission(source,2)).executes(context -> pendingImages(companion,context.getSource()))))
+                    .then(literal("approve").requires(requireOperator()).then(argument("image",word()).executes(context -> moderateImage(companion,context.getSource(),getString(context,"image"),"image-approve"))))
+                    .then(literal("reject").requires(requireOperator()).then(argument("image",word()).executes(context -> moderateImage(companion,context.getSource(),getString(context,"image"),"image-reject"))))
+                    .then(literal("delete-image").requires(requireOperator()).then(argument("image",word()).executes(context -> moderateImage(companion,context.getSource(),getString(context,"image"),"image-delete"))))
+                    .then(literal("pending-images").requires(requireOperator()).executes(context -> pendingImages(companion,context.getSource()))))
                 .then(literal("fullsync")
-                    .requires(source -> source.getEntity() instanceof ServerPlayerEntity
-                        && MinecraftAccess.hasPermission(source, 2))
+                    .requires(requireOperatorPlayer())
                     .executes(context -> fullSync(companion, context.getSource(), false))
                     .then(literal("cancel").executes(context -> fullSync(
                         companion, context.getSource(), true
                     ))))
         ));
+    }
+
+    /**
+     * 26.4 requires every Brigadier node requirement predicate to be a serializable
+     * {@code PermissionProviderCheck}; player-only commands enforce the player check at execution
+     * time on 26.4+ instead of via an unserializable lambda.
+     */
+    private static Predicate<ServerCommandSource> requireOperator() {
+        //#if MC>=260400
+        //$$ return net.minecraft.commands.Commands.hasPermission(
+        //$$     new net.minecraft.server.permissions.PermissionCheck.Require(
+        //$$         net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER
+        //$$     )
+        //$$ );
+        //#else
+        return source -> MinecraftAccess.hasPermission(source, 2);
+        //#endif
+    }
+
+    private static Predicate<ServerCommandSource> requirePlayer() {
+        //#if MC>=260400
+        //$$ return net.minecraft.server.permissions.PermissionProviderCheck.ALWAYS_PASS.cast();
+        //#else
+        return source -> source.getEntity() instanceof ServerPlayerEntity;
+        //#endif
+    }
+
+    private static Predicate<ServerCommandSource> requireOperatorPlayer() {
+        //#if MC>=260400
+        //$$ return requireOperator();
+        //#else
+        return source -> source.getEntity() instanceof ServerPlayerEntity
+            && MinecraftAccess.hasPermission(source, 2);
+        //#endif
     }
 
     private static int moderateImage(ConfluxMapCompanion companion,ServerCommandSource source,String id,String action){
@@ -210,12 +253,14 @@ final class ConfluxMapCommands {
         final ConfluxMapCompanion companion,
         final ServerCommandSource source,
         final String name
-    ) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+    ) {
+        if (!(source.getEntity() instanceof final ServerPlayerEntity player)) {
+            return error(source, "This command must be run by a player.");
+        }
         final SharedWaypointCommandService commands = commands(companion, source);
         if (commands == null) {
             return error(source, "Shared waypoints are disabled on this server.");
         }
-        final ServerPlayerEntity player = source.getPlayer();
         return result(
             source,
             commands.createHere(actor(source), position(player), name),
@@ -239,14 +284,17 @@ final class ConfluxMapCommands {
         final ConfluxMapCompanion companion,
         final ServerCommandSource source,
         final String id
-    ) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+    ) {
+        if (!(source.getEntity() instanceof final ServerPlayerEntity player)) {
+            return error(source, "This command must be run by a player.");
+        }
         final SharedWaypointCommandService commands = commands(companion, source);
         if (commands == null) {
             return error(source, "Shared waypoints are disabled on this server.");
         }
         return result(
             source,
-            commands.moveHere(actor(source), id, position(source.getPlayer())),
+            commands.moveHere(actor(source), id, position(player)),
             "Shared waypoint moved."
         );
     }
@@ -457,11 +505,13 @@ final class ConfluxMapCommands {
     private static int performance(
         final ConfluxMapCompanion companion,
         final ServerCommandSource source
-    ) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+    ) {
+        if (!(source.getEntity() instanceof final ServerPlayerEntity player)) {
+            return error(source, "This command must be run by a player.");
+        }
         if (!companion.isEnabled()) {
             return error(source, "Conflux Map companion is disabled.");
         }
-        final ServerPlayerEntity player = source.getPlayer();
         final java.util.List<SyncPerformanceMonitor.LodSnapshot> snapshots =
             companion.summaries().performance(player.getUuid());
         for (final String line : SyncPerformanceFormatter.format(
@@ -477,8 +527,10 @@ final class ConfluxMapCommands {
         final ConfluxMapCompanion companion,
         final ServerCommandSource source,
         final boolean hidden
-    ) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        final ServerPlayerEntity player = source.getPlayer();
+    ) {
+        if (!(source.getEntity() instanceof final ServerPlayerEntity player)) {
+            return error(source, "This command must be run by a player.");
+        }
         if (!companion.setWebMapHidden(player.getUuid(), hidden)) {
             return error(source, "Could not save the web-map privacy preference.");
         }

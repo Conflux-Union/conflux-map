@@ -9,7 +9,7 @@ Installing the server companion enables server-wide real-terrain corrections, a 
 ## Installation
 
 - **Fabric server**: Place the matching Conflux Map JAR into the server's `mods/` directory.
-- **Paper server**: Place `confluxmap-paper-<version>.jar` into `plugins/` (supports Paper `1.21.1` through `26.3` — see [Paper companion](../technical/paper-companion.md)).
+- **Paper server**: Place `confluxmap-paper-<version>.jar` into `plugins/` (supports Paper `1.21.1` through `26.4` — see [Paper companion](../technical/paper-companion.md)).
 
 !!! info "Independent Upgrades & Differential Sync"
     Client and server versions can be upgraded independently: matching prediction algorithms use compact differential updates, differing algorithms fall back to full-data updates, and older-protocol clients always retain the basic map service.

@@ -439,4 +439,23 @@ class GpuBenchmarkTest {
             "the CPU leg must measure the default production pool, not the user's tuned pool"
         );
     }
+
+    @Test
+    void multiThreadVerdictComparesWallClockWithoutMultiplyingByThreads(@TempDir final Path tmp) {
+        final SteppingClock clock = new SteppingClock();
+        // Simulate an 8-worker CPU pool whose wall-clock time is 10 ms/tile (same total wall
+        // clock as 10 * TILE_COUNT) versus a slower iGPU at 20 ms/tile. Multiplying cpuElapsed
+        // by workerCount would wrongly let the 2x slower GPU win; comparing wall clocks picks CPU.
+        final TimedWorkload workload = new TimedWorkload(clock, 10, 20);
+        final GpuBenchmark.Outcome outcome = GpuBenchmark.run(context(
+            tmp.resolve("b.json"),
+            new AtomicReference<>(PredictionBackend.AUTO),
+            clock, workload, new Recording(), () -> 0, liveStats("Intel UHD")
+        ));
+
+        assertEquals(GpuBenchmark.Outcome.Result.VERDICT_MEASURED, outcome.result());
+        assertEquals(PredictionBackend.CPU, GpuBackend.autoVerdict());
+        assertEquals(10.0, outcome.cpuMillisPerTile(), 1e-6);
+        assertEquals(20.0, outcome.gpuMillisPerTile(), 1e-6);
+    }
 }

@@ -153,8 +153,7 @@ final class SubBiomeSampling {
         return anchorBiomes;
     }
 
-    /** Anchor-sweep query geometry plus the gathered anchor terrain plane; the shared source for
-     * the per-tile solve and a wave's batched ANCHOR_BIOMES dispatch. */
+    /** Anchor-sweep query geometry plus the gathered anchor terrain plane; the per-tile solve builds its query from it. */
     static OverworldStages.StageQuery planSubBiomeAnchors(
         final int lod,
         final int tileOriginX,

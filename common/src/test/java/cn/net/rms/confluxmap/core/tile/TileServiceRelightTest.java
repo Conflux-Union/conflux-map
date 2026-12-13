@@ -45,6 +45,10 @@ class TileServiceRelightTest {
 
                 tiles.markSurfaceRelit(1L);
 
+                // The bump reaches a node at the next demand refresh (the render loop's
+                // per-frame publish); the test replays that publish.
+                tiles.setViewport(MapLayer.SURFACE, lod, -1, 0, -1, 0);
+
                 final Set<TileKey> uploaded = new HashSet<>();
                 final long deadline = System.nanoTime() + 5_000_000_000L;
                 while (!uploaded.containsAll(expected) && System.nanoTime() < deadline) {

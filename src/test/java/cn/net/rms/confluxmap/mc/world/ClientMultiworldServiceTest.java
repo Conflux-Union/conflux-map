@@ -87,6 +87,44 @@ class ClientMultiworldServiceTest {
     }
 
     @Test
+    void emptySeedInitialJoinResolvesAndSameWorldRespawnKeepsProfileLock() {
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), ids()
+        ));
+        service.onGameJoin(OptionalLong.empty());
+        final WorldIdentity first = service.resolve(ADDRESS).orElseThrow();
+
+        service.onRespawn(OptionalLong.empty());
+        service.observeSignals(Map.of(
+            "brand", "vanilla", "commands", "c", "dimension", "the_nether"
+        ));
+
+        assertEquals(first, service.resolve(ADDRESS).orElseThrow());
+    }
+
+    @Test
+    void emptySeedProxyJoinStaysAmbiguousInsteadOfReusingTheDepartedWorld() {
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), ids()
+        ));
+        final Map<String, String> signals = Map.of(
+            "brand", "vanilla", "commands", "c", "dimension", "overworld", "biomes", "b"
+        );
+        service.onGameJoin(OptionalLong.empty());
+        service.observeSignals(signals);
+        service.resolve(ADDRESS).orElseThrow();
+
+        service.onGameJoin(OptionalLong.empty());
+        service.observeSignals(signals);
+
+        assertEquals(
+            ClientWorldResolution.State.AMBIGUOUS,
+            service.resolveProfile(ADDRESS).state()
+        );
+        assertTrue(service.resolve(ADDRESS).isEmpty());
+    }
+
+    @Test
     void profileLockDoesNotLeakAcrossServerAddresses() {
         final ClientMultiworldService service = service(new ClientWorldProfileResolver(
             new ClientWorldProfileRegistry(), ids()

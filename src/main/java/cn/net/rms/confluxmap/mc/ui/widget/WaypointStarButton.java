@@ -27,7 +27,10 @@ public final class WaypointStarButton extends ConfluxTextButton {
     }
 
     @Override
-    //#if MC>=260100
+    //#if MC>=260400
+    //$$ protected void extractContents(final GuiGraphicsExtractor context) {
+    //$$     drawContents(GuiDraw.of(context));
+    //#elseif MC>=260100
     //$$ protected void extractContents(final GuiGraphicsExtractor context, final int mouseX, final int mouseY, final float delta) {
     //$$     drawContents(GuiDraw.of(context));
     //#elseif MC>=12111
@@ -50,7 +53,7 @@ public final class WaypointStarButton extends ConfluxTextButton {
         final double centerX = Widgets.x(this) + getWidth() / 2.0;
         final double centerY = Widgets.y(this) + getHeight() / 2.0;
         final int color = starred ? 0xFFFFD54F
-            : active && (isHovered() || isFocused()) ? 0xFFFFFFFF : 0xFFAAAAAA;
+            : active && Widgets.isHoveredOrFocused(this) ? 0xFFFFFFFF : 0xFFAAAAAA;
         final double radius = Math.min(7, Math.min(getWidth(), getHeight()) / 2.0 - 1);
         for (int point = 0; point < 10; point++) {
             final ScreenPoint start = point(centerX, centerY, point, radius);

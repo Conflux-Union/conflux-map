@@ -51,11 +51,11 @@ class PredictionPlaneParityTest {
         Arrays.fill(light, (byte) 3);
         final PredictionMipCache.Tile child = new PredictionMipCache.Tile(
             LOD, packed, fluids, biomes, light, new byte[PatchCodec.MASK_BYTES], null,
-            PredictionViewMode.EVERYWHERE, false, 0L, 0L, CorrectionProfile.LEGACY_V1
+            false, 0L, 0L, CorrectionProfile.LEGACY_V1
         );
         final PredictionMipCache.Tile aggregate = PredictionMipCache.aggregate(
             new PredictionMipCache.Tile[] {child, child, child, child},
-            PredictionViewMode.EVERYWHERE, LOD + 1
+            LOD + 1
         );
 
         assertArrayEquals(child.packedSurfaceKind(), aggregate.packedSurfaceKind(),
@@ -176,7 +176,7 @@ class PredictionPlaneParityTest {
             LOD, packedSurfaceKind, fluidDepth, biomes,
             new byte[BaselineGrid.PIXELS * BaselineGrid.PIXELS],
             new byte[PatchCodec.MASK_BYTES], null,
-            PredictionViewMode.EVERYWHERE, false, 0L, 0L,
+            false, 0L, 0L,
             CorrectionProfile.LEGACY_V1
         );
     }

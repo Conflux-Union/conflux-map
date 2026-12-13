@@ -117,6 +117,13 @@ class StructureMarkerServiceLootPolicyTest {
                 cacheRoot, McVersions.toCubiomes("26.3").getAsInt(), () -> true, executors
             );
             assertTrue(modern.lootSupported(StructureIndex.StructureType.ABANDONED_CAMP));
+
+            final StructureMarkerService mc264 = service(
+                cacheRoot, McVersions.toCubiomes("26.4").getAsInt(), () -> true, executors
+            );
+            assertTrue(mc264.lootSupported(StructureIndex.StructureType.ABANDONED_CAMP));
+            assertFalse(mc264.lootSupported(StructureIndex.StructureType.OCEAN_RUIN));
+            assertFalse(mc264.lootSupported(StructureIndex.StructureType.MINESHAFT));
         } finally {
             executors.shutdown(1_000L);
         }

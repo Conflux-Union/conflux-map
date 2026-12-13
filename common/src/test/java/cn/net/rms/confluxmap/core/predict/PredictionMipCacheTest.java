@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.core.predict;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -29,26 +30,82 @@ class PredictionMipCacheTest {
         };
 
         final PredictionMipCache.Tile aggregate = PredictionMipCache.aggregate(
-            children, PredictionViewMode.EVERYWHERE, PARENT_LOD
+            children, PARENT_LOD
         );
 
         assertEquals(CorrectionProfile.LEGACY_V1, aggregate.correctionProfile());
     }
 
+    /** The bound is a byte budget with plain LRU: overflow evicts the least recently used tile. */
     @Test
-    void dynamicLimitAdjustmentTrimsExcessTiles() {
-        final PredictionMipCache cache = new PredictionMipCache(4);
-        final cn.net.rms.confluxmap.core.model.DimensionId dim = cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD;
-        final cn.net.rms.confluxmap.core.model.WorldIdentity world = cn.net.rms.confluxmap.core.model.WorldIdentity.singleplayer("test");
-        for (int i = 0; i < 4; i++) {
-            cache.put(new cn.net.rms.confluxmap.core.model.TileKey(world, dim, "surface!pred", 0, i, 0), tile(CorrectionProfile.SOURCE_LIGHT_V2));
+    void byteBudgetTrimsLeastRecentlyUsed() {
+        final PredictionMipCache cache = new PredictionMipCache(
+            3L * PredictionMipCache.DERIVED_ENTRY_BYTES);
+        for (int i = 0; i < 3; i++) {
+            cache.put(tileKey(i), tile(new short[CELLS], new byte[CELLS]));
         }
-        assertEquals(4, cache.size());
-        assertEquals(4, cache.limit());
+        assertEquals(3, cache.size(),
+            "tiles at exactly the budget's worth of bytes all stay resident");
 
-        cache.setLimit(2);
-        assertEquals(2, cache.size());
-        assertEquals(2, cache.limit());
+        // Touching the oldest tile refreshes its LRU position, so the next insert must evict
+        // the now-oldest one and not the touched tile.
+        assertNotNull(cache.exact(tileKey(0)));
+        cache.put(tileKey(3), tile(new short[CELLS], new byte[CELLS]));
+        assertEquals(3, cache.size(), "one byte-budget overflow triggers one eviction");
+        assertNotNull(cache.exact(tileKey(0)), "a touched tile is no longer least recently used");
+        assertNull(cache.exact(tileKey(1)), "the least recently used tile goes when bytes overflow");
+
+        // The exact() probe above refreshed key0 to the newest LRU position, so the order is
+        // now key2, key3, key0 and a one-entry budget keeps key0.
+        cache.setBudget(PredictionMipCache.DERIVED_ENTRY_BYTES);
+        assertEquals(1, cache.size());
+        assertEquals(PredictionMipCache.DERIVED_ENTRY_BYTES, cache.budgetForTest());
+        assertNotNull(cache.exact(tileKey(0)), "trimming keeps the most recently used tile");
+        assertNull(cache.exact(tileKey(2)));
+        assertNull(cache.exact(tileKey(3)));
+    }
+
+    /** The revision plane counts against the budget; the uncorrected entry is the measured fixed cost. */
+    @Test
+    void derivedBudgetCountsRevisionPlane() {
+        assertEquals(339_112L, PredictionMipCache.derivedEntryBytes(0, false),
+            "an uncorrected entry costs exactly the measured fixed planes");
+        assertEquals(339_112L + 16L * 16 * Long.BYTES, PredictionMipCache.derivedEntryBytes(0, true));
+        assertEquals(339_112L + 256L * 256 * Long.BYTES, PredictionMipCache.derivedEntryBytes(4, true),
+            "a corrected LOD4 entry carries 256 chunk revisions on top");
+
+        final PredictionMipCache corrected = new PredictionMipCache(
+            2L * PredictionMipCache.DERIVED_ENTRY_BYTES);
+        corrected.put(tileKey(0), tile(CorrectionProfile.SOURCE_LIGHT_V2));
+        corrected.put(tileKey(1), tile(CorrectionProfile.SOURCE_LIGHT_V2));
+        assertEquals(1, corrected.size(),
+            "two corrected entries exceed a two-uncorrected-entry budget: the revision plane counts");
+        assertNull(corrected.exact(tileKey(0)));
+
+        final PredictionMipCache uncorrected = new PredictionMipCache(
+            2L * PredictionMipCache.DERIVED_ENTRY_BYTES);
+        uncorrected.put(tileKey(0), tile(new short[CELLS], new byte[CELLS]));
+        uncorrected.put(tileKey(1), tile(new short[CELLS], new byte[CELLS]));
+        assertEquals(2, uncorrected.size(), "two uncorrected entries fit their budget exactly");
+    }
+
+    /**
+     * The cached planes are mode-independent - the view mode gates the re-shade, not the
+     * cache - so a tile re-composed under another mode still serves as the key's exact entry.
+     */
+    @Test
+    void modeIsNotADerivedCacheDimension() {
+        final PredictionMipCache cache = new PredictionMipCache(
+            4L * PredictionMipCache.DERIVED_ENTRY_BYTES);
+        final cn.net.rms.confluxmap.core.model.TileKey key = new cn.net.rms.confluxmap.core.model.TileKey(
+            cn.net.rms.confluxmap.core.model.WorldIdentity.singleplayer("mode-key"),
+            cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD, "surface!pred", 0, 0, 0
+        );
+        cache.put(key, tile(new short[CELLS], new byte[CELLS]));
+        final PredictionMipCache.Tile reComposed = tile(new byte[PIXELS]);
+        cache.put(key, reComposed);
+
+        assertSame(reComposed, cache.exact(key));
     }
 
     /** A tile built without a server differential must not carry a revision plane. */
@@ -57,8 +114,7 @@ class PredictionMipCacheTest {
         final PredictionMipCache.Tile tile = new PredictionMipCache.Tile(
             0, new short[CELLS], new byte[CELLS], new byte[PIXELS],
             new byte[PIXELS], new byte[PatchCodec.MASK_BYTES], null,
-            PredictionViewMode.EVERYWHERE, false, 0L, 0L,
-            CorrectionProfile.LEGACY_V1
+            false, 0L, 0L, CorrectionProfile.LEGACY_V1
         );
 
         assertNull(tile.syncChunkSourceRevisions());
@@ -70,8 +126,7 @@ class PredictionMipCacheTest {
         assertThrows(IllegalArgumentException.class, () -> new PredictionMipCache.Tile(
             0, new short[CELLS], new byte[CELLS], new byte[PIXELS],
             new byte[PIXELS], new byte[PatchCodec.MASK_BYTES], new long[PIXELS],
-            PredictionViewMode.EVERYWHERE, false, 0L, 0L,
-            CorrectionProfile.LEGACY_V1
+            false, 0L, 0L, CorrectionProfile.LEGACY_V1
         ));
     }
 
@@ -81,8 +136,7 @@ class PredictionMipCacheTest {
         assertThrows(IllegalArgumentException.class, () -> new PredictionMipCache.Tile(
             0, new short[PIXELS], new byte[CELLS], new byte[PIXELS],
             new byte[PIXELS], new byte[PatchCodec.MASK_BYTES], null,
-            PredictionViewMode.EVERYWHERE, false, 0L, 0L,
-            CorrectionProfile.LEGACY_V1
+            false, 0L, 0L, CorrectionProfile.LEGACY_V1
         ));
     }
 
@@ -94,7 +148,7 @@ class PredictionMipCacheTest {
         };
 
         final PredictionMipCache.Tile aggregate = PredictionMipCache.aggregate(
-            children, PredictionViewMode.EVERYWHERE, PARENT_LOD
+            children, PARENT_LOD
         );
 
         assertNull(aggregate.syncChunkSourceRevisions());
@@ -110,7 +164,7 @@ class PredictionMipCacheTest {
         final PredictionMipCache.Tile corrected = correctedTile(0, 0, 17L);
         final PredictionMipCache.Tile aggregate = PredictionMipCache.aggregate(
             new PredictionMipCache.Tile[] {corrected, pureTile(), pureTile(), pureTile()},
-            PredictionViewMode.EVERYWHERE, PARENT_LOD
+            PARENT_LOD
         );
 
         assertNotNull(aggregate.syncChunkSourceRevisions(),
@@ -126,7 +180,7 @@ class PredictionMipCacheTest {
         final PredictionMipCache.Tile corrected = correctedTile(2, 0, 42L);
         final PredictionMipCache.Tile aggregate = PredictionMipCache.aggregate(
             new PredictionMipCache.Tile[] {corrected, pureTile(), pureTile(), pureTile()},
-            PredictionViewMode.EVERYWHERE, PARENT_LOD
+            PARENT_LOD
         );
 
         assertEquals(PARENT_CHUNK_CELLS, aggregate.syncChunkSourceRevisions().length);
@@ -212,7 +266,7 @@ class PredictionMipCacheTest {
             children[i] = tile(packed, fluids);
         }
         final PredictionMipCache.Tile aggregate = PredictionMipCache.aggregate(
-            children, PredictionViewMode.EVERYWHERE, PARENT_LOD
+            children, PARENT_LOD
         );
         final short[] packed = aggregate.packedSurfaceKind();
 
@@ -244,7 +298,7 @@ class PredictionMipCacheTest {
         light[257] = 12;
         final PredictionMipCache.Tile aggregate = PredictionMipCache.aggregate(
             new PredictionMipCache.Tile[] {tile(light), pureTile(), pureTile(), pureTile()},
-            PredictionViewMode.EVERYWHERE, PARENT_LOD
+            PARENT_LOD
         );
 
         assertEquals(6, aggregate.blockLight()[0] & 0xFF,
@@ -263,7 +317,7 @@ class PredictionMipCacheTest {
         final PredictionMipCache.Tile aggregate = PredictionMipCache.aggregate(
             new PredictionMipCache.Tile[] {
                 tile(packed, fluids), pureTile(), pureTile(), pureTile()},
-            PredictionViewMode.EVERYWHERE, PARENT_LOD
+            PARENT_LOD
         );
 
         assertEquals(25, aggregate.fluidDepth()[BaselineGrid.index(0, 0)] & 0xFF,
@@ -288,12 +342,19 @@ class PredictionMipCacheTest {
         return PredictionMipCache.aggregate(
             new PredictionMipCache.Tile[] {child, tile(new short[CELLS], new byte[CELLS]),
                 tile(new short[CELLS], new byte[CELLS]), tile(new short[CELLS], new byte[CELLS])},
-            PredictionViewMode.EVERYWHERE, PARENT_LOD
+            PARENT_LOD
         );
     }
 
     private static boolean isEvaluated(final byte[] evaluated, final int pixel) {
         return (evaluated[pixel >>> 3] & (1 << (pixel & 7))) != 0;
+    }
+
+    private static cn.net.rms.confluxmap.core.model.TileKey tileKey(final int x) {
+        return new cn.net.rms.confluxmap.core.model.TileKey(
+            cn.net.rms.confluxmap.core.model.WorldIdentity.singleplayer("mip-budget"),
+            cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD, "surface!pred", 0, x, 0
+        );
     }
 
     private static PredictionMipCache.Tile pureTile() {
@@ -321,8 +382,7 @@ class PredictionMipCacheTest {
         return new PredictionMipCache.Tile(
             0, new short[CELLS], new byte[CELLS], new byte[PIXELS],
             new byte[PIXELS], evaluated, chunkRevisions,
-            PredictionViewMode.EVERYWHERE, false, 0L, 0L,
-            CorrectionProfile.LEGACY_V1
+            false, 0L, 0L, CorrectionProfile.LEGACY_V1
         );
     }
 
@@ -330,8 +390,7 @@ class PredictionMipCacheTest {
         return new PredictionMipCache.Tile(
             0, packedSurfaceKind, fluidDepth, new byte[PIXELS],
             new byte[PIXELS], new byte[PatchCodec.MASK_BYTES], null,
-            PredictionViewMode.EVERYWHERE, false, 0L, 0L,
-            CorrectionProfile.LEGACY_V1
+            false, 0L, 0L, CorrectionProfile.LEGACY_V1
         );
     }
 
@@ -339,8 +398,7 @@ class PredictionMipCacheTest {
         return new PredictionMipCache.Tile(
             0, new short[CELLS], new byte[CELLS], new byte[PIXELS],
             blockLight, new byte[PatchCodec.MASK_BYTES], null,
-            PredictionViewMode.EVERYWHERE, false, 0L, 0L,
-            CorrectionProfile.LEGACY_V1
+            false, 0L, 0L, CorrectionProfile.LEGACY_V1
         );
     }
 
@@ -353,7 +411,6 @@ class PredictionMipCacheTest {
             new byte[PIXELS],
             new byte[PatchCodec.MASK_BYTES],
             new long[16 * 16],
-            PredictionViewMode.EVERYWHERE,
             false,
             0L,
             0L,

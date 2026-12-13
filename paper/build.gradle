@@ -21,7 +21,7 @@ dependencies {
     compileOnly 'org.apache.logging.log4j:log4j-api:2.25.3'
     implementation 'io.github.canary-prism:querz-nbt:6.2.1'
     implementation 'org.lz4:lz4-java:1.8.0'
-    latestPaperApi 'io.papermc.paper:paper-api:26.3.build.30-alpha'
+    latestPaperApi 'io.papermc.paper:paper-api:26.4.build.53-alpha'
     testImplementation 'io.papermc.paper:paper-api:1.21.1-R0.1-SNAPSHOT'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.apache.logging.log4j:log4j-api:2.25.3'
@@ -69,7 +69,7 @@ test {
 }
 
 tasks.named('runServer') {
-    minecraftVersion('26.3')
+    minecraftVersion('26.4')
     // Paper 26.x ships Java 25 classfiles; the Gradle daemon JVM can be older, so boot the
     // server with the same toolchain compileLatestPaperJava verifies against.
     javaLauncher = javaToolchains.launcherFor {
@@ -98,7 +98,7 @@ tasks.register('checkPaperIsolation') {
 
 tasks.register('compileLatestPaperJava', JavaCompile) {
     group = 'verification'
-    description = 'Compiles the Paper adapter against the newest supported Paper 26.3 API.'
+    description = 'Compiles the Paper adapter against the newest supported Paper 26.4 API.'
     source = sourceSets.main.java
     classpath = configurations.latestPaperApi + configurations.runtimeClasspath
     destinationDirectory = layout.buildDirectory.dir('classes/java/latestPaper')

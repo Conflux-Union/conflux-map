@@ -84,11 +84,20 @@ public abstract class DecodedChunkColumn implements ChunkColumnSource {
             if (section.y != sectionY) {
                 continue;
             }
-            final int quartY = Math.floorMod(y, 16) >>> 2;
-            final int index = (quartY * 4 + (z >>> 2)) * 4 + (x >>> 2);
-            final int paletteIndex = section.biomeData.length == 0
-                ? 0
-                : PackedBits.decode(section.biomeData, section.biomeBits, index);
+            final int paletteIndex;
+            if (section.biomeData.length == 0) {
+                paletteIndex = 0;
+            } else {
+                final int localY = Math.floorMod(y, 16);
+                final int biomeBits = Math.max(1, section.biomeBits);
+                final int perWord = 64 / biomeBits;
+                final int blockWords = (4096 + perWord - 1) / perWord;
+                // 26.4 widened section.biomes from 4x4x4 (64 entries) to 16x16x16 (4096 entries).
+                final int index = section.biomeData.length >= blockWords
+                    ? (localY * 16 + z) * 16 + x
+                    : ((localY >>> 2) * 4 + (z >>> 2)) * 4 + (x >>> 2);
+                paletteIndex = PackedBits.decode(section.biomeData, biomeBits, index);
+            }
             return section.biomeIds[Math.min(paletteIndex, section.biomeIds.length - 1)];
         }
         return 1;

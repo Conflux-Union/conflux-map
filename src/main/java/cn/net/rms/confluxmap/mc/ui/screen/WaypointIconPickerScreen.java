@@ -93,7 +93,7 @@ final class WaypointIconPickerScreen extends ConfluxScreen {
                 itemChoiceButtonMessage(choice.entry().displayName()),
                 ignored -> select(choice)
             ));
-            button.visible = false;
+            Widgets.setVisible(button, false);
             buttons.put(button, choice);
         }
         addDrawableChild(Widgets.button(
@@ -142,7 +142,7 @@ final class WaypointIconPickerScreen extends ConfluxScreen {
         final int visibleRows = visibleRows();
         scrollRow = Math.max(0, Math.min(scrollRow, Math.max(0, totalRows() - visibleRows)));
         for (final ButtonWidget button : buttons.keySet()) {
-            button.visible = false;
+            Widgets.setVisible(button, false);
         }
         final int start = scrollRow * columns;
         final int end = Math.min(filtered.size(), start + visibleRows * columns);
@@ -151,7 +151,7 @@ final class WaypointIconPickerScreen extends ConfluxScreen {
             final ButtonWidget button = buttonFor(filtered.get(index));
             Widgets.setX(button, gridLeft + visibleIndex % columns * CELL_SIZE);
             Widgets.setY(button, GRID_TOP + visibleIndex / columns * CELL_SIZE);
-            button.visible = true;
+            Widgets.setVisible(button, true);
         }
     }
 
@@ -232,7 +232,7 @@ final class WaypointIconPickerScreen extends ConfluxScreen {
     ) {
         for (final Map.Entry<ButtonWidget, Choice> entry : buttons.entrySet()) {
             final ButtonWidget button = entry.getKey();
-            if (!button.visible) {
+            if (!Widgets.isVisible(button)) {
                 continue;
             }
             final int x = Widgets.x(button);
@@ -245,7 +245,7 @@ final class WaypointIconPickerScreen extends ConfluxScreen {
                 y + BUTTON_SIZE / 2f,
                 ICON_SIZE
             );
-            if (button.isHovered()) {
+            if (Widgets.isHoveredOrFocused(button)) {
                 draw.drawTooltip(
                     this,
                     this.textRenderer,

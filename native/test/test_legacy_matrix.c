@@ -367,7 +367,7 @@ int main(int argc, char **argv)
         ctx.dim = DIM_OVERWORLD;
         setupGenerator(&ctx.g, ctx.mc, 0);
         applySeed(&ctx.g, ctx.dim, (uint64_t) seeds[si]);
-        initSurfaceNoise(&ctx.sn, ctx.dim, (uint64_t) seeds[si]);
+        initSurfaceNoise(&ctx.sn, ctx.dim, (uint64_t) seeds[si], ctx.mc);
 
         for (oi = 0; oi < 6; oi++)
         {
@@ -619,7 +619,7 @@ int main(int argc, char **argv)
         ctx.dim = DIM_OVERWORLD;
         setupGenerator(&ctx.g, ctx.mc, 0);
         applySeed(&ctx.g, ctx.dim, (uint64_t) seeds[0]);
-        initSurfaceNoise(&ctx.sn, ctx.dim, (uint64_t) seeds[0]);
+        initSurfaceNoise(&ctx.sn, ctx.dim, (uint64_t) seeds[0], ctx.mc);
         for (st = 0; st < 5; st++)
         {
             fullTileExact(p_env, &ctx, 256, -256, strides[st], &hardFailures);

@@ -13,19 +13,37 @@ import java.util.LinkedHashMap;
  * derived planes - the packed surface kind/height plane, fluid depths, biomes, and the
  * correction planes - never composed pixels: pixels are re-shaded at read time through the exact
  * composer call a fresh composition makes ({@code PredictionTileService#shade}), so
- * map-colour-style, daylight, and gamma changes can never stale the cache. View modes are
- * still part of the cache key: a tile is only reused under the mode it was cached for, and a
- * mode switch re-composes the visible set.
+ * map-colour-style, daylight, and gamma changes can never stale the cache. The view mode is not
+ * part of the cache key either: the planes select no sampling by mode, and the composer gate
+ * reads the live mode, so a mode switch re-shades the visible set instead of re-composing it.
  */
-final class PredictionMipCache {
-    static final long MISSING = Long.MIN_VALUE;
+public final class PredictionMipCache {
+    public static final long MISSING = Long.MIN_VALUE;
+
+    /**
+     * Measured fixed cost of one uncorrected entry (HotSpot Java 16, compressed oops): Tile
+     * header 72 + packed surface short[258^2] 133,144 + fluid byte[258^2] 66,584 + biomes
+     * byte[256^2] 65,552 + blockLight byte[256^2] 65,552 + syncEvaluated byte[8192] 8,208.
+     * Budgets are sized on this uncorrected entry, so the nominal ceiling stays at today's
+     * memory; a live revision plane adds (16&lt;&lt;lod)^2 x 8 B on top.
+     */
+    public static final long DERIVED_ENTRY_BYTES = 339_112L;
 
     /** Cells per cache-tile side at {@code lod}; every cell covers one correction chunk. */
     static int chunksPerSide(final int lod) {
         return 16 << lod;
     }
 
-    record Tile(
+    /** One entry's live bytes: the fixed planes plus the chunk-granular revision plane when allocated. */
+    static long derivedEntryBytes(final int lod, final boolean corrected) {
+        long bytes = DERIVED_ENTRY_BYTES;
+        if (corrected) {
+            bytes += (long) chunksPerSide(lod) * chunksPerSide(lod) * Long.BYTES;
+        }
+        return bytes;
+    }
+
+    public record Tile(
         int lod,
         short[] packedSurfaceKind,       // PackedSurfacePlane.CELLS, margin-inclusive (relief reads neighbours)
         byte[] fluidDepth,               // PackedSurfacePlane.CELLS, margin-inclusive (floorSurface loop reads the full SIZE²)
@@ -33,13 +51,12 @@ final class PredictionMipCache {
         byte[] blockLight,               // PIXELS²
         byte[] syncEvaluated,            // PatchCodec.MASK_BYTES
         long[] syncChunkSourceRevisions, // (16<<lod)² or null (unchanged semantics)
-        PredictionViewMode mode,
         boolean hasServerState,
         long freshnessValidatedAtMillis,
         long serverCoverageValidatedAtMillis,
         CorrectionProfile correctionProfile
     ) {
-        Tile {
+        public Tile {
             final int pixels = BaselineGrid.PIXELS * BaselineGrid.PIXELS;
             final int expectedChunks = chunksPerSide(lod) * chunksPerSide(lod);
             if (lod < 0 || lod > TileMath.MAX_LOD
@@ -54,12 +71,12 @@ final class PredictionMipCache {
                 // ((16<<lod)^2 cells) because a chunk's pixels share one source revision; the
                 // per-pixel form would cost 512 KiB on every corrected tile.
                 || (syncChunkSourceRevisions != null && syncChunkSourceRevisions.length != expectedChunks)
-                || mode == null || correctionProfile == null) {
+                || correctionProfile == null) {
                 throw new IllegalArgumentException("invalid prediction mip tile");
             }
         }
 
-        boolean isVisuallyReusableAt(final long nowMillis, final long ttlMillis) {
+        public boolean isVisuallyReusableAt(final long nowMillis, final long ttlMillis) {
             return !hasServerState || isFresh(freshnessValidatedAtMillis, nowMillis, ttlMillis);
         }
 
@@ -74,70 +91,66 @@ final class PredictionMipCache {
         }
     }
 
-    private int limit;
+    private long budgetBytes;
     private final LinkedHashMap<TileKey, Tile> tiles = new LinkedHashMap<>(32, 0.75f, true);
 
-    PredictionMipCache(final int limit) {
-        if (limit <= 0) {
-            throw new IllegalArgumentException("prediction mip cache limit must be positive");
+    public PredictionMipCache(final long budgetBytes) {
+        if (budgetBytes <= 0) {
+            throw new IllegalArgumentException("prediction mip cache budget must be positive");
         }
-        this.limit = limit;
+        this.budgetBytes = budgetBytes;
     }
 
-    synchronized void setLimit(final int newLimit) {
-        this.limit = Math.max(1, newLimit);
+    public synchronized void setBudget(final long budgetBytes) {
+        this.budgetBytes = budgetBytes;
         trim();
     }
 
-    synchronized int limit() {
-        return limit;
+    public synchronized long budgetForTest() {
+        return budgetBytes;
     }
 
     synchronized int size() {
         return tiles.size();
     }
 
-    synchronized void clear() {
+    public synchronized void clear() {
         tiles.clear();
     }
 
-    synchronized void put(final TileKey key, final Tile tile) {
+    public synchronized void put(final TileKey key, final Tile tile) {
         tiles.put(key, tile);
         trim();
     }
 
-    synchronized void remove(final TileKey key) {
+    public synchronized void remove(final TileKey key) {
         tiles.remove(key);
     }
 
-    synchronized void removeCoverage(final TileKey area) {
+    public synchronized void removeCoverage(final TileKey area) {
         tiles.keySet().removeIf(key -> overlaps(area, key));
     }
 
-    synchronized Tile lowerTile(final TileKey parent, final PredictionViewMode mode) {
+    public synchronized Tile lowerTile(final TileKey parent) {
         if (parent.lod() <= 0) {
             return null;
         }
-        final Tile[] children = children(parent, mode);
-        return children == null ? null : aggregate(children, mode, parent.lod());
+        final Tile[] children = children(parent);
+        return children == null ? null : aggregate(children, parent.lod());
     }
 
-    synchronized Tile exact(final TileKey key, final PredictionViewMode mode) {
-        final Tile tile = tiles.get(key);
-        return tile != null && tile.mode() == mode ? tile : null;
+    public synchronized Tile exact(final TileKey key) {
+        return tiles.get(key);
     }
 
-    synchronized long lowerCoverageValidatedAt(
-        final TileKey parent,
-        final PredictionViewMode mode
-    ) {
+    public synchronized long lowerCoverageValidatedAt(final TileKey parent) {
         if (parent.lod() <= 0) {
             return MISSING;
         }
         long minimum = Long.MAX_VALUE;
         for (int childZ = 0; childZ < 2; childZ++) {
             for (int childX = 0; childX < 2; childX++) {
-                final long childStamp = coverageValidatedAt(childKey(parent, childX, childZ), mode);
+                final long childStamp = coverageValidatedAt(childKey(parent, childX, childZ));
                 if (childStamp == MISSING) {
                     return MISSING;
                 }
@@ -147,11 +160,11 @@ final class PredictionMipCache {
         return minimum;
     }
 
-    private Tile[] children(final TileKey parent, final PredictionViewMode mode) {
+    private Tile[] children(final TileKey parent) {
         final Tile[] children = new Tile[4];
         for (int childZ = 0; childZ < 2; childZ++) {
             for (int childX = 0; childX < 2; childX++) {
-                final Tile child = cachedOrAggregate(childKey(parent, childX, childZ), mode);
+                final Tile child = cachedOrAggregate(childKey(parent, childX, childZ));
                 if (child == null) {
                     return null;
                 }
@@ -161,30 +174,30 @@ final class PredictionMipCache {
         return children;
     }
 
-    private Tile cachedOrAggregate(final TileKey key, final PredictionViewMode mode) {
+    private Tile cachedOrAggregate(final TileKey key) {
         final Tile exact = tiles.get(key);
-        if (exact != null && exact.mode() == mode) {
+        if (exact != null) {
             return exact;
         }
         if (key.lod() <= 0) {
             return null;
         }
-        final Tile[] children = children(key, mode);
+        final Tile[] children = children(key);
         if (children == null) {
             return null;
         }
-        final Tile aggregate = aggregate(children, mode, key.lod());
+        final Tile aggregate = aggregate(children, key.lod());
         tiles.put(key, aggregate);
         trim();
         return aggregate;
     }
 
-    private long coverageValidatedAt(final TileKey key, final PredictionViewMode mode) {
+    private long coverageValidatedAt(final TileKey key) {
         final Tile exact = tiles.get(key);
-        if (exact != null && exact.mode() == mode) {
+        if (exact != null) {
             return exact.serverCoverageValidatedAtMillis();
         }
-        return lowerCoverageValidatedAt(key, mode);
+        return lowerCoverageValidatedAt(key);
     }
 
     private static TileKey childKey(final TileKey parent, final int childX, final int childZ) {
@@ -207,12 +220,12 @@ final class PredictionMipCache {
     }
 
     /**
-     * Aggregates four same-mode children into a planar parent tile. Like the pixel average it
+     * Aggregates four children into a planar parent tile. Like the pixel average it
      * replaces, the result is an approximation - kind by deterministic majority, heights and the
      * fluid/light planes by averaging - but one parent chunk still covers exactly one child chunk
      * at every LOD, so the revision mapping below is unchanged.
      */
-    static Tile aggregate(final Tile[] children, final PredictionViewMode mode, final int parentLod) {
+    public static Tile aggregate(final Tile[] children, final int parentLod) {
         final int pixels = BaselineGrid.PIXELS * BaselineGrid.PIXELS;
         final short[] packedSurfaceKind = new short[PackedSurfacePlane.CELLS];
         final byte[] fluidDepth = new byte[PackedSurfacePlane.CELLS];
@@ -311,7 +324,6 @@ final class PredictionMipCache {
             blockLight,
             syncEvaluated,
             syncChunkSourceRevisions,
-            mode,
             hasServerState,
             freshnessValidatedAt == Long.MAX_VALUE ? 0L : freshnessValidatedAt,
             serverCoverageValidatedAt == Long.MAX_VALUE ? 0L : serverCoverageValidatedAt,
@@ -441,10 +453,18 @@ final class PredictionMipCache {
     }
 
     private void trim() {
-        final Iterator<TileKey> keys = tiles.keySet().iterator();
-        while (tiles.size() > limit && keys.hasNext()) {
-            keys.next();
-            keys.remove();
+        long used = 0L;
+        for (final Tile tile : tiles.values()) {
+            used += entryBytes(tile);
         }
+        final Iterator<Tile> lru = tiles.values().iterator();
+        while (used > budgetBytes && lru.hasNext()) {
+            used -= entryBytes(lru.next());
+            lru.remove();
+        }
+    }
+
+    private static long entryBytes(final Tile tile) {
+        return derivedEntryBytes(tile.lod(), tile.syncChunkSourceRevisions() != null);
     }
 }

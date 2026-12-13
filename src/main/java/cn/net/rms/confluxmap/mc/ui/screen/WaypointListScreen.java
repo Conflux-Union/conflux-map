@@ -14,6 +14,7 @@ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.net.shared.SharedWaypointAvailability;
+import cn.net.rms.confluxmap.core.util.Clamp;
 import cn.net.rms.confluxmap.core.waypoint.DimensionScale;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointDimensionFilter;
@@ -59,7 +60,6 @@ import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
-import net.minecraft.util.math.MathHelper;
 
 /**
  * Management UI for local waypoint sets and server-enabled shared waypoints.
@@ -449,7 +449,7 @@ public final class WaypointListScreen extends ConfluxScreen {
 
         final int bottom = height - BOTTOM_MARGIN;
         final int visibleRowCount = Math.max(1, (bottom - listTop()) / ROW_HEIGHT);
-        scrollOffset = MathHelper.clamp(scrollOffset, 0, Math.max(0, listModel.size() - visibleRowCount));
+        scrollOffset = Clamp.clamp(scrollOffset, 0, Math.max(0, listModel.size() - visibleRowCount));
 
         final int end = Math.min(listModel.size(), scrollOffset + visibleRowCount);
         for (int i = scrollOffset; i < end; i++) {
@@ -701,7 +701,7 @@ public final class WaypointListScreen extends ConfluxScreen {
             closeDimensionDropdown();
             return;
         }
-        dimensionDropdownKeyboardIndex = MathHelper.clamp(
+        dimensionDropdownKeyboardIndex = Clamp.clamp(
             dimensionDropdownKeyboardIndex, 0, dimensionDropdownOptions.size() - 1
         );
         dimensionDropdownScrollOffset = DropdownScroll.keepVisible(
@@ -1196,7 +1196,7 @@ public final class WaypointListScreen extends ConfluxScreen {
             closeGroupDropdown();
             return;
         }
-        dropdownKeyboardIndex = MathHelper.clamp(dropdownKeyboardIndex, 0, options.size() - 1);
+        dropdownKeyboardIndex = Clamp.clamp(dropdownKeyboardIndex, 0, options.size() - 1);
         dropdownScrollOffset = DropdownScroll.keepVisible(
             dropdownScrollOffset,
             dropdownKeyboardIndex,
@@ -1933,7 +1933,7 @@ public final class WaypointListScreen extends ConfluxScreen {
     }
 
     private int dropdownActionAt(final double mouseX, final DropdownGeometry dropdown) {
-        final double relativeX = MathHelper.clamp(mouseX - dropdown.x(), 0.0, dropdown.width() - 1.0);
+        final double relativeX = Clamp.clamp(mouseX - dropdown.x(), 0.0, dropdown.width() - 1.0);
         return Math.min(2, (int) (relativeX * 3.0 / dropdown.width()));
     }
 
@@ -2122,7 +2122,7 @@ public final class WaypointListScreen extends ConfluxScreen {
 
     private void renderActionTooltip(final GuiDraw draw, final int mouseX, final int mouseY) {
         for (final ButtonWidget button : iconActions) {
-            if (button.isHovered()) {
+            if (Widgets.isHoveredOrFocused(button)) {
                 draw.drawTooltip(this, this.textRenderer, button.getMessage(), mouseX, mouseY);
                 return;
             }

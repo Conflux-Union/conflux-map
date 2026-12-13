@@ -470,4 +470,61 @@ final class ConfluxConfigTest {
         assertEquals("pack:textures/nether.png", config.portalIconTextureNether);
         assertEquals("", config.portalIconTextureEnd);
     }
+
+    @Test
+    void structureAndWaypointMapIconSettingsNormalizeAndSurviveCopy() {
+        final ConfluxConfig defaults = new ConfluxConfig();
+        assertEquals(ConfluxConfig.DEFAULT_WAYPOINT_MAP_ICON_SIZE, defaults.waypointMapIconSize);
+        assertEquals(ConfluxConfig.DEFAULT_STRUCTURE_ICON_SIZE, defaults.predictionStructureIconSize);
+        assertTrue(defaults.predictionStructureBorderEnabled);
+        assertEquals(
+            ConfluxConfig.DEFAULT_STRUCTURE_BORDER_THICKNESS,
+            defaults.predictionStructureBorderThickness
+        );
+        assertEquals(
+            ConfluxConfig.StructureBorderColor.BLUE,
+            defaults.predictionStructureCandidateBorderColor
+        );
+        assertEquals(
+            ConfluxConfig.StructureBorderColor.GREEN,
+            defaults.predictionStructureVerifiedBorderColor
+        );
+
+        defaults.waypointMapIconSize = 15;
+        defaults.predictionStructureIconSize = 24;
+        defaults.predictionStructureBorderEnabled = false;
+        defaults.predictionStructureBorderThickness = 3;
+        defaults.predictionStructureCandidateBorderColor = ConfluxConfig.StructureBorderColor.GOLD;
+        defaults.predictionStructureVerifiedBorderColor = ConfluxConfig.StructureBorderColor.CYAN;
+
+        final ConfluxConfig copy = defaults.copy();
+        assertEquals(15, copy.waypointMapIconSize);
+        assertEquals(24, copy.predictionStructureIconSize);
+        assertFalse(copy.predictionStructureBorderEnabled);
+        assertEquals(3, copy.predictionStructureBorderThickness);
+        assertEquals(ConfluxConfig.StructureBorderColor.GOLD, copy.predictionStructureCandidateBorderColor);
+        assertEquals(ConfluxConfig.StructureBorderColor.CYAN, copy.predictionStructureVerifiedBorderColor);
+
+        copy.waypointMapIconSize = 100;
+        copy.predictionStructureIconSize = 2;
+        copy.predictionStructureBorderThickness = 9;
+        copy.predictionStructureCandidateBorderColor = null;
+        copy.predictionStructureVerifiedBorderColor = null;
+        copy.normalize();
+
+        assertEquals(ConfluxConfig.MAX_WAYPOINT_MAP_ICON_SIZE, copy.waypointMapIconSize);
+        assertEquals(ConfluxConfig.MIN_STRUCTURE_ICON_SIZE, copy.predictionStructureIconSize);
+        assertEquals(
+            ConfluxConfig.MAX_STRUCTURE_BORDER_THICKNESS,
+            copy.predictionStructureBorderThickness
+        );
+        assertEquals(
+            ConfluxConfig.StructureBorderColor.BLUE,
+            copy.predictionStructureCandidateBorderColor
+        );
+        assertEquals(
+            ConfluxConfig.StructureBorderColor.GREEN,
+            copy.predictionStructureVerifiedBorderColor
+        );
+    }
 }

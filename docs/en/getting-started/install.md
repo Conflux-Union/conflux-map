@@ -21,7 +21,7 @@ title: Installation
 The minimap, world map, waypoints, drawing, and PNG export work **entirely client-side** in singleplayer or on any server. To enable **server-wide live map corrections, shared waypoints, chunk load-level visibility, and the built-in web map**, install the companion matching your server platform:
 
 - **Fabric server**: Place the matching Conflux Map JAR into the server's `mods/` directory.
-- **Paper server**: Place the standalone `confluxmap-paper-<version>.jar` into the server's `plugins/` directory (supports Paper `1.21.1` through `26.3`).
+- **Paper server**: Place the standalone `confluxmap-paper-<version>.jar` into the server's `plugins/` directory (supports Paper `1.21.1` through `26.4`).
 
 See [Server companion (Fabric)](../technical/server-companion.md) and [Paper companion](../technical/paper-companion.md) for setup and configuration details.
 
@@ -43,6 +43,7 @@ See [Server companion (Fabric)](../technical/server-companion.md) and [Paper com
 | `26.1.2` | 26.1, 26.1.1, 26.1.2 | ✓ | ✓ |
 | `26.2` | 26.2 | ✓ | ✓ |
 | `26.3` | 26.3 | ✓ | ✓ |
+| `26.4` | 26.4 | ✓ | ✓ |
 
 To build from source yourself, see [Developing](../technical/developing.md).
 

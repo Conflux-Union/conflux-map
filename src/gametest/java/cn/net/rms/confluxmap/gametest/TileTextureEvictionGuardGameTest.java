@@ -3,20 +3,15 @@ package cn.net.rms.confluxmap.gametest;
 //#if MC>=12104
 //$$ import cn.net.rms.confluxmap.ConfluxMapClient;
 //$$ import cn.net.rms.confluxmap.ConfluxMapMod;
-//$$ import cn.net.rms.confluxmap.compat.Keys;
 //$$ import cn.net.rms.confluxmap.compat.MinecraftAccess;
 //$$ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 //$$ import cn.net.rms.confluxmap.core.model.TileKey;
-//$$ import cn.net.rms.confluxmap.core.predict.PredictedTileKeys;
 //$$ import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 //$$ import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 //$$ import cn.net.rms.confluxmap.mc.render.TileTextureManager;
 //$$ import cn.net.rms.confluxmap.mc.ui.screen.FullscreenMapScreen;
-//$$ import java.util.HashSet;
 //$$ import java.util.Set;
-//$$ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 //$$ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
-//$$ import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 //#endif
 
 /**
@@ -29,12 +24,12 @@ package cn.net.rms.confluxmap.gametest;
  */
 //#if MC>=12104
 //$$ @SuppressWarnings("UnstableApiUsage")
-//$$ public final class TileTextureEvictionGuardGameTest implements FabricClientGameTest {
-//$$     private static final int WORLD_TICKS = 600;
-//$$     private static final int LOAD_TICKS = 1200;
+//$$ public final class TileTextureEvictionGuardGameTest {
 //$$     private static final int SAMPLES = 60;
 //$$     /** Zoom (blocks per GUI pixel) pinned in every phase; ULTRA_QUALITY keeps LOD 1 on screen. */
 //$$     private static final double MAP_SCALE = 12.4;
+//$$
+//$$     private TileTextureEvictionGuardGameTest() {}
 //$$
 //$$     /** Point-in-time view of GPU-resident textures and real tiles tracked as empty without textures. */
 //$$     private record Snapshot(Set<TileKey> resident, Set<TileKey> emptyTracked) {
@@ -87,24 +82,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$     ) {
 //$$     }
 //$$
-//$$     @Override
-//$$     public void runTest(final ClientGameTestContext context) {
-//$$         try (
-//$$             TestSingleplayerContext world = context.worldBuilder()
-//$$                 .setUseConsistentSettings(false)
-//$$                 .adjustSettings(creator -> {
-//$$                     creator.setSeed("146008555");
-//$$                     creator.setWorldType(creator.getNormalWorldTypes().get(0));
-//$$                 })
-//$$                 .create()
-//$$         ) {
-//$$             runTest(context, world);
-//$$         }
-//$$     }
-//$$
-//$$     private static void runTest(
-//$$         final ClientGameTestContext context, final TestSingleplayerContext world
-//$$     ) {
+//$$     static void runInWorld(final ClientGameTestContext context) {
 //$$         final ConfluxMapClient client = ConfluxMapClient.get();
 //$$         client.config().predictionEnabled = true;
 //$$         client.config().predictionViewMode = PredictionViewMode.EVERYWHERE;
@@ -114,24 +92,19 @@ package cn.net.rms.confluxmap.gametest;
 //$$         client.config().mapQuality = ConfluxConfig.MapQuality.ULTRA_QUALITY;
 //$$         final PredictionTileService prediction = client.predictionTileService();
 //$$         final TileTextureManager textures = client.tileTextureManager();
-//$$         context.waitFor(waitClient -> waitClient.world != null, WORLD_TICKS);
-//$$         context.waitFor(waitClient -> MinecraftAccess.screen(waitClient) == null, WORLD_TICKS);
-//$$         context.waitTicks(20);
-//$$         // Freeze random ticks so real-tile recompositions are never mistaken for churn.
-//$$         world.getServer().runCommand("gamerule randomTickSpeed 0");
 //$$
 //$$         openMap(context);
-//$$         final Set<TileKey> visible = visibleKeys(prediction);
-//$$         closeMap(context);
+//$$         final Set<TileKey> visible = TileGametestSupport.viewportKeys(prediction);
+//$$         TileGametestSupport.closeMap(context);
 //$$         final int defaultLimit = client.config().gpuTileCacheLimit;
 //$$
 //$$         // A: the ordinary case - drawn set fits under the default limit.
-//$$         resetCache(context, client, textures, defaultLimit);
+//$$         TileGametestSupport.resetCache(context, client, textures, defaultLimit);
 //$$         openMap(context);
 //$$         final boolean aLoaded = awaitVisibleCovered(context, visible, textures);
 //$$         final Sample a = sample(context, visible, textures);
 //$$         assertPhase("A default limit", a, visible, aLoaded, defaultLimit);
-//$$         closeMap(context);
+//$$         TileGametestSupport.closeMap(context);
 //$$
 //$$         // Half the actual visible GPU-resident set from phase A, never below the smallest config limit (16).
 //$$         final int smallLimit = Math.max(16, a.visibleResidentAtEnd() / 2);
@@ -141,33 +114,25 @@ package cn.net.rms.confluxmap.gametest;
 //$$         );
 //$$
 //$$         // B: limit pushed below the visible GPU-resident set from a cold cache.
-//$$         resetCache(context, client, textures, smallLimit);
+//$$         TileGametestSupport.resetCache(context, client, textures, smallLimit);
 //$$         openMap(context);
 //$$         final boolean bFull = awaitVisibleCoveredAndCacheAtLeast(context, visible, textures, smallLimit);
 //$$         final Sample b = sample(context, visible, textures);
 //$$         assertPhase("B under limit", b, visible, bFull, smallLimit);
-//$$         closeMap(context);
+//$$         TileGametestSupport.closeMap(context);
 //$$
 //$$         // C: default limit with a drawn set that exceeds it for real - GUI scale 1 on the
 //$$         // 854x480 test window quadruples the GUI-space area.
-//$$         context.runOnClient(minecraft -> {
-//$$             final var options = minecraft.options;
-//$$             options.getGuiScale().setValue(1);
-            //#if MC>=260100
-//$$             minecraft.resizeGui();
-            //#else
-//$$             minecraft.onResolutionChanged();
-            //#endif
-//$$         });
-//$$         resetCache(context, client, textures, defaultLimit);
+//$$         TileGametestSupport.pinGuiScale(context);
+//$$         TileGametestSupport.resetCache(context, client, textures, defaultLimit);
 //$$         openMap(context);
-//$$         final Set<TileKey> wideVisible = visibleKeys(prediction);
+//$$         final Set<TileKey> wideVisible = TileGametestSupport.viewportKeys(prediction);
 //$$         // Wait for full visible coverage and over-limit cache population: on slow software-GL
 //$$         // machines a premature start blames the eviction guard for tiles not yet uploaded.
 //$$         final boolean cFull = awaitVisibleCoveredAndCacheAtLeast(context, wideVisible, textures, defaultLimit);
 //$$         final Sample c = sample(context, wideVisible, textures);
 //$$         assertPhase("C default limit over", c, wideVisible, cFull, defaultLimit);
-//$$         closeMap(context);
+//$$         TileGametestSupport.closeMap(context);
 //$$     }
 //$$
 //$$     /** Fails the test unless every drawn key stayed covered (GPU-resident or monotonically empty-tracked). */
@@ -213,23 +178,8 @@ package cn.net.rms.confluxmap.gametest;
 //$$         }
 //$$     }
 //$$
-//$$     /** Empties the texture cache the way an eviction does, then applies the phase's cache limit. */
-//$$     private static void resetCache(
-//$$         final ClientGameTestContext context,
-//$$         final ConfluxMapClient client,
-//$$         final TileTextureManager textures,
-//$$         final int limit
-//$$     ) {
-//$$         context.runOnClient(minecraft -> {
-//$$             textures.releaseAll();
-//$$             client.config().gpuTileCacheLimit = limit;
-//$$         });
-//$$         context.waitTicks(5);
-//$$     }
-//$$
 //$$     private static void openMap(final ClientGameTestContext context) {
-//$$         context.getInput().pressKey(Keys.M);
-//$$         context.waitForScreen(FullscreenMapScreen.class);
+//$$         TileGametestSupport.openMap(context);
 //$$         context.runOnClient(minecraft -> {
 //$$             if (MinecraftAccess.screen(minecraft) instanceof FullscreenMapScreen map) {
 //$$                 map.setScaleForTest(MAP_SCALE);
@@ -237,26 +187,6 @@ package cn.net.rms.confluxmap.gametest;
 //$$         });
 //$$         // One frame publishes the zoomed viewport, then let the open transition settle.
 //$$         context.waitTicks(20);
-//$$     }
-//$$
-//$$     private static void closeMap(final ClientGameTestContext context) {
-//$$         context.runOnClient(minecraft -> MinecraftAccess.setScreen(minecraft, null));
-//$$         context.waitFor(waitClient -> MinecraftAccess.screen(waitClient) == null, 200);
-//$$         context.waitTicks(10);
-//$$     }
-//$$
-//$$     /** The tiles the fullscreen map binds every frame: each drawn real tile and its predicted twin. */
-//$$     private static Set<TileKey> visibleKeys(final PredictionTileService prediction) {
-//$$         final Set<TileKey> keys = new HashSet<>();
-//$$         for (final TileKey predicted : prediction.viewportTilesForTest()) {
-//$$             keys.add(predicted);
-//$$             keys.add(new TileKey(
-//$$                 predicted.world(), predicted.dimension(),
-//$$                 PredictedTileKeys.realLayerId(predicted.layerId()),
-//$$                 predicted.lod(), predicted.tileX(), predicted.tileZ()
-//$$             ));
-//$$         }
-//$$         return keys;
 //$$     }
 //$$
 //$$     private static Snapshot captureSnapshot(final TileTextureManager textures) {
@@ -268,7 +198,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$         final Set<TileKey> visible,
 //$$         final TileTextureManager textures
 //$$     ) {
-//$$         for (int waited = 0; waited < LOAD_TICKS; waited++) {
+//$$         for (int waited = 0; waited < TileGametestSupport.LOAD_TICKS; waited++) {
 //$$             if (context.computeOnClient(minecraft -> captureSnapshot(textures).coversAll(visible))) {
 //$$                 return true;
 //$$             }
@@ -283,7 +213,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$         final TileTextureManager textures,
 //$$         final int minResidentCache
 //$$     ) {
-//$$         for (int waited = 0; waited < LOAD_TICKS; waited++) {
+//$$         for (int waited = 0; waited < TileGametestSupport.LOAD_TICKS; waited++) {
 //$$             if (context.computeOnClient(minecraft -> {
 //$$                 final Snapshot snapshot = captureSnapshot(textures);
 //$$                 return snapshot.resident().size() >= minResidentCache && snapshot.coversAll(visible);

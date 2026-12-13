@@ -50,7 +50,11 @@ final class PlayerTrailAlphaCompositingTest {
     //$$ void trailPipelineWritesFadingRgbButPreservesDestinationAlpha() throws Exception {
     //$$     final Field field = GuiShapes.class.getDeclaredField("GUI_PRESERVE_DESTINATION_ALPHA");
     //$$     field.setAccessible(true);
+    //#if MC>=260400
+    //$$     final RenderPipeline pipeline = ((net.minecraft.client.gui.GuiPipeline) field.get(null)).pipeline();
+    //#else
     //$$     final RenderPipeline pipeline = (RenderPipeline) field.get(null);
+    //#endif
     //#if MC>=260300
     //$$     // 26.3 replaced the per-channel write accessors with a writeMask bit field.
     //$$     final ColorTargetState state = pipeline.getColorTargetStates().get(0);

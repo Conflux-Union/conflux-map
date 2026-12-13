@@ -44,6 +44,15 @@ final class RowScrollPane {
     }
 
     /**
+     * Whether scrolling should clear focus from the active widget before rebuilding rows,
+     * leaving {@code preservedField} (such as a persistent search box outside the scrolled
+     * row list) untouched.
+     */
+    boolean shouldBlurOnScroll(final Object focused, final Object preservedField) {
+        return focused != preservedField && blocksScroll(focused);
+    }
+
+    /**
      * Whether the rows consume this wheel event: the wheel turned and the pointer is over
      * the row band (its left edge to {@code rowWidth + 8} past it, rows top to viewport
      * bottom). Anything else falls through to the screen's super.

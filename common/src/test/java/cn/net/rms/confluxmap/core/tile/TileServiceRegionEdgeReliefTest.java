@@ -22,9 +22,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Slope shading must continue to the last column of a region whose relief-shoulder neighbor
- * region is not resident yet. Both style paths used to drop the slope at that edge - the
- * Conflux relief multiplier collapsed to 1.0 on any missing shoulder and the Xaero terrain
- * pass fell back to its depth-only curve - baking a one-texel flat band into the tile that
+ * region is not resident yet. Collapsing either style path at that edge - a Conflux relief
+ * multiplier that treats any missing shoulder as flat, or a Xaero terrain pass that falls
+ * back to its depth-only curve - bakes a one-texel flat band into the tile that
  * shows up as an intermittent seam on region borders while chunks are still loading.
  */
 class TileServiceRegionEdgeReliefTest {

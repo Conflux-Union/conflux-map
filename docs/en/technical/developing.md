@@ -4,8 +4,8 @@ title: Developing
 
 # Building
 
-Requires JDK 21 or newer. Gradle downloads Minecraft, the mappings, Fabric
-API, and the JDK 25 toolchain the 26.x builds target, on demand.
+Requires JDK 25 or newer. Gradle downloads Minecraft, the mappings, Fabric
+API, and older JDK toolchains (17/21) for earlier versions on demand.
 
 ```sh
 ./gradlew :1.21.11:build
@@ -17,7 +17,7 @@ Swap `1.21.11` for any version from the
 [supported versions table](../getting-started/install.md#Supported-versions).
 Jars are written to `versions/<minecraft-version>/build/libs/` and the
 standalone Paper plugin to `paper/build/libs/`. `:paper:runServer` downloads
-a local Paper 1.21.1 development server and installs the freshly built
+a local Paper 26.4 development server and installs the freshly built
 plugin; accept the Minecraft EULA in `paper/run/eula.txt` and run the task
 again.
 

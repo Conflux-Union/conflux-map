@@ -14,18 +14,18 @@ package cn.net.rms.confluxmap.core.predict;
  * override here still works, but its points go uncounted and its time lands in no stage bucket
  * until an override is added.
  */
-final class CountingSampler implements BaselineSampler {
+public final class CountingSampler implements BaselineSampler {
     private final BaselineSampler delegate;
     private long points;
     private final long[] stageNanos = new long[SampleStage.COUNT];
     private final long[] stageCalls = new long[SampleStage.COUNT];
 
-    CountingSampler(final BaselineSampler delegate) {
+    public CountingSampler(final BaselineSampler delegate) {
         this.delegate = delegate;
     }
 
     /** Sampled output cells summed over every query rectangle this sampler was asked for. */
-    long points() {
+    public long points() {
         return points;
     }
 
@@ -34,7 +34,7 @@ final class CountingSampler implements BaselineSampler {
      * while sampling runs; compositions hand it downstream only after their last sampler call,
      * so no copy is needed.
      */
-    long[] stageNanos() {
+    public long[] stageNanos() {
         return stageNanos;
     }
 
@@ -46,16 +46,6 @@ final class CountingSampler implements BaselineSampler {
      */
     long[] stageCalls() {
         return stageCalls;
-    }
-
-    /**
-     * Attributes a wave's shared batch dispatch to one member: the member's own query cells plus
-     * an even share of the batch's wall nanos, into one stage bucket. The batch entries are not
-     * {@link BaselineSampler} methods, so a counting wrapper never sees them on its own.
-     */
-    void credit(final long points, final long nanos, final SampleStage stage) {
-        this.points += points;
-        stageNanos[stage.ordinal()] += nanos;
     }
 
     @Override

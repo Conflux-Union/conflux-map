@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.nativepredict;
 
+import cn.net.rms.confluxmap.compat.MinecraftVersion;
 import cn.net.rms.confluxmap.gametest.GameTestCompat;
 import cn.net.rms.confluxmap.core.predict.StructureIndex;
 //#if MC>=12105
@@ -38,11 +39,7 @@ public final class EndCityStructureGameTest implements FabricGameTest {
     //$$
     //$$     final long[] nearest = new long[1];
     //$$     try (CubiomesContext nativeContext = CubiomesContext.create(
-    //#if MC>=260200
-    //$$         McVersions.toCubiomes("26.2").orElseThrow(), endWorld.getSeed(), 1, 0
-    //#else
-    //$$         McVersions.toCubiomes("26.1.2").orElseThrow(), endWorld.getSeed(), 1, 0
-    //#endif
+    //$$         McVersions.toCubiomes(MinecraftVersion.current()).orElseThrow(), endWorld.getSeed(), 1, 0
     //$$     )) {
     //$$         if (nativeContext == null
     //$$             || !nativeContext.nearestStructure(
@@ -77,11 +74,17 @@ public final class EndCityStructureGameTest implements FabricGameTest {
     //#endif
     //$$         endWorld.getSeed(),
     //$$         new ChunkPos(blockX >> 4, blockZ >> 4),
+    //#if MC<260400
     //$$         0,
+    //#endif
     //$$         endWorld,
     //$$         endCity.value().biomes()::contains
     //$$     );
+    //#if MC>=260400
+    //$$     if (generated == null) {
+    //#else
     //$$     if (!generated.isValid()) {
+    //#endif
     //$$         GameTestCompat.fail(
     //$$             context,
     //$$             "Vanilla rejected native End City coordinate " + blockX + "," + blockZ

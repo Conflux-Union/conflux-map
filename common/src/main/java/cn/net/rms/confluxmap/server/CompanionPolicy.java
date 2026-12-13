@@ -4,7 +4,11 @@ import cn.net.rms.confluxmap.core.net.FeatureRestrictionsS2C;
 import cn.net.rms.confluxmap.core.net.HelloPolicyS2C;
 import cn.net.rms.confluxmap.core.net.MapSyncCapability;
 import cn.net.rms.confluxmap.core.net.NegotiatedMapSync;
+import cn.net.rms.confluxmap.core.net.PolicyUpdateS2C;
 import cn.net.rms.confluxmap.core.net.Proto;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Function;
 
 /** Platform-neutral policy projection shared by the Fabric and Paper transports. */
 public final class CompanionPolicy {
@@ -67,5 +71,35 @@ public final class CompanionPolicy {
                 && session.supports(MapSyncCapability.REGION_INVALIDATION),
             configured.structureSearchForbidden()
         );
+    }
+
+    /** Callback delivering a session-scoped live policy update to one negotiated player. */
+    @FunctionalInterface
+    public interface PolicyRecipient<P> {
+        void send(P player, NegotiatedMapSync session, PolicyUpdateS2C update);
+    }
+
+    /**
+     * Dispatches a capability-filtered {@link PolicyUpdateS2C} only to players with a negotiated
+     * map-sync session in {@code sessions}, skipping vanilla and pre-handshake connections.
+     */
+    public static <P> void forEachNegotiatedPolicyUpdate(
+        final Iterable<P> players,
+        final Function<P, UUID> idOf,
+        final Map<UUID, NegotiatedMapSync> sessions,
+        final HelloPolicyS2C.Flags configuredFlags,
+        final HelloPolicyS2C.Budgets budgets,
+        final PolicyRecipient<P> recipient
+    ) {
+        for (final P player : players) {
+            final NegotiatedMapSync session = sessions.get(idOf.apply(player));
+            if (session != null) {
+                recipient.send(
+                    player,
+                    session,
+                    new PolicyUpdateS2C(compatibleFlags(configuredFlags, session), budgets)
+                );
+            }
+        }
     }
 }

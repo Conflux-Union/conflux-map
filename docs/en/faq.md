@@ -12,7 +12,7 @@ title: FAQ & compatibility
     Installing the [server companion](technical/server-companion.md) adds the live web map, shared waypoints, real-terrain corrections, and the chunk load-level map.
 
 ??? question "Which Minecraft versions are supported?"
-    One build per version line covers **1.17.1 through 26.3** — see the [supported versions table](getting-started/install.md#Supported-versions). Paper servers are supported from `1.21.1` onward via the standalone plugin.
+    One build per version line covers **1.17.1 through 26.4** — see the [supported versions table](getting-started/install.md#Supported-versions). Paper servers are supported from `1.21.1` onward via the standalone plugin.
 
 ??? question "Is MaliLib required?"
     **Optional.** Installing [MaliLib](https://modrinth.com/mod/malilib) enables multi-key combinations and adds Conflux Map to MaliLib's `A+C` settings switcher; without it, vanilla controls are used.

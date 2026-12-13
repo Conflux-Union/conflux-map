@@ -13,8 +13,12 @@ import java.util.Map;
 //$$ import com.mojang.blaze3d.systems.RenderSystem;
 //#endif
 //#if MC>=260100
-//$$ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 //$$ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+//#if MC>=260400
+//$$ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelSubmitContext;
+//#else
+//$$ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
+//#endif
 //#elseif MC>=12111
 //$$ import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
 //$$ import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
@@ -298,7 +302,11 @@ public final class WorldOverlayEvents {
     //#if MC>=260100
     //$$ // 26.x is unobfuscated and this region is uncommented verbatim: identifiers here
     //$$ // are official names - do not write Yarn names.
+    //#if MC>=260400
+    //$$ private static OverlayFrame beamFrame(final LevelSubmitContext context) {
+    //#else
     //$$ private static OverlayFrame beamFrame(final LevelRenderContext context) {
+    //#endif
     //#if MC<260200
     //$$     final Camera camera = client().gameRenderer.getMainCamera();
     //#else
@@ -327,7 +335,11 @@ public final class WorldOverlayEvents {
     //$$     );
     //$$ }
     //$$
+    //#if MC>=260400
+    //$$ private static OverlayFrame labelFrame(final LevelSubmitContext context) {
+    //#else
     //$$ private static OverlayFrame labelFrame(final LevelRenderContext context) {
+    //#endif
     //#if MC>=260200
     //$$     final var cameraState = context.levelState().cameraRenderState;
     //$$     return new OverlayFrame(

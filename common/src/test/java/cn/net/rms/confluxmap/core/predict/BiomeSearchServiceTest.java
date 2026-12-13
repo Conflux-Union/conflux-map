@@ -780,4 +780,86 @@ class BiomeSearchServiceTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    void reentrantSearchesOnSameBoundedPoolNeverDeadlock() throws Exception {
+        final BaselineSampler sampler = constantSampler(7);
+        final ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            final List<java.util.concurrent.Future<List<BiomeCandidateSearch.Candidate>>> futures =
+                new java.util.ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                futures.add(pool.submit(() -> BiomeSearchService.search(
+                    new ColumnStore(),
+                    "minecraft:river",
+                    OptionalInt.of(7),
+                    sampler,
+                    0, 0, 512, 3,
+                    SearchOrder.NEAREST,
+                    pool,
+                    4,
+                    () -> false
+                )));
+            }
+            for (final var future : futures) {
+                final List<BiomeCandidateSearch.Candidate> result =
+                    future.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertFalse(result.isEmpty());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void cancellationAbortsSearchBeforeScanningSubsequentRings() {
+        final java.util.concurrent.atomic.AtomicBoolean cancelled =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicInteger calls =
+            new java.util.concurrent.atomic.AtomicInteger();
+        final BaselineSampler sampler = new BaselineSampler() {
+            @Override
+            public boolean biomesScanStrided(
+                final int scale, final int x, final int z, final int w, final int h,
+                final int stride, final int targetBiomeId, final int[] out
+            ) {
+                calls.incrementAndGet();
+                cancelled.set(true);
+                Arrays.fill(out, -1);
+                return true;
+            }
+
+            @Override
+            public boolean biomes(
+                final int scale, final int x, final int z, final int w, final int h, final int[] out
+            ) {
+                return false;
+            }
+
+            @Override
+            public boolean heights(final int x4, final int z4, final int w, final int h, final int[] outY) {
+                return false;
+            }
+
+            @Override
+            public boolean endHeights(final int x4, final int z4, final int w, final int h, final int[] outY) {
+                return false;
+            }
+        };
+
+        final List<BiomeCandidateSearch.Candidate> result = BiomeSearchService.search(
+            new ColumnStore(),
+            "minecraft:river",
+            OptionalInt.of(7),
+            sampler,
+            0, 0, 100_000, 10,
+            SearchOrder.NEAREST,
+            null,
+            1,
+            cancelled::get
+        );
+
+        assertTrue(result.isEmpty());
+        assertEquals(1, calls.get(), "cancellation should halt immediately after the first scan call");
+    }
 }

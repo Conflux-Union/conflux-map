@@ -113,6 +113,8 @@ dependencies {
 }
 test {
     useJUnitPlatform()
+    // Harness knobs (confluxmap.*) are read via System.getProperty in the forked test JVM.
+    systemProperties System.getProperties().findAll { it.key.toString().startsWith('confluxmap.') }
     dependsOn ':common:test'
 }
 loom {
@@ -404,7 +406,7 @@ tasks.named('processGametestResources') {
         ? [mcVersion >= 260100 ? 'cn.net.rms.confluxmap.mc.ui.screen.WaypointLibraryClientGameTest' : 'cn.net.rms.confluxmap.mc.ui.screen.WaypointPortClientGameTest']
         : ['cn.net.rms.confluxmap.gametest.ClientConnectionGameTest', 'cn.net.rms.confluxmap.gametest.HudAvoidanceClientGameTest', 'cn.net.rms.confluxmap.gametest.PredictionE2EClientGameTest', 'cn.net.rms.confluxmap.gametest.SurfaceCarpetClientGameTest', 'cn.net.rms.confluxmap.gametest.XaeroAuthoritativeParityClientGameTest']
     if (mcVersion >= 12104 && !project.hasProperty('waypointSmoke')) {
-        clientTests.add('cn.net.rms.confluxmap.gametest.TileTextureEvictionGuardGameTest')
+        clientTests.add('cn.net.rms.confluxmap.gametest.TileClientGameTest')
     }
     if (reliefSmoke) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefMapClientGameTest', 'cn.net.rms.confluxmap.mc.ui.screen.ReliefModesTest', 'cn.net.rms.confluxmap.mc.ui.screen.ReliefSavedTerrainTest']
     if (reliefSmoke && project.hasProperty('reliefZoomTest')) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefZoomContinuityTest']

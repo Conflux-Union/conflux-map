@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.predict;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -8,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.core.util.TileViewport;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -1479,5 +1481,35 @@ class LodSamplingTest {
             BaselineDeriver.WATER_LEVEL, biomeView.terrainY[BaselineGrid.index(0, 0)],
             "a failed terrain-free query must recompose through the height-aware pipeline"
         );
+    }
+
+    /**
+     * The per-stage wall vector the single-tile path produces: {@code LodSampling.sample}
+     * fills one bucket per {@link OverworldStages.OverworldStage} when handed an array, and
+     * sampling unmeasured returns the same grid the measured run did.
+     */
+    @Test
+    void sampleFillsThePerStageWallVectorAndSamplesIdenticallyWithoutIt() {
+        final RecordingSampler sampler = new RecordingSampler();
+        final long[] stages = new long[OverworldStages.OVERWORLD_STAGE_COUNT];
+        final BaselineGrid timed = LodSampling.sample(sampler, false, 2, 0, 0, stages);
+        assertNotNull(timed);
+        assertEquals(OverworldStages.OVERWORLD_STAGE_COUNT, stages.length);
+        assertTrue(stages[OverworldStages.OverworldStage.H_LATTICE.ordinal()] > 0L,
+            "the lattice stage must fill its bucket");
+        assertTrue(stages[OverworldStages.OverworldStage.BAND.ordinal()] > 0L,
+            "the band stage must fill its bucket");
+        assertTrue(stages[OverworldStages.OverworldStage.CELLS.ordinal()] > 0L,
+            "the cells stage must fill its bucket");
+        assertTrue(stages[OverworldStages.OverworldStage.COMPOSE.ordinal()] > 0L,
+            "the compose stage must fill its bucket");
+
+        final BaselineGrid untimed = LodSampling.sample(sampler, false, 2, 0, 0, null);
+        assertNotNull(untimed);
+        assertArrayEquals(timed.terrainY, untimed.terrainY);
+        assertArrayEquals(timed.fluidY, untimed.fluidY);
+        assertArrayEquals(timed.biomeId, untimed.biomeId);
+        assertArrayEquals(timed.baseSurfaceY, untimed.baseSurfaceY);
+        assertArrayEquals(timed.surfaceFlags, untimed.surfaceFlags);
     }
 }

@@ -1,11 +1,14 @@
 """Generate the bilingual config-reference wiki pages from the mod lang files.
 
 Run from the repo root. Output is fully derived from the lang JSON, so
-rerunning after lang changes refreshes the pages.
+rerunning after lang changes refreshes the pages. Pass ``--check`` to verify
+that the committed pages are up to date without modifying them.
 """
 
+import argparse
 import json
 import pathlib
+import re
 import sys
 
 TOOLS = pathlib.Path(__file__).resolve().parent
@@ -36,6 +39,34 @@ ENUM_PARENTS = {
     "confluxmap.config.prediction.mode.generated_only": "confluxmap.config.prediction.view_mode",
     "confluxmap.config.prediction.mode.visited_only": "confluxmap.config.prediction.view_mode",
 }
+
+# Supplementary enum values that have no single 4-segment key in the lang JSON
+# (e.g., AUTO renders dynamically as auto.cpu / auto.gpu in-game).
+EXTRA_ENUM_VALUES = {
+    "en_us": {
+        "confluxmap.config.prediction.backend": [
+            "AUTO (default; measures once and serves the faster side)",
+        ],
+    },
+    "zh_cn": {
+        "confluxmap.config.prediction.backend": [
+            "AUTO（默认，实测一次后选用更快的一方）",
+        ],
+    },
+}
+
+VALUES_FORMAT = {
+    "en_us": ("Values: ", ", ", "."),
+    "zh_cn": ("可选值：", "、", "。"),
+}
+
+INLINE_PLACEHOLDER = {
+    "en_us": "<value>",
+    "zh_cn": "阈值",
+}
+
+_TRAILING_VALUE_RE = re.compile(r"\s*[:：]\s*%s(?:\s+\S+)?$")
+_INLINE_PLACEHOLDER_RE = re.compile(r"\s*%s\s*")
 
 # 4-segment keys that are real per-object entries, not enum values: the parent
 # prefix names a family of sibling settings sharing one tooltip.
@@ -69,12 +100,20 @@ INTRO = {
 }
 
 
-def strip_label(label: str) -> str:
-    # en labels end ": %s", zh labels end "：%s" (fullwidth colon, no space).
-    for suffix in (": %s", "：%s"):
-        if label.endswith(suffix):
-            return label[: -len(suffix)]
-    return label
+def strip_label(label: str, locale: str = "en_us") -> str:
+    stripped = _TRAILING_VALUE_RE.sub("", label)
+    if "%s" in stripped:
+        replacement = INLINE_PLACEHOLDER.get(locale, "<value>")
+        if locale == "zh_cn":
+            stripped = _INLINE_PLACEHOLDER_RE.sub(replacement, stripped)
+        else:
+            stripped = stripped.replace("%s", replacement)
+    return stripped.strip()
+
+
+def format_values(values: list, locale: str = "en_us") -> str:
+    prefix, sep, suffix = VALUES_FORMAT.get(locale, VALUES_FORMAT["en_us"])
+    return prefix + sep.join(values) + suffix
 
 
 def is_entry(key: str, blocklist: set) -> bool:
@@ -91,7 +130,7 @@ def is_entry(key: str, blocklist: set) -> bool:
     return False
 
 
-def collect_entries(lang: dict) -> dict:
+def collect_entries(lang: dict, locale: str = "en_us") -> dict:
     entries = {}
     for key in lang:
         if not is_entry(key, BLOCKLIST):
@@ -107,7 +146,7 @@ def collect_entries(lang: dict) -> dict:
             tooltip_key = PREFIX + rest.rsplit(".", 1)[0] + ".tooltip"
         tooltip = "" if tooltip_key in SKIP_TOOLTIPS else lang.get(tooltip_key, "")
         entries.setdefault(group, []).append(
-            [name, strip_label(lang[key]), tooltip]
+            [name, strip_label(lang[key], locale), tooltip]
         )
     by_parent = {}
     for enum_key, parent in ENUM_PARENTS.items():
@@ -117,7 +156,7 @@ def collect_entries(lang: dict) -> dict:
         parent_group, parent_name = parent.removeprefix(PREFIX).split(".")
         for item in entries.get(parent_group, ()):
             if item[0] == parent_name:
-                joined = "Values: " + ", ".join(values) + "."
+                joined = format_values(values, locale)
                 item[2] = (item[2] + " " if item[2] else "") + joined
     for group in entries:
         entries[group].sort()
@@ -128,7 +167,7 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ").strip()
 
 
-def _enum_values(lang: dict, key: str) -> list:
+def _enum_values(lang: dict, key: str, locale: str = "en_us") -> list:
     prefix = key + "."
     values = []
     for other in lang:
@@ -136,32 +175,54 @@ def _enum_values(lang: dict, key: str) -> list:
         if other != rest and rest != "tooltip" and "." not in rest:
             values.append((rest, lang[other]))
     values.sort()
-    return [label for _suffix, label in values]
+    extras = EXTRA_ENUM_VALUES.get(locale, {}).get(key, [])
+    return list(extras) + [label for _suffix, label in values]
 
 
 def render_page(locale: str, lang: dict) -> str:
     lines = [INTRO[locale]]
-    for group, items in sorted(collect_entries(lang).items()):
+    for group, items in sorted(collect_entries(lang, locale).items()):
         lines.append(f"\n## {group}\n")
         lines.append("| Option | Key | Description |")
         lines.append("| --- | --- | --- |")
         for name, label, tooltip in items:
             key = PREFIX + group + "." + name
-            values = _enum_values(lang, key)
+            values = _enum_values(lang, key, locale)
             desc = tooltip
             if values:
-                joined = ", ".join(values)
-                desc = f"{desc} Values: {joined}." if desc else f"Values: {joined}."
+                formatted = format_values(values, locale)
+                desc = f"{desc} {formatted}" if desc else formatted
             lines.append(f"| {_cell(label)} | `{key}` | {_cell(desc) or '—'} |")
     return "\n".join(lines) + "\n"
 
 
-def main() -> int:
+def main(argv: list | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="verify committed config docs match freshly generated output without writing",
+    )
+    args = parser.parse_args(argv)
+    stale = []
     for locale, path in OUT.items():
         lang = json.loads((LANG_DIR / f"{locale}.json").read_text(encoding="utf-8"))
+        rendered = render_page(locale, lang)
+        if args.check:
+            current = path.read_text(encoding="utf-8") if path.exists() else None
+            if current != rendered:
+                stale.append(str(path.relative_to(REPO)))
+            continue
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(render_page(locale, lang), encoding="utf-8")
+        path.write_text(rendered, encoding="utf-8")
         print(f"wrote {path.relative_to(REPO)}")
+    if stale:
+        print(
+            "config reference out of date (run `python3 tools/gen_config_ref.py`): "
+            + ", ".join(stale),
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * One-off origin scout for the {@code coast}/{@code inland}/{@code mixed} scenario presets of
- * {@link WaveBenchmarkOptions}: sweeps candidate tile origins for the fixed benchmark seed and
+ * {@link TileBenchmarkOptions}: sweeps candidate tile origins for the fixed benchmark seed and
  * prints water fraction + distinct-biome count per origin, so preset picks are measured rather
  * than guessed. Tagged {@code benchmark} so it never runs in {@code :common:test}; run it with
  * {@code ./gradlew :common:benchmark --tests '*BenchScenarioProbe*'} when re-picking presets.

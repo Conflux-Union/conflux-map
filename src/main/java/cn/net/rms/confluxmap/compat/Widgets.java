@@ -55,6 +55,38 @@ public final class Widgets {
         //#endif
     }
 
+    public static boolean isVisible(final ClickableWidget widget) {
+        //#if MC>=260400
+        //$$ return widget.isVisible();
+        //#else
+        return widget.visible;
+        //#endif
+    }
+
+    public static void setVisible(final ClickableWidget widget, final boolean visible) {
+        //#if MC>=260400
+        //$$ widget.setVisible(visible);
+        //#else
+        widget.visible = visible;
+        //#endif
+    }
+
+    /**
+     * Whether the widget is hovered or keyboard-focused.
+     *
+     * <p>In 1.17.1 Yarn {@code ClickableWidget#isHovered()} ({@code method_25367}) already returns
+     * {@code hovered || focused} and remaps to Mojang's {@code isHoveredOrFocused()} through 26.3;
+     * 26.4 removed that composite method, so this seam composes {@code isHovered() || isFocused()}
+     * directly on 26.4+.
+     */
+    public static boolean isHoveredOrFocused(final ClickableWidget widget) {
+        //#if MC>=260400
+        //$$ return widget.isHovered() || widget.isFocused();
+        //#else
+        return widget.isHovered();
+        //#endif
+    }
+
     public static void tick(final TextFieldWidget field) {
         //#if MC<11904
         field.tick();

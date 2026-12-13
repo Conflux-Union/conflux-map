@@ -188,7 +188,7 @@ int main(int argc, char **argv)
     ctx.dim = DIM_OVERWORLD;
     setupGenerator(&ctx.g, ctx.mc, 0);
     applySeed(&ctx.g, ctx.dim, (uint64_t) kSeeds[si]);
-    initSurfaceNoise(&ctx.sn, ctx.dim, (uint64_t) kSeeds[si]);
+    initSurfaceNoise(&ctx.sn, ctx.dim, (uint64_t) kSeeds[si], ctx.mc);
 
     static const int strides[5] = { 1, 2, 4, 8, 16 };
 

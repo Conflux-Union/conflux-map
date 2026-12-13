@@ -10,6 +10,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /** Seed-backed biome candidate sampling shared by the fullscreen search UI. */
 public final class BiomeSearchService {
@@ -84,11 +85,42 @@ public final class BiomeSearchService {
         final Executor executor,
         final int parallelism
     ) {
+        return search(
+            store, targetBiomeId, predictedBiomeId, sampler,
+            centerX, centerZ, radius, limit, order, executor, parallelism, () -> false
+        );
+    }
+
+    /**
+     * Full search with an optional executor and cooperative cancellation predicate. When
+     * {@code cancelled} becomes true, in-flight rings and remaining row bands stop early.
+     */
+    public static List<BiomeCandidateSearch.Candidate> search(
+        final ColumnStore store,
+        final String targetBiomeId,
+        final OptionalInt predictedBiomeId,
+        final BaselineSampler sampler,
+        final int centerX,
+        final int centerZ,
+        final int radius,
+        final int limit,
+        final SearchOrder order,
+        final Executor executor,
+        final int parallelism,
+        final BooleanSupplier cancelled
+    ) {
+        final BooleanSupplier stop = cancelled == null ? () -> false : cancelled;
+        if (stop.getAsBoolean()) {
+            return List.of();
+        }
         final List<BiomeCandidateSearch.Candidate> candidates = new ArrayList<>(
             BiomeCandidateSearch.findExplored(
                 store, targetBiomeId, centerX, centerZ, radius, limit, order
             )
         );
+        if (stop.getAsBoolean()) {
+            return List.of();
+        }
         if ((candidates.size() < limit || order == SearchOrder.FARTHEST)
             && predictedBiomeId.isPresent() && sampler != null) {
             for (final BiomeCandidateSearch.Candidate candidate : samplePredicted(
@@ -100,8 +132,12 @@ public final class BiomeSearchService {
                 limit,
                 order,
                 executor,
-                parallelism
+                parallelism,
+                stop
             )) {
+                if (stop.getAsBoolean()) {
+                    return List.of();
+                }
                 if (!store.hasRealChunk(
                     Math.floorDiv(candidate.blockX(), 16),
                     Math.floorDiv(candidate.blockZ(), 16)
@@ -151,24 +187,55 @@ public final class BiomeSearchService {
         final Executor executor,
         final int parallelism
     ) {
+        return samplePredicted(
+            sampler, targetBiomeId, centerX, centerZ, radius, limit, order,
+            executor, parallelism, () -> false
+        );
+    }
+
+    static List<BiomeCandidateSearch.Candidate> samplePredicted(
+        final BaselineSampler sampler,
+        final int targetBiomeId,
+        final int centerX,
+        final int centerZ,
+        final int radius,
+        final int limit,
+        final SearchOrder order,
+        final Executor executor,
+        final int parallelism,
+        final BooleanSupplier cancelled
+    ) {
+        final BooleanSupplier stop = cancelled == null ? () -> false : cancelled;
         final int[] rings = ringRadii(radius);
         final List<BiomeCandidateSearch.Candidate> merged = new ArrayList<>();
         if (order == SearchOrder.FARTHEST) {
             for (int index = rings.length - 1; index >= 0; index--) {
+                if (stop.getAsBoolean()) {
+                    return List.of();
+                }
                 merged.addAll(scanRing(
                     sampler, targetBiomeId, centerX, centerZ, rings[index], limit, order,
-                    executor, parallelism
+                    executor, parallelism, stop
                 ));
+                if (stop.getAsBoolean()) {
+                    return List.of();
+                }
                 if (distinctCount(centerX, centerZ, radius, merged, order) >= limit) {
                     break;
                 }
             }
         } else {
             for (final int ring : rings) {
+                if (stop.getAsBoolean()) {
+                    return List.of();
+                }
                 merged.addAll(scanRing(
                     sampler, targetBiomeId, centerX, centerZ, ring, limit, order,
-                    executor, parallelism
+                    executor, parallelism, stop
                 ));
+                if (stop.getAsBoolean()) {
+                    return List.of();
+                }
                 if (distinctCount(centerX, centerZ, radius, merged, order) >= limit) {
                     break;
                 }
@@ -217,8 +284,12 @@ public final class BiomeSearchService {
         final int limit,
         final SearchOrder order,
         final Executor executor,
-        final int parallelism
+        final int parallelism,
+        final BooleanSupplier cancelled
     ) {
+        if (cancelled.getAsBoolean()) {
+            return List.of();
+        }
         final int radiusInBlocks = Math.max(4, ((radius + 3) / 4) * 4);
         final int spanInBlocks = radiusInBlocks * 2;
         final int minimumStride = (spanInBlocks + MAX_GRID_SIDE - 2) / (MAX_GRID_SIDE - 1);
@@ -245,8 +316,11 @@ public final class BiomeSearchService {
         final int originZ16 = Math.floorDiv(originZ, 16);
         if (scanCoarseGrid(
             sampler, 16, originX16, originZ16, side, side, stride16, targetBiomeId,
-            executor, parallelism, biomeIds
+            executor, parallelism, cancelled, biomeIds
         )) {
+            if (cancelled.getAsBoolean()) {
+                return List.of();
+            }
             final List<BiomeCandidateSearch.Candidate> coarse16 = BiomeCandidateSearch.fromGrid(
                 targetBiomeId,
                 originX16 * 16,
@@ -265,17 +339,23 @@ public final class BiomeSearchService {
                 );
                 return BiomeCandidateSearch.select(
                     centerX, centerZ, radius, limit,
-                    refineCoarseCandidates(sampler, targetBiomeId, winners),
+                    refineCoarseCandidates(sampler, targetBiomeId, winners, cancelled),
                     order
                 );
             }
+        }
+        if (cancelled.getAsBoolean()) {
+            return List.of();
         }
 
         // Scale 4: exact quart stride (strideInBlocks is a multiple of 4).
         if (scanCoarseGrid(
             sampler, 4, Math.floorDiv(originX, 4), Math.floorDiv(originZ, 4), side, side,
-            strideInBlocks / 4, targetBiomeId, executor, parallelism, biomeIds
+            strideInBlocks / 4, targetBiomeId, executor, parallelism, cancelled, biomeIds
         )) {
+            if (cancelled.getAsBoolean()) {
+                return List.of();
+            }
             final List<BiomeCandidateSearch.Candidate> coarse4 = BiomeCandidateSearch.fromGrid(
                 targetBiomeId, originX, originZ, side, side, strideInBlocks, biomeIds, order
             );
@@ -283,10 +363,13 @@ public final class BiomeSearchService {
                 return BiomeCandidateSearch.select(centerX, centerZ, radius, limit, coarse4, order);
             }
         }
+        if (cancelled.getAsBoolean()) {
+            return List.of();
+        }
 
         return surfaceScan(
             sampler, targetBiomeId, originX, originZ, side, strideInBlocks,
-            centerX, centerZ, radius, limit, order, executor, parallelism
+            centerX, centerZ, radius, limit, order, executor, parallelism, cancelled
         );
     }
 
@@ -313,10 +396,14 @@ public final class BiomeSearchService {
     private static List<BiomeCandidateSearch.Candidate> refineCoarseCandidates(
         final BaselineSampler sampler,
         final int targetBiomeId,
-        final List<BiomeCandidateSearch.Candidate> coarse
+        final List<BiomeCandidateSearch.Candidate> coarse,
+        final BooleanSupplier cancelled
     ) {
         final List<BiomeCandidateSearch.Candidate> refined = new ArrayList<>(coarse.size());
         for (final BiomeCandidateSearch.Candidate candidate : coarse) {
+            if (cancelled.getAsBoolean()) {
+                return List.of();
+            }
             final int originX = candidate.blockX() - REFINE_HALF_SPAN;
             final int originZ = candidate.blockZ() - REFINE_HALF_SPAN;
             final int[] terrainY = new int[REFINE_SIDE * REFINE_SIDE];
@@ -358,9 +445,10 @@ public final class BiomeSearchService {
         final int targetBiomeId,
         final Executor executor,
         final int parallelism,
+        final BooleanSupplier cancelled,
         final int[] out
     ) {
-        return runRowBands(h, executor, parallelism, (z0, rows) -> {
+        return runRowBands(h, executor, parallelism, cancelled, (z0, rows) -> {
             final int[] band = new int[rows * w];
             if (!sampler.biomesScanStrided(
                 scale, x, z + z0 * stride, w, rows, stride, targetBiomeId, band
@@ -385,12 +473,16 @@ public final class BiomeSearchService {
         final int limit,
         final SearchOrder order,
         final Executor executor,
-        final int parallelism
+        final int parallelism,
+        final BooleanSupplier cancelled
     ) {
+        if (cancelled.getAsBoolean()) {
+            return List.of();
+        }
         final int[] biomeIds = new int[side * side];
         final int[] terrainY = new int[side * side];
         final boolean sampledSurface = runRowBands(
-            side, executor, parallelism,
+            side, executor, parallelism, cancelled,
             (z0, rows) -> {
                 final int count = rows * side;
                 final int[] bandTerrain = new int[count];
@@ -407,8 +499,11 @@ public final class BiomeSearchService {
                 return true;
             }
         );
+        if (cancelled.getAsBoolean()) {
+            return List.of();
+        }
         if (!sampledSurface && !runRowBands(
-            side, executor, parallelism,
+            side, executor, parallelism, cancelled,
             (z0, rows) -> {
                 final int[] band = new int[rows * side];
                 if (!sampler.biomesStrided(
@@ -426,6 +521,9 @@ public final class BiomeSearchService {
                 return true;
             }
         )) {
+            return List.of();
+        }
+        if (cancelled.getAsBoolean()) {
             return List.of();
         }
         return BiomeCandidateSearch.select(
@@ -449,17 +547,21 @@ public final class BiomeSearchService {
 
     /**
      * Splits {@code h} rows into up to {@code parallelism} bands and runs {@code band} on each.
-     * The first band runs on the calling thread, so a caller that itself sits inside the same
-     * bounded worker pool cannot deadlock waiting on bands queued behind it. A band failure or
-     * exception fails the whole call (matching single-threaded semantics); the surviving bands
-     * still finish so the caller's scratch buffers are never written concurrently afterwards.
+     * Each band is guarded by a single-winner claim flag so the calling thread steals any band
+     * not yet picked up by {@code executor} and awaits only bands already running on active
+     * worker threads. This makes re-entrant calls on a saturated fixed-size pool deadlock-free
+     * while still ensuring no scratch buffer is touched after this method returns.
      */
     private static boolean runRowBands(
         final int h,
         final Executor executor,
         final int parallelism,
+        final BooleanSupplier cancelled,
         final RowBand band
     ) {
+        if (cancelled.getAsBoolean()) {
+            return false;
+        }
         if (executor == null || parallelism <= 1 || h <= 1) {
             return band.run(0, h);
         }
@@ -468,44 +570,70 @@ public final class BiomeSearchService {
         for (int first = 0; first < h; first += bandHeight) {
             bands.add(new int[] {first, Math.min(bandHeight, h - first)});
         }
-        final CountDownLatch done = new CountDownLatch(bands.size());
+        final int bandCount = bands.size();
+        final AtomicBoolean[] claimed = new AtomicBoolean[bandCount];
+        final CountDownLatch[] finished = new CountDownLatch[bandCount];
+        for (int index = 0; index < bandCount; index++) {
+            claimed[index] = new AtomicBoolean(false);
+            finished[index] = new CountDownLatch(1);
+        }
         final AtomicBoolean ok = new AtomicBoolean(true);
         final AtomicReference<RuntimeException> fault = new AtomicReference<>();
-        for (int index = 0; index < bands.size(); index++) {
-            final int z0 = bands.get(index)[0];
-            final int rows = bands.get(index)[1];
-            final Runnable task = () -> {
-                try {
-                    if (!band.run(z0, rows)) {
-                        ok.set(false);
+        for (int index = 1; index < bandCount; index++) {
+            final int bandIndex = index;
+            final int z0 = bands.get(bandIndex)[0];
+            final int rows = bands.get(bandIndex)[1];
+            try {
+                executor.execute(() -> {
+                    if (!claimed[bandIndex].compareAndSet(false, true)) {
+                        return;
                     }
-                } catch (final RuntimeException e) {
-                    fault.compareAndSet(null, e);
-                } finally {
-                    done.countDown();
-                }
-            };
-            if (index == 0) {
-                task.run();
-            } else {
-                try {
-                    executor.execute(task);
-                } catch (final RejectedExecutionException e) {
-                    task.run();
-                }
+                    runBand(z0, rows, cancelled, band, ok, fault, finished[bandIndex]);
+                });
+            } catch (final RejectedExecutionException ignored) {
+                // Leave unclaimed; the calling thread executes it below.
             }
         }
-        try {
-            done.await();
-        } catch (final InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
+        for (int index = 0; index < bandCount; index++) {
+            if (claimed[index].compareAndSet(false, true)) {
+                final int z0 = bands.get(index)[0];
+                final int rows = bands.get(index)[1];
+                runBand(z0, rows, cancelled, band, ok, fault, finished[index]);
+            }
+        }
+        for (int index = 0; index < bandCount; index++) {
+            try {
+                finished[index].await();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
         }
         final RuntimeException failure = fault.get();
         if (failure != null) {
             throw failure;
         }
-        return ok.get();
+        return ok.get() && !cancelled.getAsBoolean();
+    }
+
+    private static void runBand(
+        final int z0,
+        final int rows,
+        final BooleanSupplier cancelled,
+        final RowBand band,
+        final AtomicBoolean ok,
+        final AtomicReference<RuntimeException> fault,
+        final CountDownLatch done
+    ) {
+        try {
+            if (cancelled.getAsBoolean() || !band.run(z0, rows)) {
+                ok.set(false);
+            }
+        } catch (final RuntimeException e) {
+            fault.compareAndSet(null, e);
+        } finally {
+            done.countDown();
+        }
     }
 
     @FunctionalInterface

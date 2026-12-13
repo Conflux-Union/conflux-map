@@ -64,26 +64,30 @@ public final class ClientWorldProfileResolver {
     /**
      * Resolves the first observation after a proxy replaced its upstream world. The previous
      * upstream seed is supplied separately so this boundary can reject a transitional/reused seed
-     * before any map session starts.
+     * before any map session starts. Without a seed hash (Minecraft 26.4+ stopped sending hashed
+     * seeds to clients), supporting signals alone cannot prove the backend did not change, so the
+     * transition stays ambiguous until an authoritative signal (such as Velocity {@code /server})
+     * or the player resolves it.
      */
     public ClientWorldResolution resolveAfterProxyWorldJoin(
         final String serverId,
         final OptionalLong previousSeedHash,
         final ClientWorldObservation observation
     ) {
-        if (previousSeedHash.isPresent() && observation.seedHash().isPresent()
+        if (observation.seedHash().isEmpty()) {
+            return ClientWorldResolution.ambiguous();
+        }
+        if (previousSeedHash.isPresent()
             && previousSeedHash.getAsLong() == observation.seedHash().getAsLong()) {
             return ClientWorldResolution.ambiguous();
         }
-        if (observation.seedHash().isPresent()) {
-            final long seedHash = observation.seedHash().getAsLong();
-            final long matchingProfiles = registry.mutableProfiles(serverId).stream()
-                .filter(profile -> profile.matchesSeed(seedHash))
-                .limit(2)
-                .count();
-            if (matchingProfiles > 1) {
-                return ClientWorldResolution.ambiguous();
-            }
+        final long seedHash = observation.seedHash().getAsLong();
+        final long matchingProfiles = registry.mutableProfiles(serverId).stream()
+            .filter(profile -> profile.matchesSeed(seedHash))
+            .limit(2)
+            .count();
+        if (matchingProfiles > 1) {
+            return ClientWorldResolution.ambiguous();
         }
         return resolve(serverId, observation);
     }

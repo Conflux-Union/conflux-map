@@ -111,6 +111,8 @@ final class PaperCompanion implements Listener {
     private long tickCount;
     private final Map<Integer, FlatBaseline> flatBaselines = new ConcurrentHashMap<>();
     private final Map<Integer, Map<FlatBaseline, Integer>> flatCandidates = new LinkedHashMap<>();
+    private final cn.net.rms.confluxmap.server.web.WebMapPacketRateLimiter webMapPacketRateLimiter =
+        new cn.net.rms.confluxmap.server.web.WebMapPacketRateLimiter();
     private ServerConfig config;
     private UUID worldId;
     private UUID instanceId;
@@ -228,7 +230,7 @@ final class PaperCompanion implements Listener {
         plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin,"confluxmap:webmap_v1",(channel,player,payload)->{
             PaperWebMapBackend current=webMapBackend;
             if (payload.length < 2 || payload.length > 16000
-                || current != null && !current.features().allowPacket(player.getUniqueId())) return;
+                || !webMapPacketRateLimiter.allow(player.getUniqueId())) return;
             byte[] stable = payload.clone();
             Bukkit.getScheduler().runTask(plugin, () -> {
                 if (!player.isOnline()) return;
@@ -288,6 +290,7 @@ final class PaperCompanion implements Listener {
             webMap = null;
             webMapBackend = null;
         }
+        webMapPacketRateLimiter.clear();
         if (tickTask != null) {
             tickTask.cancel();
             tickTask = null;
@@ -404,6 +407,7 @@ final class PaperCompanion implements Listener {
     @EventHandler
     public void onPlayerQuit(final PlayerQuitEvent event) {
         final UUID playerId = event.getPlayer().getUniqueId();
+        webMapPacketRateLimiter.disconnect(playerId);
         if(webMapBackend!=null)webMapBackend.features().disconnect(playerId);
         networking.disconnect(playerId);
         sharedNetworking.disconnect(playerId);

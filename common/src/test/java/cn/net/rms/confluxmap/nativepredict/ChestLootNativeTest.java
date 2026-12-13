@@ -73,14 +73,14 @@ class ChestLootNativeTest {
      * the {@code testNativeChestLoot} C harness at 1.21.9 and 1.17 with this seed; the rest
      * extend the pin across the version gates and unsampled worldgen.
      */
-    private static final String[] MATRIX_VERSIONS = {"1.17.1", "1.18.2", "1.20.1", "1.21.9", "26.3"};
+    private static final String[] MATRIX_VERSIONS = {"1.17.1", "1.18.2", "1.20.1", "1.21.9", "26.3", "26.4"};
 
     /**
-     * The types the fork's piece paths can attach chests to - the universe the matrix
-     * cross-checks against {@link StructureLootSupport}. The six salt-gap types (Village,
-     * Ocean_Ruin, Mansion, Ancient_City, Mineshaft, Trial_Chambers) have no {@code
-     * getStructureSaltConfig} entry, so a per-version probe only prints the fork's ERR stderr
-     * line and returns -1; {@link #excludedStructureTypesYieldNoChests} pins that once.
+     * The types the shim's chest-loot path supports - the universe the matrix cross-checks
+     * against {@link StructureLootSupport}. Excluded types (four missing from {@code
+     * getStructureSaltConfig}, Ocean_Ruin/Mineshaft gated off in {@code cfxStructureChests}
+     * pending biome-variant integration, plus table-less/switch-less types) all report -1;
+     * {@link #excludedStructureTypesYieldNoChests} pins that once.
      */
     private static final StructureIndex.StructureType[] CHEST_PIECE_TYPES = {
         StructureIndex.StructureType.DESERT_PYRAMID,
@@ -291,10 +291,8 @@ class ChestLootNativeTest {
 
     /**
      * Pins the excluded arm of the frozen support set: every {@code StructureType} outside
-     * {@link StructureLootSupport}'s claimed set reports -1 at a modern version. Nine fail in
-     * the fork's {@code getStructureSaltConfig}; Nether_Fossil has a salt config entry but no
-     * case in the fork's piece switch, so its enumeration fails one step later with the same
-     * status.
+     * {@link StructureLootSupport}'s claimed set reports -1 at a modern version (missing salt
+     * config, explicitly gated off in {@code cfxStructureChests}, or missing piece switch).
      */
     @Test
     void excludedStructureTypesYieldNoChests() {

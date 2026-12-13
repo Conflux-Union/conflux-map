@@ -122,6 +122,40 @@ class PaperAnvilReaderTest {
         assertEquals(SurfaceKind.LAND.ordinal(), scannedOceanChunk(temporary).columns()[0].kind());
     }
 
+    @Test
+    void perBlockBiomeContainersIntroducedIn264AreDecoded(@TempDir final Path temporary)
+        throws IOException {
+        final ListTag<StringTag> blockPalette = new ListTag<>(StringTag.class);
+        blockPalette.add(new StringTag("minecraft:water"));
+        blockPalette.add(new StringTag("minecraft:air"));
+        blockPalette.add(new StringTag("minecraft:stone"));
+        final CompoundTag chunkTag = modernOceanChunk(blockPalette);
+        // 26.4 lowercased the chunk root status key alongside widening biomes to 16x16x16.
+        chunkTag.remove("Status");
+        chunkTag.putString("status", "minecraft:full");
+        final CompoundTag section = chunkTag.getListTag("sections").asCompoundTagList().get(0);
+        final ListTag<StringTag> biomePalette = new ListTag<>(StringTag.class);
+        biomePalette.add(new StringTag("minecraft:ocean"));
+        biomePalette.add(new StringTag("minecraft:desert"));
+        final CompoundTag biomes = new CompoundTag();
+        biomes.put("palette", biomePalette);
+        // 26.4 16x16x16 per-block container: adjacent columns (0, 62, 0) and (1, 62, 0) share
+        // one 4x4x4 quart yet resolve to ocean (0) and desert (2) respectively.
+        biomes.putLongArray("data", pack(1, 4096, index -> {
+            final int x = index & 15;
+            final int z = (index >>> 4) & 15;
+            final int localY = index >>> 8;
+            return localY == 14 && z == 0 && x == 1 ? 1 : 0;
+        }));
+        section.put("biomes", biomes);
+
+        writeRegion(temporary.resolve("r.-1.0.mca"), chunkTag, 31, 0);
+        final SummaryCodec.SampledChunk chunk = scannedOceanChunk(temporary);
+
+        assertEquals(0, chunk.columns()[0].biomeId());
+        assertEquals(2, chunk.columns()[1].biomeId());
+    }
+
     private static SummaryCodec.SampledChunk scannedOceanChunk(final Path temporary) {
         return new PaperAnvilReader()
             .scanRegion(

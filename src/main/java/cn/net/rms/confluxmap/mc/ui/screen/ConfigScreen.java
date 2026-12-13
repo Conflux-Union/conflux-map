@@ -204,7 +204,7 @@ public final class ConfigScreen extends ConfluxScreen {
         );
         if (currentRadarAccess != radarAccess) {
             radarAccess = currentRadarAccess;
-            if (category == Category.RADAR || searching()) {
+            if (category == Category.RADAR || category == Category.MARKERS || searching()) {
                 rebuild();
             }
         }
@@ -214,7 +214,7 @@ public final class ConfigScreen extends ConfluxScreen {
             || currentManualSeedAvailable != manualSeedAvailable) {
             predictionAccess = currentPredictionAccess;
             manualSeedAvailable = currentManualSeedAvailable;
-            if (category == Category.PREDICTION || searching()) {
+            if (category == Category.PREDICTION || category == Category.MARKERS || searching()) {
                 rebuild();
             }
         }
@@ -290,14 +290,16 @@ public final class ConfigScreen extends ConfluxScreen {
             return true;
         }
         if (rows.scrollSizeInput(mouseX, mouseY, amount)) return true;
-        // Scrolling rebuilds the rows and would destroy a text field mid-edit.
-        if (pane.blocksScroll(getFocused()) && getFocused() != searchField) {
-            return false;
-        }
         if (pane.consumesScroll(
             mouseX, mouseY, amount, rowX(), rowWidth, rowsTop(), height - BOTTOM_MARGIN
         )) {
             if (pane.scrollBy(amount, contentHeight, viewportHeight())) {
+                // Rebuilding rows replaces row text fields, so exit edit mode and persist
+                // any accepted edits instead of blocking scroll or leaving a stale focus ref.
+                if (pane.shouldBlurOnScroll(getFocused(), searchField)) {
+                    setFocused(null);
+                    configIo.save(config);
+                }
                 rebuild();
             }
             return true;
@@ -554,7 +556,7 @@ public final class ConfigScreen extends ConfluxScreen {
                     } else {
                         widget.setAlpha(Math.max(alpha, ConfluxScreen.WIDGET_ALPHA_FLOOR));
                         if (widget instanceof TextFieldWidget field) {
-                            field.visible = alpha >= ConfluxScreen.FIELD_VISIBLE_THRESHOLD;
+                            Widgets.setVisible(field, alpha >= ConfluxScreen.FIELD_VISIBLE_THRESHOLD);
                         }
                     }
                 }
@@ -588,7 +590,7 @@ public final class ConfigScreen extends ConfluxScreen {
                     // opaque zone while its row waits; see ConfluxScreen.WIDGET_ALPHA_FLOOR.
                     widget.setAlpha(Math.max(alpha, ConfluxScreen.WIDGET_ALPHA_FLOOR));
                     if (widget instanceof TextFieldWidget field) {
-                        field.visible = alpha >= ConfluxScreen.FIELD_VISIBLE_THRESHOLD;
+                        Widgets.setVisible(field, alpha >= ConfluxScreen.FIELD_VISIBLE_THRESHOLD);
                     }
                 }
             }
@@ -628,7 +630,7 @@ public final class ConfigScreen extends ConfluxScreen {
                     } else {
                         widget.setAlpha(1.0f);
                         if (widget instanceof TextFieldWidget field) {
-                            field.visible = true;
+                            Widgets.setVisible(field, true);
                         }
                     }
                 }
@@ -722,7 +724,7 @@ public final class ConfigScreen extends ConfluxScreen {
                 for (final ClickableWidget widget : slot.widgets()) {
                     widget.setAlpha(1.0f);
                     if (widget instanceof TextFieldWidget field) {
-                        field.visible = true;
+                        Widgets.setVisible(field, true);
                     }
                 }
             }
