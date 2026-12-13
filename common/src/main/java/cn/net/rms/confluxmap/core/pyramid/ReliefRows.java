@@ -8,7 +8,6 @@ import cn.net.rms.confluxmap.core.color.ShadingPipeline;
 import cn.net.rms.confluxmap.core.color.XaeroMapStyle;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
-import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import java.util.Arrays;
@@ -20,28 +19,22 @@ import java.util.Arrays;
  */
 final class ReliefRows {
     private static final byte[] UNKNOWN_ROW = new byte[SIZE];
-    private final ColumnStore store;
-    private final RegionColumns region;
+    private final RegionShadeCache.Neighborhood area;
     private final RegionColumns.TileRows rows;
     private final int first;
     private final int last;
-    private final RegionColumns west;
-    private final RegionColumns east;
     private Row north;
     private Row center;
     private Row south;
 
     ReliefRows(
-        final ColumnStore store, final RegionColumns region, final TileUpdate.Rect bounds,
+        final RegionShadeCache.Neighborhood area, final TileUpdate.Rect bounds,
         final RegionColumns.TileRows rows, final Row[] scratch
     ) {
-        this.store = store;
-        this.region = region;
+        this.area = area;
         this.rows = rows;
         first = bounds.x() - 1;
         last = bounds.x() + bounds.width();
-        west = first < 0 ? store.region(region.regionX - 1, region.regionZ) : null;
-        east = last == SIZE ? store.region(region.regionX + 1, region.regionZ) : null;
         north = scratch[0];
         center = scratch[1];
         south = scratch[2];
@@ -104,18 +97,18 @@ final class ReliefRows {
 
     private void load(final Row row, final int z) {
         final boolean outside = z < 0 || z >= SIZE;
-        final int rz = region.regionZ + Math.floorDiv(z, SIZE);
+        final int dz = Math.floorDiv(z, SIZE);
         final int localZ = Math.floorMod(z, SIZE);
         if (first < 0) {
-            row.edge(0, outside ? store.region(region.regionX - 1, rz) : west, SIZE - 1, localZ);
+            row.edge(0, area.at(-1, dz), SIZE - 1, localZ);
         }
         if (last == SIZE) {
-            row.edge(SIZE + 1, outside ? store.region(region.regionX + 1, rz) : east, 0, localZ);
+            row.edge(SIZE + 1, area.at(1, dz), 0, localZ);
         }
         final int from = Math.max(0, first);
         final int end = Math.min(SIZE, last + 1);
         if (outside) {
-            final RegionColumns neighbor = store.region(region.regionX, rz);
+            final RegionColumns neighbor = area.at(0, dz);
             for (int x = from; x < end; x++) {
                 row.edge(x + 1, neighbor, x, localZ);
             }

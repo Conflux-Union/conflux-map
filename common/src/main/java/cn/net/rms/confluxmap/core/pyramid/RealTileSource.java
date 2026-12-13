@@ -37,6 +37,7 @@ public final class RealTileSource implements TileSource {
     private static final ThreadLocal<ComposeScratch> COMPOSE_SCRATCH =
         ThreadLocal.withInitial(ComposeScratch::new);
 
+    private final RegionShadeCache shades = new RegionShadeCache();
     private final MapWorldService mapWorlds;
     private final ConfluxConfig config;
     private final DaylightModel daylightModel;
@@ -76,6 +77,7 @@ public final class RealTileSource implements TileSource {
 
     /** Session clear: the parked payloads die with the nodes they serve. */
     public void resetIncremental() {
+        shades.clear();
         synchronized (parkedWork) {
             parkedWork.clear();
         }
@@ -291,7 +293,7 @@ public final class RealTileSource implements TileSource {
         } else if (region == null) {
             changed = List.of();
         } else {
-            composeRegion(store, region, settings, bounds, pixels, light);
+            composeRegion(store, region, settings, bounds, pixels, light, true);
             if (patch != null) {
                 return TileUpdate.patch(key, pixels, patch, relight);
             }
@@ -314,7 +316,7 @@ public final class RealTileSource implements TileSource {
     }
 
     /** Shade each resident region at full resolution to preserve relief across region seams. */
-    private static List<TileUpdate.Rect> composeLodN(
+    private List<TileUpdate.Rect> composeLodN(
         final ColumnStore store,
         final TileKey key,
         final ComposeSettings settings,
@@ -325,6 +327,8 @@ public final class RealTileSource implements TileSource {
         final int lod = key.lod();
         final int regionsPerSide = 1 << lod;
         final int subSize = RegionColumns.SIZE >> lod;
+        final boolean allowEviction = (dirtyRegions == null ? regionsPerSide * regionsPerSide : dirtyRegions.size())
+            <= RegionShadeCache.CAPACITY;
         final int baseRegionX = key.tileX() << lod;
         final int baseRegionZ = key.tileZ() << lod;
         final List<TileUpdate.Rect> changed = new ArrayList<>();
@@ -345,7 +349,7 @@ public final class RealTileSource implements TileSource {
                 if (region == null) {
                     continue;
                 }
-                composeRegion(store, region, settings, DirtyWork.FULL_RECT, pixels, light);
+                composeRegion(store, region, settings, DirtyWork.FULL_RECT, pixels, light, allowEviction);
                 downsampleInPlace(pixels, light, subSize);
                 final TileUpdate.Rect rect = new TileUpdate.Rect(dx * subSize, dz * subSize, subSize, subSize);
                 for (int row = 0; row < subSize; row++) {
@@ -388,13 +392,14 @@ public final class RealTileSource implements TileSource {
     }
 
     /** Input indices remain region-relative. Output rows are packed directly into the requested bounds. */
-    private static void composeRegion(
+    private void composeRegion(
         final ColumnStore store,
         final RegionColumns region,
         final ComposeSettings settings,
         final TileUpdate.Rect bounds,
         final int[] pixels,
-        final byte[] light
+        final byte[] light,
+        final boolean allowEviction
     ) {
         final ComposeScratch scratch = COMPOSE_SCRATCH.get();
         final RegionColumns.TileRows rows = scratch.rows;
@@ -403,19 +408,56 @@ public final class RealTileSource implements TileSource {
             composeBiomes(rows, bounds, pixels, settings.voidColor);
             return;
         }
+        final RegionShadeCache.Neighborhood area = new RegionShadeCache.Neighborhood(store, region);
+        final boolean full = bounds.equals(DirtyWork.FULL_RECT);
+        final RegionShadeCache.Style style = new RegionShadeCache.Style(
+            settings.style, settings.shadow, settings.voidColor
+        );
+        if (!full || !shades.load(area, style, rows, pixels)) {
+            shadeTerrain(area, settings, bounds, pixels, scratch);
+            if (full) {
+                shades.save(area, style, rows, pixels, allowEviction);
+            }
+        }
+        if (light != null && light != rows.light) {
+            for (int row = 0; row < bounds.height(); row++) {
+                System.arraycopy(
+                    rows.light, (bounds.y() + row) * RegionColumns.SIZE + bounds.x(),
+                    light, row * bounds.width(), bounds.width()
+                );
+            }
+        }
+        // Both styles leave surface colors unchanged in full daylight.
+        if (settings.layerType == MapLayer.Type.SURFACE && (!settings.applyDaylight
+            || settings.daylightFactor == 1f && Float.isFinite(settings.gamma))) {
+            return;
+        }
+        final int[] lighting = scratch.lighting(settings, pixels.length);
+        int dest = 0;
+        for (int z = bounds.y(); z < bounds.y() + bounds.height(); z++) {
+            int idx = z * RegionColumns.SIZE + bounds.x();
+            for (int x = 0; x < bounds.width(); x++, idx++, dest++) {
+                if (rows.kind[idx] != SurfaceKind.UNKNOWN.ordinal() && rows.kind[idx] != SurfaceKind.VOID.ordinal()) {
+                    pixels[dest] = lightColor(pixels[dest], rows.light[idx], settings, lighting);
+                }
+            }
+        }
+    }
+
+    private static void shadeTerrain(
+        final RegionShadeCache.Neighborhood area, final ComposeSettings settings, final TileUpdate.Rect bounds,
+        final int[] pixels, final ComposeScratch scratch
+    ) {
+        final RegionColumns.TileRows rows = scratch.rows;
         final boolean xaero = settings.style == MapColorStyle.XAERO;
         // Include the one-row relief stencil above and below a partial update.
         final int first = Math.max(0, bounds.y() - 1);
         final int end = Math.min(RegionColumns.SIZE, bounds.y() + bounds.height() + 1);
-        region.copyTerrainRows(first, end - first, xaero, rows);
-        final ReliefRows relief = new ReliefRows(store, region, bounds, rows, scratch.heights);
-        final int[] lighting = scratch.lighting(settings, pixels.length);
+        area.at(0, 0).copyTerrainRows(first, end - first, xaero, rows);
+        final ReliefRows relief = new ReliefRows(area, bounds, rows, scratch.heights);
         int dest = 0;
         for (int z = bounds.y(); z < bounds.y() + bounds.height(); z++) {
             relief.advance(z);
-            if (light != null && light != rows.light) {
-                System.arraycopy(rows.light, z * RegionColumns.SIZE + bounds.x(), light, dest, bounds.width());
-            }
             if (relief.empty()) {
                 Arrays.fill(pixels, dest, dest + bounds.width(), Argb.TRANSPARENT);
                 dest += bounds.width();
@@ -432,10 +474,9 @@ public final class RealTileSource implements TileSource {
                     final boolean waterOrIce = ReliefRows.isWaterOrIce(kind);
                     final int base = Argb.multiply(rows.baseArgb[idx], rows.tintArgb[idx]);
                     final int overlay = rows.overlayArgb[idx];
-                    final int color = xaero
+                    pixels[dest] = xaero
                         ? composeXaeroColumn(idx, x + 1, rows, relief, settings.shadow, waterOrIce, base, overlay)
                         : composeConfluxColumn(idx, x + 1, rows, relief, settings.layerType, waterOrIce, base, overlay);
-                    pixels[dest] = lightColor(color, rows.light[idx], settings, lighting);
                 }
             }
         }
@@ -472,9 +513,7 @@ public final class RealTileSource implements TileSource {
     ) {
         // The nearly flat bedrock roof uses local relief only, without the fixed Y=80 wash.
         final boolean absoluteHeight = layerType != MapLayer.Type.NETHER_CEILING;
-        final double height = absoluteHeight
-            ? ShadingPipeline.detailedHeightShade(rows.surfaceY[idx], ShadingPipeline.REFERENCE_HEIGHT)
-            : 0.0;
+        final int height = absoluteHeight ? rows.surfaceY[idx] : ShadingPipeline.REFERENCE_HEIGHT;
         final double relief = heights.multiplier(x, false);
         if (!waterOrIce && Argb.alpha(overlay) == 255) {
             return shade(overlay, height, relief);
@@ -487,17 +526,41 @@ public final class RealTileSource implements TileSource {
             return ShadingPipeline.compositeOver(shade(overlay, height, relief), shadedBase);
         }
         final int depth = rows.fluidDepth[idx] & 0xFF;
-        final double floorHeight = absoluteHeight
-            ? ShadingPipeline.detailedHeightShade(rows.surfaceY[idx] - depth, ShadingPipeline.REFERENCE_HEIGHT)
-            : 0.0;
+        final int floorHeight = absoluteHeight ? height - depth : height;
         final int floor = shade(overlay, floorHeight, heights.multiplier(x, true));
         return ShadingPipeline.compositeOver(
             shadedBase, ShadingPipeline.applyBrightnessMultiplier(floor, ShadingPipeline.seafloorBrightness(depth))
         );
     }
 
-    private static int shade(final int color, final double height, final double relief) {
-        return ShadingPipeline.applyBrightnessMultiplier(ShadingPipeline.applyShade(color, height), relief);
+    private static int shade(final int color, final int height, final double relief) {
+        return ShadingPipeline.applyBrightnessMultiplier(HeightColors.apply(color, height), relief);
+    }
+
+    /** Each channel is rounded before relief. Tabulate that exact first step for common heights. */
+    private static final class HeightColors {
+        private static final int MIN_Y = -128;
+        private static final int MAX_Y = 383;
+        private static final byte[] CHANNELS = new byte[(MAX_Y - MIN_Y + 1) * 256];
+
+        static {
+            for (int y = MIN_Y; y <= MAX_Y; y++) {
+                final double shade = ShadingPipeline.detailedHeightShade(y, ShadingPipeline.REFERENCE_HEIGHT);
+                for (int value = 0; value < 256; value++) {
+                    CHANNELS[(y - MIN_Y) * 256 + value] = (byte) ShadingPipeline.applyShade(value, shade);
+                }
+            }
+        }
+
+        static int apply(final int color, final int height) {
+            if (height < MIN_Y || height > MAX_Y) {
+                return ShadingPipeline.applyShade(color,
+                    ShadingPipeline.detailedHeightShade(height, ShadingPipeline.REFERENCE_HEIGHT));
+            }
+            final int offset = (height - MIN_Y) * 256;
+            return Argb.pack(Argb.alpha(color), CHANNELS[offset + Argb.red(color)],
+                CHANNELS[offset + Argb.green(color)], CHANNELS[offset + Argb.blue(color)]);
+        }
     }
 
     private static int composeXaeroColumn(

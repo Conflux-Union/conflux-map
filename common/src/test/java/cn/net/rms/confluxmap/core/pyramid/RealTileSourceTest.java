@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -268,6 +269,76 @@ class RealTileSourceTest {
                                 assertEquals(full.lightLevelAt(64 + x, 64 + z), patch.lightLevelAt(x, z));
                             }
                         }
+                    }
+                }
+            }
+        } finally {
+            fx.shutdown();
+        }
+    }
+
+    @Test
+    void cachedTerrainTracksNeighborReplacementAndOwnsItsPlanes() {
+        final Fixture fx = new Fixture();
+        try {
+            final MapLayer layer = MapLayer.SURFACE;
+            final TileKey key = fx.key(layer.cacheId());
+            final DirtyWork full = DirtyWork.full(1L);
+            final ChunkSnapshot center = fx.snapshot(0, 0);
+            center.light[0] = 8;
+            fx.world.put(layer, center, SampleSource.REAL_LIVE);
+            final TileUpdate initial = fx.source.composeTile(key, full);
+            final int flat = initial.pixelAt(0, 0);
+            initial.argbPixels()[0] = 0;
+            initial.relight().lightLevels()[0] = 0;
+            final TileUpdate cached = fx.source.composeTile(key, full);
+            assertEquals(flat, cached.pixelAt(0, 0));
+            assertEquals(8, cached.lightLevelAt(0, 0));
+
+            final ChunkSnapshot west = fx.snapshot(-1, 0);
+            Arrays.fill(west.surfaceY, (short) 80);
+            fx.world.put(layer, west, SampleSource.REAL_LIVE);
+            final TileUpdate raised = fx.source.composeTile(key, full);
+            assertTrue(raised.pixelAt(0, 0) != flat);
+            assertTrue(fx.world.store(layer).remove(-1, 0));
+            // Replacing a neighbor with the same version must still invalidate the seam.
+            fx.world.put(layer, fx.snapshot(-1, 0), SampleSource.REAL_LIVE);
+            assertArrayEquals(cached.argbPixels(), fx.source.composeTile(key, full).argbPixels());
+            fx.world.put(layer, west, SampleSource.REAL_LIVE);
+            assertArrayEquals(raised.argbPixels(), fx.source.composeTile(key, full).argbPixels());
+            assertTrue(fx.world.store(layer).remove(-1, 0));
+            assertArrayEquals(cached.argbPixels(), fx.source.composeTile(key, full).argbPixels());
+        } finally {
+            fx.shutdown();
+        }
+    }
+
+    @Test
+    void cachedShadingRelightsBeforeDownsamplingAndSkipsVoidColumns() {
+        final Fixture fx = new Fixture();
+        try {
+            final ConfluxConfig config = new ConfluxConfig();
+            final RealTileSource source = new RealTileSource(fx.mapWorlds, config, new DaylightModel());
+            final ChunkSnapshot chunk = fx.snapshot(-1, -1);
+            chunk.kind[0] = (byte) SurfaceKind.VOID.ordinal();
+            for (int i = 1; i < chunk.kind.length; i++) {
+                chunk.light[i] = (byte) (i % 16);
+                chunk.surfaceY[i] = (short) (i - 128);
+            }
+            fx.world.put(MapLayer.SURFACE, chunk, SampleSource.REAL_LIVE);
+            final DirtyWork full = DirtyWork.full(1L);
+            for (final MapColorStyle style : MapColorStyle.values()) {
+                config.mapColorStyle = style;
+                for (int lod = 0; lod <= 4; lod++) {
+                    final TileKey key = new TileKey(fx.session.world(), fx.session.dimension(), "surface", lod, -1, -1);
+                    source.composeDirect(key, full, false, 1f, 0f);
+                    final TileUpdate relit = source.composeDirect(key, full, true, 0.25f, 0.7f);
+                    final TileUpdate cold = new RealTileSource(fx.mapWorlds, config, new DaylightModel())
+                        .composeDirect(key, full, true, 0.25f, 0.7f);
+                    assertArrayEquals(cold.argbPixels(), relit.argbPixels());
+                    assertArrayEquals(cold.relight().lightLevels(), relit.relight().lightLevels());
+                    if (lod == 0) {
+                        assertEquals(config.voidColumnColor.argb(), relit.pixelAt(240, 240));
                     }
                 }
             }
