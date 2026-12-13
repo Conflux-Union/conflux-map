@@ -121,9 +121,16 @@ public final class RegionDiskCache {
         final Logger logger,
         final boolean migrateLegacyStorage
     ) {
-        final Path worldDir = migrateLegacyStorage
+        this(session, migrateLegacyStorage
             ? WorldStorageMigration.directory(root, session.world(), logger)
-            : root.resolve(session.world().serverId()).resolve(session.world().worldId());
+            : root.resolve(session.world().serverId()).resolve(session.world().worldId()),
+            mapWorlds, io, tiles, logger);
+    }
+
+    RegionDiskCache(
+        final SessionGuard.Session session, final Path worldDir, final MapWorldService mapWorlds,
+        final Executor io, final TileService tiles, final Logger logger
+    ) {
         this.baseDir = worldDir.resolve(session.dimension().fileName());
         this.token = session.token();
         this.dimension = session.dimension();
@@ -438,6 +445,10 @@ public final class RegionDiskCache {
         return evictionEpoch.get();
     }
 
+    public boolean loadingRegions() {
+        return pendingRegionLoads.get() > 0;
+    }
+
     /** Test-support only: runs one flush + eviction sweep immediately. */
     void sweepForTest(final int playerRegionX, final int playerRegionZ) {
         sweep(playerRegionX, playerRegionZ);
@@ -498,6 +509,17 @@ public final class RegionDiskCache {
         } catch (final RejectedExecutionException e) {
             // Executors are shutting down (mod unload); an earlier sweep or session-end
             // flush already persisted everything this session accepted.
+        }
+    }
+
+    /** Runs in the same IO task as the copy, after any already queued cache loads. */
+    void flushForSnapshot(final MapWorld world) throws IOException {
+        for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
+            for (final RegionColumns region : world.store(new MapLayer(type, 0)).allRegions()) {
+                if (flushIfDirty(region, type).diskVersion() < 0) {
+                    throw new IOException("Could not persist region for snapshot");
+                }
+            }
         }
     }
 

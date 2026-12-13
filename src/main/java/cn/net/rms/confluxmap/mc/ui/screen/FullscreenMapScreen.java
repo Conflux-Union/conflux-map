@@ -330,6 +330,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private MapIconButton coordinateJumpButton;
     private MapCoordinateJumpScreen coordinateJump;
     private final MapInfoLabels infoLabels;
+    private MapTimeline timeline;
     private SharedWaypointAvailability sharedAvailability;
     private MapIconButton viewGroupButton;
     private MapIconButton waypointGroupButton;
@@ -524,6 +525,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             selectors.addTargetSelectors();
         } else {
             selectors.closeDropdown();
+        }
+
+        if (timeline != null) {
+            setFocused(null);
+            timeline.addControls();
+            return;
         }
 
         final int x = width - MARGIN - CONTROL_SIZE;
@@ -1081,6 +1088,24 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         trackExpansionButton(mapImportButton);
         annotationTooltips.put(mapImportButton, "confluxmap.screen.map_import.tooltip");
         y += CONTROL_SIZE + CONTROL_GAP;
+        final String key = "confluxmap.map.timeline.title";
+        final MapIconButton timelineButton = addDrawableChild(new MapIconButton(
+            x, y, Ids.of("confluxmap", "textures/gui/map_timeline.png"), Texts.translatable(key),
+            ignored -> {
+                toolPanel.close();
+                selectors.closeDropdown();
+                annotations.resetForTargetChange();
+                hoveredWaypoint = null;
+                chunkLoadStates.deactivate();
+                predictionTiles.clearViewport();
+                ConfluxMapClient.get().mapSyncClient().clearViewport();
+                timeline = new MapTimeline(this);
+                rebuildWaypointControls();
+            }
+        ));
+        trackExpansionButton(timelineButton);
+        annotationTooltips.put(timelineButton, key);
+        y += CONTROL_SIZE + CONTROL_GAP;
         if (clientMultiworld.canManageProfiles()) {
             clientWorldButton = addDrawableChild(new MapIconButton(
                 x, y, WORLD_PROFILE_ICON, Texts.translatable(
@@ -1142,6 +1167,15 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     public void tick() {
         super.tick();
         if (applyServerRestriction()) {
+            return;
+        }
+        if (timeline != null) {
+            if (timeline.sessionChanged()) {
+                timeline = null;
+                rebuildWaypointControls();
+                return;
+            }
+            timeline.tick();
             return;
         }
         if (!chunkLoadStates.available() && chunkLoadStates.snapshot().active()) {
@@ -1306,6 +1340,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         final boolean controlDown = (modifiers & (cn.net.rms.confluxmap.compat.Keys.MOD_CONTROL | cn.net.rms.confluxmap.compat.Keys.MOD_SUPER)) != 0;
         final boolean shiftDown = (modifiers & cn.net.rms.confluxmap.compat.Keys.MOD_SHIFT) != 0;
+        if (timeline != null && controlDown) return true;
         if (controlDown && keyCode == cn.net.rms.confluxmap.compat.Keys.Z && !shiftDown && annotations.isMeasureMode()) {
             annotations.undoMeasurePoint();
             return true;
@@ -1328,6 +1363,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE && selectors.dropdownOpen()) {
             selectors.closeDropdown();
+            return true;
+        }
+        if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE && timeline != null) {
+            timeline = null;
+            showTimelineNode(null);
+            rebuildWaypointControls();
             return true;
         }
         if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE && annotations.isColorMenuOpen()) {
@@ -1444,6 +1485,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (selectors.dropdownOpen()) {
             selectors.closeDropdown();
             mapPointerPress = false;
+            return true;
+        }
+        if (timeline != null) {
+            mapPointerPress = !timeline.click(mouseX, mouseY, button) && button == MouseButtons.LEFT;
             return true;
         }
         if (annotations.isColorMenuOpen()) {
@@ -1616,6 +1661,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             //#endif
         }
         mapPointerPress = false;
+        if (timeline != null) return true;
         if (annotations.placeMeasurePoint(mouseX, mouseY)) {
             return true;
         }
@@ -1857,6 +1903,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
         GuiShapes.fillRect(matrices, 0, 0, width, height, BACKGROUND_COLOR);
         drawTiles(matrices);
+        if (timeline != null) {
+            drawChunkGrid(matrices, mouseX, mouseY);
+            infoLabels.drawDimensionLabel(draw);
+            infoLabels.drawScaleLabel(draw);
+            timeline.draw(draw, mouseX, mouseY);
+            return;
+        }
         if (embeddedLayout == null && !exportControls.selecting()) loadedRange.draw(matrices);
         if (loadStateMode()) {
             loadStateOverlay.drawChunkLoadStateOverlay(draw);
@@ -1999,6 +2052,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
 
     FullscreenDisplayMode displayMode() {
+        if (timeline != null) return FullscreenDisplayMode.TERRAIN;
         if (config.fullscreenDisplayMode == FullscreenDisplayMode.CHUNK_LOAD_STATE
             && (!viewingLiveSession() || !chunkLoadStates.available())) {
             return FullscreenDisplayMode.TERRAIN;
@@ -2057,6 +2111,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     ) {
         locationMenu.drawHotkeyHints(draw);
         selectors.renderTargetDropdown(draw, mouseX, mouseY);
+        if (timeline != null) return;
         if (!isClosing() && !locationMenu.isOpen() && !selectors.dropdownOpen() && !mapPointerPress
             && !annotations.isColorMenuOpen() && !annotations.isMeasureMode() && !exportControls.selecting()) {
             boolean waypointCard = waypointHover.draw(this, draw, this.textRenderer, waypointPhotoOverlay,
@@ -2401,6 +2456,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         return new FullscreenMapBrowseService.Target(session.world(), session.dimension());
     }
 
+    void showTimelineNode(final Long timestamp) {
+        mapBrowser.select(viewTarget(), gameBridge.session(), timestamp);
+        tiles.clearViewport();
+        predictionTiles.clearViewport();
+        ConfluxMapClient.get().mapSyncClient().clearViewport();
+    }
+
     void selectViewTarget(final FullscreenMapBrowseService.Target target) {
         final SessionGuard.Session previous = viewSession();
         final boolean targetChanged = !target.world().equals(previous.world())
@@ -2409,7 +2471,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final double previousCenterX = centerX;
         final double previousCenterZ = centerZ;
         final SessionGuard.Session live = gameBridge.session();
-        mapBrowser.select(target, live);
+        if (!target.world().equals(previous.world())) timeline = null;
+        mapBrowser.select(target, live, timeline == null ? null : timeline.selected());
         final SessionGuard.Session selected = viewSession();
         if (targetChanged) {
             retireExpandedGroupButtons();
@@ -2450,7 +2513,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     boolean viewingLiveSession() {
         final SessionGuard.Session viewed = viewSession();
         final SessionGuard.Session live = gameBridge.session();
-        return viewed.world().equals(live.world()) && viewed.dimension().equals(live.dimension());
+        return (timeline == null || timeline.selected() == null)
+            && viewed.world().equals(live.world()) && viewed.dimension().equals(live.dimension());
     }
 
     WaypointService viewWaypointService() {
@@ -2635,7 +2699,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final boolean biomeMode
     ) {
         final SessionGuard.Session live = gameBridge.session();
-        return config.predictionEnabled
+        return timeline == null && config.predictionEnabled
             && ConfluxMapClient.get().companionSession().predictionAllowed()
             && session.world().equals(live.world())
             && session.dimension().equals(live.dimension())

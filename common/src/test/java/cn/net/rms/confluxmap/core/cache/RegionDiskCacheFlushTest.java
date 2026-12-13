@@ -79,6 +79,52 @@ class RegionDiskCacheFlushTest {
         assertTrue(Files.exists(cfr), "running the IO task writes the region file");
     }
 
+    @Test
+    void snapshotIncludesDirtyTerrainAndOtherDimensionsAndIsIndependentOfLiveData() throws Exception {
+        final Path root = tempDir.resolve("cache");
+        final var logger = LogManager.getLogger("snapshot-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+        putChunk(0, 0);
+        final Path other = Path.of(DimensionId.END.fileName(), MapLayer.END_SURFACE.cacheId(), "r.1.2.cfr");
+        final Path file = root.resolve("local/flush-test").resolve(other);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "before");
+        Files.writeString(file.resolveSibling("r.1.2.cfr.tmp"), "partial");
+
+        final long first = cache.saveSnapshot(session.world()).join().get(0);
+        Files.writeString(file, "after");
+        putChunk(1, 0);
+        final List<Long> nodes = cache.saveSnapshot(session.world()).join();
+        assertEquals(2, nodes.size());
+        final MapSnapshots snapshots = new MapSnapshots(root, session.world());
+        assertEquals("before", Files.readString(snapshots.at(first).resolve(other)));
+        assertFalse(Files.exists(snapshots.at(first).resolve(other).resolveSibling("r.1.2.cfr.tmp")));
+        assertTrue(cache.snapshots(new WorldIdentity("local", "another")).join().isEmpty());
+
+        final var archive = new MapWorldService();
+        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
+        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        browser.browseSnapshot(session, first);
+        browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
+        assertFalse(archive.current().store(MapLayer.SURFACE).hasRealChunk(1, 0));
+        assertTrue(mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(1, 0));
+
+        assertEquals(List.of(nodes.get(1)), cache.deleteSnapshot(session.world(), first).join());
+        assertFalse(Files.exists(snapshots.at(first)));
+        assertEquals("after", Files.readString(snapshots.at(nodes.get(1)).resolve(other)));
+        assertEquals("after", Files.readString(file));
+    }
+
+    @Test
+    void incompleteSnapshotsAreNeverListed() throws Exception {
+        final MapSnapshots snapshots = new MapSnapshots(tempDir.resolve("cache"), session.world());
+        org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class, () -> snapshots.save(123));
+        assertEquals(List.of(), snapshots.list());
+    }
+
     private void putChunk(final int chunkX, final int chunkZ) {
         final short[] surfaceY = new short[ChunkSnapshot.COLUMNS];
         Arrays.fill(surfaceY, (short) 64);

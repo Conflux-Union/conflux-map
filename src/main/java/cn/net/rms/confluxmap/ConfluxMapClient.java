@@ -312,6 +312,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         // player's map looks erased on the first reconnect after the server upgrades.
         final List<NamespaceAdoption.Store> adoptableStores = List.of(
             new NamespaceAdoption.Store(cacheRoot, ""),
+            new NamespaceAdoption.Store(confluxRoot.resolve("snapshots"), ""),
             new NamespaceAdoption.Store(cacheRoot.resolve("prediction"), ""),
             new NamespaceAdoption.Store(waypointRoot, ".json"),
             new NamespaceAdoption.Store(waypointLibraryRoot, ".json"),

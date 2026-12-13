@@ -1,12 +1,17 @@
 package cn.net.rms.confluxmap.core.cache;
 
+import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.TileService;
+import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import org.apache.logging.log4j.Logger;
 
 /**
@@ -76,6 +81,55 @@ public final class RegionCacheService {
         }
         current = next;
         currentSession = session;
+    }
+
+    /** The archive browser owns its own session and tile cache, even for the live dimension. */
+    public void browseSnapshot(final SessionGuard.Session session, final long timestamp) {
+        if (!readOnly) throw new IllegalStateException("Cannot replace the live cache");
+        mapWorlds.switchSession(session);
+        current = new RegionDiskCache(session, new MapSnapshots(root, session.world()).at(timestamp),
+            mapWorlds, executors.io(), tiles, logger);
+        currentSession = session;
+    }
+
+    public CompletableFuture<List<Long>> snapshots(final WorldIdentity world) {
+        return updateSnapshots(world, snapshots -> {});
+    }
+
+    public CompletableFuture<List<Long>> saveSnapshot(final WorldIdentity world) {
+        final RegionDiskCache cache = current;
+        final MapWorld live = mapWorlds.current();
+        final long timestamp = System.currentTimeMillis();
+        return updateSnapshots(world, snapshots -> {
+            if (live != null && live.session().world().equals(world)) {
+                cache.flushForSnapshot(live);
+            }
+            snapshots.save(timestamp);
+        });
+    }
+
+    public CompletableFuture<List<Long>> deleteSnapshot(final WorldIdentity world, final long timestamp) {
+        return updateSnapshots(world, snapshots -> snapshots.delete(timestamp));
+    }
+
+    @FunctionalInterface
+    private interface SnapshotOperation {
+        void run(MapSnapshots snapshots) throws IOException;
+    }
+
+    private CompletableFuture<List<Long>> updateSnapshots(
+        final WorldIdentity world, final SnapshotOperation operation
+    ) {
+        if (readOnly) throw new IllegalStateException("Snapshot management requires the live cache");
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                final MapSnapshots snapshots = new MapSnapshots(root, world);
+                operation.run(snapshots);
+                return snapshots.list();
+            } catch (final IOException e) {
+                throw new CompletionException(e);
+            }
+        }, executors.io());
     }
 
     private static boolean migrationMustFollowEndingFlush(

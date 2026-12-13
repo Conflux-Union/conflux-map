@@ -69,16 +69,25 @@ public final class FullscreenMapBrowseService {
     }
 
     public void select(final Target target, final SessionGuard.Session liveSession) {
-        if (target.matches(liveSession)) {
+        select(target, liveSession, null);
+    }
+
+    public void select(final Target target, final SessionGuard.Session liveSession, final Long snapshot) {
+        if (snapshot == null && target.matches(liveSession)) {
             clear();
             return;
         }
         final SessionGuard.Session next = new SessionGuard.Session(
             nextToken++, target.world(), target.dimension()
         );
-        cache.onSessionChanged(next);
+        if (snapshot == null) {
+            cache.onSessionChanged(next);
+        } else {
+            cache.browseSnapshot(next, snapshot);
+        }
         tiles.onSessionChanged(next);
-        final SessionGuard.Session contentSession = contentSession(next, liveSession);
+        final SessionGuard.Session contentSession = snapshot == null
+            ? contentSession(next, liveSession) : SessionGuard.Session.NONE;
         waypoints.onSessionChanged(contentSession);
         annotations.onSessionChanged(contentSession);
         textures.releaseAll();
@@ -99,6 +108,12 @@ public final class FullscreenMapBrowseService {
 
     public SessionGuard.Session displayedSession(final SessionGuard.Session liveSession) {
         return session.active() ? session : liveSession;
+    }
+
+    /** Avoid advancing playback while this node is still fetching regions or uploading tiles. */
+    public boolean loadingTerrain() {
+        final var disk = cache.current();
+        return disk != null && (disk.loadingRegions() || tiles.pendingUploadCount() > 0);
     }
 
     public boolean browsing() {

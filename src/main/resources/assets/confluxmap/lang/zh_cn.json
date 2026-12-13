@@ -1,4 +1,11 @@
 {
+  "confluxmap.map.timeline.title": "地图时间轴",
+  "confluxmap.map.timeline.save": "保存快照",
+  "confluxmap.map.timeline.play": "播放",
+  "confluxmap.map.timeline.pause": "暂停",
+  "confluxmap.map.timeline.live": "实时",
+  "confluxmap.map.timeline.delete": "删除此地图快照？",
+  "confluxmap.map.timeline.error": "快照操作失败，请查看日志",
   "confluxmap.live_terrain.paused": "实时地形已暂停，请检查日志",
   "key.categories.confluxmap": "Conflux 地图",
   "key.category.confluxmap.controls": "Conflux 地图",
