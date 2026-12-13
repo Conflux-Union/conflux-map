@@ -12,6 +12,17 @@ Waypoints mark important coordinates in the world and on the map. Press `B` to c
 - **Death Points**: Automatically recorded per dimension (5 by default, adjustable from `0` to `50`).
 - **In-World Rendering**: Shown as beams, labels, and distances in the world; off-screen waypoints appear as screen-edge indicators with a configurable distance limit.
 
+## Nether travel navigation
+
+1. Right-click an empty spot on the fullscreen map and select **Add travel node**. Check the name, dimension and X/Y/Z coordinates. Click the type button to switch between **Nether portal** and **Bedrock hole**. Holes are only available in the Nether.
+2. Travel through a registered, unpaired portal. When the client detects the exit portal, it pairs the entrance with the existing exit or records a new exit. Ordinary portal markers never join the network automatically.
+3. Press `U` and open **Travel nodes** to edit or delete a node. Click the pairing button to cycle through available portals in the opposite dimension. Save **Unpaired** to release both ends. Deleting a portal keeps its partner. Automatic pairing skips ambiguous exits and never takes a portal from another pair.
+4. Right-click a local or shared waypoint on the map and choose **Navigate here**. The next stop appears in the world and on the minimap. Right-click the final waypoint to **Cancel navigation**. Navigation ends automatically within 64 horizontal blocks on the same layer and in the same dimension as the destination.
+
+The planner compares direct travel and shortcuts across the Overworld, the Nether below bedrock (Y < 128) and the Nether roof (Y ≥ 128). Only recorded holes connect the two Nether layers directly. Only paired portals connect dimensions. Distances use horizontal straight lines in each dimension. The exit coordinates already account for the 8:1 scale. Ties favor fewer transfers. Guidance updates as you move, change layers or edit nodes.
+
+Routes ignore terrain obstacles, travel speeds and waiting times. Travel nodes stay on your device, separate for each world, even when navigating to a shared waypoint.
+
 ## Cross-Dimension & Same-Seed Sharing
 
 - **Overworld ↔ Nether 1:8 Ratio**: Overworld and Nether waypoints are shown in both dimensions using the `1:8` portal coordinate ratio by default (configurable in settings); End waypoints appear only in the End.

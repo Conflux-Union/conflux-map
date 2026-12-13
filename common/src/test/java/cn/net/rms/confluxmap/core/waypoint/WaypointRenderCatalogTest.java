@@ -282,6 +282,35 @@ final class WaypointRenderCatalogTest {
     }
 
     @Test
+    void navigationReplacesOnlyTheHudDestinationAndRespectsServerPolicy(@TempDir final Path tempDir) {
+        final MapExecutors executors = new MapExecutors(1);
+        try {
+            final WaypointService local = new WaypointService(tempDir, executors, LOGGER);
+            local.onSessionChanged(new SessionGuard.Session(
+                1L, new WorldIdentity("local", "navigation"), DimensionId.OVERWORLD
+            ));
+            final Waypoint home = local("Home", true);
+            local.current().add(home);
+            final SharedWaypoint shared = sharedAt("Village", DimensionId.OVERWORLD, 5.0, 71.0, 6.0);
+            final var marker = new WaypointRenderEntry(WaypointRenderEntry.NAVIGATION_ID, "Next",
+                DimensionId.OVERWORLD, 20, 65, 30, 0xFFFFFFFF, Waypoint.Type.TEMPORARY, WaypointRenderEntry.Source.LOCAL);
+            final var guidance = new WaypointRenderCatalog.Guidance(shared.id(), true, marker);
+            final var allowed = new java.util.concurrent.atomic.AtomicBoolean(true);
+            final var catalog = new WaypointRenderCatalog(local, () -> List.of(shared), List::of,
+                new ConfluxConfig(), allowed::get, () -> guidance);
+            assertEquals(List.of(home.id, shared.id()), catalog.snapshot(DimensionId.OVERWORLD).stream()
+                .map(WaypointRenderEntry::id).toList());
+            assertEquals(List.of(marker.id(), home.id), catalog.hudSnapshot(DimensionId.OVERWORLD).stream()
+                .map(WaypointRenderEntry::id).toList());
+            assertFalse(catalog.hudSnapshot(DimensionId.NETHER).contains(marker));
+            allowed.set(false);
+            assertTrue(catalog.hudSnapshot(DimensionId.OVERWORLD).isEmpty());
+        } finally {
+            executors.shutdown(1000L);
+        }
+    }
+
+    @Test
     void serverPolicyGateHidesEverySnapshotSource(@TempDir final Path tempDir) {
         final MapExecutors executors = new MapExecutors();
         try {

@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.mc.ui.world;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,6 +14,21 @@ import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
 
 final class WaypointWorldRendererDistanceTest {
+    @Test
+    void navigationRemainsVisibleWithoutDimmingOtherWaypoints() {
+        final WaypointRenderEntry next = new WaypointRenderEntry(
+            WaypointRenderEntry.NAVIGATION_ID, "Portal", DimensionId.OVERWORLD, 0, 64, 2000,
+            0xFF55FFAA, Waypoint.Type.TEMPORARY, WaypointRenderEntry.Source.LOCAL
+        );
+        final var selection = WaypointWorldRenderer.selectLabels(
+            List.of(next), 0, 0, Vec3d.ZERO, 0, 64, 0, 100,
+            new WaypointHighlightState(), DimensionId.OVERWORLD
+        );
+        assertEquals(1, selection.candidates().size());
+        assertTrue(selection.candidates().get(0).selected());
+        assertFalse(selection.hasHighlight());
+    }
+
     @Test
     void targetedWaypointBeyondTheConfiguredDistanceIsNotRendered() {
         final UUID waypointId = UUID.fromString("00000000-0000-0000-0000-000000000001");

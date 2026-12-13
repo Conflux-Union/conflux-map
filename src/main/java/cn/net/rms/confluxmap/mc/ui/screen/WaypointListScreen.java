@@ -830,9 +830,10 @@ public final class WaypointListScreen extends ConfluxScreen {
         final List<Tab> tabs = availability.visible()
             ? List.of(Tab.LOCAL, Tab.PUBLIC)
             : List.of(Tab.LOCAL);
-        final int availableWidth = contentWidth() - GAP * (tabs.size() - 1);
-        final int tabWidth = Math.max(80, Math.min(140, availableWidth / tabs.size()));
-        final int totalWidth = tabWidth * tabs.size() + GAP * (tabs.size() - 1);
+        final int tabCount = tabs.size() + 1;
+        final int availableWidth = contentWidth() - GAP * (tabCount - 1);
+        final int tabWidth = Math.max(80, Math.min(140, availableWidth / tabCount));
+        final int totalWidth = tabWidth * tabCount + GAP * (tabCount - 1);
         int x = width / 2 - totalWidth / 2;
         for (final Tab candidate : tabs) {
             final Text label = Texts.translatable(tabKey(candidate));
@@ -850,6 +851,7 @@ public final class WaypointListScreen extends ConfluxScreen {
             }
             x += tabWidth + GAP;
         }
+        addDrawableChild(TravelNodeListScreen.tab(this, x, tabWidth));
     }
 
     private void addGroupControls(final WaypointListModel model) {

@@ -117,16 +117,17 @@ final class CompactWaypointScreen extends ConfluxScreen {
             options.compactWidthPercent(), options.compactHeightPercent());
         scroll = layout.scroll(); moveTarget = Math.min(moveTarget, Math.max(0, groups.size() - 1));
         final boolean publicVisible = app.sharedWaypoints().availability().visible();
-        int count = publicVisible ? 2 : 1;
+        int count = publicVisible ? 3 : 2;
         int tabWidth = Math.max(80, Math.min(140, (chrome.right() - chrome.left() - 4 * (count - 1)) / count));
         int tabX = (width - count * tabWidth - 4 * (count - 1)) / 2;
-        for (int i = 0; i < count; i++) {
+        for (int i = 0; i < count - 1; i++) {
             final boolean source = i == 1;
             String text = Texts.translatable("confluxmap.screen.waypoints.tab." + (source ? "public" : "local")).getString();
             addDrawableChild(Widgets.button(tabX + i * (tabWidth + 4), 28, tabWidth, 20,
                 Texts.literal(source == shared ? "[" + text + "]" : text), b -> { shared = source; filterGroup = null; selected.clear(); reset(); }))
                 .active = !source || app.sharedWaypoints().availability().enabled();
         }
+        addDrawableChild(TravelNodeListScreen.tab(this, tabX + (count - 1) * (tabWidth + 4), tabWidth));
         int hx = (width - chrome.headerWidth()) / 2;
         String dimensionName = dimension.mode() == WaypointDimensionFilter.Mode.ONLY ? dimension.dimension().toString()
             : Texts.translatable(dimension.mode() == WaypointDimensionFilter.Mode.ALL ? "confluxmap.screen.waypoints.dimension_all" : "confluxmap.compact.current_dimension").getString();

@@ -4,6 +4,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$ import cn.net.rms.confluxmap.ConfluxMapClient;
 //$$ import cn.net.rms.confluxmap.compat.MinecraftAccess;
 //$$ import cn.net.rms.confluxmap.compat.Widgets;
+//$$ import cn.net.rms.confluxmap.core.navigation.TravelNode;
 //$$ import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 //$$ import cn.net.rms.confluxmap.core.waypoint.library.*;
 //$$ import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -49,6 +50,30 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             context.setScreen(WaypointListScreen::openedFromHotkey);
 //$$             context.waitForScreen(WaypointListScreen.class); context.waitTicks(8);
 //$$             context.takeScreenshot("waypoint-native-layout");
+//$$             context.clickScreenButton("confluxmap.travel.title");
+//$$             context.waitForScreen(TravelNodeListScreen.class);
+//$$             var node = new TravelNode(java.util.UUID.randomUUID(), "Spawn", TravelNode.Kind.PORTAL,
+//$$                 DimensionId.OVERWORLD, 80, 64, 16);
+//$$             var travelList = context.computeOnClient(client -> MinecraftAccess.screen(client));
+//$$             context.setScreen(() -> new TravelNodeEditScreen(travelList, node));
+//$$             context.waitForScreen(TravelNodeEditScreen.class);
+//$$             context.takeScreenshot("waypoint-travel-edit");
+//$$             context.clickScreenButton("gui.done");
+//$$             context.waitForScreen(TravelNodeListScreen.class);
+//$$             context.waitFor(client -> app.navigation().store().network().nodes().containsKey(node.id()), 40);
+//$$             context.takeScreenshot("waypoint-travel-list");
+//$$             context.clickScreenButton("confluxmap.screen.waypoints.delete");
+//$$             context.clickScreenButton("confluxmap.screen.waypoints.confirm");
+//$$             context.waitFor(client -> app.navigation().store().network().nodes().isEmpty(), 40);
+//$$             context.clickScreenButton("gui.done");
+//$$             context.waitForScreen(WaypointListScreen.class);
+//$$             context.runOnClient(client -> {
+//$$                 var far = app.waypointRenderCatalog().snapshot(DimensionId.OVERWORLD).stream()
+//$$                     .filter(entry -> entry.name().equals("Library test 95")).findFirst().orElseThrow();
+//$$                 app.navigation().start(far);
+//$$             });
+//$$             context.waitFor(client -> app.navigation().guidance() != null, 100);
+//$$             context.runOnClient(client -> app.navigation().cancel());
 //$$             context.clickScreenButton("confluxmap.enhancements.settings");
 //$$             context.waitForScreen(ConfigScreen.class);
 //$$             context.takeScreenshot("waypoint-native-settings");
