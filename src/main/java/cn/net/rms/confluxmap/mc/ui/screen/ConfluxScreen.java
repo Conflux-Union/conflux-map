@@ -796,6 +796,12 @@ public abstract class ConfluxScreen extends Screen {
         setDynamicHoverTooltip(widget, translationKey == null ? null : () -> Texts.translatable(translationKey));
     }
 
+    final void appendSettingTooltip(ClickableWidget widget, Supplier<Text> extra) {
+        final Supplier<Text> original = hoverTooltips.get(widget);
+        setDynamicHoverTooltip(widget, original == null ? extra : () ->
+            Texts.literal(original.get().getString() + "\n" + extra.get().getString()));
+    }
+
     protected final void setDynamicHoverTooltip(final ClickableWidget widget, final Supplier<Text> tooltip) {
         if (tooltip == null) {
             hoverTooltips.remove(widget);

@@ -1,5 +1,7 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
+import cn.net.rms.confluxmap.core.config.ConfluxConfig.ReliefQuality;
+
 import cn.net.rms.confluxmap.compat.MouseButtons;
 import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.core.selection.ChunkSelectionMath;
@@ -64,8 +66,7 @@ final class ReliefInteractionTest {
         var a = ctx.computeOnClient(mc -> point(map, bx, by));
         var b = ctx.computeOnClient(mc -> point(map, ax, ay));
         var expected = ChunkSelectionMath.betweenBlocks(a.x(), a.z(), b.x(), b.z());
-        String kind = !map.showingRelief() ? "flat" : map.config.reliefBalanced ? "balanced"
-            : map.config.reliefLightweight ? "light" : "relief";
+        String kind = !map.showingRelief() ? "flat" : map.config.reliefQuality.name().toLowerCase(java.util.Locale.ROOT);
         ctx.getInput().holdMouse(MouseButtons.RIGHT);
         try {
             ctx.waitTicks(2);
@@ -313,6 +314,7 @@ final class ReliefInteractionTest {
         try {
             ctx.runOnClient(mc -> {
                 cfg.minimapEnabled = true;
+                cfg.minimapReliefQuality = ReliefQuality.LOW;
                 cfg.minimapFollowRelief = true;
                 cfg.minimapShape = cn.net.rms.confluxmap.core.config.ConfluxConfig.Shape.CIRCLE;
                 cfg.minimapRotate = true;
@@ -327,10 +329,6 @@ final class ReliefInteractionTest {
             ctx.runOnClient(mc -> cfg.minimapShape = cn.net.rms.confluxmap.core.config.ConfluxConfig.Shape.SQUARE);
             ctx.waitTicks(12);
             ctx.takeScreenshot("hud-light-square");
-            ctx.runOnClient(mc -> {
-                cfg.minimapBalanced = true;
-                cfg.minimapLightRotation = false;
-            });
             ctx.waitFor(mc -> ReliefSession.hudDetailTiles() > 0,1200);
             ctx.waitTicks(12);
             ctx.takeScreenshot("hud-balanced-square");
@@ -346,15 +344,14 @@ final class ReliefInteractionTest {
                 int count = ReliefSession.hudDetailTiles();
                 if (count < 1 || count > 9) throw new AssertionError("Unexpected near HUD tile count " + count);
                 System.out.println("BALANCED_HUD square, rotated circle and north-up, tiles=" + count);
-                cfg.minimapBalanced = false;
+                cfg.minimapReliefQuality = ReliefQuality.HIGH;
                 cfg.minimapRotate = true;
             });
             ctx.runOnClient(mc -> {
                 mc.player.setYRot(yaw);
-                cfg.minimapLightRotation = false;
             });
             ctx.waitFor(mc -> !ReliefSession.lightweightHud(),200);
-            ctx.runOnClient(mc -> cfg.minimapLightRotation = before.minimapLightRotation);
+            ctx.runOnClient(mc -> cfg.minimapReliefQuality = before.minimapReliefQuality);
             System.out.println("LIGHT_HUD circle square and HD override");
             ctx.runOnClient(mc -> {
                 cfg.minimapShape = cn.net.rms.confluxmap.core.config.ConfluxConfig.Shape.SQUARE;
@@ -374,8 +371,7 @@ final class ReliefInteractionTest {
                 cfg.minimapRelief = before.minimapRelief;
                 cfg.minimapShape = before.minimapShape;
                 cfg.minimapRotate = before.minimapRotate;
-                cfg.minimapLightRotation = before.minimapLightRotation;
-                cfg.minimapBalanced = before.minimapBalanced;
+                cfg.minimapReliefQuality = before.minimapReliefQuality;
             });
         }
     }
@@ -601,11 +597,17 @@ final class ReliefInteractionTest {
         try {
             move(ctx, x + map.width / 8, y);
             ctx.waitFor(mc -> Math.abs(map.rotation.degrees() - 45) <= 1, 40);
+            ctx.runOnClient(mc -> {
+                if (!map.lowSurfacePreview() || map.config.reliefQuality != ReliefQuality.HIGH)
+                    throw new AssertionError("Drag must use low preview without changing quality");
+            });
+            ctx.takeScreenshot("temporary-low");
         } finally {
             ctx.getInput().releaseMouse(MouseButtons.RIGHT);
         }
         ctx.waitTicks(5);
         ctx.runOnClient(mc -> {
+            if (map.lowSurfacePreview()) throw new AssertionError("Release must restore selected quality");
             if (map.selectedRegion() != null || map.locationMenu.isOpen()) throw new AssertionError("Rotation competed with selection");
             double dx = 30, dy = 20;
             var point = map.reliefPoint(map.width*.5+map.rotation.x(dx,dy),map.height*.5+map.rotation.y(dx,dy));
@@ -632,6 +634,7 @@ final class ReliefInteractionTest {
         ctx.getInput().pressKey(InputConstants.KEY_V);
         ctx.waitFor(mc -> !map.showingRelief());
         ctx.runOnClient(mc -> map.setScaleForTest(1.5));
+        MapHotkeyTest.verify(ctx, map);
         flatRotation(ctx,map,"terrain");
         gestures(ctx, map);
         ctx.getInput().pressKey(InputConstants.KEY_V);
@@ -639,20 +642,21 @@ final class ReliefInteractionTest {
         ctx.runOnClient(mc -> map.setScaleForTest(.5));
         ctx.waitTicks(4);
         rotationHint(ctx,map);
-        rotate(ctx,map);
+        var original = map.config.reliefQuality;
+        try {
+            ctx.runOnClient(mc -> map.config.reliefQuality = ReliefQuality.HIGH);
+            ctx.waitTicks(5);
+            rotate(ctx,map);
+        } finally {
+            ctx.runOnClient(mc -> map.config.reliefQuality = original);
+        }
         gestures(ctx, map);
         var cfg = ConfluxMapClient.get().config();
         var before = cfg.copy();
         try {
-            ctx.runOnClient(mc -> cfg.reliefLightweight = true);
-            ctx.waitTicks(45);
-            ctx.takeScreenshot("light-surface");
-            ctx.runOnClient(mc -> map.setScaleForTest(1));
-            ctx.waitTicks(44);
-            ctx.takeScreenshot("light-one");
             ctx.runOnClient(mc -> {
-                cfg.reliefLightweight = false;
-                cfg.reliefBalanced = true;
+                cfg.reliefQuality = ReliefQuality.LOW;
+                map.setScaleForTest(1);
             });
             int cx = map.width/2, cy = map.height/2;
             ctx.waitFor(mc -> {
@@ -683,10 +687,7 @@ final class ReliefInteractionTest {
                 System.out.println("BALANCED_MAP near hit, distant fallback, selection, zoom, turn, center=" + p);
             });
             ctx.clickScreenButton("confluxmap.map.relief.rotate");
-            ctx.runOnClient(mc -> {
-                cfg.reliefBalanced = false;
-                cfg.reliefLightweight = true;
-            });
+            ctx.runOnClient(mc -> cfg.reliefQuality = ReliefQuality.MEDIUM);
             ctx.runOnClient(mc -> map.setScaleForTest(.5));
             ctx.waitTicks(24);
             ctx.runOnClient(mc -> {
@@ -697,8 +698,7 @@ final class ReliefInteractionTest {
             System.out.println("LIGHT_SELECTION customized border and terrain hit grid");
         } finally {
             ctx.runOnClient(mc -> {
-                cfg.reliefLightweight = before.reliefLightweight;
-                cfg.reliefBalanced = before.reliefBalanced;
+                cfg.reliefQuality = before.reliefQuality;
                 cfg.regionBorderColor = before.regionBorderColor;
                 cfg.regionFillColor = before.regionFillColor;
             });

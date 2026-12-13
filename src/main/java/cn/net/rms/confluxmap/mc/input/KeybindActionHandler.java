@@ -37,6 +37,10 @@ final class KeybindActionHandler {
     }
 
     boolean trigger(final KeybindAction action) {
+        return trigger(action, null);
+    }
+
+    boolean trigger(final KeybindAction action, final FullscreenMapScreen map) {
         boolean configChanged = false;
         final boolean handled;
         switch (action) {
@@ -74,7 +78,7 @@ final class KeybindActionHandler {
                 if (!waypointsAllowed()) {
                     return false;
                 }
-                handled = openScreen(WaypointListScreen.openedFromHotkey());
+                handled = openScreen(WaypointListScreen.openedFromHotkey(map), map);
                 break;
             case TEMPORARY_WAYPOINT:
                 if (!ConfluxMapClient.get().waypointListMemory().options().temporaryWaypoint || !waypointsAllowed()) return false;
@@ -92,7 +96,7 @@ final class KeybindActionHandler {
                 if (!waypointsAllowed()) {
                     return false;
                 }
-                handled = openNewWaypointAtViewpoint();
+                handled = openNewWaypointAtViewpoint(map);
                 break;
             case TOGGLE_LOCAL_WAYPOINTS:
                 if (!waypointsAllowed()) {
@@ -103,7 +107,7 @@ final class KeybindActionHandler {
                 handled = true;
                 break;
             case OPEN_CONFIG:
-                handled = openScreen(new ConfigScreen());
+                handled = openScreen(map == null ? new ConfigScreen() : new ConfigScreen(map), map);
                 break;
             case CYCLE_PREDICTION:
                 if (!predictionAllowed()) {
@@ -168,18 +172,18 @@ final class KeybindActionHandler {
         return true;
     }
 
-    private static boolean openScreen(final Screen screen) {
+    private static boolean openScreen(final Screen screen, final FullscreenMapScreen map) {
         final MinecraftClient client = MinecraftClient.getInstance();
-        if (client.player == null || MinecraftAccess.screen(client) != null) {
+        if (client.player == null || MinecraftAccess.screen(client) != map) {
             return false;
         }
         MinecraftAccess.setScreen(client, screen);
         return true;
     }
 
-    private static boolean openNewWaypointAtViewpoint() {
+    private static boolean openNewWaypointAtViewpoint(final FullscreenMapScreen map) {
         final MinecraftClient client = MinecraftClient.getInstance();
-        if (client.player == null || MinecraftAccess.screen(client) != null) {
+        if (client.player == null || MinecraftAccess.screen(client) != map) {
             return false;
         }
         final Optional<PlayerView> viewpoint = ConfluxMapClient.get().gameBridge().viewpoint();
@@ -187,7 +191,9 @@ final class KeybindActionHandler {
             return false;
         }
         final PlayerView camera = viewpoint.get();
-        MinecraftAccess.setScreen(client, WaypointEditScreen.forHotkeyCreate(
+        MinecraftAccess.setScreen(client, map != null
+            ? WaypointEditScreen.forCreate(map, camera.dimension(), camera.blockX(), camera.blockY(), camera.blockZ())
+            : WaypointEditScreen.forHotkeyCreate(
             camera.dimension(),
             camera.blockX(),
             camera.blockY(),

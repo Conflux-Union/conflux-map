@@ -24,7 +24,11 @@ import org.junit.jupiter.api.Test;
 final class KeybindActionTest {
     @Test
     void sharedRegistryContainsEveryExistingActionWithUniqueBackendKeys() {
+        //#if MC>=260300
+        //$$ assertEquals(14, KeybindAction.values().length);
+        //#else
         assertEquals(11, KeybindAction.values().length);
+        //#endif
         assertEquals(
             Set.of(
                 "toggle_minimap",
@@ -37,6 +41,9 @@ final class KeybindActionTest {
                 "toggle_local_waypoints",
                 "open_config",
                 "cycle_prediction",
+                //#if MC>=260300
+                //$$ "turn_left", "turn_right", "cycle_dimension",
+                //#endif
                 "reload_prediction"
             ),
             Arrays.stream(KeybindAction.values())

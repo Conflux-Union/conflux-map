@@ -4,6 +4,8 @@ import cn.net.rms.confluxmap.core.util.AtomicFiles;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
+import com.google.gson.JsonObject;
+import cn.net.rms.confluxmap.core.config.ConfluxConfig.ReliefQuality;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -36,10 +38,12 @@ public final class ConfigIo {
         }
         try {
             final String json = Files.readString(file, StandardCharsets.UTF_8);
-            final ConfluxConfig config = GSON.fromJson(json, ConfluxConfig.class);
+            final JsonObject document = GSON.fromJson(json, JsonObject.class);
+            final ConfluxConfig config = GSON.fromJson(document, ConfluxConfig.class);
             if (config == null) {
                 throw new JsonParseException("empty config");
             }
+            migrateReliefQuality(document, config);
             config.normalize();
             upgradeOnDisk(json, config);
             return config;
@@ -50,6 +54,24 @@ public final class ConfigIo {
             save(fresh);
             return fresh;
         }
+    }
+
+    private static void migrateReliefQuality(JsonObject document, ConfluxConfig config) {
+        // Legacy "detailed" minimaps inherited the world map's block shading.
+        var detailed = document.has("reliefFancy") && !flag(document, "reliefFancy")
+            ? ReliefQuality.MEDIUM : ReliefQuality.HIGH;
+        if (!document.has("reliefQuality") && document.has("reliefFancy")
+            && !flag(document, "reliefLightweight") && !flag(document, "reliefBalanced")) {
+            config.reliefQuality = detailed;
+        }
+        if (!document.has("minimapReliefQuality") && document.has("minimapLightRotation")
+            && !flag(document, "minimapLightRotation") && !flag(document, "minimapBalanced")) {
+            config.minimapReliefQuality = detailed;
+        }
+    }
+
+    private static boolean flag(JsonObject document, String key) {
+        return document.has(key) && document.get(key).isJsonPrimitive() && document.get(key).getAsBoolean();
     }
 
     public void save(final ConfluxConfig config) {

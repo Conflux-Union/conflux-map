@@ -28,6 +28,12 @@ final class ReliefRotation {
         setBearing(0);
     }
 
+    void step(int direction, boolean relief) {
+        if (!enabled) setEnabled(true);
+        setBearing(bearing + 90 * direction);
+        if (relief) commitFacing();
+    }
+
     void begin() { start = bearing; }
 
     void drag(double deltaX, int width) {

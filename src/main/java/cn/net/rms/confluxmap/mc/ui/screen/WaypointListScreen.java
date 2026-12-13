@@ -258,7 +258,11 @@ public final class WaypointListScreen extends ConfluxScreen {
     }
 
     public static WaypointListScreen openedFromHotkey() {
-        return new WaypointListScreen(null, Tab.LOCAL, true);
+        return openedFromHotkey(null);
+    }
+
+    public static WaypointListScreen openedFromHotkey(final Screen parent) {
+        return new WaypointListScreen(parent, Tab.LOCAL, true);
     }
 
     private WaypointListScreen(

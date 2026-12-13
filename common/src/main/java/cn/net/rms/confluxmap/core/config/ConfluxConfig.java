@@ -312,13 +312,14 @@ public final class ConfluxConfig {
     public int fullscreenMinZoomPercent = DEFAULT_FULLSCREEN_ZOOM_LIMIT_PERCENT;
     public int fullscreenMaxZoomPercent = DEFAULT_FULLSCREEN_ZOOM_LIMIT_PERCENT;
     public boolean fullscreenLoadedRangeVisible = false;
+    /** Fullscreen-only bindings, never registered as gameplay controls. MaliLib owns its own bindings. */
+    public Map<String, String> mapHotkeys = new LinkedHashMap<>();
     public boolean reliefDefaultView = false;
     public boolean minimapFollowRelief = true;
     public boolean minimapRelief = false;
-    public boolean minimapLightRotation = true;
-    public boolean minimapBalanced;
-    public boolean reliefLightweight;
-    public boolean reliefBalanced;
+    public enum ReliefQuality { HIGH, MEDIUM, LOW }
+    public ReliefQuality minimapReliefQuality = ReliefQuality.LOW;
+    public ReliefQuality reliefQuality = ReliefQuality.LOW;
     public int regionBorderColor = 0xFF66CCFF;
     public int regionFillColor = 0xFF3399FF;
 
@@ -327,7 +328,6 @@ public final class ConfluxConfig {
 
     public boolean reliefAutoRange = true;
     public int reliefRadius = 12;
-    public boolean reliefFancy = true;
     public boolean reliefCaves = false;
     public boolean reliefFillFromSave = true;
     public boolean reliefSaveNorth = true;
@@ -576,18 +576,16 @@ public final class ConfluxConfig {
         c.fullscreenMinZoomPercent = fullscreenMinZoomPercent;
         c.fullscreenMaxZoomPercent = fullscreenMaxZoomPercent;
         c.fullscreenLoadedRangeVisible = fullscreenLoadedRangeVisible;
+        c.mapHotkeys = mapHotkeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(mapHotkeys);
         c.reliefDefaultView = reliefDefaultView;
         c.minimapFollowRelief = minimapFollowRelief;
         c.minimapRelief = minimapRelief;
-        c.minimapLightRotation = minimapLightRotation;
-        c.minimapBalanced = minimapBalanced;
-        c.reliefLightweight = reliefLightweight;
-        c.reliefBalanced = reliefBalanced;
+        c.minimapReliefQuality = minimapReliefQuality;
+        c.reliefQuality = reliefQuality;
         c.regionBorderColor = regionBorderColor;
         c.regionFillColor = regionFillColor;
         c.reliefAutoRange = reliefAutoRange;
         c.reliefRadius = reliefRadius;
-        c.reliefFancy = reliefFancy;
         c.reliefCaves = reliefCaves;
         c.reliefFillFromSave = reliefFillFromSave;
         c.reliefSaveNorth = reliefSaveNorth;
@@ -836,6 +834,10 @@ public final class ConfluxConfig {
 
     /** Clamp out-of-range values loaded from a hand-edited file. */
     public void normalize() {
+        if (reliefQuality == null) reliefQuality = ReliefQuality.LOW;
+        if (minimapReliefQuality == null) minimapReliefQuality = ReliefQuality.LOW;
+        if (mapHotkeys == null) mapHotkeys = new LinkedHashMap<>();
+        mapHotkeys.values().removeIf(java.util.Objects::isNull);
         reliefRadius = Math.max(MIN_RELIEF_RADIUS, Math.min(MAX_RELIEF_RADIUS, reliefRadius));
         fullscreenMinZoomPercent = normalizedFullscreenZoomPercent(
             fullscreenMinZoomPercent,

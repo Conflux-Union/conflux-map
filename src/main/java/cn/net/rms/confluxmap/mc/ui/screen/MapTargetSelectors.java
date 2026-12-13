@@ -208,6 +208,18 @@ final class MapTargetSelectors {
         return targetDimensionOptions;
     }
 
+    void cycleDimension() {
+        refreshTargetOptions();
+        var options = dimensionOptions();
+        if (options.isEmpty()) return;
+        var target = screen.viewSession();
+        int next = (options.indexOf(target.dimension()) + 1) % options.size();
+        if (!target.dimension().equals(options.get(next))) {
+            closeDropdown();
+            screen.selectViewTarget(new FullscreenMapBrowseService.Target(target.world(), options.get(next)));
+        }
+    }
+
     private void refreshTargetOptions() {
         targetWorldLabels = worldLabels();
         targetWorldOptions = screen.mapBrowser.worlds(

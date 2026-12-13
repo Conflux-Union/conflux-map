@@ -15,13 +15,16 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 public final class ReliefViewport implements AutoCloseable {
     private MapViewport renderer = new MapViewport();
     private MapLevel owner;
-    private TerrainPreview preview = new TerrainPreview();
+    // Keep both surface caches warm across a drag. Neither path changes the bake or the disk style.
+    private final TerrainPreview detailed = new TerrainPreview();
+    private final TerrainPreview low = new TerrainPreview(true);
+    private TerrainPreview preview = detailed;
     private boolean light;
     private final ReliefSelection selection = new ReliefSelection();
     private MapViewport.View view;
     private ReliefMap.Camera coordinatePlane;
 
-    public void draw(GuiGraphicsExtractor gui, ReliefMap.Camera camera, int quarter, float turn, ColumnStore store, TileService tiles,
+    public void draw(GuiGraphicsExtractor gui, ReliefMap.Camera camera, int quarter, float turn, boolean lowSurface, ColumnStore store, TileService tiles,
                      int minY, int maxY, ConfluxConfig config, MapLayer layer) {
         MapLevel map = ReliefSession.map();
         Facing facing = Facing.NORTH.next(quarter);
@@ -29,7 +32,8 @@ public final class ReliefViewport implements AutoCloseable {
             ReliefSession.face(facing);
             renderer.close();
             renderer = new MapViewport();
-            preview.close();
+            detailed.close();
+            low.close();
             selection.close();
             view = null;
             owner = map;
@@ -42,14 +46,14 @@ public final class ReliefViewport implements AutoCloseable {
             default -> config.reliefCaves ? ReliefSession.caveLayer(player.getBlockY()) : TileKey.SURFACE;
         };
         if (cut != TileKey.SURFACE) cut = Math.clamp(cut, minY, maxY);
-        boolean nextLight = (config.reliefLightweight || config.reliefBalanced) && cut == TileKey.SURFACE && !map.roofless();
+        boolean nextLight = lowSurface
+            && cut == TileKey.SURFACE && !map.roofless();
         if (light != nextLight) {
-            preview.close();
             selection.close();
             light = nextLight;
-            preview = new TerrainPreview(light);
+            preview = light ? low : detailed;
         }
-        preview.balanced(light && config.reliefBalanced);
+        if (light) preview.balanced(true);
         // A blank column still has X/Z. Keep protected, unexplored cave cells unpickable.
         coordinatePlane = cut != TileKey.SURFACE && map.fogOfWar() ? null : camera;
         view = new MapViewport.View(0,0,camera.width(),camera.height(),Projection.u(camera.x(), camera.z()),
@@ -130,7 +134,8 @@ public final class ReliefViewport implements AutoCloseable {
 
     @Override public void close() {
         renderer.close();
-        preview.close();
+        detailed.close();
+        low.close();
         selection.close();
         if (owner == ReliefSession.map()) ReliefSession.face(Facing.NORTH);
     }

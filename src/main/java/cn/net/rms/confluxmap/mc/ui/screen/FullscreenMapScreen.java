@@ -557,6 +557,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     @Override
     protected void init() {
+        //#if MC>=260300
+        //$$ mapKeysDown.clear();
+        //#endif
         scale = config.clampFullscreenMapScale(scale);
         if (applyServerRestriction()) {
             return;
@@ -1322,6 +1325,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     @Override
     public void tick() {
         super.tick();
+        //#if MC>=260300
+        //$$ if (!Minecraft.getInstance().isWindowActive()) mapKeysDown.clear();
+        //#endif
         if (applyServerRestriction()) {
             return;
         }
@@ -1453,6 +1459,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     @Override
     public void removed() {
+        //#if MC>=260300
+        //$$ mapKeysDown.clear();
+        //#endif
         if (coordinateJump == null) {
             detachMapScreen();
         }
@@ -1497,15 +1506,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return true;
         }
     //#endif
+        //#if MC>=260300
+        //$$ if (getFocused() instanceof net.minecraft.client.gui.components.EditBox) return super.keyPressed(input);
+        //$$ if (Boolean.TRUE.equals(mapKeysDown.putIfAbsent(keyCode, false))) return true;
+        //#endif
         regionSelection = null;
         if (regionSelectPress && keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE) {
             regionSelectDragging = false;
             regionSelectPress = false;
-            return true;
-        }
-        if (keyCode == cn.net.rms.confluxmap.compat.Keys.V && modifiers == 0
-            && !exportControls.selecting() && (relief != null || reliefAvailable()) && !locationMenu.isOpen()) {
-            toggleRelief();
             return true;
         }
         if (exportControls.selecting()) {
@@ -1537,8 +1545,20 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             annotations.redoAnnotationChange();
             return true;
         }
+        //#if MC>=260300
+        //$$ if (canUseMapKeys() && handleMapKey(ConfluxMapClient.get().keybinds().mapHotkeys().keyboard(input, mapKeysDown.keySet()))) {
+        //$$     mapKeysDown.replace(keyCode, true);
+        //$$     return true;
+        //$$ }
+        //#else
         if (keyCode == cn.net.rms.confluxmap.compat.Keys.F9) {
             ConfluxMapClient.get().reloadPredictionTiles();
+            return true;
+        }
+        //#endif
+        if (keyCode == cn.net.rms.confluxmap.compat.Keys.V && modifiers == 0
+            && !exportControls.selecting() && (relief != null || reliefAvailable()) && !locationMenu.isOpen()) {
+            toggleRelief();
             return true;
         }
         if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE && selectors.dropdownOpen()) {
@@ -1580,6 +1600,36 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         //#endif
     }
 
+    //#if MC>=260300
+    //$$ // Track even unbound modifiers. Only consume repeats and releases of handled shortcuts.
+    //$$ private final java.util.Map<Integer, Boolean> mapKeysDown = new java.util.LinkedHashMap<>();
+    //$$
+    //$$ @Override public boolean keyReleased(net.minecraft.client.input.KeyEvent input) {
+    //$$     return Boolean.TRUE.equals(mapKeysDown.remove(input.key())) || super.keyReleased(input);
+    //$$ }
+    //$$
+    //$$ private boolean canUseMapKeys() {
+    //$$     return embeddedLayout == null && !exportControls.selecting() && !locationMenu.isOpen()
+    //$$         && !selectors.dropdownOpen() && !annotations.isColorMenuOpen() && !regionSelectPress;
+    //$$ }
+    //$$
+    //$$ private boolean handleMapKey(cn.net.rms.confluxmap.mc.input.KeybindAction action) {
+    //$$     if (action == null) return false;
+    //$$     switch (action) {
+    //$$         case TURN_LEFT, TURN_RIGHT -> {
+    //$$             if (rotationButton == null) return false;
+    //$$             rotation.step(action == cn.net.rms.confluxmap.mc.input.KeybindAction.TURN_LEFT ? -1 : 1, relief != null);
+    //$$             ((MapIconButton)rotationButton).setSelected(true);
+    //$$             mapPointerPress = false;
+    //$$         }
+    //$$         case CYCLE_DIMENSION -> selectors.cycleDimension();
+    //$$         case OPEN_MAP -> onClose();
+    //$$         default -> { return ConfluxMapClient.get().keybinds().triggerOnMap(action, this); }
+    //$$     }
+    //$$     return true;
+    //$$ }
+    //#endif
+
     /**
      * Right-click opens a location-action menu for the clicked block position.
      * Left-click on a hovered marker opens the source-appropriate management flow -
@@ -1598,6 +1648,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (isClosing()) {
             return true;
         }
+        //#if MC>=260300
+        //$$ if (button != MouseButtons.LEFT && button != MouseButtons.RIGHT && canUseMapKeys()
+        //$$     && handleMapKey(ConfluxMapClient.get().keybinds().mapHotkeys().mouse(button, mapKeysDown.keySet()))) return true;
+        //#endif
         if (button == MouseButtons.LEFT && consumesRetiringButtonClick(mouseX, mouseY)) {
             return true;
         }
@@ -3385,10 +3439,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         );
     }
 
+    boolean lowSurfacePreview() {
+        return (regionSelectDragging && rotatingGesture) || config.reliefQuality == ConfluxConfig.ReliefQuality.LOW;
+    }
+
     private void drawRelief(GuiDraw draw, int mouseX, int mouseY, float tickDelta, Optional<PlayerView> observer) {
         MapWorld world = viewMapWorlds().current();
         if (world == null || this.client.world == null || !reliefAvailable()) return;
-        relief.draw(draw, reliefCamera(), rotation.facing(), rotation.groundTurn(), world.store(MapLayer.SURFACE),
+        relief.draw(draw, reliefCamera(), rotation.facing(), rotation.groundTurn(), lowSurfacePreview(), world.store(MapLayer.SURFACE),
             viewTiles(), this.client.world.getBottomY(), this.client.world.getTopY(), config, viewLayer());
         if (exportControls.selectingRelief()) {
             relief.drawSelection(draw, exportControls.preview(mouseX, mouseY), 0, config.regionFill(), config.regionBorder());

@@ -37,6 +37,10 @@ public final class Keybinds {
     public static final String CATEGORY = "key.categories.confluxmap";
     //#endif
 
+    //#if MC>=260300
+    //$$ private final MapHotkeys mapHotkeys;
+    //$$ public MapHotkeys mapHotkeys() { return mapHotkeys; }
+    //#endif
     private final Map<KeybindAction, KeyBinding> vanillaBindings = new EnumMap<>(KeybindAction.class);
     private final KeybindActionHandler actionHandler;
     private final MaliLibKeybindBackend maliLibBackend;
@@ -73,6 +77,9 @@ public final class Keybinds {
             ConfluxMapMod.LOGGER.info("MaliLib detected; Conflux Map hotkeys are registered with MaliLib");
         } else {
             for (final KeybindAction action : KeybindAction.values()) {
+                //#if MC>=260300
+                //$$ if (action.mapOnly()) continue;
+                //#endif
                 vanillaBindings.put(action, registerTranslation(action.translationKey(), action.vanillaDefaultKey()));
             }
             actionHandler = new KeybindActionHandler(
@@ -83,6 +90,9 @@ public final class Keybinds {
             );
             maliLibHint = null;
         }
+        //#if MC>=260300
+        //$$ mapHotkeys = new MapHotkeys(config, configIo, vanillaBindings, maliLibBackend);
+        //#endif
         ClientTickEvents.END_CLIENT_TICK.register(client -> poll());
         //#if MC>=260300
         //$$ ClientLifecycleEvents.CLIENT_STARTED.register(this::repairNegativeKeyMappings);
@@ -138,6 +148,12 @@ public final class Keybinds {
         return actionHandler.trigger(action);
     }
 
+    //#if MC>=260300
+    //$$ public boolean triggerOnMap(KeybindAction action, cn.net.rms.confluxmap.mc.ui.screen.FullscreenMapScreen map) {
+    //$$     return actionHandler.trigger(action, map);
+    //$$ }
+    //#endif
+
     private void poll() {
         //#if MC>=260300
         //$$ repairNegativeKeyMappingsOnce(Minecraft.getInstance());
@@ -156,6 +172,9 @@ public final class Keybinds {
         }
         for (final KeybindAction action : KeybindAction.values()) {
             final KeyBinding binding = vanillaBindings.get(action);
+            //#if MC>=260300
+            //$$ if (action.mapOnly()) continue;
+            //#endif
             while (binding.wasPressed()) {
                 actionHandler.trigger(action);
             }

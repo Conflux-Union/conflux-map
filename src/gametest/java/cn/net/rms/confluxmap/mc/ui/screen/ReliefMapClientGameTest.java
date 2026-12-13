@@ -60,7 +60,14 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             server.runCommand("fill -17 135 -14 -11 135 -8 minecraft:dark_oak_planks");
 //$$             server.runCommand("tp @p 0.5 132 0.5");
 //$$             context.waitFor(client -> ConfluxMapClient.get().mapWorlds().current() != null);
-//$$             context.runOnClient(client -> ConfluxMapClient.get().config().uiTransitionsEnabled = false);
+//$$             context.runOnClient(client -> {
+//$$                 var config = ConfluxMapClient.get().config();
+//$$                 if (config.reliefQuality != cn.net.rms.confluxmap.core.config.ConfluxConfig.ReliefQuality.LOW)
+//$$                     throw new AssertionError("New maps should default to Low");
+//$$                 // This fixture checks full-screen face picking, outside the Low near radius.
+//$$                 config.reliefQuality = cn.net.rms.confluxmap.core.config.ConfluxConfig.ReliefQuality.HIGH;
+//$$                 config.uiTransitionsEnabled = false;
+//$$             });
 //$$             context.setScreen(() -> new FullscreenMapScreen(null));
 //$$             var map = context.computeOnClient(client -> (FullscreenMapScreen) MinecraftAccess.screen(client));
 //$$             context.waitFor(client -> map.capturedGroundAt(0, 0).surfaceY().orElse(-1) == 131, 600);
@@ -170,7 +177,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$                             && widget.getMessage().getString().equals(name))
 //$$                         .map(w -> (net.minecraft.client.gui.components.AbstractWidget)w).findFirst();
 //$$                     if (toggle.isPresent() && toggle.get().getY() + 2 * ConfigScreen.ROW_HEIGHT <= settings.height - 34) break;
-//$$                     settings.mouseScrolled(settings.width / 2.0, settings.height / 2.0, 0, -1);
+//$$                     settings.mouseScrolled(settings.rowX() + 2, settings.rowsTop() + 2, 0, -1);
 //$$                 }
 //$$             });
 //$$             context.waitTicks(4);

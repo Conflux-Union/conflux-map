@@ -1,5 +1,7 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
+import cn.net.rms.confluxmap.core.config.ConfluxConfig.ReliefQuality;
+
 import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.relief.ReliefSession;
 import cn.net.rms.confluxmap.relief.Facing;
@@ -34,7 +36,7 @@ public final class ReliefModesTest implements FabricClientGameTest {
                 cfg.reliefCaves=true;
                 cfg.reliefFog=true;
                 cfg.reliefFogOfWar=false;
-                cfg.reliefFancy=true;
+                cfg.reliefQuality=ReliefQuality.HIGH;
                 cfg.reliefGpuBaking=false;
             });
             ctx.waitFor(mc -> ReliefSession.map()!=null && ReliefSession.map().worldChunk(-1,0)!=null);
@@ -43,9 +45,9 @@ public final class ReliefModesTest implements FabricClientGameTest {
             ctx.runOnClient(mc -> { map.jumpToCoordinates(0,0); map.setScaleForTest(.25); });
             ctx.waitFor(mc -> !GpuBakeCheck.wanted() && !TileBaker.fast() && floor(map,-10,0) && floor(map,10,0),2400);
             ctx.takeScreenshot("relief-caves-high-cpu");
-            ctx.runOnClient(mc -> { cfg.reliefFancy=false; cfg.reliefGpuBaking=true; });
+            ctx.runOnClient(mc -> { cfg.reliefQuality=ReliefQuality.MEDIUM; cfg.reliefGpuBaking=true; });
             ctx.waitFor(mc -> GpuBakeCheck.wanted() && TileBaker.fast() && floor(map,-10,0) && floor(map,10,0),2400);
-            ctx.takeScreenshot("relief-caves-low-gpu");
+            ctx.takeScreenshot("relief-caves-medium-gpu");
             ReliefInteractionTest.caveDrag(ctx, map, true);
             ctx.runOnClient(mc -> cfg.reliefFogOfWar=true);
             ctx.waitFor(mc -> ReliefSession.map().fogOfWar() && floor(map,-10,0) && !floor(map,10,0),2400);
@@ -116,7 +118,7 @@ public final class ReliefModesTest implements FabricClientGameTest {
                 cfg.reliefCaves=before.reliefCaves;
                 cfg.reliefFog=before.reliefFog;
                 cfg.reliefFogOfWar=before.reliefFogOfWar;
-                cfg.reliefFancy=before.reliefFancy;
+                cfg.reliefQuality=before.reliefQuality;
                 cfg.reliefGpuBaking=before.reliefGpuBaking;
                 cfg.radarEnabled=before.radarEnabled;
                 cfg.radarShowPassive=before.radarShowPassive;

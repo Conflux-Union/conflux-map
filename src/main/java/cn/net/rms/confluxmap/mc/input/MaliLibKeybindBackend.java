@@ -66,6 +66,11 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         for (final KeybindAction action : KeybindAction.values()) {
             final ConfigHotkey hotkey = MaliLibHotkeyFactory.create(action);
             hotkey.getKeybind().setCallback((keyAction, keybind) -> {
+                //#if MC>=260300
+                //$$ // Map screens dispatch their bindings after text fields and modal controls.
+                //$$ if (action.mapOnly() || Minecraft.getInstance().gui.screen() instanceof
+                //$$         cn.net.rms.confluxmap.mc.ui.screen.FullscreenMapScreen) return false;
+                //#endif
                 if (shouldDeferToVanillaDebugShortcut(keybind)) {
                     return false;
                 }
@@ -104,6 +109,45 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         //#endif
     }
 
+    //#if MC>=260300
+    //$$ IKeybind binding(KeybindAction action) {
+    //$$     return hotkeys.get(action.ordinal()).getKeybind();
+    //$$ }
+    //$$
+    //$$ void rebind(KeybindAction action, String value) {
+    //$$     binding(action).setValueFromString(value);
+    //$$     InputEventHandler.getKeybindManager().updateUsedKeys();
+    //$$     save();
+    //$$ }
+    //#endif
+
+    //#if MC>=260300
+    //$$ String storage(List<Integer> codes) {
+    //$$     // 26.3 supplies SDL scan codes. Pair with the ScanCodes parser in setValueFromString.
+    //$$     return codes.stream().map(KeybindMulti::getStorageStringForScanCode)
+    //$$         .collect(java.util.stream.Collectors.joining(","));
+    //$$ }
+    //$$
+    //$$ // Use the live MaliLib keys even when their normal context is INGAME. A longer chord wins.
+    //$$ KeybindAction mapMatch(int code, java.util.Set<Integer> held) {
+    //$$     KeybindAction best = null;
+    //$$     int length = 0;
+    //$$     for (var action : KeybindAction.values()) {
+    //$$         var bind = binding(action);
+    //$$         var keys = bind.getKeys();
+    //$$         if (keys.size() <= length || !keys.contains(code) || shouldDeferToVanillaDebugShortcut(bind)) continue;
+    //$$         if (bind.getSettings().isOrderSensitive() && keys.getLast() != code) continue;
+    //$$         if (!bind.getSettings().getAllowExtraKeys() && !keys.containsAll(held)) continue;
+    //$$         // SDL polling also covers keys held before the map opened.
+    //$$         if (keys.stream().allMatch(k -> k == code || held.contains(k) || KeybindMulti.isKeyDown(k))) {
+    //$$             best = action;
+    //$$             length = keys.size();
+    //$$         }
+    //$$     }
+    //$$     return best;
+    //$$ }
+    //#endif
+
     void openHotkeyScreen() {
         GuiBase.openGui(createHotkeyScreen());
     }
@@ -126,7 +170,11 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         }
         final String storageKey = MaliLibShortcutKey.storageKey(
             KeybindMulti.getKeyCode(vanillaHint),
+            //#if MC>=260300
+            //$$ KeybindMulti::getStorageStringForScanCode
+            //#else
             KeybindMulti::getStorageStringForKeyCode
+            //#endif
         );
         if (storageKey.equals(configScreenStorageKey)) {
             return;

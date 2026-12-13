@@ -94,7 +94,7 @@ final class DetachedCameraMapPolicyTest {
     void currentPositionWaypointCreationFollowsTheActiveCamera() throws Exception {
         final String hotkeySource = sourceBetween(
             readSource(preprocessedSource("cn/net/rms/confluxmap/mc/input/KeybindActionHandler.java")),
-            "private static boolean openNewWaypointAtViewpoint()",
+            "private static boolean openNewWaypointAtViewpoint(",
             "\n    }\n}"
         );
         final String listSource = sourceBetween(
@@ -106,6 +106,8 @@ final class DetachedCameraMapPolicyTest {
         assertTrue(hotkeySource.contains(
             "final Optional<PlayerView> viewpoint = ConfluxMapClient.get().gameBridge().viewpoint();"
         ));
+        assertTrue(hotkeySource.contains("final PlayerView camera = viewpoint.get();"));
+        assertTrue(hotkeySource.contains("camera.blockX(), camera.blockY(), camera.blockZ()"));
         assertTrue(listSource.contains("final Optional<PlayerView> viewpoint = gameBridge.viewpoint();"));
         assertFalse(hotkeySource.contains(
             "final Optional<PlayerView> playerView = ConfluxMapClient.get().gameBridge().player();"

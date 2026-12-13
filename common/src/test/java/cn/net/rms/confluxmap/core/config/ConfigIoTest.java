@@ -37,26 +37,27 @@ class ConfigIoTest {
     }
 
     @Test
-    void balancedMapQualityIsIndependentAndOptIn(@TempDir final Path tmp) throws IOException {
+    void oldQualityFlagsMigrateOnceAndBindingsSurviveCopy(@TempDir final Path tmp) throws IOException {
         var file = tmp.resolve("config.json");
-        Files.writeString(file, "{\"reliefLightweight\":true,\"minimapLightRotation\":false}");
         var io = new ConfigIo(file, LOGGER);
-        var cfg = io.load();
-        assertTrue(cfg.reliefLightweight);
-        assertFalse(cfg.minimapLightRotation || cfg.minimapBalanced || cfg.reliefBalanced);
-        cfg.minimapBalanced = true;
-        io.save(cfg.copy());
-        var first = io.load();
-        assertTrue(first.minimapBalanced && first.reliefLightweight);
-        assertFalse(first.reliefBalanced);
-        first.reliefBalanced = true;
-        first.reliefLightweight = false;
-        first.minimapBalanced = false;
-        first.minimapLightRotation = true;
-        io.save(first.copy());
-        var second = io.load();
-        assertTrue(second.reliefBalanced && second.minimapLightRotation);
-        assertFalse(second.minimapBalanced || second.reliefLightweight);
+        for (boolean fancy : new boolean[]{true, false}) {
+            for (String flag : new String[]{"reliefBalanced", "reliefLightweight"}) {
+                Files.writeString(file, "{\"reliefFancy\":" + fancy + ",\"" + flag
+                    + "\":true,\"minimapLightRotation\":false}");
+                var cfg = io.load();
+                assertEquals(ConfluxConfig.ReliefQuality.LOW, cfg.reliefQuality);
+                assertEquals(fancy ? ConfluxConfig.ReliefQuality.HIGH : ConfluxConfig.ReliefQuality.MEDIUM,
+                    cfg.minimapReliefQuality);
+                assertFalse(Files.readString(file).contains(flag));
+                cfg.mapHotkeys.put("turnLeft", "key.keyboard.t");
+                io.save(cfg.copy());
+                assertEquals(cfg.mapHotkeys, io.load().mapHotkeys);
+            }
+            Files.writeString(file, "{\"reliefFancy\":" + fancy + ",\"minimapLightRotation\":true}");
+            var cfg = io.load();
+            assertEquals(fancy ? ConfluxConfig.ReliefQuality.HIGH : ConfluxConfig.ReliefQuality.MEDIUM, cfg.reliefQuality);
+            assertEquals(ConfluxConfig.ReliefQuality.LOW, cfg.minimapReliefQuality);
+        }
     }
 
     @Test
@@ -65,15 +66,13 @@ class ConfigIoTest {
         Files.writeString(file, "{}");
         var io = new ConfigIo(file, LOGGER);
         var config = io.load();
-        assertTrue(config.reliefAutoRange && config.reliefFancy && config.reliefOutlines && config.reliefRoundedFog);
+        assertTrue(config.reliefAutoRange && config.reliefOutlines && config.reliefRoundedFog);
         assertTrue(config.reliefFillFromSave);
-        assertTrue(config.minimapLightRotation);
-        assertFalse(config.minimapBalanced || config.reliefBalanced);
-        assertFalse(config.reliefLightweight);
+        assertEquals(ConfluxConfig.ReliefQuality.LOW, config.reliefQuality);
+        assertEquals(ConfluxConfig.ReliefQuality.LOW, config.minimapReliefQuality);
         assertEquals(0xFF66CCFF, config.regionBorder());
         assertEquals(0x303399FF, config.regionFill());
-        config.minimapLightRotation = false;
-        config.reliefLightweight = true;
+        config.minimapReliefQuality = ConfluxConfig.ReliefQuality.HIGH;
         config.regionBorderColor = 0xFFE42819;
         config.regionFillColor = 0xFF008855;
         assertTrue(config.reliefSaveNorth);
@@ -96,7 +95,7 @@ class ConfigIoTest {
         config.reliefFogOfWar = true;
         config.reliefGpuBaking = false;
         config.reliefFog = false;
-        config.reliefFancy = false;
+        config.reliefQuality = ConfluxConfig.ReliefQuality.MEDIUM;
         config.reliefOutlines = false;
         config.reliefRoundedFog = false;
         config.reliefRadius = 18;
@@ -107,15 +106,14 @@ class ConfigIoTest {
         assertTrue(saved.minimapRelief);
         assertFalse(saved.reliefAutoRange);
         assertFalse(saved.reliefFillFromSave);
-        assertFalse(saved.minimapLightRotation);
-        assertTrue(saved.reliefLightweight);
+        assertEquals(ConfluxConfig.ReliefQuality.HIGH, saved.minimapReliefQuality);
         assertEquals(0xFFE42819, saved.regionBorder());
         assertEquals(0x30008855, saved.regionFill());
         assertFalse(saved.reliefSaveNorth || saved.reliefSaveSouth);
         assertTrue(saved.reliefSaveEast && saved.reliefSaveWest);
         assertTrue(saved.reliefCaves && saved.reliefFogOfWar);
         assertFalse(saved.reliefGpuBaking || saved.reliefFog);
-        assertFalse(saved.reliefFancy);
+        assertEquals(ConfluxConfig.ReliefQuality.MEDIUM, saved.reliefQuality);
         assertFalse(saved.reliefOutlines);
         assertFalse(saved.reliefRoundedFog);
         assertEquals(18, saved.reliefRadius);

@@ -62,6 +62,9 @@ public final class ConfigScreen extends ConfluxScreen {
         WAYPOINTS("confluxmap.screen.config.category.waypoints"),
         PREDICTION("confluxmap.screen.config.category.prediction"),
         GENERAL("confluxmap.screen.config.category.general"),
+        //#if MC>=260300
+        //$$ HOTKEYS("confluxmap.screen.config.category.hotkeys"),
+        //#endif
         SERVER("confluxmap.screen.config.category.server");
 
         private final String labelKey;
@@ -98,9 +101,31 @@ public final class ConfigScreen extends ConfluxScreen {
     private final ManualSeedService manualSeedService;
     private final UiResourceTheme uiTheme;
     private final ConfigRows rows;
+    //#if MC>=260300
+    //$$ final HotkeyCapture capture = new HotkeyCapture(this);
+    //$$
+    //$$ @Override public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
+    //$$     if (capture.active()) return capture.key(event.key());
+    //$$     return super.keyPressed(event);
+    //$$ }
+    //$$
+    //$$ @Override public boolean keyReleased(net.minecraft.client.input.KeyEvent event) {
+    //$$     if (capture.active()) return capture.release(event.key());
+    //$$     return super.keyReleased(event);
+    //$$ }
+    //$$
+    //$$ @Override public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent click, boolean twice) {
+    //$$     if (isClosing() || tabSwitch.phase() == TabSwitchFlow.Phase.RETIRING) return true;
+    //$$     if (capture.active()) return capture.mouse(click.button());
+    //$$     if (rows.clickSetting(click.x(), click.y(), click.button())) return true;
+    //$$     return super.mouseClicked(click, twice);
+    //$$ }
+    //#endif
+
 
     Category category = Category.MINIMAP;
     int rowWidth = MAX_ROW_WIDTH;
+    private ConfigTabLayout measuredTabs;
     /** Shared row scrolling: the offset, the wheel test and the scrollbar. */
     final RowScrollPane pane = new RowScrollPane(ROW_HEIGHT);
     private int contentHeight;
@@ -165,6 +190,14 @@ public final class ConfigScreen extends ConfluxScreen {
     @Override
     protected void init() {
         rowWidth = Math.min(MAX_ROW_WIDTH, width - MARGIN * 2);
+        if (FullscreenMapScreen.supportsRelief()) {
+            int widest = 0;
+            for (Category tab : Category.values()) {
+                widest = Math.max(widest, this.textRenderer.getWidth(tabLabel(tab, true)));
+            }
+            measuredTabs = ConfigTabLayout.fit(width, Category.values().length, MARGIN,
+                TAB_GAP, TAB_Y, TAB_HEIGHT, widest + 2 * TAB_GAP);
+        }
         pane.scrollOffset(0);
         manualSeedAvailable = manualSeedService.available();
         // Arm for a real open only: a resize re-init lands on a settled reveal, and a
@@ -421,6 +454,7 @@ public final class ConfigScreen extends ConfluxScreen {
     }
 
     private ConfigTabLayout tabLayout() {
+        if (measuredTabs != null) return measuredTabs;
         return ConfigTabLayout.fit(
             width, Category.values().length, MARGIN, TAB_GAP, TAB_Y, TAB_HEIGHT
         );

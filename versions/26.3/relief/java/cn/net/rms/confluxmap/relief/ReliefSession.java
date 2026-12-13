@@ -102,12 +102,12 @@ public final class ReliefSession {
             Projection.v(py, pz), 1.0 / scale, layer, circle, true, (float)Math.toRadians(angle));
         var session = current;
         boolean light = layer == TileKey.SURFACE && !session.map.roofless()
-            && (config.minimapBalanced || config.minimapRotate && config.minimapLightRotation);
+            && config.minimapReliefQuality == ConfluxConfig.ReliefQuality.LOW;
         if (light) {
             var ground = view.ground();
             var terrain = surfaceColumns();
             hud.preview = session.hudSurface;
-            session.hudSurface.balanced(config.minimapBalanced);
+            session.hudSurface.balanced(true);
             double limit = config.reliefAutoRange ? Double.POSITIVE_INFINITY : config.reliefRadius * 16.0;
             hud.drawPreview = () -> session.hudSurface.draw(session.map,limit,terrain,session.map.minY(),session.map.maxY(),
                 ground.canvas(gui),ground,alpha);
@@ -242,8 +242,16 @@ public final class ReliefSession {
     }
 
     private void configure(ConfluxConfig config, boolean initial) {
-        if (initial || fancy != config.reliefFancy || outlines != config.reliefOutlines || rounded != config.reliefRoundedFog) {
-            fancy = config.reliefFancy;
+        // Both views share one baker. A low preview reuses the detailed style that is already loaded.
+        var quality = Minecraft.getInstance().gui.screen() == null && config.minimapEnabled
+            && ConfluxMapClient.get().fullscreenMapViewState().minimapRelief(owner.session().dimension(),
+                config.minimapFollowRelief, config.minimapRelief, config.reliefDefaultView)
+            ? config.minimapReliefQuality : config.reliefQuality;
+        boolean nextFancy = quality == ConfluxConfig.ReliefQuality.LOW
+            ? (initial ? config.reliefQuality != ConfluxConfig.ReliefQuality.MEDIUM : fancy)
+            : quality == ConfluxConfig.ReliefQuality.HIGH;
+        if (initial || fancy != nextFancy || outlines != config.reliefOutlines || rounded != config.reliefRoundedFog) {
+            fancy = nextFancy;
             outlines = config.reliefOutlines;
             rounded = config.reliefRoundedFog;
             TileBaker.setFast(!fancy);
@@ -309,7 +317,7 @@ public final class ReliefSession {
             if (box[0] != Integer.MAX_VALUE) map.revealed(box[0],box[1],box[2],box[3],box[4],box[5]);
         }
         if (mc.gui.screen() == null && (config.reliefCaves || map.roofless()
-            || !config.reliefLightweight && !config.reliefBalanced && !lightweightHud())) warmOpeningView(mc, config);
+            || config.reliefQuality != ConfluxConfig.ReliefQuality.LOW && !lightweightHud())) warmOpeningView(mc, config);
         map.update();
         if (++ticks % 600 == 0) map.saveSeen();
     }

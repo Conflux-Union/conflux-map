@@ -14,9 +14,11 @@ In 26.3, click the rotation button above the settings gear in Terrain, Biomes, C
 
 In **Settings → Minimap**, **Follow world map 2.5D mode** is on by default. The minimap switches to 2.5D or flat mode with the world map. Turn off following to choose **Use 2.5D on the minimap** independently. The minimap keeps its own zoom and player rotation settings.
 
-Select **Balanced** independently in **Settings → Map → 2.5D view → Map quality** and **Settings → Minimap**. It displays a lightweight surface first, then blends in detailed terrain near the center. The detail radius is capped at 12 chunks on the world map and 6 on the minimap, or your configured range if smaller. Turning reuses existing tiles.
+On the 26.3 world map, **Q / E** turn 90° left or right and **R** cycles the dimensions of the current world. **U** opens waypoints and **comma** opens settings. Return to keep browsing the map. Text entry takes priority over map shortcuts.
 
-The rotating 2.5D minimap defaults to lightweight rendering. On the world map, choose **Lightweight (surface)** to shade explored surface heights with short shadows. Use high or low quality to see details under tree canopies and bridges. Caves and roofed dimensions keep the original renderer.
+In **Settings → Hotkeys**, click a binding and press the new key. Backspace or Delete clears it and Esc cancels. With MaLiLib installed both editors share bindings, including chords. Hover over a setting to see its default. Right-click to reset and right-click again to undo before closing the screen.
+
+Choose quality independently in **Settings → Map → 2.5D view → Map quality** and **Settings → Minimap**. New configurations default to **Low**. High stays High, the old Low becomes Medium, and Balanced and Lightweight become Low. Low blends detailed terrain into the surface near the center, up to 12 chunks on the world map and 6 on the minimap, or your configured range if smaller. High and Medium temporarily use Low while right-dragging to rotate the surface and return to your chosen quality on release. Caves and roofed dimensions keep their block renderer.
 
 Right-click to open the location menu on release. Right-drag to select whole chunks, or use **Shift + right-drag** while rotating. The hint below the compass disappears after three seconds. Hover over the rotation button to show it again. Release to open the actions menu and keep the selection and its dimensions visible.
 
