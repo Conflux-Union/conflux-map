@@ -1006,7 +1006,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             angled.active = relief != null || reliefAvailable();
             reliefButton = angled;
             trackExpansionButton(angled);
-            setHoverTooltip(angled, angled.active ? "confluxmap.map.relief.title" : "confluxmap.map.relief.unavailable");
+            setDynamicHoverTooltip(angled, () -> Texts.translatable("confluxmap.map.relief.tooltip",
+                Texts.translatable(angled.active ? "confluxmap.map.relief.title" : "confluxmap.map.relief.unavailable")));
         }
         for (final FullscreenDisplayMode mode : FullscreenDisplayMode.values()) {
             final boolean available = displayModeAvailable(mode);

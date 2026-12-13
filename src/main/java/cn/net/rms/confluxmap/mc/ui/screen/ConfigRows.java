@@ -375,7 +375,15 @@ final class ConfigRows {
             draw.drawTextWithShadow(
                 screen.textRenderer(), label, screen.rowX(), textY, SECTION_TEXT_COLOR
             );
-            final int lineY = textY + screen.textRenderer().fontHeight + 2;
+            final int lineHeight = screen.textRenderer().fontHeight;
+            int lineY = textY + lineHeight + 2;
+            //#if MC==260300
+            //$$ if ("confluxmap.screen.config.section.relief".equals(key)) {
+            //$$     draw.drawTextWithShadow(screen.textRenderer(), Texts.literal(cn.net.rms.confluxmap.relief.Diorama.UPSTREAM_URL),
+            //$$         screen.rowX(), lineY - 1, SECTION_TEXT_COLOR);
+            //$$     lineY += lineHeight;
+            //$$ }
+            //#endif
             draw.fill(
                 screen.rowX(), lineY, screen.rowX() + screen.rowWidth, lineY + 1,
                 SECTION_LINE_COLOR

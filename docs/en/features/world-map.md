@@ -36,9 +36,9 @@ While in a world, open **Settings → Map → Export map cache (ZIP)**. Select d
 
 2.5D uses the world map's radar settings and positions icons at each entity's elevation. Clicks and selections follow visible blocks. In blank areas such as the End void, the map uses its reference plane for X/Z so you can still select chunks and open the teleport menu. Teleporting requires the usual permissions. Over the void it normally keeps your previous height and creates no platform. Hidden caves remain unavailable when explored-only mode is on.
 
-Under **Settings → Map → 2.5D view**, you can make this the default view, choose Fancy or Fast shading, and toggle terrain outlines and rounded exploration edges. Turn off automatic detail range to choose a radius of 4–24 chunks around the map center. The initial manual radius is 12 chunks, covering 25×25 chunks.
+Under **Settings → Map → 2.5D view**, you can find the original author and source URL, make this the default view, choose High, Medium or Low quality, and toggle terrain outlines and rounded exploration edges. Turn off automatic detail range to choose a radius of 4–24 chunks around the map center. The initial manual radius is 12 chunks, covering 25×25 chunks.
 
-The 2.5D surface projection, daylight, shadows, and outlines are adapted from Diorama by Dara Adedeji under the MIT license. [Diorama source revision](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224)
+Hover over the 2.5D view icon to see the original mod credit. The renderer was ported and adapted from [Diorama](https://github.com/SunkenInTime/diorama) by Dara Adedeji (SunkenInTime) under the MIT license. [Upstream revision](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224)
 
 ## Navigation & Interaction
 
