@@ -63,6 +63,7 @@ public final class ReliefSession {
                                   float alpha, ConfluxConfig config) {
         if (current == null || BlockLooks.get() == null || current.level != Minecraft.getInstance().level || size <= 0)
             return false;
+        if (Projection.facing() != Facing.NORTH) return false;
         var hud = current.hud;
         hud.fog = config.reliefFog;
         hud.opacity(alpha);
@@ -74,12 +75,19 @@ public final class ReliefSession {
         return true;
     }
 
+    static void face(Facing facing) {
+        if (Projection.facing() == facing || current == null) return;
+        Projection.setFacing(facing);
+        current.map.colorsChanged();
+    }
+
     public static void close() {
         if (current != null) {
             if (current.savedChunks != null) current.savedChunks.stop();
             current.map.saveSeen();
             current.hud.close();
             current.map.close();
+            Projection.setFacing(Facing.NORTH);
             current = null;
         }
     }

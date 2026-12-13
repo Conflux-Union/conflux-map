@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.compat.MinecraftAccess;
+import cn.net.rms.confluxmap.core.export.MapExportBounds;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.api.ConfluxMapEvents;
@@ -67,6 +68,7 @@ final class MapLocationMenuController {
     private StructureIndex.Marker locationMenuStructure;
     private List<FullscreenMapLocationMenu.ButtonSpec> locationMenuSpecs = List.of();
     private FullscreenMapLocationMenu.Action pendingLocationAction;
+    private MapExportBounds selectedBounds;
     private boolean locationMenuDeletePending;
     /** Reveal of the menu panel; lives here so widget-list rebuilds cannot drop it. */
     private final PopupReveal reveal = new PopupReveal();
@@ -106,9 +108,14 @@ final class MapLocationMenuController {
         return locationMenuBounds != null;
     }
 
+    FullscreenMapLocationMenu.Bounds selectionMenu() {
+        return selectedBounds == null ? null : locationMenuBounds;
+    }
+
     void reset() {
         locationMenuBounds = null;
         locationMenuTarget = null;
+        selectedBounds = null;
         locationMenuWaypoint = null;
         locationMenuPlayerId = null;
         locationMenuStructure = null;
@@ -189,7 +196,7 @@ final class MapLocationMenuController {
                 case SHARE_LOCATION -> shareLocationButton = button;
                 case TELEPORT -> teleportLocationButton = button;
                 case EDIT_WAYPOINT, DELETE_WAYPOINT, SHARE_WAYPOINT, HIGHLIGHT, HIGHLIGHT_WAYPOINT,
-                     CLEAR_HIGHLIGHT, HIGHLIGHT_PLAYER, CLEAR_PLAYER_HIGHLIGHT, LOOT -> {
+                     CLEAR_HIGHLIGHT, HIGHLIGHT_PLAYER, CLEAR_PLAYER_HIGHLIGHT, LOOT, EXPORT_PNG -> {
                 }
             }
         }
@@ -248,6 +255,7 @@ final class MapLocationMenuController {
                 || action == FullscreenMapLocationMenu.Action.DELETE_WAYPOINT
                 || action == FullscreenMapLocationMenu.Action.SHARE_WAYPOINT);
         }
+        if (selectedBounds != null) actions.add(0, FullscreenMapLocationMenu.Action.EXPORT_PNG);
         final List<FullscreenMapLocationMenu.ButtonSpec> specs = new ArrayList<>(actions.size());
         for (final FullscreenMapLocationMenu.Action action : actions) {
             boolean active = FullscreenMapLocationMenu.actionEnabled(
@@ -311,11 +319,16 @@ final class MapLocationMenuController {
         );
     }
     void openLocationMenu(final double mouseX, final double mouseY) {
+        openSelectionMenu(mouseX, mouseY, null);
+    }
+
+    void openSelectionMenu(double mouseX, double mouseY, MapExportBounds bounds) {
         final var hit = screen.reliefPoint(mouseX, mouseY);
         if (screen.showingRelief() && hit == null && screen.hoveredWaypoint == null && screen.hoveredRadarPlayer == null) {
             if (isOpen()) dismissLocationMenu();
             return;
         }
+        selectedBounds = bounds;
         screen.annotations.closeColorMenu();
         final boolean closingDrawing = screen.toolPanel.isOpen(FullscreenMapToolPanel.Group.DRAWING);
         screen.toolPanel.close();
@@ -355,9 +368,9 @@ final class MapLocationMenuController {
         final ServerPlayerRadarState.PlayerView playerTarget = screen.hoveredRadarPlayer;
         final var pin = screen.showingRelief() ? screen.hoveredWaypoint : null;
         final double worldX = playerTarget != null ? playerTarget.x() : pin != null ? pin.x() : hit != null
-            ? hit.x() : screen.centerX + (mouseX - mapCenterX) * screen.scale;
+            ? hit.x() : screen.centerX + screen.rotation.unrotateX(mouseX - mapCenterX, mouseY - mapCenterY) * screen.scale;
         final double worldZ = playerTarget != null ? playerTarget.z() : pin != null ? pin.z() : hit != null
-            ? hit.z() : screen.centerZ + (mouseY - mapCenterY) * screen.scale;
+            ? hit.z() : screen.centerZ + screen.rotation.unrotateY(mouseX - mapCenterX, mouseY - mapCenterY) * screen.scale;
         final StructureIndex.Marker structure = playerTarget == null
             ? screen.hoveredStructure : null;
         final FullscreenMapLocationMenu.Point point = FullscreenMapLocationMenu.pointAt(
@@ -381,7 +394,7 @@ final class MapLocationMenuController {
                 FullscreenMapLocationMenu.lootEntryShown(
                     structure, screen.structureMarkers::lootSupported
                 )
-            ).size()
+            ).size() + (selectedBounds == null ? 0 : 1)
         );
         final FullscreenMapLocationMenu.Target target = FullscreenMapLocationMenu.targetAt(
             blockX,
@@ -416,7 +429,12 @@ final class MapLocationMenuController {
             screen.rebuildWaypointControls();
             return;
         }
+        var bounds = selectedBounds;
         dismissLocationMenu();
+        if (action == FullscreenMapLocationMenu.Action.EXPORT_PNG) {
+            if (bounds != null) screen.exportRegion(bounds);
+            return;
+        }
         runLocationAction(action, target, waypoint, playerId, structure, screen);
     }
     /**
@@ -578,7 +596,7 @@ final class MapLocationMenuController {
             case CLEAR_PLAYER_HIGHLIGHT -> ConfluxMapEvents.LocationAction.CLEAR_PLAYER_HIGHLIGHT;
             // Loot is a read-only preview: nothing about the location changes, so the public
             // LocationAction vocabulary stays untouched and no event is reported.
-            case LOOT -> null;
+            case LOOT, EXPORT_PNG -> null;
         };
         if (mapped == null) {
             return;
@@ -651,6 +669,7 @@ final class MapLocationMenuController {
         fadingMenuBounds = locationMenuBounds;
         locationMenuBounds = null;
         locationMenuTarget = null;
+        selectedBounds = null;
         locationMenuWaypoint = null;
         locationMenuPlayerId = null;
         locationMenuStructure = null;
@@ -766,6 +785,7 @@ final class MapLocationMenuController {
             case CLEAR_HIGHLIGHT -> "confluxmap.map.location_menu.clear_highlight.tooltip";
             case HIGHLIGHT_PLAYER -> "confluxmap.map.location_menu.highlight_player.tooltip";
             case CLEAR_PLAYER_HIGHLIGHT -> "confluxmap.map.location_menu.clear_player_highlight.tooltip";
+            case EXPORT_PNG -> "confluxmap.map.location_menu.export_png.tooltip";
             case LOOT -> "confluxmap.map.location_menu.loot.tooltip";
         };
     }

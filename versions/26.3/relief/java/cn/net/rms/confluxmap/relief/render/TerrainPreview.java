@@ -31,6 +31,7 @@ public final class TerrainPreview implements AutoCloseable {
 
     public void draw(MapLevel level, double detailRadius, ColumnStore store, int minY, int maxY, MapCanvas canvas, MapViewport.View view) {
         frame++;
+        var facing = Projection.facing();
         lastTile = null;
         lastKey = Long.MIN_VALUE;
         int loX = floor(view.minU()), loV = floor(view.minV());
@@ -49,7 +50,7 @@ public final class TerrainPreview implements AutoCloseable {
             int z1 = (int)Math.ceil(Projection.zAt(v + SPAN, maxY + 1.0)) + STEP;
             int signature = 1;
             for (int rz = z0 >> 8; rz <= z1 >> 8; rz++) {
-                var region = store.region(x >> 8, rz);
+                var region = store.region(facing.worldBlockX(x >> 8, rz), facing.worldBlockZ(x >> 8, rz));
                 signature = 31 * signature + (region == null ? 0 : region.version() + 1);
             }
             if ((tile == null || tile.signature != signature) && System.nanoTime() < deadline) {
@@ -58,11 +59,11 @@ public final class TerrainPreview implements AutoCloseable {
                 java.util.Arrays.fill(tile.pixels, 0);
                 boolean any = false;
                 for (int z = z0; z <= z1; z += STEP) {
-                    var region = store.region(x >> 8, z >> 8);
+                    var region = store.region(facing.worldBlockX(x >> 8, z >> 8), facing.worldBlockZ(x >> 8, z >> 8));
                     if (region == null) continue;
                     for (int px = 0; px < SIZE; px++) {
                         int wx = x + px * STEP + STEP/2;
-                        long sample = region.reliefSampleAt(wx & 255,z & 255);
+                        long sample = region.reliefSampleAt(facing.worldBlockX(wx,z) & 255, facing.worldBlockZ(wx,z) & 255);
                         if (sample == 0) continue;
                         int h = (int)(sample >> 32);
                         double row = (Projection.v(h+1,z) - v)/STEP;

@@ -820,8 +820,8 @@ final class MapAnnotationController {
 
     private AnnotationPoint annotationWorldPoint(final double mouseX, final double mouseY) {
         return new AnnotationPoint(
-            screen.centerX + (mouseX - screen.width / 2.0) * screen.scale,
-            screen.centerZ + (mouseY - screen.height / 2.0) * screen.scale
+            screen.flatX(mouseX, mouseY),
+            screen.flatZ(mouseX, mouseY)
         );
     }
 
@@ -922,7 +922,7 @@ final class MapAnnotationController {
             screen.width / 2.0,
             screen.height / 2.0,
             screen.scale,
-            0.0,
+            screen.rotation.angle(),
             screen.width,
             screen.height
         );
@@ -968,7 +968,7 @@ final class MapAnnotationController {
         }
         final MatrixStack matrices = draw.matrices();
         final AnnotationProjection projection = new AnnotationProjection(
-            screen.centerX, screen.centerZ, screen.width / 2.0, screen.height / 2.0, screen.scale, 0.0, screen.width, screen.height
+            screen.centerX, screen.centerZ, screen.width / 2.0, screen.height / 2.0, screen.scale, screen.rotation.angle(), screen.width, screen.height
         );
         final List<AnnotationPoint> points = path.points();
         for (int index = 1; index < points.size(); index++) {

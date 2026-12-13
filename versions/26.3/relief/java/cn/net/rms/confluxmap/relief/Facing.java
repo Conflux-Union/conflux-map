@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.relief;
 
+import cn.net.rms.confluxmap.core.export.MapExportBounds;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
@@ -63,6 +64,12 @@ public enum Facing {
 			case WEST -> x;
 			default -> z;
 		};
+	}
+
+	/** Inclusive world block bounds in the same coordinates as the baked tiles. */
+	public MapExportBounds bounds(MapExportBounds b) {
+		return MapExportBounds.between(blockX(b.minX(), b.minZ()), blockZ(b.minX(), b.minZ()),
+			blockX(b.maxX(), b.maxZ()), blockZ(b.maxX(), b.maxZ()));
 	}
 
 	/** The world's block or chunk at a place in turned space. */

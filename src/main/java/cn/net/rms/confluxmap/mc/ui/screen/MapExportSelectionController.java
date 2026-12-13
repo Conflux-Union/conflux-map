@@ -110,6 +110,7 @@ final class MapExportSelectionController {
         final MapExportScreen form,
         final boolean returnsToForm
     ) {
+        screen.rotation.setEnabled(false);
         exportSelectionScreen = form;
         exportSelectionReturnsToForm = returnsToForm;
         exportSelection.reset();

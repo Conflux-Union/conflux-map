@@ -62,8 +62,10 @@ final class ReliefViewControlsTest {
             });
             load.click(context);
             context.waitFor(client -> map.loadStateMode() && map.loadStateOverlay.hasDetailButton());
+            ReliefInteractionTest.flatRotation(context, map, "load-state");
             biome.click(context);
             context.waitFor(client -> map.biomeMode());
+            ReliefInteractionTest.flatRotation(context, map, "biome");
             var eye = context.computeOnClient(client -> shortcut(map, "tools.view"));
             context.waitTicks(3);
             context.runOnClient(client -> {

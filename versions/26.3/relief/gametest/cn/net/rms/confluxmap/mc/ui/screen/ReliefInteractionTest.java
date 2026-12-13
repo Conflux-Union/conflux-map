@@ -4,8 +4,11 @@ import cn.net.rms.confluxmap.compat.MouseButtons;
 import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.core.selection.ChunkSelectionMath;
 import cn.net.rms.confluxmap.core.tile.ReliefMap;
+import cn.net.rms.confluxmap.relief.Facing;
+import cn.net.rms.confluxmap.relief.Projection;
 import com.mojang.blaze3d.platform.InputConstants;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -69,19 +72,51 @@ final class ReliefInteractionTest {
         }
         ctx.waitTicks(2);
         ctx.runOnClient(mc -> {
-            if (!expected.equals(map.selectedRegion()) || map.locationMenu.isOpen())
+            if (!expected.equals(map.selectedRegion()) || !map.locationMenu.isOpen())
                 throw new AssertionError("Expected " + expected + ", got " + map.selectedRegion());
             System.out.println("RIGHT_DRAG " + kind + " " + a + " to " + b + " " + expected);
         });
         checkBorder(ctx.takeScreenshot(kind + "-selected"), true);
+        dismiss(ctx, map);
         ctx.runOnClient(mc -> {
             var right = new MouseButtonInfo(MouseButtons.RIGHT, 0);
             // Coalesced press/release with no intermediate drag callback, in reverse order.
             map.mouseClicked(new MouseButtonEvent(ax, ay, right), false);
             map.mouseReleased(new MouseButtonEvent(bx, by, right));
-            if (!expected.equals(map.selectedRegion()) || map.locationMenu.isOpen())
-                throw new AssertionError("Fast drag opened a menu or selected the wrong chunks");
+            if (!expected.equals(map.selectedRegion()) || !map.locationMenu.isOpen())
+                throw new AssertionError("Fast drag lost the selection or the action menu");
         });
+        if (map.showingRelief()) {
+            dismiss(ctx, map);
+        } else {
+            exportButton(ctx, map);
+            ctx.waitFor(mc -> mc.gui.screen() instanceof MapExportScreen);
+            ctx.waitTicks(5);
+            ctx.takeScreenshot("flat-export-form");
+            ctx.getInput().pressKey(InputConstants.KEY_ESCAPE);
+            ctx.waitFor(mc -> mc.gui.screen() == map);
+        }
+    }
+
+    private static void dismiss(ClientGameTestContext ctx, FullscreenMapScreen map) {
+        ctx.getInput().pressKey(InputConstants.KEY_ESCAPE);
+        ctx.waitFor(mc -> !map.locationMenu.isOpen());
+    }
+
+    private static void exportButton(ClientGameTestContext ctx, FullscreenMapScreen map) {
+        ctx.waitTicks(7);
+        var pos = ctx.computeOnClient(mc -> {
+            String key = "confluxmap.map.location_menu.export_png";
+            String label = cn.net.rms.confluxmap.compat.Texts.translatable(key).getString();
+            for (var child : map.children()) {
+                if (child instanceof net.minecraft.client.gui.components.AbstractWidget w
+                        && w.active && w.visible && w.getMessage().getString().equals(label))
+                    return new int[]{w.getX() + w.getWidth()/2, w.getY() + w.getHeight()/2};
+            }
+            throw new AssertionError("Missing export action");
+        });
+        move(ctx, pos[0], pos[1]);
+        ctx.getInput().pressMouse(MouseButtons.LEFT);
     }
 
     // The coordinates can be correct while the asynchronous ground lookup still leaves the map blank.
@@ -109,11 +144,12 @@ final class ReliefInteractionTest {
             map.mouseDragged(end, end.x() - start.x(), end.y() - start.y());
             map.mouseReleased(end);
             var expected = known ? ChunkSelectionMath.betweenBlocks(-10, -4, 10, 3) : null;
-            if (!java.util.Objects.equals(expected, map.selectedRegion()) || map.locationMenu.isOpen())
+            if (!java.util.Objects.equals(expected, map.selectedRegion()) || map.locationMenu.isOpen() != known)
                 throw new AssertionError("Cave selection, expected " + expected + " got " + map.selectedRegion());
         });
         ctx.waitTicks(10);
         checkBorder(ctx.takeScreenshot(known ? "cave-selection" : "fog-no-selection"), known);
+        if (known) dismiss(ctx, map);
     }
 
     static void voidAndRadar(ClientGameTestContext ctx) {
@@ -169,6 +205,7 @@ final class ReliefInteractionTest {
         }
         ctx.waitTicks(3);
         checkBorder(ctx.takeScreenshot("end-void-selected"), true);
+        dismiss(ctx, map);
         click(ctx,map,ax,ay);
         ctx.waitTicks(8);
         ctx.takeScreenshot("end-void-menu");
@@ -244,6 +281,102 @@ final class ReliefInteractionTest {
         }
     }
 
+    static void dragBy(FullscreenMapScreen map, double degrees) {
+        var button = new MouseButtonInfo(MouseButtons.RIGHT, 0);
+        double x = map.width * .35, y = map.height * .55;
+        map.mouseClicked(new MouseButtonEvent(x, y, button), false);
+        map.mouseReleased(new MouseButtonEvent(x + map.width * degrees / 360, y, button));
+    }
+
+    static void flatRotation(ClientGameTestContext ctx, FullscreenMapScreen map, String mode) {
+        ctx.clickScreenButton("confluxmap.map.relief.rotate");
+        ctx.runOnClient(mc -> {
+            for (int q = 1; q <= 4; q++) {
+                dragBy(map, q % 2 == 0 ? 88 : 92);
+                if (map.rotation.degrees() != q * 90 % 360 || map.rotation.facing() != 0)
+                    throw new AssertionError("Missed snap " + q);
+            }
+            dragBy(map, 86);
+            if (map.rotation.degrees() != 86) throw new AssertionError("Strong snap");
+            double x = map.centerX + 17, z = map.centerZ - 11;
+            float sx = map.markerX(x,z), sy = map.markerY(x,z);
+            if (Math.abs(map.flatX(sx,sy)-x) > .001 || Math.abs(map.flatZ(sx,sy)-z) > .001)
+                throw new AssertionError("Wrong rotated cursor");
+        });
+        ctx.waitTicks(6);
+        ctx.takeScreenshot(mode + "-rotated");
+        ctx.clickScreenButton("confluxmap.map.relief.rotate");
+        ctx.waitFor(mc -> !map.rotation.enabled());
+    }
+
+    private static java.util.Set<Path> exports() {
+        Path dir = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("confluxmap/exports");
+        if (!Files.isDirectory(dir)) return java.util.Set.of();
+        try (var files = Files.list(dir)) {
+            return files.filter(p -> p.getFileName().toString().startsWith("relief-east-")
+                && p.toString().endsWith(".png")).collect(java.util.stream.Collectors.toSet());
+        } catch (IOException ex) {
+            throw new AssertionError(ex);
+        }
+    }
+
+    private static void exportEast(ClientGameTestContext ctx, FullscreenMapScreen map) {
+        ctx.runOnClient(mc -> dragBy(map, 46));
+        ctx.waitFor(mc -> Projection.facing() == Facing.EAST && map.rotation.degrees() == 90);
+        int cx = map.width / 2, cy = map.height / 2;
+        ctx.waitFor(mc -> {
+            var p = map.reliefPoint(cx, cy);
+            return p != null && p.hasFaceY();
+        }, 1800);
+        ctx.waitTicks(15);
+        ctx.takeScreenshot("relief-east");
+        var before = exports();
+        var bounds = ctx.computeOnClient(mc -> {
+            var button = new MouseButtonInfo(MouseButtons.RIGHT, cn.net.rms.confluxmap.compat.Keys.MOD_SHIFT);
+            var a = new MouseButtonEvent(cx-62, cy-16, button);
+            var b = new MouseButtonEvent(cx+62, cy+16, button);
+            var p = map.reliefPoint(a.x(),a.y());
+            var q = map.reliefPoint(b.x(),b.y());
+            if (p == null || q == null || q.z() - p.z() != 62 || q.x() >= p.x())
+                throw new AssertionError("East pick mismatch " + p + " " + q);
+            var expected = ChunkSelectionMath.betweenBlocks(p.x(),p.z(),q.x(),q.z());
+            map.mouseClicked(a,false);
+            map.mouseReleased(b);
+            if (!map.locationMenu.isOpen() || !expected.equals(map.selectedRegion()))
+                throw new AssertionError("Rotated selection " + map.selectedRegion());
+            return expected;
+        });
+        ctx.waitTicks(10);
+        checkBorder(ctx.takeScreenshot("relief-east-menu"), true);
+        exportButton(ctx,map);
+        ctx.waitFor(mc -> !map.locationMenu.isOpen());
+        ctx.waitFor(mc -> exports().stream().anyMatch(p -> !before.contains(p)), 1200);
+        ctx.waitTicks(10);
+        var png = exports().stream().filter(p -> !before.contains(p)).findFirst().orElseThrow();
+        try {
+            var image = ImageIO.read(png.toFile());
+            int opaque = 0;
+            for (int y=0; y<image.getHeight(); y++) for (int x=0; x<image.getWidth(); x++)
+                if ((image.getRGB(x,y) >>> 24) != 0) opaque++;
+            if (image.getWidth() != bounds.blockHeight() * Projection.PIXELS_PER_UNIT || opaque == 0)
+                throw new AssertionError("Wrong PNG dimensions or empty terrain");
+            System.out.println("PNG_EAST " + bounds + " " + image.getWidth() + "x" + image.getHeight() + " pixels=" + opaque);
+        } catch (IOException ex) {
+            throw new AssertionError(ex);
+        }
+        for (var facing : new Facing[]{Facing.SOUTH, Facing.WEST, Facing.NORTH}) {
+            ctx.runOnClient(mc -> dragBy(map, 89));
+            ctx.waitFor(mc -> Projection.facing() == facing);
+            ctx.waitFor(mc -> {
+                var p = map.reliefPoint(cx,cy);
+                return p != null && p.hasFaceY();
+            }, 1800);
+            ctx.waitTicks(8);
+            ctx.takeScreenshot("relief-" + facing.id());
+            System.out.println("FACING_OK " + facing);
+        }
+    }
+
     private static void rotate(ClientGameTestContext ctx, FullscreenMapScreen map) {
         ctx.clickScreenButton("confluxmap.map.relief.rotate");
         ctx.waitFor(mc -> map.rotation.enabled());
@@ -269,6 +402,7 @@ final class ReliefInteractionTest {
         click(ctx,map,x,y);
         ctx.getInput().pressKey(InputConstants.KEY_ESCAPE);
         ctx.waitFor(mc -> !map.locationMenu.isOpen());
+        exportEast(ctx,map);
         ctx.clickScreenButton("confluxmap.map.relief.rotate");
         ctx.waitFor(mc -> !map.rotation.enabled() && map.rotation.degrees()==0);
         ctx.waitTicks(4);
@@ -280,6 +414,7 @@ final class ReliefInteractionTest {
         ctx.getInput().pressKey(InputConstants.KEY_V);
         ctx.waitFor(mc -> !map.showingRelief());
         ctx.runOnClient(mc -> map.setScaleForTest(1.5));
+        flatRotation(ctx,map,"terrain");
         gestures(ctx, map);
         ctx.getInput().pressKey(InputConstants.KEY_V);
         ctx.waitFor(mc -> map.showingRelief());

@@ -1016,6 +1016,14 @@ public final class MapLevel implements ChunkSource {
 		return this.store;
 	}
 
+	/** Capture pending writes on the render thread. Exports must not reuse those tiles from disk. */
+	public Set<TileKey> pendingSurfaceTiles() {
+		Set<TileKey> pending = new HashSet<>(this.unsaved.keySet());
+		pending.addAll(this.inFlight);
+		pending.addAll(this.dirty.keySet());
+		return pending;
+	}
+
 	/** What this map remembers from before its tiles' label changed, or null for nothing. */
 	public @Nullable MapMemory memory() {
 		return this.memory;

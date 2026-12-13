@@ -46,6 +46,7 @@ final class FullscreenMapLocationMenu {
         CLEAR_HIGHLIGHT("confluxmap.map.location_menu.clear_highlight"),
         HIGHLIGHT_PLAYER("confluxmap.map.location_menu.highlight_player"),
         CLEAR_PLAYER_HIGHLIGHT("confluxmap.map.location_menu.clear_player_highlight"),
+        EXPORT_PNG("confluxmap.map.location_menu.export_png"),
         LOOT("confluxmap.map.location_menu.loot");
 
         private final String translationKey;

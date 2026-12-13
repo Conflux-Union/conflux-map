@@ -7,7 +7,9 @@ import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 /** Clockwise bearing at the top of the map. The ground turns in the opposite direction. */
 final class ReliefRotation {
     private static final String[] DIRECTIONS = {"north", "east", "south", "west"};
+    private static final double SNAP_DEGREES = 2.5;
     private boolean enabled;
+    private int facing;
     private double start;
     private double bearing;
     private double cos = 1;
@@ -19,19 +21,55 @@ final class ReliefRotation {
 
     void setEnabled(boolean enabled) {
         this.enabled = enabled;
+        facing = 0;
         setBearing(0);
     }
 
     void begin() { start = bearing; }
 
     void drag(double deltaX, int width) {
-        if (enabled && width > 0 && Double.isFinite(deltaX)) setBearing(start + deltaX * 360.0 / width);
+        if (!enabled || width <= 0 || !Double.isFinite(deltaX)) return;
+        double raw = start + deltaX * 360.0 / width;
+        double cardinal = 90 * Math.rint(raw / 90);
+        setBearing(Math.abs(raw - cardinal) <= SNAP_DEGREES ? cardinal : raw);
+    }
+
+    // A new Diorama facing invalidates the bake. Commit only on release at a cardinal.
+    void commitFacing() {
+        if (bearing % 90 == 0) {
+            facing = (int)(bearing / 90);
+            setBearing(bearing);
+        }
+    }
+
+    int facing() { return facing; }
+    float groundTurn() { return (float)Math.toRadians(90 * facing - bearing); }
+    float angle() { return (float)-bearing; }
+    int span(int width, int height) {
+        return (int)Math.ceil(Math.abs(width * cos) + Math.abs(height * sin) - 1e-9);
+    }
+
+    double across(double dx, double dz) {
+        return switch (facing) { case 1 -> dz; case 2 -> -dx; case 3 -> -dz; default -> dx; };
+    }
+    double along(double dx, double dz) {
+        return switch (facing) { case 1 -> -dx; case 2 -> -dz; case 3 -> dx; default -> dz; };
+    }
+
+    double worldX(double dx, double dy, double tilt) {
+        double u = unrotateX(dx, dy), z = unrotateY(dx, dy) / tilt;
+        return across(u, -z);
+    }
+    double worldZ(double dx, double dy, double tilt) {
+        double u = unrotateX(dx, dy), z = unrotateY(dx, dy) / tilt;
+        return along(-u, z);
     }
 
     private void setBearing(double degrees) {
         bearing = (degrees % 360 + 360) % 360;
-        cos = Math.cos(turn());
-        sin = Math.sin(turn());
+        double radians = Math.toRadians(90 * facing - bearing);
+        cos = Math.cos(radians);
+        sin = Math.sin(radians);
     }
 
     double x(double dx, double dy) { return cos * dx - sin * dy; }
@@ -43,6 +81,7 @@ final class ReliefRotation {
         if (!enabled) return;
         var font = screen.font();
         int cx = screen.width / 2, radius = 32, cy = FullscreenMapScreen.MARGIN + radius;
+        if (!screen.showingRelief()) cy += FullscreenMapScreen.CONTROL_SIZE + FullscreenMapScreen.CONTROL_GAP;
         var matrices = draw.matrices();
         GuiShapes.drawRing(matrices, cx, cy, radius, radius, 0xC0101118);
         GuiShapes.drawRing(matrices, cx, cy, radius, 1, 0xC0FFFFFF);

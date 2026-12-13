@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Conflux chunk selection over Diorama's north-up tiles. X is a screen column, but Z
+ * Conflux chunk selection over Diorama's camera-aligned tiles. X is a screen column, but Z
  * depends on the face visible at each pixel. Use the same picking data as the menu.
  */
 public final class ReliefSelection implements AutoCloseable {
@@ -45,7 +45,7 @@ public final class ReliefSelection implements AutoCloseable {
 
     // Caves have no disk picking grid. Trace only visible tiles, off the render thread.
     private static int[] trace(MapLevel level, BlockLooks looks, TileKey key, boolean fog) {
-        var pick = new MapPick(level.world(), looks, key, fog).prepareTile();
+        var pick = new MapPick(level, looks, key, fog).prepareTile();
         int[] z = new int[SPAN * SPAN];
         for (int y = 0; y < SPAN; y++) for (int x = 0; x < SPAN; x++) {
             z[y * SPAN + x] = pick.pick(key.minU() + x + .5, key.minV() + y + .5) == MapPick.FOUND ? pick.z : UNKNOWN;
@@ -121,17 +121,17 @@ public final class ReliefSelection implements AutoCloseable {
             lastGrid = grid;
             previewRevision = stamp;
         }
-        canvas.rect(texture, Sampling.CLAMP_CRISP, 0, 0, width, height, 0, 0, (float)width / size, (float)height / size, -1);
+        canvas.rect(texture, Sampling.CLAMP_CRISP, view.x(), view.y(), view.x() + width, view.y() + height, 0, 0, (float)width / size, (float)height / size, -1);
     }
 
     private void sample(MapViewport.View view, TileKey key, Ground ground, TerrainPreview preview, ReliefMap.Camera plane) {
-        int left = Math.max(0, Math.round(view.screenX(key.minU())));
-        int top = Math.max(0, Math.round(view.screenY(key.minV())));
-        int right = Math.min(view.width(), Math.round(view.screenX(key.minU() + SPAN)));
-        int bottom = Math.min(view.height(), Math.round(view.screenY(key.minV() + SPAN)));
+        int left = Math.max(0, Math.round(view.screenX(key.minU())) - view.x());
+        int top = Math.max(0, Math.round(view.screenY(key.minV())) - view.y());
+        int right = Math.min(view.width(), Math.round(view.screenX(key.minU() + SPAN)) - view.x());
+        int bottom = Math.min(view.height(), Math.round(view.screenY(key.minV() + SPAN)) - view.y());
         for (int y = top; y < bottom; y++) {
             double v = view.minV() + (y + .5) / view.zoom();
-            int planeZ = plane == null ? UNKNOWN : (int)Math.floor(plane.worldZ(y + .5, plane.referenceY()));
+            int planeZ = plane == null ? UNKNOWN : (int)Math.floor(Projection.zAt(v, plane.referenceY()));
             int row = Math.clamp((int)((v - key.minV()) * Projection.PIXELS_PER_UNIT), 0, TileSpots.ROWS - 1);
             for (int x = left; x < right; x++) {
                 double u = view.minU() + (x + .5) / view.zoom();

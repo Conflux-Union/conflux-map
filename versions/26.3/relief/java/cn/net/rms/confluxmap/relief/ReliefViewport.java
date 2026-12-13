@@ -20,10 +20,12 @@ public final class ReliefViewport implements AutoCloseable {
     private MapViewport.View view;
     private ReliefMap.Camera coordinatePlane;
 
-    public void draw(GuiGraphicsExtractor gui, ReliefMap.Camera camera, float turn, ColumnStore store, TileService tiles,
+    public void draw(GuiGraphicsExtractor gui, ReliefMap.Camera camera, int quarter, float turn, ColumnStore store, TileService tiles,
                      int minY, int maxY, ConfluxConfig config, MapLayer layer) {
         MapLevel map = ReliefSession.map();
-        if (map != owner) {
+        Facing facing = Facing.NORTH.next(quarter);
+        if (map != owner || facing != Projection.facing()) {
+            ReliefSession.face(facing);
             renderer.close();
             renderer = new MapViewport();
             preview.close();
@@ -41,14 +43,18 @@ public final class ReliefViewport implements AutoCloseable {
         if (cut != TileKey.SURFACE) cut = Math.clamp(cut, minY, maxY);
         // A blank column still has X/Z. Keep protected, unexplored cave cells unpickable.
         coordinatePlane = cut != TileKey.SURFACE && map.fogOfWar() ? null : camera;
-        view = new MapViewport.View(0,0,camera.width(),camera.height(),camera.x(),
-            Projection.v(camera.referenceY(),camera.z()),1/camera.scale(),cut,false,false,turn);
+        view = new MapViewport.View(0,0,camera.width(),camera.height(),Projection.u(camera.x(), camera.z()),
+            Projection.v(camera.x(), camera.referenceY(), camera.z()),1/camera.scale(),cut,false,false,turn);
         var ground = view.ground();
-        int x0 = (int)Math.floor(camera.worldX(ground.x())) >> 8;
-        int x1 = (int)Math.floor(camera.worldX(ground.x() + ground.width())) >> 8;
-        int z0 = (int)Math.floor(camera.worldZ(ground.y(),minY)) >> 8;
-        int z1 = (int)Math.ceil(camera.worldZ(ground.y() + ground.height(),maxY+1.0)) >> 8;
-        if (cut == TileKey.SURFACE) tiles.setViewport(MapLayer.SURFACE,0,x0,x1,z0,z1);
+        if (cut == TileKey.SURFACE) {
+            int x0 = (int)Math.floor(ground.minU()) >> 8;
+            int x1 = (int)Math.floor(ground.minU() + ground.width() / ground.zoom()) >> 8;
+            int z0 = (int)Math.floor(Projection.zAt(ground.minV(), minY)) >> 8;
+            int z1 = (int)Math.ceil(Projection.zAt(ground.minV() + ground.height() / ground.zoom(), maxY + 1.0)) >> 8;
+            int ax = facing.worldBlockX(x0, z0), az = facing.worldBlockZ(x0, z0);
+            int bx = facing.worldBlockX(x1, z1), bz = facing.worldBlockZ(x1, z1);
+            tiles.setViewport(MapLayer.SURFACE, 0, Math.min(ax,bx), Math.max(ax,bx), Math.min(az,bz), Math.max(az,bz));
+        }
         renderer.fog = config.reliefFog;
         renderer.detailRadius = config.reliefAutoRange ? Double.POSITIVE_INFINITY : config.reliefRadius * 16.0;
         renderer.preview = cut == TileKey.SURFACE ? preview : null;
@@ -56,6 +62,7 @@ public final class ReliefViewport implements AutoCloseable {
         map.takeFinished(3);
         renderer.draw(gui,map,view);
         renderer.drawPreview = null;
+        ReliefPngExport.drawStatus(gui, map, camera.width(), camera.height());
     }
 
     public ReliefMap.Point pick(double x,double y) {
@@ -74,28 +81,48 @@ public final class ReliefViewport implements AutoCloseable {
         int cells = Projection.COVERAGE_CELLS;
         if (Math.abs(u-view.centerU()) <= renderer.detailRadius && Math.abs(v-view.centerV()) <= renderer.detailRadius*Projection.sin()
                 && tile != null && tile.coverage((int)((u-key.minU()) / key.units()*cells),(int)((v-key.minV())/key.units()*cells)) > 0) {
-            var pos = MapPick.standingSpot(map.world(),BlockLooks.get(),u,v,view.layer(),map.fogOfWar());
+            var pos = MapPick.standingSpot(map,BlockLooks.get(),u,v,view.layer(),map.fogOfWar());
             if (pos == null && view.layer() == TileKey.SURFACE) {
                 var store = map.savedMap();
                 if (store != null) {
-                    var spot = tile.savedSpot(store, key, u, v);
-                    if (spot != null) pos = Projection.facing().worldPos(spot);
+                    pos = tile.savedSpot(store, key, u, v);
                 }
             }
-            if (pos != null) return new ReliefMap.Point(pos.getX(),pos.getZ(),pos.getY()-1);
+            if (pos != null) {
+                var world = Projection.facing().worldPos(pos);
+                return new ReliefMap.Point(world.getX(), world.getZ(), world.getY()-1);
+            }
         }
         var coarse = view.layer() == TileKey.SURFACE ? preview.pick(u,v) : null;
-        if (coarse != null || coordinatePlane == null) return coarse;
+        if (coarse == null && coordinatePlane == null) return null;
         // Do not invent a landing height. Conflux resolves it after the destination loads.
-        return new ReliefMap.Point((int)Math.floor(u),
-            (int)Math.floor(coordinatePlane.worldZ(y, coordinatePlane.referenceY())));
+        int tx = (int)Math.floor(u);
+        int tz = coarse != null ? coarse.z() : (int)Math.floor(Projection.zAt(v, coordinatePlane.referenceY()));
+        Facing facing = Projection.facing();
+        return new ReliefMap.Point(facing.worldBlockX(tx,tz), facing.worldBlockZ(tx,tz));
     }
     public int[] drawSelection(GuiGraphicsExtractor gui, MapExportBounds bounds, int grid, int fill, int border) {
         if (view == null || owner == null || owner != ReliefSession.map()) return null;
-        selection.draw(view.canvas(gui), owner, view, renderer.preview, coordinatePlane, bounds, Argb.toAbgr(grid),
+        var ground = view.ground();
+        selection.draw(ground.canvas(gui), owner, ground, renderer.preview, coordinatePlane,
+            bounds == null ? null : Projection.facing().bounds(bounds), Argb.toAbgr(grid),
             Argb.toAbgr(fill), Argb.toAbgr(border));
-        return bounds == null || selection.labelX() < 0 ? null : new int[]{selection.labelX(), selection.labelY()};
+        if (bounds == null || selection.labelX() < 0) return null;
+        double u = ground.minU() + selection.labelX() / ground.zoom();
+        double v = ground.minV() + selection.labelY() / ground.zoom();
+        return new int[]{Math.round(view.screenX(u,v)), Math.round(view.screenY(u,v))};
     }
 
-    @Override public void close() { renderer.close(); preview.close(); selection.close(); }
+    public void export(MapExportBounds bounds) {
+        if (view != null && owner != null && owner == ReliefSession.map()) {
+            ReliefPngExport.start(owner, view, bounds);
+        }
+    }
+
+    @Override public void close() {
+        renderer.close();
+        preview.close();
+        selection.close();
+        if (owner == ReliefSession.map()) ReliefSession.face(Facing.NORTH);
+    }
 }

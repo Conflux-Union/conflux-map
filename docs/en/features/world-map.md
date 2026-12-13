@@ -10,11 +10,13 @@ On Fabric 26.3, open **View → 2.5D** from any display mode on the live Overwor
 
 Each dimension remembers the last view during the current session. Flat views and 2.5D keep separate zoom levels. Reopening the map centers it on the player with the tools collapsed and no selection. Leaving the world clears this memory.
 
-In 2.5D, click the rotation button below the settings gear and drag horizontally with the right mouse button. The compass shows the four cardinal directions and the bearing at the top of the screen, with north at 0° and east at 90°. A right click still opens the menu. Click the rotation button again to return to north up and restore right-drag selection.
+In 26.3, click the rotation button above the settings gear in Terrain, Biomes, Chunk Load State or 2.5D. Drag horizontally with the right mouse button. The compass shows the bearing and gently snaps within 2.5° of north, east, south or west. Release at a cardinal bearing in 2.5D to redraw terrain and buildings from that direction. Turn rotation off to return to north up.
 
 In **Settings → Minimap**, **Follow world map 2.5D mode** is on by default. The minimap switches to 2.5D or flat mode with the world map. Turn off following to choose **Use 2.5D on the minimap** independently. The minimap keeps its own zoom and player rotation settings.
 
-Release the right mouse button to show the location menu, including when clicking elsewhere with a menu open. Hold and drag to select whole chunks. The selection and its dimensions in chunks and blocks remain visible after release.
+Right-click to open the location menu on release. Right-drag to select whole chunks, or use **Shift + right-drag** while rotating. Release to open the actions menu and keep the selection and its dimensions visible.
+
+Choose **Export as PNG** to open the flat map export form with the selection filled in. In 2.5D this saves terrain at the current bearing directly to `confluxmap/exports` under the game directory. The PNG has four pixels per horizontal block, a transparent background and no markers, entities or controls. Empty selections produce no file. A message will ask you to reduce oversized selections.
 
 2.5D uses the world map's radar settings and positions icons at each entity's elevation. Clicks and selections follow visible blocks. In blank areas such as the End void, the map uses its reference plane for X/Z so you can still select chunks and open the teleport menu. Teleporting requires the usual permissions. Over the void it normally keeps your previous height and creates no platform. Hidden caves remain unavailable when explored-only mode is on.
 
