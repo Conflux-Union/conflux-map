@@ -37,6 +37,15 @@ final class StateCanvas implements MapCanvas {
 		));
 	}
 
+    @Override
+    public void balanced(MapTexture surface, MapTexture detail, float[] corners, float[] uvs, int params) {
+        graphics.guiRenderState.addGuiElement(QuadElement.of(
+            DioramaPipelines.BALANCED,
+            StateTexture.pair((StateTexture)surface, Sampling.CLAMP_CRISP, (StateTexture)detail, Sampling.TILE_SMOOTH),
+            new Matrix3x2f(graphics.pose()), corners, uvs, params, graphics.scissorStack.peek()
+        ));
+    }
+
 	@Override
 	public void nightTile(MapTexture tile, Sampling sampling, MapTexture light, float[] corners, float[] uvs, int params) {
 		this.graphics.guiRenderState.addGuiElement(QuadElement.of(

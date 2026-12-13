@@ -25,6 +25,9 @@ public interface MapCanvas {
 	 */
 	void quad(MapTexture texture, Sampling sampling, float[] corners, float[] uvs, int argb);
 
+    /** One world-aligned surface with near detail. Parameters are packed by BalancedSurface. */
+    void balanced(MapTexture surface, MapTexture detail, float[] corners, float[] uvs, int params);
+
 	/** An axis-aligned textured rectangle multiplied by {@code argb}. */
 	default void rect(
 		MapTexture texture, Sampling sampling, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, int argb

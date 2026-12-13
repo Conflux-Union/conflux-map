@@ -86,6 +86,7 @@ public final class ReliefSession {
         new cn.net.rms.confluxmap.relief.render.TerrainPreview(true);
 
     public static boolean lightweightHud() { return current != null && current.hud.preview != null; }
+    public static int hudDetailTiles() { return current == null ? 0 : current.hudSurface.detailTiles(); }
 
     public static boolean drawHud(net.minecraft.client.gui.GuiGraphicsExtractor gui, int x, int y, int size,
                                   double px, double py, double pz, double scale, boolean circle, float angle,
@@ -101,12 +102,14 @@ public final class ReliefSession {
             Projection.v(py, pz), 1.0 / scale, layer, circle, true, (float)Math.toRadians(angle));
         var session = current;
         boolean light = layer == TileKey.SURFACE && !session.map.roofless()
-            && config.minimapRotate && config.minimapLightRotation;
+            && (config.minimapBalanced || config.minimapRotate && config.minimapLightRotation);
         if (light) {
             var ground = view.ground();
             var terrain = surfaceColumns();
             hud.preview = session.hudSurface;
-            hud.drawPreview = () -> session.hudSurface.draw(session.map,0,terrain,session.map.minY(),session.map.maxY(),
+            session.hudSurface.balanced(config.minimapBalanced);
+            double limit = config.reliefAutoRange ? Double.POSITIVE_INFINITY : config.reliefRadius * 16.0;
+            hud.drawPreview = () -> session.hudSurface.draw(session.map,limit,terrain,session.map.minY(),session.map.maxY(),
                 ground.canvas(gui),ground,alpha);
         } else if (hud.preview != null) {
             hud.preview.close();
@@ -306,7 +309,7 @@ public final class ReliefSession {
             if (box[0] != Integer.MAX_VALUE) map.revealed(box[0],box[1],box[2],box[3],box[4],box[5]);
         }
         if (mc.gui.screen() == null && (config.reliefCaves || map.roofless()
-            || !config.reliefLightweight && !lightweightHud())) warmOpeningView(mc, config);
+            || !config.reliefLightweight && !config.reliefBalanced && !lightweightHud())) warmOpeningView(mc, config);
         map.update();
         if (++ticks % 600 == 0) map.saveSeen();
     }

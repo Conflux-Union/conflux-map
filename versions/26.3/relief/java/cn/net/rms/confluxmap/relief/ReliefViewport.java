@@ -42,13 +42,14 @@ public final class ReliefViewport implements AutoCloseable {
             default -> config.reliefCaves ? ReliefSession.caveLayer(player.getBlockY()) : TileKey.SURFACE;
         };
         if (cut != TileKey.SURFACE) cut = Math.clamp(cut, minY, maxY);
-        boolean nextLight = config.reliefLightweight && cut == TileKey.SURFACE && !map.roofless();
+        boolean nextLight = (config.reliefLightweight || config.reliefBalanced) && cut == TileKey.SURFACE && !map.roofless();
         if (light != nextLight) {
             preview.close();
             selection.close();
             light = nextLight;
             preview = new TerrainPreview(light);
         }
+        preview.balanced(light && config.reliefBalanced);
         // A blank column still has X/Z. Keep protected, unexplored cave cells unpickable.
         coordinatePlane = cut != TileKey.SURFACE && map.fogOfWar() ? null : camera;
         view = new MapViewport.View(0,0,camera.width(),camera.height(),Projection.u(camera.x(), camera.z()),
@@ -87,7 +88,8 @@ public final class ReliefViewport implements AutoCloseable {
         var key = new TileKey(view.layer(),(int)Math.floor(u/Projection.TILE_UNITS),(int)Math.floor(v/Projection.TILE_UNITS));
         var tile = map.peek(key);
         int cells = Projection.COVERAGE_CELLS;
-        if (!light && Math.abs(u-view.centerU()) <= renderer.detailRadius && Math.abs(v-view.centerV()) <= renderer.detailRadius*Projection.sin()
+        if (preview.useDetail(u,v)
+                && (light || Math.abs(u-view.centerU()) <= renderer.detailRadius && Math.abs(v-view.centerV()) <= renderer.detailRadius*Projection.sin())
                 && tile != null && tile.coverage((int)((u-key.minU()) / key.units()*cells),(int)((v-key.minV())/key.units()*cells)) > 0) {
             var pos = MapPick.standingSpot(map,BlockLooks.get(),u,v,view.layer(),map.fogOfWar());
             if (pos == null && view.layer() == TileKey.SURFACE) {

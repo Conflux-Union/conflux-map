@@ -37,6 +37,29 @@ class ConfigIoTest {
     }
 
     @Test
+    void balancedMapQualityIsIndependentAndOptIn(@TempDir final Path tmp) throws IOException {
+        var file = tmp.resolve("config.json");
+        Files.writeString(file, "{\"reliefLightweight\":true,\"minimapLightRotation\":false}");
+        var io = new ConfigIo(file, LOGGER);
+        var cfg = io.load();
+        assertTrue(cfg.reliefLightweight);
+        assertFalse(cfg.minimapLightRotation || cfg.minimapBalanced || cfg.reliefBalanced);
+        cfg.minimapBalanced = true;
+        io.save(cfg.copy());
+        var first = io.load();
+        assertTrue(first.minimapBalanced && first.reliefLightweight);
+        assertFalse(first.reliefBalanced);
+        first.reliefBalanced = true;
+        first.reliefLightweight = false;
+        first.minimapBalanced = false;
+        first.minimapLightRotation = true;
+        io.save(first.copy());
+        var second = io.load();
+        assertTrue(second.reliefBalanced && second.minimapLightRotation);
+        assertFalse(second.minimapBalanced || second.reliefLightweight);
+    }
+
+    @Test
     void reliefSettingsUpgradeCopyAndRoundTrip(@TempDir final Path tmp) throws IOException {
         var file = tmp.resolve("config.json");
         Files.writeString(file, "{}");
@@ -45,6 +68,7 @@ class ConfigIoTest {
         assertTrue(config.reliefAutoRange && config.reliefFancy && config.reliefOutlines && config.reliefRoundedFog);
         assertTrue(config.reliefFillFromSave);
         assertTrue(config.minimapLightRotation);
+        assertFalse(config.minimapBalanced || config.reliefBalanced);
         assertFalse(config.reliefLightweight);
         assertEquals(0xFF66CCFF, config.regionBorder());
         assertEquals(0x303399FF, config.regionFill());

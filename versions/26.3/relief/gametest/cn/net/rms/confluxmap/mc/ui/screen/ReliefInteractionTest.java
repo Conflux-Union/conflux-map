@@ -64,7 +64,8 @@ final class ReliefInteractionTest {
         var a = ctx.computeOnClient(mc -> point(map, bx, by));
         var b = ctx.computeOnClient(mc -> point(map, ax, ay));
         var expected = ChunkSelectionMath.betweenBlocks(a.x(), a.z(), b.x(), b.z());
-        String kind = !map.showingRelief() ? "flat" : map.config.reliefLightweight ? "light" : "relief";
+        String kind = !map.showingRelief() ? "flat" : map.config.reliefBalanced ? "balanced"
+            : map.config.reliefLightweight ? "light" : "relief";
         ctx.getInput().holdMouse(MouseButtons.RIGHT);
         try {
             ctx.waitTicks(2);
@@ -327,6 +328,28 @@ final class ReliefInteractionTest {
             ctx.waitTicks(12);
             ctx.takeScreenshot("hud-light-square");
             ctx.runOnClient(mc -> {
+                cfg.minimapBalanced = true;
+                cfg.minimapLightRotation = false;
+            });
+            ctx.waitFor(mc -> ReliefSession.hudDetailTiles() > 0,1200);
+            ctx.waitTicks(12);
+            ctx.takeScreenshot("hud-balanced-square");
+            ctx.runOnClient(mc -> {
+                cfg.minimapShape = cn.net.rms.confluxmap.core.config.ConfluxConfig.Shape.CIRCLE;
+                mc.player.setYRot(yaw+116);
+            });
+            ctx.waitTicks(12);
+            ctx.takeScreenshot("hud-balanced-circle");
+            ctx.runOnClient(mc -> cfg.minimapRotate = false);
+            ctx.waitTicks(6);
+            ctx.runOnClient(mc -> {
+                int count = ReliefSession.hudDetailTiles();
+                if (count < 1 || count > 9) throw new AssertionError("Unexpected near HUD tile count " + count);
+                System.out.println("BALANCED_HUD square, rotated circle and north-up, tiles=" + count);
+                cfg.minimapBalanced = false;
+                cfg.minimapRotate = true;
+            });
+            ctx.runOnClient(mc -> {
                 mc.player.setYRot(yaw);
                 cfg.minimapLightRotation = false;
             });
@@ -352,6 +375,7 @@ final class ReliefInteractionTest {
                 cfg.minimapShape = before.minimapShape;
                 cfg.minimapRotate = before.minimapRotate;
                 cfg.minimapLightRotation = before.minimapLightRotation;
+                cfg.minimapBalanced = before.minimapBalanced;
             });
         }
     }
@@ -626,6 +650,43 @@ final class ReliefInteractionTest {
             ctx.runOnClient(mc -> map.setScaleForTest(1));
             ctx.waitTicks(44);
             ctx.takeScreenshot("light-one");
+            ctx.runOnClient(mc -> {
+                cfg.reliefLightweight = false;
+                cfg.reliefBalanced = true;
+            });
+            int cx = map.width/2, cy = map.height/2;
+            ctx.waitFor(mc -> {
+                var p = map.reliefPoint(cx,cy);
+                return p != null && p.hasFaceY();
+            },1200);
+            ctx.waitTicks(24);
+            ctx.takeScreenshot("balanced-one");
+            ctx.runOnClient(mc -> {
+                var edge = map.reliefPoint(12,cy);
+                if (edge == null || edge.hasFaceY()) throw new AssertionError("Missing light fallback outside HD radius " + edge);
+            });
+            gestures(ctx,map);
+            ctx.runOnClient(mc -> map.setScaleForTest(2));
+            ctx.waitTicks(12);
+            ctx.takeScreenshot("balanced-zoom-out");
+            ctx.runOnClient(mc -> map.setScaleForTest(.5));
+            ctx.waitTicks(22);
+            ctx.takeScreenshot("balanced-surface");
+            ctx.clickScreenButton("confluxmap.map.relief.rotate");
+            ctx.runOnClient(mc -> dragBy(map,37));
+            ctx.waitTicks(10);
+            ctx.takeScreenshot("balanced-turn");
+            ctx.runOnClient(mc -> {
+                var p = map.reliefPoint(cx,cy);
+                if (map.rotation.degrees() != 37 || p == null || !p.hasFaceY())
+                    throw new AssertionError("Lost center after turning " + p);
+                System.out.println("BALANCED_MAP near hit, distant fallback, selection, zoom, turn, center=" + p);
+            });
+            ctx.clickScreenButton("confluxmap.map.relief.rotate");
+            ctx.runOnClient(mc -> {
+                cfg.reliefBalanced = false;
+                cfg.reliefLightweight = true;
+            });
             ctx.runOnClient(mc -> map.setScaleForTest(.5));
             ctx.waitTicks(24);
             ctx.runOnClient(mc -> {
@@ -637,6 +698,7 @@ final class ReliefInteractionTest {
         } finally {
             ctx.runOnClient(mc -> {
                 cfg.reliefLightweight = before.reliefLightweight;
+                cfg.reliefBalanced = before.reliefBalanced;
                 cfg.regionBorderColor = before.regionBorderColor;
                 cfg.regionFillColor = before.regionFillColor;
             });

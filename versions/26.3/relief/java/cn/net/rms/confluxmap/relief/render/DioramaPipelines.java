@@ -30,6 +30,8 @@ public final class DioramaPipelines {
 	/** A tile with its mip levels in sampler 0; see {@code tile.fsh}. */
 
 	public static final RenderPipeline TILE = mapPipeline("tile", BindGroupLayouts.SAMPLER0);
+    /** One surface pass so a translucent minimap never layers two opaque maps. */
+    public static final RenderPipeline BALANCED = mapPipeline("balanced", BindGroupLayouts.SAMPLER0_SAMPLER1);
 
 	/** A tile at night with its block light: the tile in sampler 0, the light in sampler 1; see {@code tile_night.fsh}. */
 

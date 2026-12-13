@@ -27,6 +27,7 @@ public final class TerrainPreview implements AutoCloseable {
     private static final int SHADOW_STEPS = 6;
     private final Map<Long, Tile> tiles = new HashMap<>();
     private final boolean lightweight;
+    private BalancedSurface near;
     private long revision;
     private int frame;
     private long lastKey;
@@ -35,6 +36,20 @@ public final class TerrainPreview implements AutoCloseable {
     public TerrainPreview() { this(false); }
     public TerrainPreview(boolean lightweight) { this.lightweight = lightweight; }
     boolean lightweight() { return lightweight; }
+
+    public void balanced(boolean enabled) {
+        if ((near != null) == enabled) return;
+        if (near != null) near.close();
+        near = enabled ? new BalancedSurface() : null;
+        revision++;
+    }
+
+    public int detailTiles() { return near == null ? 0 : near.drawn(); }
+    boolean needsDetail(int i,int j) { return !lightweight || near != null && near.intersects(i,j); }
+    public boolean useDetail(double u, double v) {
+        return !lightweight || near != null && (near.detailed(u,v) || !known(u,v) && near.covers(u,v));
+    }
+    boolean covered(double u,double v) { return known(u,v) || near != null && near.covers(u,v); }
 
     private static final class Tile {
         int used, step, density;
@@ -233,6 +248,7 @@ public final class TerrainPreview implements AutoCloseable {
     public void draw(MapLevel level, double detailRadius, ColumnStore store, int minY, int maxY,
                      MapCanvas canvas, MapViewport.View view, float opacity) {
         frame++;
+        if (near != null && near.begin(level,view,detailRadius)) revision++;
         var facing = Projection.facing();
         lastTile = null;
         lastKey = Long.MIN_VALUE;
@@ -288,9 +304,9 @@ public final class TerrainPreview implements AutoCloseable {
                             else revision++;
                         }
                     }
-                    if (tile == null) continue;
-                    tile.used = frame;
-                    if (tile.texture == null) continue;
+                    if (tile != null) tile.used = frame;
+                    if (near != null && near.draw(canvas,circle,view,tile == null ? null : tile.texture,i,j,tint)) continue;
+                    if (tile == null || tile.texture == null) continue;
                     float ax = view.screenX(x), ay = view.screenY(v), bx = view.screenX(x+SPAN), by = view.screenY(v+SPAN);
                     if (circle == null) canvas.rect(tile.texture, Sampling.CLAMP_CRISP,ax,ay,bx,by,0,0,1,1,tint);
                     else {
@@ -324,5 +340,11 @@ public final class TerrainPreview implements AutoCloseable {
         return known(u,v) ? lastTile.picture.z[lastTile.picture.index(u,v)] : Integer.MIN_VALUE;
     }
     public long revision() { return revision; }
-    @Override public void close() { tiles.values().forEach(Tile::close); tiles.clear(); lastTile = null; revision++; }
+    @Override public void close() {
+        balanced(false);
+        tiles.values().forEach(Tile::close);
+        tiles.clear();
+        lastTile = null;
+        revision++;
+    }
 }

@@ -43,6 +43,11 @@ final class TurnedCanvas implements MapCanvas {
 		this.canvas.quad(texture, sampling, this.turned(corners), uvs, argb);
 	}
 
+    @Override
+    public void balanced(MapTexture surface, MapTexture detail, float[] corners, float[] uvs, int params) {
+        canvas.balanced(surface, detail, turned(corners), uvs, params);
+    }
+
 	@Override
 	public void nightTile(MapTexture tile, Sampling sampling, MapTexture light, float[] corners, float[] uvs, int params) {
 		this.canvas.nightTile(tile, sampling, light, this.turned(corners), uvs, params);

@@ -780,7 +780,7 @@ public final class MapViewport {
 						double u = originU + (i + spots[spot]) * texel;
 						double v = originV + (j + spots[spot + 1]) * texel;
                         if (light) {
-                            if (preview.known(u,v)) most = 1;
+                            if (preview.covered(u,v)) most = 1;
                             continue;
                         }
 						float known = tiles.coverageAt(layer, lod, u, v);

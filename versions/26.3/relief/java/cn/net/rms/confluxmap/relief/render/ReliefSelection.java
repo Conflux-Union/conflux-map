@@ -78,7 +78,7 @@ public final class ReliefSelection implements AutoCloseable {
         int v1 = (int)Math.ceil((view.minV() + height / view.zoom()) / SPAN);
         for (int j = v0; j < v1; j++) for (int i = u0; i < u1; i++) {
             TileKey key = new TileKey(view.layer(), i, j);
-            MapTile tile = preview != null && preview.lightweight() ? null : level.peek(key);
+            MapTile tile = preview != null && !preview.needsDetail(i,j) ? null : level.peek(key);
             Ground ground = tiles.computeIfAbsent(key, k -> new Ground());
             boolean refresh = moved || ground.used == 0;
             ground.used = frame;
@@ -138,7 +138,7 @@ public final class ReliefSelection implements AutoCloseable {
             for (int x = left; x < right; x++) {
                 double u = view.minU() + (x + .5) / view.zoom();
                 int col = Math.clamp((int)(u - key.minU()), 0, SPAN - 1);
-                int z = ground.spots == null ? UNKNOWN : ground.traced == null
+                int z = ground.spots == null || preview != null && !preview.useDetail(u,v) ? UNKNOWN : ground.traced == null
                     ? TileSpots.z(key, ground.spots, col, row) : ground.spots[row / Projection.PIXELS_PER_UNIT * SPAN + col];
                 if (z == UNKNOWN && preview != null) z = preview.groundZ(u, v);
                 rows[y * size + x] = z == UNKNOWN ? planeZ : z;

@@ -393,7 +393,13 @@ final class ConfigRows {
                         config.minimapFollowRelief = v;
                         screen.rebuild();
                     });
-                    y = addToggleRow(y, "confluxmap.config.minimap.light_rotation", () -> config.minimapLightRotation, v -> config.minimapLightRotation = v);
+                    y = addEnumRow(y, "confluxmap.config.minimap.light_rotation", MinimapQuality.values(),
+                        () -> config.minimapBalanced ? MinimapQuality.BALANCED
+                            : config.minimapLightRotation ? MinimapQuality.LIGHT : MinimapQuality.DETAILED,
+                        v -> {
+                            config.minimapBalanced = v == MinimapQuality.BALANCED;
+                            config.minimapLightRotation = v == MinimapQuality.LIGHT;
+                        }, v -> v.key, "confluxmap.config.relief.balanced.tooltip");
                     if (!config.minimapFollowRelief) {
                         y = addToggleRow(y, "confluxmap.config.minimap.relief", () -> config.minimapRelief, v -> config.minimapRelief = v);
                     }
@@ -422,11 +428,13 @@ final class ConfigRows {
                         v -> config.reliefRadius = v, v -> v + " (" + (2 * v + 1) + "×" + (2 * v + 1) + ")",
                         !config.reliefAutoRange, "confluxmap.config.relief.radius.auto");
                     y = addEnumRow(y, "confluxmap.config.relief.quality", ReliefQuality.values(),
-                        () -> config.reliefLightweight ? ReliefQuality.LIGHT : config.reliefFancy ? ReliefQuality.HIGH : ReliefQuality.FAST,
+                        () -> config.reliefBalanced ? ReliefQuality.BALANCED : config.reliefLightweight
+                            ? ReliefQuality.LIGHT : config.reliefFancy ? ReliefQuality.HIGH : ReliefQuality.FAST,
                         v -> {
                             config.reliefLightweight = v == ReliefQuality.LIGHT;
-                            if (!config.reliefLightweight) config.reliefFancy = v == ReliefQuality.HIGH;
-                        }, v -> v.key);
+                            config.reliefBalanced = v == ReliefQuality.BALANCED;
+                            if (v == ReliefQuality.HIGH || v == ReliefQuality.FAST) config.reliefFancy = v == ReliefQuality.HIGH;
+                        }, v -> v.key, "confluxmap.config.relief.balanced.tooltip");
                     y = addToggleRow(y, "confluxmap.config.relief.fill_from_save", () -> config.reliefFillFromSave, v -> config.reliefFillFromSave = v);
                     y = addToggleRow(y, "confluxmap.config.relief.save_north", () -> config.reliefSaveNorth, v -> config.reliefSaveNorth = v);
                     y = addToggleRow(y, "confluxmap.config.relief.save_east", () -> config.reliefSaveEast, v -> config.reliefSaveEast = v);
@@ -1319,8 +1327,16 @@ final class ConfigRows {
         return y + ConfigScreen.ROW_HEIGHT;
     }
 
+    private enum MinimapQuality {
+        LIGHT("confluxmap.value.relief.rotate_light"), BALANCED("confluxmap.value.relief.balanced"),
+        DETAILED("confluxmap.value.relief.detailed");
+        final String key;
+        MinimapQuality(String key) { this.key = key; }
+    }
+
     private enum ReliefQuality {
-        HIGH("confluxmap.value.relief.fancy"), FAST("confluxmap.value.relief.fast"), LIGHT("confluxmap.value.relief.light");
+        HIGH("confluxmap.value.relief.fancy"), FAST("confluxmap.value.relief.fast"),
+        BALANCED("confluxmap.value.relief.balanced"), LIGHT("confluxmap.value.relief.light");
         final String key;
         ReliefQuality(String key) { this.key = key; }
     }
