@@ -164,6 +164,7 @@ final class TravelNodeListScreen extends WaypointTabScreen {
             requestClose(null);
             return;
         }
+        if (store.consumeWriteFailure()) refresh();
         Widgets.tick(search);
         if (!query.equals(Widgets.text(search))) {
             query = Widgets.text(search);

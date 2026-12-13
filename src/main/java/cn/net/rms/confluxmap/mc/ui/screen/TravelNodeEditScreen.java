@@ -179,6 +179,7 @@ final class TravelNodeEditScreen extends ConfluxScreen {
             requestClose(null);
             return;
         }
+        if (store.consumeWriteFailure()) errorKey = "confluxmap.travel.write_failed";
         if (snapshot != store.network()) validateForm();
         Widgets.tick(name);
         Widgets.tick(x);

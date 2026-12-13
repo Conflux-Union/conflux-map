@@ -151,6 +151,7 @@
   "confluxmap.travel.unreachable": "没有可用路线，请在“路径点 → 交通节点”中检查地狱门配对和基岩洞。",
   "confluxmap.travel.empty": "右键地图即可新增交通节点。",
   "confluxmap.travel.read_only": "无法读取交通节点，已保留原文件。",
+  "confluxmap.travel.write_failed": "交通节点保存失败，当前修改仍保留在内存中。" ,
   "confluxmap.screen.waypoints.tab.local": "本地路径点",
   "confluxmap.screen.waypoints.tab.public": "共享路径点",
   "confluxmap.screen.waypoints.create_local": "新建本地路径点",

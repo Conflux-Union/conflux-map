@@ -30,6 +30,7 @@ public final class TravelStore {
     private Path file;
     private TravelNetwork network = TravelNetwork.EMPTY;
     private CompletableFuture<Void> pending = CompletableFuture.completedFuture(null);
+    private volatile boolean writeFailed;
 
     public TravelStore(final Path root, final Executor io, final Logger logger) {
         this.root = root;
@@ -43,6 +44,12 @@ public final class TravelStore {
 
     public boolean writable() {
         return file != null;
+    }
+
+    public boolean consumeWriteFailure() {
+        if (!writeFailed) return false;
+        writeFailed = false;
+        return true;
     }
 
     public void onSessionChanged(final SessionGuard.Session session) {
@@ -73,12 +80,18 @@ public final class TravelStore {
         }
         network = next;
         final Path target = file;
-        pending = CompletableFuture.runAsync(() -> AtomicFiles.writeStringAtomic(
-            target, GSON.toJson(encode(next)), logger, "Failed to save travel network {}"
-        ), io).exceptionally(error -> {
-            logger.error("Failed to encode travel network {}", target, error);
-            return null;
-        });
+        final String content = GSON.toJson(encode(next));
+        pending = pending.handle((ignored, error) -> null).thenRunAsync(() -> {
+            try {
+                Files.createDirectories(target.getParent());
+                final Path temporary = target.resolveSibling(target.getFileName() + ".tmp");
+                Files.writeString(temporary, content, java.nio.charset.StandardCharsets.UTF_8);
+                AtomicFiles.moveReplacing(temporary, target);
+            } catch (final IOException | RuntimeException fault) {
+                writeFailed = true;
+                logger.error("Failed to save travel network {}", target, fault);
+            }
+        }, io);
         return true;
     }
 
