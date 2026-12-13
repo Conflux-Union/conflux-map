@@ -10,9 +10,10 @@ public final class PortalTraversal {
         private boolean contains(final TravelNode node) {
             return node.kind() == TravelNode.Kind.PORTAL && node.dimension().equals(dimension)
                 && RoutePlanner.Layer.at(dimension, minY) == RoutePlanner.Layer.at(dimension, node.y())
-                && node.x() >= minX - 1 && node.x() <= maxX + 1
                 && node.y() >= minY - 1 && node.y() <= maxY + 1
-                && node.z() >= minZ - 1 && node.z() <= maxZ + 1;
+                && (minX == maxX
+                    ? node.x() == minX && node.z() >= minZ - 1 && node.z() <= maxZ + 1
+                    : node.z() == minZ && node.x() >= minX - 1 && node.x() <= maxX + 1);
         }
     }
 

@@ -6,6 +6,8 @@ import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.state.property.Properties;
 
 /** Inspect only portal blocks touching the player. Independent of the map's portal scanner. */
 final class PortalContact {
@@ -30,13 +32,20 @@ final class PortalContact {
     private static Interior bounds(final ClientWorld world, final DimensionId dimension,
                                    final BlockPos.Mutable pos, final int x, final int y, final int z) {
         int left = x, right = x, bottom = y, top = y, front = z, back = z;
-        // Bound work even for non-vanilla portal shapes.
-        while (x - left < 21 && portal(world, pos, left - 1, y, z)) left--;
-        while (right - x < 21 && portal(world, pos, right + 1, y, z)) right++;
-        while (y - bottom < 21 && portal(world, pos, x, bottom - 1, z)) bottom--;
-        while (top - y < 21 && portal(world, pos, x, top + 1, z)) top++;
-        while (z - front < 21 && portal(world, pos, x, y, front - 1)) front--;
-        while (back - z < 21 && portal(world, pos, x, y, back + 1)) back++;
+        final Direction.Axis axis = world.getBlockState(pos.set(x, y, z)).get(Properties.AXIS);
+        // A portal has one fixed block axis. Scan only its Y/plane axes so an adjacent
+        // parallel portal cannot be folded into this contact bounds.
+        if (axis == Direction.Axis.X) {
+            while (y - bottom < 21 && portal(world, pos, x, bottom - 1, z)) bottom--;
+            while (top - y < 21 && portal(world, pos, x, top + 1, z)) top++;
+            while (z - front < 21 && portal(world, pos, x, y, front - 1)) front--;
+            while (back - z < 21 && portal(world, pos, x, y, back + 1)) back++;
+        } else {
+            while (x - left < 21 && portal(world, pos, left - 1, y, z)) left--;
+            while (right - x < 21 && portal(world, pos, right + 1, y, z)) right++;
+            while (y - bottom < 21 && portal(world, pos, x, bottom - 1, z)) bottom--;
+            while (top - y < 21 && portal(world, pos, x, top + 1, z)) top++;
+        }
         return new Interior(dimension, left, bottom, front, right, top, back);
     }
 
