@@ -596,7 +596,8 @@ public final class MsgCodec {
     ) throws IOException, ProtoException {
         m.slice();
         validateRegionHeader(m.dimIndex(), m.lod(), "region patch");
-        validateRegionPatchBody(m.mode(), m.body());
+        final byte[] body = m.body();
+        validateRegionPatchBody(m.mode(), body);
         out.writeInt(m.reqId());
         out.writeByte(m.dimIndex());
         out.writeByte(m.lod());
@@ -608,7 +609,7 @@ public final class MsgCodec {
         out.writeByte(m.maxLocalChunkZ());
         out.writeByte(m.mode());
         out.writeLong(m.regionRevision());
-        writeBoundedBytes(out, m.body(), ChunkPatchCodec.MAX_COMPRESSED_BYTES);
+        writeBoundedBytes(out, body, ChunkPatchCodec.MAX_COMPRESSED_BYTES);
     }
 
     private static void encodeMapRegionSyncSubscribeC2S(

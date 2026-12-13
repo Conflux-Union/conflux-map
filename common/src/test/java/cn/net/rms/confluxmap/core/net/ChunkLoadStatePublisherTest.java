@@ -39,6 +39,26 @@ class ChunkLoadStatePublisherTest {
     }
 
     @Test
+    void snapshotSeeksPastOutsideChunksAndDoesNotRepeatUnsentChanges() {
+        final ChunkLoadStatePublisher publisher = new ChunkLoadStatePublisher();
+        for (int i = -300; i <= 300; i++) {
+            publisher.update(0, i, i, 33, ChunkLoadBand.BORDER);
+            publisher.update(0, 0, i, 33, ChunkLoadBand.BORDER);
+        }
+        publisher.subscribe(PLAYER, new LoadStateSubscribeC2S(9, 0, true, -1, -1, 1, 1));
+        final LoadStateDeltaS2C first = publisher.poll(PLAYER, 1);
+        assertTrue(first.reset());
+        assertEquals(-1, first.entries().get(0).chunkX());
+        publisher.update(0, 0, 0, 31, ChunkLoadBand.ENTITY_TICKING);
+        publisher.remove(0, 1, 1);
+        final LoadStateDeltaS2C last = publisher.poll(PLAYER, 6);
+        assertTrue(last.complete());
+        assertEquals(3, last.entries().size());
+        assertEquals(31, last.entries().get(1).level());
+        assertNull(publisher.poll(PLAYER, 10));
+    }
+
+    @Test
     void effectiveTicketLevelsMapToStablePresentationBands() {
         assertEquals(ChunkLoadBand.ENTITY_TICKING, ChunkLoadBand.fromTicketLevel(0));
         assertEquals(ChunkLoadBand.ENTITY_TICKING, ChunkLoadBand.fromTicketLevel(31));

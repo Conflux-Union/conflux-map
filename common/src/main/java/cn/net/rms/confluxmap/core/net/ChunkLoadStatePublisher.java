@@ -11,8 +11,8 @@ import java.util.UUID;
 
 /**
  * Minecraft-free authoritative load-state index with one bounded viewport subscription per client.
- * Initial snapshots walk the sorted index without retaining fail-fast iterators; changes that race
- * a snapshot are coalesced and delivered after its completion marker.
+ * Initial snapshots seek through the sorted index. Changes behind the cursor are coalesced
+ * and delivered after the completion marker.
  */
 public final class ChunkLoadStatePublisher {
     private static final int MAX_PENDING_CHANGES = 8_192;
@@ -97,23 +97,33 @@ public final class ChunkLoadStatePublisher {
     private LoadStateDeltaS2C pollSnapshot(final Subscription subscription, final int inspectionBudget) {
         final NavigableMap<ChunkKey, LoadStateDeltaS2C.Entry> dimension = states.get(subscription.request.dimIndex());
         final List<LoadStateDeltaS2C.Entry> entries = new ArrayList<>();
+        final LoadStateSubscribeC2S request = subscription.request;
+        // The index is ordered by X, then Z. Seek over entire gaps outside the viewport.
+        final ChunkKey last = new ChunkKey(request.maxChunkX(), request.maxChunkZ());
+        final NavigableMap<ChunkKey, LoadStateDeltaS2C.Entry> visibleX = dimension == null
+            || request.minChunkX() > request.maxChunkX() || request.minChunkZ() > request.maxChunkZ()
+            ? null : dimension.subMap(new ChunkKey(request.minChunkX(), request.minChunkZ()), true, last, true);
         int inspected = 0;
-        while (dimension != null && inspected < inspectionBudget && entries.size() < Proto.MAX_LOAD_STATE_ENTRIES) {
+        while (visibleX != null && inspected < inspectionBudget && entries.size() < Proto.MAX_LOAD_STATE_ENTRIES) {
             final Map.Entry<ChunkKey, LoadStateDeltaS2C.Entry> next = subscription.cursor == null
-                ? dimension.firstEntry()
-                : dimension.higherEntry(subscription.cursor);
+                ? visibleX.firstEntry()
+                : visibleX.higherEntry(subscription.cursor);
             if (next == null) {
                 break;
             }
-            subscription.cursor = next.getKey();
             inspected++;
-            if (subscription.contains(next.getKey())) {
+            final ChunkKey key = next.getKey();
+            if (key.chunkZ < request.minChunkZ()) {
+                subscription.cursor = new ChunkKey(key.chunkX, request.minChunkZ() - 1);
+            } else if (key.chunkZ > request.maxChunkZ()) {
+                subscription.cursor = new ChunkKey(key.chunkX, Integer.MAX_VALUE);
+            } else {
+                subscription.cursor = key;
                 entries.add(next.getValue());
             }
         }
-        final boolean complete = dimension == null
-            || dimension.isEmpty()
-            || (subscription.cursor != null && dimension.higherEntry(subscription.cursor) == null);
+        final boolean complete = visibleX == null || visibleX.isEmpty()
+            || (subscription.cursor != null && visibleX.higherKey(subscription.cursor) == null);
         final boolean reset = !subscription.resetSent;
         subscription.resetSent = true;
         subscription.snapshotComplete = complete;
@@ -141,6 +151,11 @@ public final class ChunkLoadStatePublisher {
     ) {
         for (final Subscription subscription : subscriptions.values()) {
             if (subscription.request.dimIndex() != dimIndex || !subscription.contains(key)) {
+                continue;
+            }
+            // The unsent suffix is read live, so it already includes this change or removal.
+            if (!subscription.snapshotComplete
+                && (subscription.cursor == null || key.compareTo(subscription.cursor) > 0)) {
                 continue;
             }
             subscription.pending.put(key, entry);

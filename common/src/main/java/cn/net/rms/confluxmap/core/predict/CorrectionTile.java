@@ -17,11 +17,7 @@ public final class CorrectionTile {
     private final byte[] evaluated = new byte[PatchCodec.MASK_BYTES];
     private final byte[] blockLight = new byte[PIXELS];
     private final byte[] presence = new byte[Proto.PATCH_PRESENCE_BYTES];
-    /** Cumulative revision-0 scan result, replaced on every progressive server update. */
-    private final PatchCodec.Sample[] progressSamples = new PatchCodec.Sample[PIXELS];
-    private final byte[] progressEvaluated = new byte[PatchCodec.MASK_BYTES];
-    private final byte[] progressPresence = new byte[Proto.PATCH_PRESENCE_BYTES];
-    private boolean progressActive;
+    private Progress progress;
     private final boolean[] generatedChunks;
     private final long[] chunkRevisions;
     private final long[] chunkSourceRevisions;
@@ -32,6 +28,10 @@ public final class CorrectionTile {
     private int patchMode = Proto.PATCH_MODE_RESIDUAL;
     private String baselineProfile = MapSyncCompatibility.STABLE_PREDICTOR;
     private CorrectionProfile correctionProfile = CorrectionProfile.LEGACY_V1;
+
+    /** Only progressive scans need a second sample plane. Region pages commit directly. */
+    private record Progress(byte[] presence, byte[] evaluated, PatchCodec.Sample[] samples) {
+    }
 
     public CorrectionTile() {
         this(0);
@@ -98,10 +98,8 @@ public final class CorrectionTile {
             throw new IllegalArgumentException("invalid correction patch");
         }
         checkSource(newPatchMode, newBaselineProfile);
-        clearProgress();
+        progress = null;
         Arrays.fill(samples, null);
-        Arrays.fill(evaluated, (byte) 0);
-        Arrays.fill(blockLight, (byte) 0);
         final byte[] patchEvaluated = patch.evaluated();
         System.arraycopy(patchEvaluated, 0, evaluated, 0, evaluated.length);
         for (final PatchCodec.Sample sample : patch.samples()) {
@@ -194,7 +192,7 @@ public final class CorrectionTile {
             baselineProfile = newBaselineProfile;
         }
         correctionProfile = newCorrectionProfile;
-        clearProgress();
+        progress = null;
         final PatchCodec.Sample[] sourceSamples = new PatchCodec.Sample[patch.pixelCount()];
         for (final PatchCodec.Sample sample : patch.samples()) {
             sourceSamples[sample.pixelIndex()] = sample;
@@ -345,14 +343,13 @@ public final class CorrectionTile {
             next[sample.pixelIndex()] = sample;
         }
         final byte[] nextEvaluated = patch.evaluated();
-        boolean changed = !progressActive
-            || !Arrays.equals(progressPresence, newPresence)
-            || !Arrays.equals(progressEvaluated, nextEvaluated)
-            || !Arrays.equals(progressSamples, next);
-        System.arraycopy(next, 0, progressSamples, 0, next.length);
-        System.arraycopy(nextEvaluated, 0, progressEvaluated, 0, progressEvaluated.length);
-        System.arraycopy(newPresence, 0, progressPresence, 0, progressPresence.length);
-        progressActive = true;
+        final boolean changed = progress == null
+            || !Arrays.equals(progress.presence(), newPresence)
+            || !Arrays.equals(progress.evaluated(), nextEvaluated)
+            || !Arrays.equals(progress.samples(), next);
+        if (changed) {
+            progress = new Progress(newPresence.clone(), nextEvaluated, next);
+        }
         return changed;
     }
 
@@ -366,7 +363,7 @@ public final class CorrectionTile {
             || revision == Long.MIN_VALUE || patchRevision != revision) {
             return false;
         }
-        clearProgress();
+        progress = null;
         System.arraycopy(newPresence, 0, presence, 0, presence.length);
         if (patchValidatedAtMillis > 0L) {
             validatedAtMillis = patchValidatedAtMillis;
@@ -406,12 +403,12 @@ public final class CorrectionTile {
 
     /** A pending progressive snapshot makes the older validation unusable for cross-LOD composition. */
     public synchronized long reusableValidatedAtMillis() {
-        return progressActive ? 0L : validatedAtMillis;
+        return progress != null ? 0L : validatedAtMillis;
     }
 
     /** A pending snapshot or a future/old wall-clock stamp is never reusable. */
     public synchronized boolean isFreshAt(final long nowMillis, final long ttlMillis) {
-        if (progressActive || validatedAtMillis <= 0L || ttlMillis < 0L || nowMillis < validatedAtMillis) {
+        if (progress != null || validatedAtMillis <= 0L || ttlMillis < 0L || nowMillis < validatedAtMillis) {
             return false;
         }
         return nowMillis - validatedAtMillis <= ttlMillis;
@@ -589,7 +586,7 @@ public final class CorrectionTile {
     }
 
     private void clearCommitted() {
-        clearProgress();
+        progress = null;
         Arrays.fill(samples, null);
         Arrays.fill(evaluated, (byte) 0);
         Arrays.fill(blockLight, (byte) 0);
@@ -622,28 +619,7 @@ public final class CorrectionTile {
     }
 
     public synchronized void clear() {
-        Arrays.fill(samples, null);
-        Arrays.fill(evaluated, (byte) 0);
-        Arrays.fill(blockLight, (byte) 0);
-        Arrays.fill(presence, (byte) 0);
-        clearProgress();
-        revision = Long.MIN_VALUE;
-        validatedAtMillis = 0L;
-        Arrays.fill(generatedChunks, false);
-        Arrays.fill(chunkRevisions, Long.MIN_VALUE);
-        Arrays.fill(chunkSourceRevisions, Long.MIN_VALUE);
-        Arrays.fill(chunkValidatedAtMillis, 0L);
-    }
-
-    private boolean clearProgress() {
-        if (!progressActive) {
-            return false;
-        }
-        Arrays.fill(progressSamples, null);
-        Arrays.fill(progressEvaluated, (byte) 0);
-        Arrays.fill(progressPresence, (byte) 0);
-        progressActive = false;
-        return true;
+        clearCommitted();
     }
 
     private void rebuildPresence() {

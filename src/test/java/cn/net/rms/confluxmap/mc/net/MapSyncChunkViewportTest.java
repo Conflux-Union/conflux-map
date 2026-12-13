@@ -225,6 +225,85 @@ class MapSyncChunkViewportTest {
 
 
     @Test
+    void panningRequestsOnlyNewColumnsAndRetriesAnInvalidatedBorder(@TempDir final Path tempDir) {
+        final DimensionId dimension = DimensionId.OVERWORLD;
+        final SessionGuard sessions = new SessionGuard();
+        sessions.begin(WorldIdentity.singleplayer("pan"), dimension);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final ConfluxConfig config = new ConfluxConfig();
+            config.predictionDebounceMs = 100;
+            final PredictionTileService predictions = new PredictionTileService(
+                sessions, new PredictionState(), executors,
+                new TileService(new MapWorldService(), executors, config, new DaylightModel())
+            );
+            final CorrectionStore corrections = new CorrectionStore(tempDir);
+            corrections.onSessionChanged(sessions.current());
+            predictions.bindCorrectionStore(corrections);
+            final CompanionSession companion = new CompanionSession();
+            MapSyncTestCompanion.activate(companion, new HelloPolicyS2C(
+                new HelloPolicyS2C.Flags(false, true, false, false, false, true, true),
+                "pan", "1.17", new HelloPolicyS2C.Budgets(256 * 1024, 8, 0, 4),
+                List.of(new HelloPolicyS2C.DimDescriptor(
+                    dimension.toString(), "overworld", true, false, 0L, WorldPreset.DEFAULT
+                ))
+            ));
+            final List<Message> sent = new ArrayList<>();
+            final long[] now = {1_000L};
+            final MapSyncClient client = new MapSyncClient(
+                companion, message -> {
+                    sent.add(message);
+                    return 10;
+                }, corrections, predictions, config, () -> now[0]
+            );
+            final ChunkRegionSlice cached = new ChunkRegionSlice(-1, -1, 0, 0, 13, 0);
+            corrections.applyRegionSlice(
+                dimension.toString(), 4, cached, new ChunkPatchCodec.Patch(
+                    14, 1, 1, new byte[2], new byte[2], List.of()
+                ), Proto.PATCH_MODE_ABSOLUTE, "", now[0], companion.mapSyncCorrectionProfile()
+            );
+            for (int right = 14; right <= 15; right++) {
+                final ChunkViewport view = new ChunkViewport(-16, right - 16, -16, -16);
+                client.reportViewport(dimension, 4, -1, -1, -1, -1, view);
+                now[0] += 150L;
+                client.reportViewport(dimension, 4, -1, -1, -1, -1, view);
+                final MapRegionViewReqC2S request = assertInstanceOf(
+                    MapRegionViewReqC2S.class, sent.get(sent.size() - 1)
+                );
+                final ChunkRegionSlice column = new ChunkRegionSlice(-1, -1, right, 0, right, 0);
+                assertEquals(column, request.regions().get(0).slice());
+                final ChunkPatchCodec.Patch page = new ChunkPatchCodec.Patch(
+                    1, 1, 1, new byte[] {1}, new byte[] {1}, List.of(new PatchCodec.Sample(0, 1, 70, 1, 1, 0))
+                );
+                if (right == 15) {
+                    client.onRegionInvalidation(new MapRegionInvalidateS2C(
+                        0, 4, List.of(new MapRegionInvalidateS2C.Region(-1, -1))
+                    ));
+                }
+                client.onRegionPatch(new MapRegionPatchS2C(
+                    request.reqId(), 0, 4, -1, -1, right, 0, right, 0, Proto.PATCH_MODE_ABSOLUTE,
+                    ChunkPatchCodec.regionRevision(4, column, page, companion.mapSyncCorrectionProfile()),
+                    ChunkPatchCodec.encode(page)
+                ), 45);
+                now[0] += 150L;
+                if (right == 14) {
+                    assertEquals(MapSyncProgress.State.COMPLETED, client.status().state());
+                    assertEquals(55L, client.status().trafficBytes());
+                } else {
+                    assertEquals(MapSyncProgress.State.SYNCING, client.status().state());
+                    client.reportViewport(dimension, 4, -1, -1, -1, -1, view);
+                    final MapRegionViewReqC2S retry = assertInstanceOf(
+                        MapRegionViewReqC2S.class, sent.get(sent.size() - 1)
+                    );
+                    assertEquals(new ChunkRegionSlice(-1, -1, 0, 0, 15, 0), retry.regions().get(0).slice());
+                }
+            }
+        } finally {
+            executors.shutdown(2_000L);
+        }
+    }
+
+    @Test
     void chunkCapableCompanionDoesNotRequestPlayerViewDistance(
         @TempDir final Path tempDir
     ) {
