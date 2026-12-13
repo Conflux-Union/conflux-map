@@ -76,6 +76,8 @@ public record TileLabel(boolean underRoof, long pitch, boolean fog, Facing facin
 	 * same kind of view, and what they know a player may see here.
 	 */
 	public boolean canShow(TileLabel other) {
-		return this.underRoof == other.underRoof && this.fog == other.fog;
+		// A projected bitmap has no per-pixel height. Turning it as if every point were
+		// at sea level misplaces cliffs and shorelines in holes between detailed tiles.
+		return this.underRoof == other.underRoof && this.fog == other.fog && this.facing == other.facing;
 	}
 }

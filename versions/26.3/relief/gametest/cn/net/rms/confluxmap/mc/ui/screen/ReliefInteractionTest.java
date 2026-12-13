@@ -226,6 +226,57 @@ final class ReliefInteractionTest {
             && Math.abs(mc.player.getZ() - (tz+.5)) < .01 && Math.abs(mc.player.getY()-90) < .01, 180);
         System.out.println("END_VOID teleport=" + tx + ",90," + tz + " selection=" + expected);
         ctx.takeScreenshot("end-void-teleported");
+        ctx.runOnClient(mc -> MapCacheExportScreen.open(map));
+        ctx.waitFor(mc -> mc.gui.screen() instanceof MapCacheExportScreen);
+        ctx.waitTicks(10);
+        ctx.takeScreenshot("cache-dimensions");
+        ctx.clickScreenButton("confluxmap.cache.begin");
+        ctx.waitFor(mc -> mc.gui.screen() instanceof MapCacheExportScreen page && page.output() != null, 900);
+        var archive = ctx.computeOnClient(mc -> ((MapCacheExportScreen)mc.gui.screen()).output());
+        try (var zip = new java.util.zip.ZipFile(archive.toFile())) {
+            var names = zip.stream().map(java.util.zip.ZipEntry::getName).toList();
+            if (!names.contains("manifest.json") || names.stream().noneMatch(n -> n.startsWith("minecraft_the_end/"))
+                || names.stream().noneMatch(n -> n.startsWith("minecraft_overworld/") && n.endsWith(".cfr"))
+                || names.stream().noneMatch(n -> n.contains("/relief/") && n.endsWith(".omt"))
+                || names.stream().anyMatch(n -> n.contains("-east") || n.contains("-south") || n.endsWith(".part"))
+                || names.stream().noneMatch(n -> n.contains("-west") && n.endsWith(".omt"))) {
+                throw new AssertionError("Wrong saved facings or ZIP layout " + names.stream().limit(25).toList());
+            }
+            System.out.println("CACHE_BACKUP " + archive + " entries=" + names.size());
+        } catch (IOException error) {
+            throw new AssertionError(error);
+        }
+        ctx.takeScreenshot("cache-done");
+        // Uncheck a dimension and a view in the actual dialog, then inspect every entry.
+        uncheck(ctx,"confluxmap.dimension.the_end");
+        uncheck(ctx,"confluxmap.cache.relief");
+        ctx.clickScreenButton("confluxmap.cache.begin");
+        ctx.waitFor(mc -> mc.gui.screen() instanceof MapCacheExportScreen page && page.output() != null, 900);
+        var filtered = ctx.computeOnClient(mc -> ((MapCacheExportScreen)mc.gui.screen()).output());
+        try (var zip = new java.util.zip.ZipFile(filtered.toFile())) {
+            if (zip.size() < 2 || zip.stream().map(java.util.zip.ZipEntry::getName)
+                .anyMatch(n -> !n.equals("manifest.json") && !(n.startsWith("minecraft_overworld/") && n.endsWith(".cfr"))))
+                throw new AssertionError("Unselected dimension or view in ZIP");
+            System.out.println("CACHE_FILTER flat-only entries=" + zip.size());
+        } catch (IOException error) {
+            throw new AssertionError(error);
+        }
+        ctx.getInput().pressKey(InputConstants.KEY_ESCAPE);
+        ctx.waitFor(mc -> mc.gui.screen() == map);
+    }
+
+    private static void uncheck(ClientGameTestContext ctx, String key) {
+        var pos = ctx.computeOnClient(mc -> {
+            String name = "[x] " + cn.net.rms.confluxmap.compat.Texts.translatable(key).getString();
+            for (var child : mc.gui.screen().children()) {
+                if (child instanceof net.minecraft.client.gui.components.AbstractWidget w
+                    && w.getMessage().getString().equals(name)) return new int[]{w.getX()+12,w.getY()+10};
+            }
+            throw new AssertionError("Missing option " + name);
+        });
+        move(ctx,pos[0],pos[1]);
+        ctx.getInput().pressMouse(MouseButtons.LEFT);
+        ctx.waitTicks(3);
     }
 
     private static FullscreenMapScreen reopen(ClientGameTestContext ctx, FullscreenMapScreen map, double scale, boolean relief) {
@@ -350,6 +401,10 @@ final class ReliefInteractionTest {
         checkBorder(ctx.takeScreenshot("relief-east-menu"), true);
         exportButton(ctx,map);
         ctx.waitFor(mc -> !map.locationMenu.isOpen());
+        ctx.waitFor(mc -> mc.gui.screen() instanceof ReliefExportScreen page && page.ready(), 1200);
+        ctx.waitTicks(8);
+        ctx.takeScreenshot("relief-east-export-form");
+        ctx.clickScreenButton("confluxmap.relief.png.save");
         ctx.waitFor(mc -> exports().stream().anyMatch(p -> !before.contains(p)), 1200);
         ctx.waitTicks(10);
         var png = exports().stream().filter(p -> !before.contains(p)).findFirst().orElseThrow();
@@ -364,6 +419,8 @@ final class ReliefInteractionTest {
         } catch (IOException ex) {
             throw new AssertionError(ex);
         }
+        ctx.getInput().pressKey(InputConstants.KEY_ESCAPE);
+        ctx.waitFor(mc -> mc.gui.screen() == map && Projection.facing() == Facing.EAST);
         for (var facing : new Facing[]{Facing.SOUTH, Facing.WEST, Facing.NORTH}) {
             ctx.runOnClient(mc -> dragBy(map, 89));
             ctx.waitFor(mc -> Projection.facing() == facing);

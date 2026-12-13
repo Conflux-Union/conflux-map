@@ -16,7 +16,13 @@ In **Settings → Minimap**, **Follow world map 2.5D mode** is on by default. Th
 
 Right-click to open the location menu on release. Right-drag to select whole chunks, or use **Shift + right-drag** while rotating. Release to open the actions menu and keep the selection and its dimensions visible.
 
-Choose **Export as PNG** to open the flat map export form with the selection filled in. In 2.5D this saves terrain at the current bearing directly to `confluxmap/exports` under the game directory. The PNG has four pixels per horizontal block, a transparent background and no markers, entities or controls. Empty selections produce no file. A message will ask you to reduce oversized selections.
+Choose **Export as PNG** to open the flat map export form with the selection filled in. In 2.5D, review the terrain at the current bearing. Edit the X and Z coordinates of either corner, select 1, 2 or 4 pixels per block, then refresh the preview and save the PNG. The background is transparent. Markers, entities and controls are omitted. Empty selections produce no file. For oversized selections, lower the resolution or shrink the selection.
+
+## Map cache in 26.3
+
+In **Settings → Map → 2.5D view**, choose which of the four cardinal directions to save. Only north is saved by default. Unchecked directions temporarily render loaded terrain. Filling from a singleplayer save runs only for directions selected for storage. Unchecking a direction leaves existing files intact.
+
+While in a world, open **Settings → Map → Export map cache (ZIP)**. Select dimensions and either or both view types. The ZIP preserves the directory structure of existing map caches for each dimension, including previously saved directions. World saves and waypoints are excluded. ZIP and PNG files go to `confluxmap/exports` in the game directory.
 
 2.5D uses the world map's radar settings and positions icons at each entity's elevation. Clicks and selections follow visible blocks. In blank areas such as the End void, the map uses its reference plane for X/Z so you can still select chunks and open the teleport menu. Teleporting requires the usual permissions. Over the void it normally keeps your previous height and creates no platform. Hidden caves remain unavailable when explored-only mode is on.
 

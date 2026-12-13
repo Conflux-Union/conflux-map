@@ -122,6 +122,8 @@ public final class MapLevel implements ChunkSource {
 	 * render thread; {@link SavedChunkImport} reads it from its own.
 	 */
 	private volatile @Nullable TileStore store;
+	private java.util.EnumSet<Facing> savedFacings;
+	private volatile @Nullable Facing retiredFacing;
 	/** The folder {@link #store} saves into; see {@link #storeName()}. */
 	private volatile String storeName = "";
 	/**
@@ -214,10 +216,15 @@ public final class MapLevel implements ChunkSource {
 	private final int roof;
 
 	public MapLevel(int minY, int maxY, int roof, @Nullable Path folder) {
-		this(minY, maxY, roof, folder, false);
+		this(minY, maxY, roof, folder, false, java.util.EnumSet.allOf(Facing.class));
 	}
 
-	private MapLevel(int minY, int maxY, int roof, @Nullable Path folder, boolean savedOnly) {
+	public MapLevel(int minY, int maxY, int roof, Path folder, java.util.EnumSet<Facing> savedFacings) {
+		this(minY, maxY, roof, folder, false, savedFacings);
+	}
+
+	private MapLevel(int minY, int maxY, int roof, @Nullable Path folder, boolean savedOnly, java.util.EnumSet<Facing> savedFacings) {
+		this.savedFacings = savedFacings;
 		this.minY = minY;
 		this.maxY = maxY;
 		this.roof = roof;
@@ -241,12 +248,12 @@ public final class MapLevel implements ChunkSource {
 				Diorama.LOGGER.warn("Couldn't look through the map in {}", folder, e);
 			}
 		}
-		return new MapLevel(0, 0, roofed ? 0 : NO_ROOF, folder, true);
+		return new MapLevel(0, 0, roofed ? 0 : NO_ROOF, folder, true, java.util.EnumSet.allOf(Facing.class));
 	}
 
 	@Override
 	public @Nullable ChunkSnapshot chunk(int chunkX, int chunkZ) {
-		Facing facing = Projection.facing();
+		Facing facing = this.retiredFacing == null ? Projection.facing() : this.retiredFacing;
 		ChunkSnapshot chunk = this.worldChunk(facing.worldBlockX(chunkX, chunkZ), facing.worldBlockZ(chunkX, chunkZ));
 		return chunk == null ? null : chunk.turned(facing);
 	}
@@ -348,7 +355,7 @@ public final class MapLevel implements ChunkSource {
 
 	@Override
 	public boolean isSeen(int x, int y, int z) {
-		Facing facing = Projection.facing();
+		Facing facing = this.retiredFacing == null ? Projection.facing() : this.retiredFacing;
 		return this.seen.isSeen(facing.worldBlockX(x, z), y, facing.worldBlockZ(x, z));
 	}
 
@@ -398,8 +405,13 @@ public final class MapLevel implements ChunkSource {
 	}
 
 	/** The saved tiles for how tiles are baked now, and what they remember from before. */
+	public void savedFacings(java.util.EnumSet<Facing> facings) {
+		this.savedFacings = facings;
+		if (facings.contains(Projection.facing()) != (this.store != null)) this.colorsChanged();
+	}
+
 	private @Nullable TileStore openStore() {
-		if (this.folder == null) {
+		if (this.folder == null || !this.savedFacings.contains(Projection.facing())) {
 			return null;
 		}
 		this.storeName = this.storeName();
@@ -437,7 +449,7 @@ public final class MapLevel implements ChunkSource {
 	 * folder; a bake still running for the old one is dropped by its generation. Render thread.
 	 */
 	private @Nullable TileStore roofStore(TileKey key) {
-		if (this.folder == null || this.savedOnly || this.closed || key.lod() != 0 || !this.onRoof(key)) {
+		if (this.store == null || this.savedOnly || this.closed || key.lod() != 0 || !this.onRoof(key)) {
 			return null;
 		}
 		String name = TileLabel.onRoof(Math.round(cn.net.rms.confluxmap.relief.MapStyle.get().pitchDegrees()), Projection.facing(), this.fogOfWar) + styleSuffix();
@@ -453,15 +465,22 @@ public final class MapLevel implements ChunkSource {
 
 	/** Moves to another folder if how tiles are baked changed, and queues everything loaded to be saved there. */
 	private void switchStoreIfNeeded() {
-		if (this.store == null || this.storeName().equals(this.storeName)) {
-			return;
+		boolean keep = this.folder != null && this.savedFacings.contains(Projection.facing());
+		if (!keep ? this.store == null : this.store != null && this.storeName().equals(this.storeName)) return;
+		if (this.roofStore != null) {
+			this.roofStore.close();
+			this.roofStore = null;
 		}
-		this.store.close();
+		if (this.store != null) {
+			this.store.close();
+			MapMemory.noteLeft(this.folder.resolve(this.storeName));
+		}
 		if (this.memory != null) {
 			this.memory.close();
+			this.memory = null;
 		}
-		MapMemory.noteLeft(this.folder.resolve(this.storeName));
 		this.store = this.openStore();
+		this.wanted.clear();
 		this.unsaved.clear();
 		this.emptyTiles.clear();
 		// Chunks count as seen live per kind of view: what's saved for the old one isn't for this one.
@@ -485,6 +504,8 @@ public final class MapLevel implements ChunkSource {
 	public void colorsChanged() {
 		this.surfaceGeneration++;
 		this.caveGeneration++;
+		this.wanted.clear();
+		this.dirty.clear();
 		this.dropTiles(false);
 		this.switchStoreIfNeeded();
 	}
@@ -1157,7 +1178,7 @@ public final class MapLevel implements ChunkSource {
 				stale.close();
 				this.coverageVersion++;
 			}
-			if (background || this.store != null && !this.savedOnly && !image.key().isCave() && image.key().lod() == 0) {
+			if (this.store != null && !this.savedOnly && !image.key().isCave() && image.key().lod() == 0) {
 				this.unsaved.put(image.key(), 0L);
 			}
 			return;
@@ -1651,6 +1672,33 @@ public final class MapLevel implements ChunkSource {
 		}
 	}
 
+	/** End GPU ownership on the render thread. Only this detached level's disk and CPU work may continue. */
+	public CompletableFuture<Void> retire() {
+		if (this.closed) return CompletableFuture.completedFuture(null);
+		this.retiredFacing = Projection.facing();
+		this.closed = true;
+		cn.net.rms.confluxmap.relief.render.gpu.GpuTileBaker.cancelAll();
+		for (MapTile tile : this.tiles.values()) tile.close();
+		this.tiles.clear();
+		if (this.memory != null) this.memory.releaseTextures();
+		return CompletableFuture.runAsync(() -> {
+			if (this.store != null) {
+				this.saveLastBakes(this.store, false);
+				this.store.close();
+			}
+			if (this.roofStore != null) this.roofStore.close();
+			if (this.memory != null) this.memory.finishWrites();
+			if (this.folder != null) this.seen.close(this.folder.resolve("seen.bin"));
+			this.chunks.clear();
+		});
+	}
+
+	public CompletableFuture<Void> checkpoint() {
+		CompletableFuture<Void> surface = this.store == null ? CompletableFuture.completedFuture(null) : this.store.checkpoint();
+		CompletableFuture<Void> roof = this.roofStore == null ? CompletableFuture.completedFuture(null) : this.roofStore.checkpoint();
+		return CompletableFuture.allOf(surface, roof, this.seen.checkpoint(this.folder.resolve("seen.bin")));
+	}
+
 	public void close() {
 		this.close(false);
 	}
@@ -1728,7 +1776,7 @@ public final class MapLevel implements ChunkSource {
 			while (true) {
 				// GPU bakes need frames this wait holds up: trace those tiles instead, including ones
 				// whose mesh a baker thread finishes while it waits.
-				cn.net.rms.confluxmap.relief.render.gpu.GpuTileBaker.cancelAll();
+				if (this.retiredFacing == null) cn.net.rms.confluxmap.relief.render.gpu.GpuTileBaker.cancelAll();
 				TileImage image;
 				while ((image = this.finished.poll()) != null) {
 					this.inFlight.remove(image.key());
@@ -1747,7 +1795,9 @@ public final class MapLevel implements ChunkSource {
 						}
 						continue;
 					}
-					TileStore saveTo = image.key().isCave() ? this.roofStore(image.key()) : store;
+					TileStore saveTo = image.key().isCave()
+						? (this.retiredFacing == null ? this.roofStore(image.key()) : this.onRoof(image.key()) ? this.roofStore : null)
+						: store;
 					if (saveTo != null && (image.isFull() || !image.patches().isEmpty())) {
 						saveTo.baked(image);
 					}

@@ -109,6 +109,10 @@ public final class SeenBlocks {
 	 * disk thread lists, compresses and writes them. With a save already waiting to be written this
 	 * does nothing: that one will take the table as it is when it starts.
 	 */
+	public java.util.concurrent.CompletableFuture<Void> checkpoint(Path file) {
+		return java.util.concurrent.CompletableFuture.runAsync(() -> this.writeIfChanged(file), DISK);
+	}
+
 	public void save(Path file) {
 		if (this.changed.get() && this.queued.compareAndSet(false, true)) {
 			DISK.execute(() -> {

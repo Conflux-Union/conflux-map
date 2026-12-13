@@ -815,6 +815,24 @@ public final class TileStore {
 		return times;
 	}
 
+	/** Queue behind previously submitted merges. Do not close this live store for an export. */
+	public java.util.concurrent.CompletableFuture<Void> checkpoint() {
+		return java.util.concurrent.CompletableFuture.runAsync(() -> {
+			Map<TileKey, Tile> pending;
+			synchronized (this) { pending = new HashMap<>(this.unwritten); }
+			for (var entry : pending.entrySet()) {
+				this.write(entry.getKey());
+				synchronized (this) {
+					if (this.unwritten.get(entry.getKey()) == entry.getValue()) {
+						throw new IllegalStateException("Could not save " + entry.getKey());
+					}
+				}
+			}
+			// The ZIP must not pair freshly flushed detail with last session's overviews.
+			this.rebuildOverviews();
+		}, WRITER);
+	}
+
 	/** Writes everything pending and waits until it's on disk. Call when leaving the world. */
 	public void close() {
 		if (this.closed) {

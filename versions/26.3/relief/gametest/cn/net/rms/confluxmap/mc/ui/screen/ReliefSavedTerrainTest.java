@@ -5,6 +5,8 @@ import cn.net.rms.confluxmap.relief.Projection;
 import cn.net.rms.confluxmap.relief.ReliefSession;
 import cn.net.rms.confluxmap.relief.bake.BiomeTints;
 import cn.net.rms.confluxmap.relief.bake.TileKey;
+import cn.net.rms.confluxmap.relief.bake.TileBaker;
+import cn.net.rms.confluxmap.relief.render.MapLevel;
 import cn.net.rms.confluxmap.relief.data.ChunkSnapshot;
 import java.nio.file.Files;
 import java.util.Arrays;
@@ -119,9 +121,11 @@ public final class ReliefSavedTerrainTest implements FabricClientGameTest {
             ReliefSession.map().put(partial, null, 0, 0);
             return full;
         });
+        var swamp = new java.util.concurrent.atomic.AtomicReference<ClientboundLevelChunkWithLightPacket>();
         server.runOnServer(s -> {
             var level = s.overworld();
             var packet = new ClientboundLevelChunkWithLightPacket(level.getChunk(1,0), level.getLightEngine(), null, null);
+            swamp.set(packet);
             s.getPlayerList().getPlayers().getFirst().connection.send(packet);
         });
         ctx.waitFor(mc -> {
@@ -133,7 +137,56 @@ public final class ReliefSavedTerrainTest implements FabricClientGameTest {
             var full = BiomeTints.of(ChunkSnapshot.take(mc.level.getChunk(0,0), mc.level));
             return !same(full, expected) && same(full, BiomeTints.of(ReliefSession.map().worldChunk(0,0)));
         }, 600);
-        System.out.println("RELIEF_TINT late-neighbour and biome-only packet matched all 256 columns in four tint channels");
+        // Replay a full chunk after the client has already captured a different, non-missing palette.
+        server.runOnServer(s -> s.getPlayerList().getPlayers().getFirst().connection.send(swamp.get()));
+        ctx.waitFor(mc -> mc.level.getBiome(new net.minecraft.core.BlockPos(24,70,8))
+            .is(net.minecraft.world.level.biome.Biomes.SWAMP), 400);
+        ctx.waitTicks(60);
+        ctx.runOnClient(mc -> {
+            var live = BiomeTints.of(ChunkSnapshot.take(mc.level.getChunk(0,0), mc.level));
+            var cached = BiomeTints.of(ReliefSession.map().worldChunk(0,0));
+            int mismatch = 0;
+            for (int i=0; i<256; i++) if (live.grass()[i] != cached.grass()[i]
+                || live.water()[i] != cached.water()[i] || live.foliage()[i] != cached.foliage()[i]
+                || live.dryFoliage()[i] != cached.dryFoliage()[i]) mismatch++;
+            System.out.println("RELIEF_TINT full-replacement mismatched columns=" + mismatch);
+            if (!same(live, expected) || mismatch != 0) throw new AssertionError("Full chunk replacement left a stale biome edge");
+        });
+        System.out.println("RELIEF_TINT late-neighbour, biome-only and full packet matched all 256 columns in four tint channels");
+    }
+
+    /** Same terrain pixels and writer, two fresh stores. Compare the part that stalls the render thread. */
+    private static void compareClose(ClientGameTestContext ctx) {
+        var pixels = ctx.computeOnClient(mc -> saved(keyAt(CENTER,CENTER)));
+        var keys = java.util.stream.IntStream.range(0, 8).mapToObj(i -> new TileKey(TileKey.SURFACE, i, 0)).toList();
+        var tiles = keys.stream().map(key -> TileBaker.image(key, pixels.clone())).toList();
+        for (boolean async : new boolean[]{false,true}) {
+            var folder = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir()
+                .resolve("close-probe").resolve(java.util.UUID.randomUUID().toString());
+            var store = ctx.computeOnClient(mc -> new MapLevel(-64,320,MapLevel.NO_ROOF,folder));
+            var job = ctx.computeOnClient(mc -> {
+                tiles.forEach(store.savedMap()::baked);
+                long start = System.nanoTime();
+                java.util.concurrent.CompletableFuture<Void> completion;
+                if (async) completion = store.retire();
+                else {
+                    store.close(false);
+                    completion = java.util.concurrent.CompletableFuture.completedFuture(null);
+                }
+                System.out.printf(Locale.ROOT,"CLOSE_PROBE async=%s tiles=%d render_ms=%.2f%n",
+                    async, tiles.size(), (System.nanoTime()-start)/1e6);
+                return completion;
+            });
+            ctx.waitFor(mc -> job.isDone(), 1200);
+            job.join();
+            var reopened = MapLevel.saved(folder);
+            try {
+                for (var key : keys) if (!Arrays.equals(reopened.savedMap().read(key), pixels))
+                    throw new AssertionError("Lost tile on close " + key + " async=" + async);
+            } finally {
+                reopened.close();
+            }
+        }
     }
 
     @Override public void runTest(ClientGameTestContext ctx) {
@@ -220,6 +273,7 @@ public final class ReliefSavedTerrainTest implements FabricClientGameTest {
             if (!ctx.computeOnClient(mc -> sample(false, start) && !mc.level.getChunkSource().hasChunk(CENTER>>4,CENTER>>4)
                     && saved(keyAt(CENTER*3,CENTER*3)) == null))
                 throw new AssertionError("Saved coverage, unknown land or client chunk residency changed");
+            if (!ORACLE) compareClose(ctx);
             server.runOnServer(s -> {
                 if (s.overworld().getChunkSource().getChunkNow(CENTER>>4,CENTER>>4) != null)
                     throw new AssertionError("Map reloaded test chunks into the server world");

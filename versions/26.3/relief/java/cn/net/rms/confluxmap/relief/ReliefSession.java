@@ -23,6 +23,8 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 /** Conflux session lifecycle around Diorama's MapLevel, snapshot queue and cave visibility. */
 public final class ReliefSession {
     private static ReliefSession current;
+    private static final java.util.Map<Path, java.util.concurrent.CompletableFuture<Void>> closing = new java.util.HashMap<>();
+    private final Path dir;
     private static final int SWEEP_TICKS = 40;
     private final ClientLevel level;
     private final MapWorld owner;
@@ -38,13 +40,24 @@ public final class ReliefSession {
         this.level = level;
         this.owner = owner;
         var session = owner.session();
-        Path dir = FabricLoader.getInstance().getGameDir().resolve("confluxmap/cache")
+        dir = FabricLoader.getInstance().getGameDir().resolve("confluxmap/cache")
             .resolve(session.world().serverId()).resolve(session.world().worldId())
             .resolve(session.dimension().fileName()).resolve("relief");
         var roof = level.dimensionType().hasCeiling() ? level.getMinY() + level.dimensionType().logicalHeight() : MapLevel.NO_ROOF;
-        this.map = new MapLevel(level.getMinY(), level.getMaxY() + 1, roof, dir);
+        var previous = closing.remove(dir);
+        if (previous != null) previous.join();
+        this.map = new MapLevel(level.getMinY(), level.getMaxY() + 1, roof, dir, savedFacings(config));
         this.sight = new CaveSight(level);
         configure(config, true);
+    }
+
+    private static java.util.EnumSet<Facing> savedFacings(ConfluxConfig config) {
+        var set = java.util.EnumSet.noneOf(Facing.class);
+        if (config.reliefSaveNorth) set.add(Facing.NORTH);
+        if (config.reliefSaveEast) set.add(Facing.EAST);
+        if (config.reliefSaveSouth) set.add(Facing.SOUTH);
+        if (config.reliefSaveWest) set.add(Facing.WEST);
+        return set;
     }
 
     public static void initialize() {
@@ -82,11 +95,28 @@ public final class ReliefSession {
     }
 
     public static void close() {
+        leaveWorld();
+        pendingWrites().join();
+        closing.clear();
+    }
+
+    public static java.util.concurrent.CompletableFuture<Void> pendingWrites() {
+        return java.util.concurrent.CompletableFuture.allOf(closing.values().toArray(java.util.concurrent.CompletableFuture[]::new));
+    }
+
+    private static void leaveWorld() {
         if (current != null) {
+            long started = System.nanoTime();
             if (current.savedChunks != null) current.savedChunks.stop();
             current.map.saveSeen();
             current.hud.close();
-            current.map.close();
+            var path = current.dir;
+            closing.values().removeIf(java.util.concurrent.CompletableFuture::isDone);
+            closing.put(path, current.map.retire().whenComplete((ignored, error) -> {
+                if (error != null) Diorama.LOGGER.error("Failed to finish 2.5D map writes", error);
+                else Diorama.LOGGER.info("2.5D cache finished in {} ms", (System.nanoTime()-started)/1_000_000);
+            }));
+            Diorama.LOGGER.info("2.5D map detached in {} ms", (System.nanoTime()-started)/1_000_000);
             Projection.setFacing(Facing.NORTH);
             current = null;
         }
@@ -96,26 +126,28 @@ public final class ReliefSession {
         if (current != null) current.changes.put(key(x, z), null);
     }
 
-    /** Mirrors Diorama MapSession.chunkLoaded. The eight older snapshots may lack this neighbour's biome palette. */
+    /** A full packet can replace an existing biome palette as well as fill a missing one. */
     public static void chunkLoaded(int cx, int cz) {
         if (current == null) return;
         dirty(cx, cz);
-        current.refreshTintBorders(cx, cz, false);
+        current.refreshTintBorders(cx, cz);
     }
 
     public static void biomesChanged(int cx, int cz) {
         if (current == null || !current.level.getChunkSource().hasChunk(cx, cz)) return;
         dirty(cx, cz);
-        current.refreshTintBorders(cx, cz, true);
+        current.refreshTintBorders(cx, cz);
     }
 
-    private void refreshTintBorders(int cx, int cz, boolean replaced) {
+    private void refreshTintBorders(int cx, int cz) {
         int reach = ChunkSnapshot.BIOME_REACH;
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 if (dx == 0 && dz == 0) continue;
                 var neighbour = map.worldChunk(cx + dx, cz + dz);
-                if (neighbour == null || (!replaced && neighbour.hasBiomesAround(-dx, -dz))) continue;
+                if (neighbour == null) continue;
+                // Presence alone says nothing about which palette this snapshot blended.
+                // Coalesce full and biome-only packets in the same per-chunk change box.
                 int x = neighbour.chunkX << 4;
                 int z = neighbour.chunkZ << 4;
                 merge(dx < 0 ? x + 16 - reach : x, level.getMinY(), dz < 0 ? z + 16 - reach : z,
@@ -169,7 +201,7 @@ public final class ReliefSession {
     public static void tick(Minecraft mc) {
         var mod = ConfluxMapClient.get();
         MapWorld owner = mod.mapWorlds().current();
-        if (current != null && (current.owner != owner || current.level != mc.level || !mod.companionSession().worldMapAllowed())) close();
+        if (current != null && (current.owner != owner || current.level != mc.level || !mod.companionSession().worldMapAllowed())) leaveWorld();
         if (owner == null || mc.player == null || mc.level == null || !mod.companionSession().worldMapAllowed() || mc.gui.overlay() != null) return;
         if (current == null) current = new ReliefSession(mc.level, owner, mod.config());
         current.update(mc, mod.config());
@@ -186,6 +218,7 @@ public final class ReliefSession {
         }
         if (!initial && !gpu && config.reliefGpuBaking && GpuBakeCheck.failed()) GpuBakeCheck.retry();
         gpu = config.reliefGpuBaking;
+        map.savedFacings(savedFacings(config));
         map.setFogOfWar(config.reliefFogOfWar);
         map.setDepthCaves(true);
     }

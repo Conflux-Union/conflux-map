@@ -62,7 +62,6 @@ public final class ReliefViewport implements AutoCloseable {
         map.takeFinished(3);
         renderer.draw(gui,map,view);
         renderer.drawPreview = null;
-        ReliefPngExport.drawStatus(gui, map, camera.width(), camera.height());
     }
 
     public ReliefMap.Point pick(double x,double y) {
@@ -113,10 +112,9 @@ public final class ReliefViewport implements AutoCloseable {
         return new int[]{Math.round(view.screenX(u,v)), Math.round(view.screenY(u,v))};
     }
 
-    public void export(MapExportBounds bounds) {
-        if (view != null && owner != null && owner == ReliefSession.map()) {
-            ReliefPngExport.start(owner, view, bounds);
-        }
+    public ReliefPngExport exportRequest() {
+        return view != null && owner != null && owner == ReliefSession.map()
+            ? new ReliefPngExport(owner, view) : null;
     }
 
     @Override public void close() {

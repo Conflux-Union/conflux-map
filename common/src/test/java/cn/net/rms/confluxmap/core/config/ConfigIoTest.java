@@ -44,6 +44,10 @@ class ConfigIoTest {
         var config = io.load();
         assertTrue(config.reliefAutoRange && config.reliefFancy && config.reliefOutlines && config.reliefRoundedFog);
         assertTrue(config.reliefFillFromSave);
+        assertTrue(config.reliefSaveNorth);
+        assertFalse(config.reliefSaveEast || config.reliefSaveSouth || config.reliefSaveWest);
+        config.reliefSaveNorth = false;
+        config.reliefSaveEast = config.reliefSaveWest = true;
         assertFalse(config.reliefDefaultView);
         assertTrue(config.minimapFollowRelief);
         assertFalse(config.minimapRelief);
@@ -71,6 +75,8 @@ class ConfigIoTest {
         assertTrue(saved.minimapRelief);
         assertFalse(saved.reliefAutoRange);
         assertFalse(saved.reliefFillFromSave);
+        assertFalse(saved.reliefSaveNorth || saved.reliefSaveSouth);
+        assertTrue(saved.reliefSaveEast && saved.reliefSaveWest);
         assertTrue(saved.reliefCaves && saved.reliefFogOfWar);
         assertFalse(saved.reliefGpuBaking || saved.reliefFog);
         assertFalse(saved.reliefFancy);

@@ -590,6 +590,20 @@ public final class RegionDiskCache {
         }
     }
 
+    /** Queue a checkpoint behind earlier disk operations without evicting live map data. */
+    public CompletableFuture<Void> checkpoint(final MapWorld world) {
+        return CompletableFuture.runAsync(() -> {
+            if (world.session().token() != token || mapWorlds.current() != world) throw new IllegalStateException("Inactive map cache");
+            for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
+                for (var region : world.store(new MapLayer(type, 0)).allRegions()) {
+                    if (flushIfDirty(region, type).diskVersion() < 0) {
+                        throw new IllegalStateException("Failed to flush " + type + " region " + region.regionX + "," + region.regionZ);
+                    }
+                }
+            }
+        }, io);
+    }
+
     private Path regionFile(final MapLayer.Type type, final int regionX, final int regionZ) {
         return baseDir.resolve(new MapLayer(type, 0).cacheId()).resolve(String.format("r.%d.%d.cfr", regionX, regionZ));
     }

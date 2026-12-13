@@ -151,7 +151,10 @@ public final class MapMemory {
 	static @Nullable MapMemory open(Path folder, boolean keep) {
 		String from = note(folder);
 		// Checked as a label before it's a path: a map can come from someone else's backup.
-		if (from != null && (TileLabel.parse(from) == null || !Files.isDirectory(folder.resolveSibling(from)))) {
+		TileLabel current = TileLabel.parse(folder.getFileName().toString());
+		if (current == null) return null;
+		TileLabel previous = from == null ? null : TileLabel.parse(from);
+		if (previous == null || !current.canShow(previous) || !Files.isDirectory(folder.resolveSibling(from))) {
 			from = null;
 		}
 		if (from == null && !hasTiles(folder)) {
@@ -614,8 +617,16 @@ public final class MapMemory {
 	}
 
 	void close() {
-		this.closed = true;
+		releaseTextures();
+		finishWrites();
+	}
+
+	void finishWrites() {
 		this.store.close();
+	}
+
+	void releaseTextures() {
+		this.closed = true;
 		for (Entry entry : this.tiles.values()) {
 			if (entry.texture != null) {
 				entry.texture.close();

@@ -320,6 +320,10 @@ public final class ConfluxConfig {
     public boolean reliefFancy = true;
     public boolean reliefCaves = false;
     public boolean reliefFillFromSave = true;
+    public boolean reliefSaveNorth = true;
+    public boolean reliefSaveEast;
+    public boolean reliefSaveSouth;
+    public boolean reliefSaveWest;
     public boolean reliefGpuBaking = true;
     public boolean reliefFog = true;
     public boolean reliefFogOfWar = false;
@@ -570,6 +574,10 @@ public final class ConfluxConfig {
         c.reliefFancy = reliefFancy;
         c.reliefCaves = reliefCaves;
         c.reliefFillFromSave = reliefFillFromSave;
+        c.reliefSaveNorth = reliefSaveNorth;
+        c.reliefSaveEast = reliefSaveEast;
+        c.reliefSaveSouth = reliefSaveSouth;
+        c.reliefSaveWest = reliefSaveWest;
         c.reliefGpuBaking = reliefGpuBaking;
         c.reliefFog = reliefFog;
         c.reliefFogOfWar = reliefFogOfWar;

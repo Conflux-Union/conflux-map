@@ -1231,12 +1231,21 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         y += CONTROL_SIZE + CONTROL_GAP;
         mapExportButton = addDrawableChild(new MapIconButton(
             x, y, MAP_EXPORT_ICON, Texts.translatable("confluxmap.screen.map_export.tooltip"),
-            ignored -> exportControls.openMapExport()
+            ignored -> {
+                if (relief == null) exportControls.openMapExport();
+                else {
+                    double halfU = groundWidth() * .5 * scale;
+                    double halfV = groundHeight() * .5 * scale / ReliefMap.Z_SCALE;
+                    double dx = rotation.facing() % 2 == 0 ? halfU : halfV;
+                    double dz = rotation.facing() % 2 == 0 ? halfV : halfU;
+                    exportRegion(MapExportBounds.between((int)Math.floor(centerX-dx), (int)Math.floor(centerZ-dz),
+                        (int)Math.ceil(centerX+dx)-1, (int)Math.ceil(centerZ+dz)-1));
+                }
+            }
         ));
         trackExpansionButton(mapExportButton);
         mapExportButton.active = !mapBrowser.browsing();
         annotationTooltips.put(mapExportButton, "confluxmap.screen.map_export.tooltip");
-        requireFlatMap(mapExportButton);
         y += CONTROL_SIZE + CONTROL_GAP;
         mapImportButton = addDrawableChild(new MapIconButton(
             x, y, MAP_IMPORT_ICON, Texts.translatable("confluxmap.screen.map_import.tooltip"),
@@ -1870,7 +1879,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     void exportRegion(MapExportBounds bounds) {
         if (relief != null) {
-            relief.export(bounds);
+            relief.export(this, bounds);
         } else {
             MinecraftAccess.setScreen(MinecraftClient.getInstance(),
                 new MapExportScreen(this, bounds, MapExportResolution.forLod(currentLod())));

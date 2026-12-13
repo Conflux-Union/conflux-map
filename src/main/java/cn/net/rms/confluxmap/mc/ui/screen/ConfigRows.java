@@ -404,6 +404,10 @@ final class ConfigRows {
                 break;
             case MAP:
                 if (FullscreenMapScreen.supportsRelief()) {
+                    //#if MC==260300
+                    //$$ y = addActionRow(y, "confluxmap.cache.export", () -> MapCacheExportScreen.open(screen),
+                    //$$     cn.net.rms.confluxmap.ConfluxMapClient.get().mapWorlds().current() != null, "confluxmap.cache.no_world");
+                    //#endif
                     y = addSectionRow(y, "confluxmap.screen.config.section.relief");
                     y = addToggleRow(y, "confluxmap.config.relief.default", () -> config.reliefDefaultView, v -> config.reliefDefaultView = v);
                     y = addToggleRow(y, "confluxmap.config.relief.auto_range", () -> config.reliefAutoRange, v -> {
@@ -418,6 +422,10 @@ final class ConfigRows {
                         () -> config.reliefFancy, v -> config.reliefFancy = v,
                         v -> v ? "confluxmap.value.relief.fancy" : "confluxmap.value.relief.fast");
                     y = addToggleRow(y, "confluxmap.config.relief.fill_from_save", () -> config.reliefFillFromSave, v -> config.reliefFillFromSave = v);
+                    y = addToggleRow(y, "confluxmap.config.relief.save_north", () -> config.reliefSaveNorth, v -> config.reliefSaveNorth = v);
+                    y = addToggleRow(y, "confluxmap.config.relief.save_east", () -> config.reliefSaveEast, v -> config.reliefSaveEast = v);
+                    y = addToggleRow(y, "confluxmap.config.relief.save_south", () -> config.reliefSaveSouth, v -> config.reliefSaveSouth = v);
+                    y = addToggleRow(y, "confluxmap.config.relief.save_west", () -> config.reliefSaveWest, v -> config.reliefSaveWest = v);
                     y = addToggleRow(y, "confluxmap.config.relief.caves", () -> config.reliefCaves, v -> config.reliefCaves = v);
             y = addToggleRow(y, "confluxmap.config.relief.gpu", () -> config.reliefGpuBaking, v -> config.reliefGpuBaking = v);
             y = addToggleRow(y, "confluxmap.config.relief.fog", () -> config.reliefFog, v -> config.reliefFog = v);

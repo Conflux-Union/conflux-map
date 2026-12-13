@@ -29,6 +29,7 @@ public final class ReliefModesTest implements FabricClientGameTest {
             server.runCommand("fill 2 70 -10 20 70 10 minecraft:moss_block");
             server.runCommand("tp @p -10.5 71 0.5");
             ctx.runOnClient(mc -> {
+                cfg.reliefSaveWest=true;
                 cfg.reliefDefaultView=true;
                 cfg.reliefCaves=true;
                 cfg.reliefFog=true;
@@ -91,6 +92,10 @@ public final class ReliefModesTest implements FabricClientGameTest {
                 }, 1200);
                 ctx.waitTicks(15);
                 ctx.takeScreenshot("walls-" + facing.id());
+                ctx.runOnClient(mc -> {
+                    if ((ReliefSession.map().savedMap() == null) != (facing == Facing.EAST))
+                        throw new AssertionError("Unexpected persistent store for " + facing);
+                });
                 System.out.println("FACING_WALL " + facing + " x=" + front);
             }
             ctx.runOnClient(mc -> map.onClose());
@@ -106,6 +111,7 @@ public final class ReliefModesTest implements FabricClientGameTest {
             ReliefInteractionTest.voidAndRadar(ctx);
         } finally {
             ctx.runOnClient(mc -> {
+                cfg.reliefSaveWest=before.reliefSaveWest;
                 cfg.reliefDefaultView=before.reliefDefaultView;
                 cfg.reliefCaves=before.reliefCaves;
                 cfg.reliefFog=before.reliefFog;

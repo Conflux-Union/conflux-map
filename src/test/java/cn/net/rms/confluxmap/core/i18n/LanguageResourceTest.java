@@ -335,7 +335,9 @@ class LanguageResourceTest {
             // Every version subproject declares an empty src/main/java, so the marker class is what
             // distinguishes the repository root from a version directory on the way up.
             if (Files.exists(candidate.resolve("cn/net/rms/confluxmap/ConfluxMapClient.java"))) {
-                return List.of(candidate, current.resolve("common/src/main/java"));
+                // The 26.3-specific screens use native widgets and ship the same language files.
+                return List.of(candidate, current.resolve("common/src/main/java"),
+                    current.resolve("versions/26.3/relief/java/cn/net/rms/confluxmap/mc/ui"));
             }
             current = current.getParent();
         }
