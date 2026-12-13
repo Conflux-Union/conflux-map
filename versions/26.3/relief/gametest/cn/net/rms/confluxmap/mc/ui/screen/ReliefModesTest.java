@@ -43,8 +43,10 @@ public final class ReliefModesTest implements FabricClientGameTest {
             ctx.runOnClient(mc -> { cfg.reliefFancy=false; cfg.reliefGpuBaking=true; });
             ctx.waitFor(mc -> GpuBakeCheck.wanted() && TileBaker.fast() && floor(map,-10,0) && floor(map,10,0),2400);
             ctx.takeScreenshot("relief-caves-low-gpu");
+            ReliefInteractionTest.caveDrag(ctx, map, true);
             ctx.runOnClient(mc -> cfg.reliefFogOfWar=true);
             ctx.waitFor(mc -> ReliefSession.map().fogOfWar() && floor(map,-10,0) && !floor(map,10,0),2400);
+            ReliefInteractionTest.caveDrag(ctx, map, false);
             ctx.takeScreenshot("relief-caves-explored-only");
             ctx.runOnClient(mc -> map.jumpToCoordinates(20000,20000));
             ctx.waitTicks(4);

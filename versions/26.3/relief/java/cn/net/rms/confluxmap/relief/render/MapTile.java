@@ -35,13 +35,24 @@ public final class MapTile {
 
 	/** Read the picking grid off-thread once for the displayed image, even when the mouse keeps moving. */
 	public @Nullable BlockPos savedSpot(TileStore store, TileKey key, double u, double v) {
+		return TileSpots.spot(key, this.spots(store, key).getNow(null), u, v);
+	}
+
+	CompletableFuture<int[]> spots(TileStore store, TileKey key) {
 		if (this.savedSpots == null) {
 			this.savedSpots = CompletableFuture.supplyAsync(() -> store.spots(key));
 		}
-		return TileSpots.spot(key, this.savedSpots.getNow(null), u, v);
+		return this.savedSpots;
+	}
+
+	private int selectionRevision;
+
+	int selectionRevision() {
+		return selectionRevision;
 	}
 
 	void forgetSavedSpots() {
+		this.selectionRevision++;
 		this.savedSpots = null;
 	}
 

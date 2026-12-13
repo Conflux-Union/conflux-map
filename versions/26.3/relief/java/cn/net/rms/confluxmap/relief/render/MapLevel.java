@@ -81,7 +81,7 @@ public final class MapLevel implements ChunkSource {
 		return thread;
 	});
 	/** Finds the ground under lights, beside the bakers: a tile bake never queues behind it. */
-	private static final ExecutorService SURFACES = Executors.newSingleThreadExecutor(task -> {
+	static final ExecutorService SURFACES = Executors.newSingleThreadExecutor(task -> {
 		Thread thread = new Thread(task, "diorama-surface");
 		thread.setDaemon(true);
 		thread.setPriority(Thread.MIN_PRIORITY);

@@ -6,7 +6,11 @@ title: World map
 
 Press `M` to open the fullscreen world map for browsing explored terrain, predicted terrain, and map markers.
 
-On Fabric 26.3, open **View → 2.5D** from any display mode on the live Overworld surface map, or press `V`. Each switch into 2.5D starts at **1×**. The detail range follows the window size, zoom and projected terrain heights. Loaded chunks progressively show block models and resource-pack textures from the map center outwards. Previously mapped, unloaded areas use saved surface heights. Unexplored areas remain blank. Drag to pan, scroll to zoom, and right-click a visible block to set a waypoint. Press `V` to restore the previous view and zoom, or choose a different view from the menu.
+On Fabric 26.3, open **View → 2.5D** from any display mode on the live Overworld surface map, or press `V`. The first visit starts at **1×**. The detail range follows the window size, zoom and projected terrain heights. Loaded chunks progressively show block models and resource-pack textures from the map center outwards. Previously mapped, unloaded areas use saved surface heights. Unexplored areas remain blank. Drag to pan and scroll to zoom. Press `V` again to restore the previous flat view and zoom.
+
+Each dimension remembers the last view during the current session. Flat views and 2.5D keep separate zoom levels. Reopening the map centers it on the player with the tools collapsed and no selection. Leaving the world clears this memory.
+
+Release the right mouse button to show the location menu, including when clicking elsewhere with a menu open. Hold and drag to select whole chunks. The selection and its dimensions in chunks and blocks remain visible after release. In 2.5D both ends must land on visible terrain. Fog without a known position cannot anchor a selection.
 
 Under **Settings → Map → 2.5D view**, you can make this the default view, choose Fancy or Fast shading, and toggle terrain outlines and rounded exploration edges. Turn off automatic detail range to choose a radius of 4–24 chunks around the map center. The initial manual radius is 12 chunks, covering 25×25 chunks.
 

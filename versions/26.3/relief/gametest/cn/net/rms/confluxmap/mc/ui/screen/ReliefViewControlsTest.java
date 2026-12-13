@@ -125,6 +125,7 @@ final class ReliefViewControlsTest {
                     throw new AssertionError("2.5D must keep search available but guard flat-map drawing");
             });
             context.takeScreenshot("view-shortcuts-actions");
+            ReliefInteractionTest.verify(context, map);
         } finally {
             context.runOnClient(client -> cfg.uiTransitionsEnabled = transitions);
         }

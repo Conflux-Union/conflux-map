@@ -1,6 +1,8 @@
 package cn.net.rms.confluxmap.relief;
 
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.export.MapExportBounds;
+import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.core.tile.ReliefMap;
@@ -14,6 +16,7 @@ public final class ReliefViewport implements AutoCloseable {
     private MapViewport renderer = new MapViewport();
     private MapLevel owner;
     private final TerrainPreview preview = new TerrainPreview();
+    private final ReliefSelection selection = new ReliefSelection();
     private MapViewport.View view;
 
     public void draw(GuiGraphicsExtractor gui, ReliefMap.Camera camera, ColumnStore store, TileService tiles,
@@ -23,6 +26,7 @@ public final class ReliefViewport implements AutoCloseable {
             renderer.close();
             renderer = new MapViewport();
             preview.close();
+            selection.close();
             view = null;
             owner = map;
         }
@@ -69,5 +73,12 @@ public final class ReliefViewport implements AutoCloseable {
         }
         return view.layer() == TileKey.SURFACE ? preview.pick(u,v) : null;
     }
-    @Override public void close() { renderer.close(); preview.close(); }
+    public int[] drawSelection(GuiGraphicsExtractor gui, MapExportBounds bounds, int grid, int fill, int border) {
+        if (view == null || owner == null || owner != ReliefSession.map()) return null;
+        selection.draw(view.canvas(gui), owner, view, renderer.preview, bounds, Argb.toAbgr(grid),
+            Argb.toAbgr(fill), Argb.toAbgr(border));
+        return bounds == null || selection.labelX() < 0 ? null : new int[]{selection.labelX(), selection.labelY()};
+    }
+
+    @Override public void close() { renderer.close(); preview.close(); selection.close(); }
 }

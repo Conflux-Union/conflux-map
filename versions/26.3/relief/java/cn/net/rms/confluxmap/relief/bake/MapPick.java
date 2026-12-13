@@ -31,6 +31,7 @@ public final class MapPick {
 	private final int base;
 	private final int rockLimit;
 	private final boolean raised;
+	private @Nullable CaveCut tileCut;
 	/** A cave slice in the depth look; see {@link TileBaker#depthLook}. */
 	private final boolean depthLook;
 	/** Builds above an ordinary world's top, as the baker has them; null when no ray starts up there. */
@@ -77,6 +78,17 @@ public final class MapPick {
 		this.tall = this.cave || this.roofless || fromWorldTop ? null : TallChunks.around(tile, source, this.startY);
 	}
 
+	/** Share the slice's walkable cut across a batch of rays. Single clicks only need a narrow strip. */
+	public MapPick prepareTile() {
+		if (this.raised && this.tileCut == null) {
+			this.tileCut = new CaveCut(this.reader, this.base, (int) this.tile.minU(),
+				(int) Math.floor(Projection.zAt(this.tile.minV(), this.limitY)) - 2,
+				(int) (this.tile.minU() + this.tile.units()) - 1,
+				(int) Math.floor(Projection.zAt(this.tile.minV() + this.tile.units(), this.startY)) + 1);
+		}
+		return this;
+	}
+
 	/**
 	 * Lets rays through chunks the map has no data for above where the saved tile's rays stood,
 	 * as the baker does (see {@link TileSpots#passedWhenSaved}). Sky view only.
@@ -112,7 +124,10 @@ public final class MapPick {
 		double tMaxY = 1 / sin;
 		double tMaxZ = (z0 - bz) / cos;
 		boolean skippingRock = this.cave || this.roofless;
-		CaveCut cut = this.raised ? new CaveCut(this.reader, this.base, x, (int) Math.floor((v + this.limitY * cos) / sin) - 2, x, bz + 1) : null;
+		CaveCut cut = this.tileCut;
+		if (this.raised && cut == null) {
+			cut = new CaveCut(this.reader, this.base, x, (int) Math.floor((v + this.limitY * cos) / sin) - 2, x, bz + 1);
+		}
 		while (by >= this.limitY && !(skippingRock && by < this.rockLimit)) {
 			if (cut != null && by >= cut.at(x, bz)) {
 				// Cut away: rock, as the baker has it.

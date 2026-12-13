@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.export.MapExportBounds;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.core.tile.ReliefMap;
@@ -21,6 +22,13 @@ final class ReliefMapView implements AutoCloseable {
     ReliefMap.Point pick(double x, double y) {
         //#if MC==260300
         //$$ return viewport.pick(x,y);
+        //#else
+        return null;
+        //#endif
+    }
+    int[] drawSelection(GuiDraw draw, MapExportBounds bounds, int grid, int fill, int border) {
+        //#if MC==260300
+        //$$ return viewport.drawSelection(draw.context(), bounds, grid, fill, border);
         //#else
         return null;
         //#endif

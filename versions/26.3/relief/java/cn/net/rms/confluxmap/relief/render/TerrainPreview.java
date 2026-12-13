@@ -106,6 +106,9 @@ public final class TerrainPreview implements AutoCloseable {
         Tile t = tile(u,v);
         return known(u,v) ? new ReliefMap.Point((int)Math.floor(u),t.z[index(u,v)]) : null;
     }
+    int groundZ(double u, double v) {
+        return known(u, v) ? lastTile.z[index(u, v)] : Integer.MIN_VALUE;
+    }
     long revision() { return revision; }
     @Override public void close() { tiles.values().forEach(Tile::close); tiles.clear(); lastTile = null; }
 }
