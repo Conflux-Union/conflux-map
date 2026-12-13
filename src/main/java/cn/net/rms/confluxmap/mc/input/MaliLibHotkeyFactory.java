@@ -23,6 +23,7 @@ final class MaliLibHotkeyFactory {
     }
 
     static KeybindSettings settingsFor(final KeybindAction action) {
+        if (action.mapOnly()) return pressSettings(KeybindSettings.Context.GUI);
         return pressSettings(action == KeybindAction.OPEN_MAP
             ? KeybindSettings.Context.ANY
             : KeybindSettings.Context.INGAME

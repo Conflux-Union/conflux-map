@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 final class KeybindActionTest {
     @Test
     void sharedRegistryContainsEveryExistingActionWithUniqueBackendKeys() {
-        assertEquals(11, KeybindAction.values().length);
+        assertEquals(18, KeybindAction.values().length);
         assertEquals(
             Set.of(
                 "toggle_minimap",
@@ -37,6 +37,13 @@ final class KeybindActionTest {
                 "toggle_local_waypoints",
                 "open_config",
                 "cycle_prediction",
+                "map_up",
+                "map_down",
+                "map_left",
+                "map_right",
+                "map_zoom_out",
+                "map_zoom_in",
+                "map_dimension",
                 "reload_prediction"
             ),
             Arrays.stream(KeybindAction.values())
@@ -104,7 +111,7 @@ final class KeybindActionTest {
             assertTrue(settings.getAllowExtraKeys(), action.configName());
             assertSame(KeyAction.PRESS, settings.getActivateOn(), action.configName());
             assertSame(
-                action == KeybindAction.OPEN_MAP
+                action.mapOnly() ? KeybindSettings.Context.GUI : action == KeybindAction.OPEN_MAP
                     ? KeybindSettings.Context.ANY
                     : KeybindSettings.Context.INGAME,
                 settings.getContext(),

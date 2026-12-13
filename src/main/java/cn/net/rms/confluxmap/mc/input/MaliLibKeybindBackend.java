@@ -23,6 +23,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Objects;
 import net.fabricmc.loader.api.FabricLoader;
@@ -38,6 +39,7 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
     private final IKeybind configScreenKeybind;
     private final IKeybind openMapKeybind;
     private final List<ConfigHotkey> hotkeys;
+    private final EnumMap<KeybindAction, IKeybind> mapKeys = new EnumMap<>(KeybindAction.class);
     private boolean configScreenRegistered;
     private String configScreenStorageKey = "";
 
@@ -65,19 +67,31 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         IKeybind detectedOpenMapKeybind = null;
         for (final KeybindAction action : KeybindAction.values()) {
             final ConfigHotkey hotkey = MaliLibHotkeyFactory.create(action);
+            orderedHotkeys.add(hotkey);
+            if (action.mapOnly()) {
+                mapKeys.put(action, hotkey.getKeybind());
+                continue;
+            }
             hotkey.getKeybind().setCallback((keyAction, keybind) -> {
                 if (shouldDeferToVanillaDebugShortcut(keybind)) {
                     return false;
                 }
                 return actionHandler.trigger(action);
             });
-            orderedHotkeys.add(hotkey);
             if (action == KeybindAction.OPEN_MAP) {
                 detectedOpenMapKeybind = hotkey.getKeybind();
             }
         }
         openMapKeybind = Objects.requireNonNull(detectedOpenMapKeybind, "open map hotkey");
         hotkeys = Collections.unmodifiableList(orderedHotkeys);
+    }
+
+    boolean matchesMapKey(final KeybindAction action, final int key) {
+        return mapChordContains(action, key) && mapKeys.get(action).isKeybindHeld();
+    }
+
+    boolean mapChordContains(final KeybindAction action, final int key) {
+        return mapKeys.get(action).getKeys().contains(key);
     }
 
     private static boolean shouldDeferToVanillaDebugShortcut(final IKeybind keybind) {

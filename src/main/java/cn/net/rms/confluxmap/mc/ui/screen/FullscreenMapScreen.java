@@ -4,6 +4,7 @@ import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.bridge.GameBridge;
 import cn.net.rms.confluxmap.bridge.PlayerView;
 import cn.net.rms.confluxmap.compat.Ids;
+import cn.net.rms.confluxmap.compat.Keys;
 import cn.net.rms.confluxmap.compat.MinecraftAccess;
 import cn.net.rms.confluxmap.compat.MouseButtons;
 import cn.net.rms.confluxmap.compat.Texts;
@@ -62,6 +63,7 @@ import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
 import cn.net.rms.confluxmap.core.waypoint.DimensionScale;
 import cn.net.rms.confluxmap.core.waypoint.WaypointService;
 import cn.net.rms.confluxmap.core.waypoint.WaypointStore;
+import cn.net.rms.confluxmap.mc.input.KeybindAction;
 import cn.net.rms.confluxmap.mc.net.ChunkLoadStateClient;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import cn.net.rms.confluxmap.mc.net.shared.SharedWaypointClient;
@@ -242,6 +244,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     /** Null when MaliLib owns the binding and closes this screen through the shared action handler. */
     private final KeyBinding openMapKey;
+    private final MapKeyboard keyboard = new MapKeyboard();
     final GameBridge gameBridge;
     private final MapWorldService mapWorlds;
     private final TileService tiles;
@@ -497,7 +500,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
 
     void rebuildWaypointControls() {
-        clearChildren();
+        clearMapWidgets();
         expansionButtons.clear();
         sharedAvailability = viewSharedAvailability();
         localVisibilityButton = null;
@@ -1250,6 +1253,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     @Override
     public void removed() {
+        keyboard.reset();
         if (coordinateJump == null) {
             detachMapScreen();
         }
@@ -1273,6 +1277,31 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
     }
 
+    private boolean navigable(final ButtonWidget button) {
+        if (!button.active || !Widgets.isVisible(button)) return false;
+        final var retiring = toolPanel.retiring();
+        if (retiring != null && retiring.buttons().stream().anyMatch(entry -> entry.button() == button)) {
+            return false;
+        }
+        if (locationMenu.isOpen()) return locationMenu.ownsTooltipWidget(button);
+        return !annotations.isColorMenuOpen() || annotationColorMenuBounds == null
+            || annotationColorMenuBounds.contains(Widgets.x(button), Widgets.y(button));
+    }
+
+    private void focusNextButton(final boolean reverse) {
+        final List<ButtonWidget> buttons = new ArrayList<>();
+        for (final var child : children()) {
+            if (child instanceof ButtonWidget button && navigable(button)) buttons.add(button);
+        }
+        if (buttons.isEmpty()) return;
+        final int current = buttons.indexOf(getFocused());
+        //#if MC<11904
+        // Old widgets toggle their own focus bit when traversed.
+        if (getFocused() instanceof ButtonWidget old && old.isFocused()) old.changeFocus(!reverse);
+        //#endif
+        setInitialFocus(buttons.get(MapKeyboard.nextIndex(current, buttons.size(), reverse)));
+    }
+
     @Override
     //#if MC>=12109
     //$$ public boolean keyPressed(final KeyInput input) {
@@ -1288,6 +1317,26 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
     //#endif
         regionSelection = null;
+        if ((modifiers & (Keys.MOD_CONTROL | Keys.MOD_SUPER)) != 0) keyboard.cancelShift();
+        final boolean enter = keyCode == Keys.ENTER || keyCode == Keys.KP_ENTER;
+        if (keyCode == Keys.TAB || enter) {
+            keyboard.cancelShift();
+            final boolean reverse = (modifiers & Keys.MOD_SHIFT) != 0;
+            if (selectors.navigate(enter, reverse)) return true;
+            if (!enter) {
+                focusNextButton(reverse);
+                return true;
+            }
+            if (getFocused() instanceof ButtonWidget button && navigable(button)) {
+                //#if MC>=12109
+                //$$ button.keyPressed(input);
+                //#else
+                button.keyPressed(keyCode, scanCode, modifiers);
+                //#endif
+                locationMenu.performPendingLocationAction();
+            }
+            return true;
+        }
         if (regionSelectDragging && keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE) {
             regionSelectDragging = false;
             regionSelectPress = false;
@@ -1359,10 +1408,54 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return true;
         }
         //#if MC>=12109
+        //$$ final KeybindAction action = ConfluxMapClient.get().keybinds().mapAction(input, controlDown);
+        //#else
+        final KeybindAction action = ConfluxMapClient.get().keybinds().mapAction(keyCode, scanCode, controlDown);
+        //#endif
+        if (action != null && canNavigateMap()) {
+            if (keyboard.press(action, keyCode, System.nanoTime()) && action == KeybindAction.MAP_DIMENSION) {
+                selectors.cycleDimension();
+            }
+            return true;
+        }
+        //#if MC>=12109
         //$$ return super.keyPressed(input);
         //#else
         return super.keyPressed(keyCode, scanCode, modifiers);
         //#endif
+    }
+
+    @Override
+    //#if MC>=12109
+    //$$ public boolean keyReleased(final KeyInput input) {
+    //$$     return releaseMapKey(input.key()) || super.keyReleased(input);
+    //#else
+    public boolean keyReleased(final int keyCode, final int scanCode, final int modifiers) {
+        return releaseMapKey(keyCode) || super.keyReleased(keyCode, scanCode, modifiers);
+    //#endif
+    }
+
+    private boolean releaseMapKey(final int key) {
+        final var bindings = ConfluxMapClient.get().keybinds();
+        return keyboard.release(key, action -> bindings.mapChordContains(action, key));
+    }
+
+    private boolean canNavigateMap() {
+        return !isClosing() && !selectors.dropdownOpen() && !locationMenu.isOpen()
+            && !annotations.isColorMenuOpen() && !exportControls.selecting()
+            && coordinateJump == null && embeddedLayout == null;
+    }
+
+    private void updateKeyboard() {
+        if (!canNavigateMap() || !MinecraftClient.getInstance().isWindowFocused()) {
+            keyboard.reset();
+            return;
+        }
+        final MapKeyboard.Motion motion = keyboard.advance(System.nanoTime());
+        if (motion == null) return;
+        centerX += motion.x() * scale;
+        centerZ += motion.z() * scale;
+        scale = config.clampFullscreenMapScale(scale * Math.pow(ZOOM_STEP, motion.zoomSteps()));
     }
 
     /**
@@ -1832,6 +1925,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         final MatrixStack matrices = draw.matrices();
+        updateKeyboard();
         applyToolGroupFlight();
         final TileService visibleTiles = viewTiles();
         if (mapBrowser.browsing()) {
@@ -3426,6 +3520,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     void clearMapWidgets() {
+        setFocused(null);
         //#if MC>=260100
         //$$ clearWidgets();
         //#else

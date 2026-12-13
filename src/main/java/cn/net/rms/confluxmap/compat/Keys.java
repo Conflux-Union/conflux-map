@@ -16,6 +16,15 @@ package cn.net.rms.confluxmap.compat;
  */
 public final class Keys {
     //#if MC>=260300
+    //$$ public static final int R = InputConstants.KEY_R;
+    //$$ public static final int TAB = InputConstants.KEY_TAB;
+    //$$ public static final int SPACE = InputConstants.KEY_SPACE;
+    //$$ public static final int A = InputConstants.KEY_A;
+    //$$ public static final int W = InputConstants.KEY_W;
+    //$$ public static final int S = InputConstants.KEY_S;
+    //$$ public static final int D = InputConstants.KEY_D;
+    //$$ public static final int LEFT_SHIFT = InputConstants.KEY_LSHIFT;
+    //$$ public static final int RIGHT_SHIFT = InputConstants.KEY_RSHIFT;
     //$$ public static final int B = InputConstants.KEY_B;
     //$$ public static final int COMMA = InputConstants.KEY_COMMA;
     //$$ public static final int DIGIT_1 = InputConstants.KEY_1;
@@ -47,6 +56,15 @@ public final class Keys {
     //$$ public static final int MOD_SHIFT = InputConstants.MOD_SHIFT;
     //$$ public static final int MOD_SUPER = InputConstants.MOD_SUPER;
     //#else
+    public static final int R = org.lwjgl.glfw.GLFW.GLFW_KEY_R;
+    public static final int TAB = org.lwjgl.glfw.GLFW.GLFW_KEY_TAB;
+    public static final int SPACE = org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE;
+    public static final int A = org.lwjgl.glfw.GLFW.GLFW_KEY_A;
+    public static final int W = org.lwjgl.glfw.GLFW.GLFW_KEY_W;
+    public static final int S = org.lwjgl.glfw.GLFW.GLFW_KEY_S;
+    public static final int D = org.lwjgl.glfw.GLFW.GLFW_KEY_D;
+    public static final int LEFT_SHIFT = org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SHIFT;
+    public static final int RIGHT_SHIFT = org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_SHIFT;
     public static final int B = org.lwjgl.glfw.GLFW.GLFW_KEY_B;
     public static final int COMMA = org.lwjgl.glfw.GLFW.GLFW_KEY_COMMA;
     public static final int DIGIT_1 = org.lwjgl.glfw.GLFW.GLFW_KEY_1;

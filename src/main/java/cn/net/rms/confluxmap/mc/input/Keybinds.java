@@ -20,6 +20,9 @@ import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
+//#if MC>=12109
+//$$ import net.minecraft.client.input.KeyInput;
+//#endif
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import cn.net.rms.confluxmap.compat.Keys;
@@ -73,6 +76,8 @@ public final class Keybinds {
             ConfluxMapMod.LOGGER.info("MaliLib detected; Conflux Map hotkeys are registered with MaliLib");
         } else {
             for (final KeybindAction action : KeybindAction.values()) {
+                // Registering duplicate WASD bindings would shadow gameplay movement on older versions.
+                if (action.mapOnly() && action != KeybindAction.MAP_DIMENSION) continue;
                 vanillaBindings.put(action, registerTranslation(action.translationKey(), action.vanillaDefaultKey()));
             }
             actionHandler = new KeybindActionHandler(
@@ -135,7 +140,64 @@ public final class Keybinds {
 
     /** Executes one action programmatically; the public API routes its screen actions through here. */
     public boolean trigger(final KeybindAction action) {
-        return actionHandler.trigger(action);
+        return !action.mapOnly() && actionHandler.trigger(action);
+    }
+
+    /** Only the fullscreen screen consumes these events. Never poll or drain player movement. */
+    //#if MC>=12109
+    //$$ public KeybindAction mapAction(final KeyInput input, final boolean controlDown) {
+    //$$     final int key = input.key();
+    //#else
+    public KeybindAction mapAction(final int key, final int scanCode, final boolean controlDown) {
+    //#endif
+        if (controlDown && maliLibBackend == null) return null;
+        for (final KeybindAction action : KeybindAction.values()) {
+            if (!action.mapOnly()) continue;
+            if (maliLibBackend != null) {
+                if (maliLibBackend.matchesMapKey(action, key)) return action;
+                continue;
+            }
+            final KeyBinding binding = mapBinding(action);
+            //#if MC>=12109
+            //$$ if (binding.matchesKey(input)) return action;
+            //#else
+            if (binding.matchesKey(key, scanCode)) return action;
+            //#endif
+        }
+        return null;
+    }
+
+    public boolean mapChordContains(final KeybindAction action, final int key) {
+        return maliLibBackend != null && maliLibBackend.mapChordContains(action, key);
+    }
+
+    private KeyBinding mapBinding(final KeybindAction action) {
+        final var options = MinecraftClient.getInstance().options;
+        return switch (action) {
+            //#if MC>=260100
+            //$$ case MAP_UP -> options.keyUp;
+            //$$ case MAP_DOWN -> options.keyDown;
+            //$$ case MAP_LEFT -> options.keyLeft;
+            //$$ case MAP_RIGHT -> options.keyRight;
+            //$$ case MAP_ZOOM_OUT -> options.keyJump;
+            //$$ case MAP_ZOOM_IN -> options.keyShift;
+            //#elseif MC>=11800
+            //$$ case MAP_UP -> options.forwardKey;
+            //$$ case MAP_DOWN -> options.backKey;
+            //$$ case MAP_LEFT -> options.leftKey;
+            //$$ case MAP_RIGHT -> options.rightKey;
+            //$$ case MAP_ZOOM_OUT -> options.jumpKey;
+            //$$ case MAP_ZOOM_IN -> options.sneakKey;
+            //#else
+            case MAP_UP -> options.keyForward;
+            case MAP_DOWN -> options.keyBack;
+            case MAP_LEFT -> options.keyLeft;
+            case MAP_RIGHT -> options.keyRight;
+            case MAP_ZOOM_OUT -> options.keyJump;
+            case MAP_ZOOM_IN -> options.keySneak;
+            //#endif
+            default -> vanillaBindings.get(action);
+        };
     }
 
     private void poll() {
@@ -155,6 +217,7 @@ public final class Keybinds {
             return;
         }
         for (final KeybindAction action : KeybindAction.values()) {
+            if (action.mapOnly()) continue;
             final KeyBinding binding = vanillaBindings.get(action);
             while (binding.wasPressed()) {
                 actionHandler.trigger(action);
