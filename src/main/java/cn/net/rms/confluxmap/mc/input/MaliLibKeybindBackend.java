@@ -94,6 +94,10 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         return mapKeys.get(action).getKeys().contains(key);
     }
 
+    int mapChordSize(final KeybindAction action) {
+        return mapKeys.get(action).getKeys().size();
+    }
+
     private static boolean shouldDeferToVanillaDebugShortcut(final IKeybind keybind) {
         final MinecraftClient client = MinecraftClient.getInstance();
         final int debugModifierKey = debugModifierKey(client);

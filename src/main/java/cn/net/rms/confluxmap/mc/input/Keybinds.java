@@ -151,10 +151,18 @@ public final class Keybinds {
     public KeybindAction mapAction(final int key, final int scanCode, final boolean controlDown) {
     //#endif
         if (controlDown && maliLibBackend == null) return null;
+        KeybindAction matched = null;
+        int matchedKeys = -1;
         for (final KeybindAction action : KeybindAction.values()) {
             if (!action.mapOnly()) continue;
             if (maliLibBackend != null) {
-                if (maliLibBackend.matchesMapKey(action, key)) return action;
+                if (maliLibBackend.matchesMapKey(action, key)) {
+                    final int chordSize = maliLibBackend.mapChordSize(action);
+                    if (chordSize > matchedKeys) {
+                        matched = action;
+                        matchedKeys = chordSize;
+                    }
+                }
                 continue;
             }
             final KeyBinding binding = mapBinding(action);
@@ -164,7 +172,7 @@ public final class Keybinds {
             if (binding.matchesKey(key, scanCode)) return action;
             //#endif
         }
-        return null;
+        return matched;
     }
 
     public boolean mapChordContains(final KeybindAction action, final int key) {
