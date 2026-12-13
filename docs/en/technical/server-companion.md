@@ -14,6 +14,12 @@ Installing the server companion enables server-wide real-terrain corrections, a 
 !!! info "Independent Upgrades & Differential Sync"
     Client and server versions can be upgraded independently: matching prediction algorithms use compact differential updates, differing algorithms fall back to full-data updates, and older-protocol clients always retain the basic map service.
 
+## Chunk timing samples
+
+The Fabric companion offers [Chunk performance](../features/world-map.md) to players with permission level 2 or higher at login and checks permission during the subscription. Paper does not provide timings.
+
+Each viewer subscribes to up to 64 × 64 chunks near the map center. Viewers in one dimension share samples. Profiling never loads chunks and stops when the last viewer leaves. Samples cover chunk, entity and block entity ticks. Passengers count toward their vehicle’s chunk. Global scheduling, networking and saving are outside these measurements, so the sum will differ from server MSPT.
+
 ## Special World Generators
 
 Servers running [quadra-gen](https://github.com/Fallen-Breath/quadra-gen) are detected automatically: with the companion installed, the predicted map follows its four per-quadrant world styles (natural terrain, flat glass, biome void, and empty void) instead of drawing natural terrain everywhere. The same applies in singleplayer when `quadra-gen` manages the world.

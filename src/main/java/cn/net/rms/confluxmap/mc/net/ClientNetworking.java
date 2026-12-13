@@ -14,6 +14,7 @@ import cn.net.rms.confluxmap.core.net.QuadraLayoutS2C;
 import cn.net.rms.confluxmap.core.net.HelloC2S;
 import cn.net.rms.confluxmap.core.net.HelloPolicyS2C;
 import cn.net.rms.confluxmap.core.net.LoadStateDeltaS2C;
+import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
 import cn.net.rms.confluxmap.core.net.MapCapabilitiesS2C;
 import cn.net.rms.confluxmap.core.net.MapCompatibilityS2C;
 import cn.net.rms.confluxmap.core.net.MapFullSyncManifestS2C;
@@ -52,12 +53,18 @@ public final class ClientNetworking {
     public static final Identifier CHANNEL = Ids.of(Proto.CHANNEL_ID);
 
     private final CompanionSession session;
+    private final ChunkTimingClient timings;
+
+    public ChunkTimingClient timings() {
+        return timings;
+    }
     private volatile MapSyncClient mapSync;
     private volatile ChunkLoadStateClient chunkLoadStates;
     private volatile ServerPlayerRadarState playerRadar;
 
     public ClientNetworking(final CompanionSession session) {
         this.session = session;
+        timings = new ChunkTimingClient(session, this);
     }
 
     public void register() {
@@ -134,6 +141,8 @@ public final class ClientNetworking {
             if (sync != null) {
                 sync.onRegionInvalidation(invalidation);
             }
+        } else if (msg instanceof final TimingSnapshotS2C snapshot) {
+            timings.accept(snapshot);
         } else if (msg instanceof final LoadStateDeltaS2C delta) {
             final ChunkLoadStateClient loadStates = chunkLoadStates;
             if (loadStates != null) {
@@ -173,6 +182,7 @@ public final class ClientNetworking {
             if (current != null && current != handler) {
                 return;
             }
+            timings.reset();
             session.reset();
             final MapSyncClient sync = mapSync;
             if (sync != null) {

@@ -56,6 +56,7 @@ final class UiResourceThemeTest {
             "annotation_redo.png",
             "annotation_select.png",
             "annotation_undo.png",
+            "chunk_timings.png",
             "chunk_load_state.png",
             "chunk_load_state_off.png",
             "group_actions.png",

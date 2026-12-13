@@ -51,7 +51,13 @@ public final class ConfluxMapCompanion {
     private volatile UUID instanceId;
     private volatile RegionSummaryService summaries;
     private volatile DatapackLangService datapackLangs;
+    private final ChunkTimingService chunkTimings = new ChunkTimingService();
     private volatile ChunkLoadStateService chunkLoadStates;
+
+    public ChunkTimingService chunkTimings() {
+        return chunkTimings;
+    }
+
     private volatile SharedWaypointService sharedWaypoints;
     private record LocalLoadStates(MinecraftServer server,
         java.util.List<cn.net.rms.confluxmap.core.model.DimensionId> dimensions) {}
@@ -150,6 +156,7 @@ public final class ConfluxMapCompanion {
 
     private void onServerTick(final MinecraftServer server) {
         activateIfNeeded(server);
+        chunkTimings.tick();
         final RegionSummaryService current = summaries;
         if (current != null && isEnabled()) {
             current.tick(server);
@@ -224,6 +231,7 @@ public final class ConfluxMapCompanion {
         if (currentWebMap != null) {
             currentWebMap.close();
         }
+        chunkTimings.clear();
         sharedWaypointNetworking.onServerStopping();
         if (!runtime.isActive()) {
             return;
