@@ -565,7 +565,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         annotationTooltips.put(settingsButton, "confluxmap.screen.config.title");
         waypointControlsBottom = y + CONTROL_SIZE;
         controlsDisplayMode = displayMode();
-        controlsLoadStateAvailable = displayModeAvailable(FullscreenDisplayMode.CHUNK_LOAD_STATE);
+        controlsLoadStateAvailable = chunkLoadStates.available();
         controlsBiomeAvailable = displayModeAvailable(FullscreenDisplayMode.BIOME);
 
         final FullscreenMapToolPanel.Group openGroup = toolPanel.openGroup();
@@ -1123,7 +1123,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private boolean displayModeAvailable(final FullscreenDisplayMode mode) {
         return switch (mode) {
             case TERRAIN -> true;
-            case CHUNK_LOAD_STATE -> viewingLiveSession() && chunkLoadStates.available();
+            case CHUNK_LOAD_STATE -> viewingLiveSession();
             case BIOME -> companion.biomeMapAllowed();
         };
     }
@@ -1148,7 +1148,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             chunkLoadStates.reset();
         }
         if (controlsDisplayMode != displayMode()
-            || controlsLoadStateAvailable != displayModeAvailable(FullscreenDisplayMode.CHUNK_LOAD_STATE)
+            || controlsLoadStateAvailable != chunkLoadStates.available()
             || controlsBiomeAvailable != displayModeAvailable(FullscreenDisplayMode.BIOME)) {
             rebuildWaypointControls();
             return;
@@ -1883,7 +1883,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         infoLabels.drawLayerLabel(draw);
         infoLabels.drawPredictionLabel(draw);
         infoLabels.drawServerSyncLabel(draw);
-        if (loadStateMode()) {
+        if (loadStateOverlay.showLevels()) {
             loadStateOverlay.drawChunkLoadStateLegend(draw);
         }
         infoLabels.drawScaleLabel(draw);
@@ -2000,7 +2000,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     FullscreenDisplayMode displayMode() {
         if (config.fullscreenDisplayMode == FullscreenDisplayMode.CHUNK_LOAD_STATE
-            && (!viewingLiveSession() || !chunkLoadStates.available())) {
+            && !viewingLiveSession()) {
             return FullscreenDisplayMode.TERRAIN;
         }
         if (config.fullscreenDisplayMode == FullscreenDisplayMode.BIOME

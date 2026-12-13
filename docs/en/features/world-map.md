@@ -31,6 +31,8 @@ The world map provides three layers — **map**, **biome**, and **load level** �
 - **Waypoints & Structures**: Toggle structure icons, nether portals, end gateways, and map screenshots independently. Waypoint photos get a map entry when **Show photos at waypoints** is on (see [Waypoints](waypoints.md)).
 - **View**: Toggle the real-map coverage highlight, the chunk grid, and the load-level layer. Right-click and drag a box on the map to show the chunk grid temporarily.
 
+In **Chunk Load State**, use **Display** to show both overlays (default), render distance alone, or load levels alone. The cyan outline follows your render distance. Without server load data only the outline is available.
+
 !!! tip "Real Map Coverage"
     The coverage highlight marks terrain the client has actually seen — predicted terrain never counts as covered. Choose **Dim Prediction and Blank Areas** or a **white solid-and-dashed outline**, and dim the unexplored underlay further with **Prediction and Blank Area Brightness** (0–100%); real terrain always keeps its own brightness.
 

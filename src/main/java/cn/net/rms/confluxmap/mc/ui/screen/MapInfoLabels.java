@@ -198,7 +198,7 @@ final class MapInfoLabels {
         } else if (screen.hoveredStructure != null) {
             text = Texts.translatable(screen.hoveredStructure.translationKey()).getString()
                 + " · " + screen.hoveredStructure.blockX() + ", " + screen.hoveredStructure.blockZ();
-        } else if (screen.loadStateMode()) {
+        } else if (screen.loadStateOverlay.showLevels()) {
             text = screen.loadStateOverlay.chunkLoadStateCursorText(mouseX, mouseY);
         } else {
             final int blockX = (int) Math.floor(screen.centerX + (mouseX - screen.width / 2.0) * screen.scale);
