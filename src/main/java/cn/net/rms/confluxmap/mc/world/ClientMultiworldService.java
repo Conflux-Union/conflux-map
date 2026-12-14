@@ -67,12 +67,15 @@ public final class ClientMultiworldService {
     private OptionalLong seedHash = OptionalLong.empty();
     private OptionalLong previousSeedHash = OptionalLong.empty();
     private Map<String, String> signals = Map.of();
+    private Map<String, String> signalsBeforeRespawn = Map.of();
+    private boolean awaitingRespawnSignals;
     private ClientWorldResolution resolution = ClientWorldResolution.collecting();
     private String address;
     private String serverId;
     private String lockedProfileId;
     private OptionalLong lockedSeedHash = OptionalLong.empty();
     private String velocityLegacyProfileId;
+    private String pendingVelocityServerName;
     private boolean gameJoinObserved;
     private boolean proxyWorldJoin;
     private int signalTicks;
@@ -164,6 +167,16 @@ public final class ClientMultiworldService {
             proxyWorldJoin = gameJoinObserved;
             clearProfileLock();
             resolution = ClientWorldResolution.collecting();
+            awaitingRespawnSignals = false;
+        } else if (observedSeedHash.isEmpty() && !companionWorldIdentityAuthoritative()) {
+            // Without a seed hash, a respawn can be a death/dimension respawn in the same
+            // world or a proxy switch to another upstream world. Suspend session resolution
+            // until signals settle so new-world chunks cannot reach the old profile cache.
+            signalsBeforeRespawn = signals;
+            awaitingRespawnSignals = !signalsBeforeRespawn.isEmpty();
+            if (awaitingRespawnSignals) {
+                resolution = ClientWorldResolution.collecting();
+            }
         }
         seedHash = observedSeedHash;
         signals = Map.of();
@@ -377,11 +390,6 @@ public final class ClientMultiworldService {
                 ProfileMigrationStatus.COMPANION_REQUIRED, profileId, null, null
             );
         }
-        if (seedHash.isEmpty()) {
-            return new ProfileMigrationPreparation(
-                ProfileMigrationStatus.SEED_UNKNOWN, profileId, null, null
-            );
-        }
         final ClientWorldProfile profile = profiles().stream()
             .filter(candidate -> candidate.id().equals(profileId))
             .findFirst()
@@ -391,11 +399,13 @@ public final class ClientMultiworldService {
                 ProfileMigrationStatus.NOT_CONNECTED, profileId, null, null
             );
         }
-        if (!profile.matchesSeed(seedHash.getAsLong())) {
+        if (seedHash.isPresent() && !profile.matchesSeed(seedHash.getAsLong())) {
             return new ProfileMigrationPreparation(
                 ProfileMigrationStatus.SEED_MISMATCH, profileId, null, null
             );
         }
+        // Without a seed hash auxiliary signals cannot prove two sub-servers are the same
+        // world; this is an explicit user-selected migration confirmed in the UI.
         final WorldIdentity source = WorldIdentity.multiplayer(address, profile.storageId());
         final WorldIdentity target = companion.resolveWorldIdentity(address).orElse(null);
         if (target == null) {
@@ -451,7 +461,12 @@ public final class ClientMultiworldService {
 
     public void select(final String profileId) {
         requireConnection();
-        resolution = resolver.select(serverId, profileId, observation());
+        resolution = pendingVelocityServerName == null
+            ? resolver.select(serverId, profileId, observation())
+            : resolver.selectVelocityServer(
+                serverId, profileId, pendingVelocityServerName, observation()
+            );
+        pendingVelocityServerName = null;
         lockProfile(resolution.profile());
         observationGeneration++;
     }
@@ -459,6 +474,12 @@ public final class ClientMultiworldService {
     public void createAndSelect(final String displayName) {
         requireConnection();
         resolution = resolver.createAndSelect(serverId, displayName, observation());
+        if (pendingVelocityServerName != null) {
+            resolution = resolver.selectVelocityServer(
+                serverId, resolution.profile().id(), pendingVelocityServerName, observation()
+            );
+            pendingVelocityServerName = null;
+        }
         lockProfile(resolution.profile());
         observationGeneration++;
     }
@@ -471,6 +492,7 @@ public final class ClientMultiworldService {
     public void clearBindings(final String profileId) {
         requireConnection();
         resolver.clearBindings(serverId, profileId);
+        pendingVelocityServerName = null;
         if (currentProfile().map(ClientWorldProfile::id).filter(profileId::equals).isPresent()) {
             clearProfileLock();
             resolution = ClientWorldResolution.ambiguous();
@@ -503,7 +525,22 @@ public final class ClientMultiworldService {
         terrainAttempted = false;
         observationGeneration++;
         if (serverId == null || companionWorldIdentityAuthoritative()) {
+            awaitingRespawnSignals = false;
+            signalsBeforeRespawn = Map.of();
             return;
+        }
+        if (awaitingRespawnSignals) {
+            awaitingRespawnSignals = false;
+            final Map<String, String> previousSignals = signalsBeforeRespawn;
+            signalsBeforeRespawn = Map.of();
+            if (respawnChangedWorld(previousSignals, observed)) {
+                previousSeedHash = seedHash;
+                proxyWorldJoin = gameJoinObserved;
+                clearProfileLock();
+                velocityLegacyProfileId = null;
+                velocityQuery.arm(true);
+                resolution = ClientWorldResolution.collecting();
+            }
         }
         advanceResolution(true);
         notifyAmbiguity();
@@ -519,6 +556,9 @@ public final class ClientMultiworldService {
      */
     private ClientWorldResolution advanceResolution(final boolean refreshStableLock) {
         if (companionWorldIdentityAuthoritative()) {
+            return resolution;
+        }
+        if (awaitingRespawnSignals) {
             return resolution;
         }
         if (velocityQuery.blocksFallback() && supportsVelocityServerQuery()) {
@@ -561,6 +601,9 @@ public final class ClientMultiworldService {
                 velocityLegacyProfileId,
                 match.mayAdoptLegacyProfile()
             );
+            pendingVelocityServerName = resolution.state() == ClientWorldResolution.State.RESOLVED
+                ? null
+                : match.serverName();
             velocityLegacyProfileId = null;
             terrainAttempted = false;
             ambiguityNotified = false;
@@ -611,8 +654,8 @@ public final class ClientMultiworldService {
 
     private void tryTerrainMatch() {
         final ChunkCaptureService capture = chunkCapture;
-        if (terrainAttempted || proxyWorldJoin || capture == null || serverId == null
-            || resolution.state() != ClientWorldResolution.State.AMBIGUOUS) {
+        if (terrainAttempted || (proxyWorldJoin && seedHash.isPresent()) || capture == null
+            || serverId == null || resolution.state() != ClientWorldResolution.State.AMBIGUOUS) {
             return;
         }
         final List<ClientWorldProfile> profiles = resolver.profiles(serverId);
@@ -735,12 +778,15 @@ public final class ClientMultiworldService {
         seedHash = OptionalLong.empty();
         previousSeedHash = OptionalLong.empty();
         signals = Map.of();
+        signalsBeforeRespawn = Map.of();
+        awaitingRespawnSignals = false;
         resolution = ClientWorldResolution.collecting();
         address = null;
         serverId = null;
         clearProfileLock();
         velocityQuery.disarm();
         velocityLegacyProfileId = null;
+        pendingVelocityServerName = null;
         gameJoinObserved = false;
         proxyWorldJoin = false;
         signalTicks = 0;
@@ -759,10 +805,47 @@ public final class ClientMultiworldService {
         });
     }
 
+    /**
+     * Signals that change across same-world dimension transitions are the dimension, its type
+     * and biomes; a changed brand, or changed biome/type in the same dimension, indicates a
+     * different upstream world once the respawn has settled. Commands are excluded because
+     * OP status, permission groups and plugins can change them without a world switch.
+     */
+    private static boolean respawnChangedWorld(
+        final Map<String, String> before,
+        final Map<String, String> after
+    ) {
+        if (before.isEmpty() || after.isEmpty()) {
+            return false;
+        }
+        if (signalChanged(before, after, "brand")) {
+            return true;
+        }
+        final String previousDimension = before.get("dimension");
+        final String currentDimension = after.get("dimension");
+        if (previousDimension != null && currentDimension != null
+            && !previousDimension.equals(currentDimension)) {
+            return false;
+        }
+        return signalChanged(before, after, "biomes")
+            || signalChanged(before, after, "dimension_type");
+    }
+
+    private static boolean signalChanged(
+        final Map<String, String> before,
+        final Map<String, String> after,
+        final String key
+    ) {
+        final String previous = before.get(key);
+        final String current = after.get(key);
+        return previous != null && current != null && !previous.equals(current);
+    }
+
     private void lockProfile(final ClientWorldProfile profile) {
         lockedProfileId = profile.id();
         lockedSeedHash = seedHash;
         proxyWorldJoin = false;
+        pendingVelocityServerName = null;
     }
 
     private void clearProfileLock() {
@@ -776,11 +859,14 @@ public final class ClientMultiworldService {
         }
         address = currentAddress;
         serverId = WorldIdentity.multiplayer(currentAddress).serverId();
+        signalsBeforeRespawn = Map.of();
+        awaitingRespawnSignals = false;
         clearProfileLock();
         resolution = ClientWorldResolution.collecting();
         terrainAttempted = false;
         ambiguityNotified = false;
         velocityLegacyProfileId = null;
+        pendingVelocityServerName = null;
         observationGeneration++;
     }
 

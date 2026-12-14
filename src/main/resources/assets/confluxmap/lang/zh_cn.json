@@ -774,7 +774,7 @@
   "confluxmap.screen.client_world.merge": "合并地图",
   "confluxmap.screen.client_world.merge_confirm": "确认合并？",
   "confluxmap.screen.client_world.merge_source_selected": "已选择“%s”作为地图迁移来源",
-  "confluxmap.screen.client_world.merge_warning": "将同种子旧地图合并到服务器世界缓存；源数据会保留。再次点击确认。",
+  "confluxmap.screen.client_world.merge_warning": "将旧地图缓存合并到服务器世界缓存；源数据会保留。请确认二者属于同一世界。再次点击确认。",
   "confluxmap.screen.client_world.merge_running": "正在合并地图缓存……",
   "confluxmap.screen.client_world.merge_success": "已迁移%s个区块（复制%s个区域，合并%s个区域）",
   "confluxmap.screen.client_world.merge_source_missing": "未找到旧地图缓存，未修改任何数据",

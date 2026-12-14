@@ -774,7 +774,7 @@
   "confluxmap.screen.client_world.merge": "Merge Map",
   "confluxmap.screen.client_world.merge_confirm": "Confirm Merge?",
   "confluxmap.screen.client_world.merge_source_selected": "Selected %s as the map migration source",
-  "confluxmap.screen.client_world.merge_warning": "Merge same-seed cache; keep source. Click again to confirm.",
+  "confluxmap.screen.client_world.merge_warning": "Merge the old map cache into the server world cache; the source is kept. Confirm both are the same world, then click again.",
   "confluxmap.screen.client_world.merge_running": "Merging map cache...",
   "confluxmap.screen.client_world.merge_success": "Migrated %s chunks (%s regions copied, %s regions merged)",
   "confluxmap.screen.client_world.merge_source_missing": "The old map cache was not found; no data was changed",

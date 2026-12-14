@@ -40,6 +40,9 @@ public final class ClientWorldProfileResolver {
         if (profiles.isEmpty()) {
             return ClientWorldResolution.resolved(create(serverId, "world", observation));
         }
+        if (observation.seedHash().isEmpty() && observation.signals().isEmpty()) {
+            return ClientWorldResolution.collecting();
+        }
 
         if (observation.seedHash().isPresent()) {
             final long seedHash = observation.seedHash().getAsLong();
@@ -122,15 +125,24 @@ public final class ClientWorldProfileResolver {
             .filter(profile -> profile.velocityServerName().isEmpty())
             .findFirst()
             .orElse(null);
-        if (legacy == null && mayAdoptUnresolvedLegacyProfile && observation.seedHash().isPresent()) {
-            final long observedSeedHash = observation.seedHash().getAsLong();
-            final List<ClientWorldProfile> legacySeedMatches = profiles.stream()
-                .filter(profile -> profile.velocityServerName().isEmpty())
-                .filter(profile -> profile.matchesSeed(observedSeedHash))
-                .limit(2L)
-                .toList();
-            if (legacySeedMatches.size() == 1) {
-                legacy = legacySeedMatches.get(0);
+        if (legacy == null && mayAdoptUnresolvedLegacyProfile) {
+            if (observation.seedHash().isPresent()) {
+                final long observedSeedHash = observation.seedHash().getAsLong();
+                final List<ClientWorldProfile> legacySeedMatches = profiles.stream()
+                    .filter(profile -> profile.velocityServerName().isEmpty())
+                    .filter(profile -> profile.matchesSeed(observedSeedHash))
+                    .limit(2L)
+                    .toList();
+                if (legacySeedMatches.size() == 1) {
+                    legacy = legacySeedMatches.get(0);
+                }
+            } else {
+                // Without a seed hash, a unique unbound profile cannot prove it belongs to
+                // the learned server name (e.g. a never-visited sub-server); let the user
+                // confirm, or let terrain verification select it.
+                if (profiles.stream().anyMatch(profile -> profile.velocityServerName().isEmpty())) {
+                    return ClientWorldResolution.ambiguous();
+                }
             }
         }
         if (legacy != null) {
@@ -150,6 +162,24 @@ public final class ClientWorldProfileResolver {
         profiles.add(profile);
         onChange.run();
         return ClientWorldResolution.resolved(profile);
+    }
+
+    /**
+     * Explicit user selection while an authoritative Velocity server name is known; records
+     * that name on the chosen profile so future visits resolve exactly.
+     */
+    public ClientWorldResolution selectVelocityServer(
+        final String serverId,
+        final String profileId,
+        final String serverName,
+        final ClientWorldObservation observation
+    ) {
+        final ClientWorldResolution selected = select(serverId, profileId, observation);
+        final String normalized = VelocityServerListParser.normalizeServerName(serverName);
+        selected.profile().rename(normalized);
+        selected.profile().bindVelocityServer(normalized);
+        onChange.run();
+        return selected;
     }
 
     public ClientWorldResolution select(

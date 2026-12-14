@@ -125,6 +125,108 @@ class ClientMultiworldServiceTest {
     }
 
     @Test
+    void emptySeedRespawnKeepsProfileForSameWorldAndDimensionChange() {
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), ids()
+        ));
+        final Map<String, String> overworld = Map.of(
+            "brand", "vanilla", "commands", "c", "dimension", "overworld",
+            "dimension_type", "overworld", "biomes", "overworld-biomes"
+        );
+        service.onGameJoin(OptionalLong.empty());
+        service.observeSignals(overworld);
+        final WorldIdentity first = service.resolve(ADDRESS).orElseThrow();
+
+        service.onRespawn(OptionalLong.empty());
+        assertTrue(service.resolve(ADDRESS).isEmpty(), "writes must wait until respawn signals settle");
+        service.observeSignals(overworld);
+        assertEquals(first, service.resolve(ADDRESS).orElseThrow());
+
+        final Map<String, String> nether = Map.of(
+            "brand", "vanilla", "commands", "c", "dimension", "the_nether",
+            "dimension_type", "nether", "biomes", "nether-biomes"
+        );
+        service.onRespawn(OptionalLong.empty());
+        assertTrue(service.resolve(ADDRESS).isEmpty(), "writes must wait until respawn signals settle");
+        service.observeSignals(nether);
+        assertEquals(first, service.resolve(ADDRESS).orElseThrow());
+    }
+
+    @Test
+    void emptySeedRespawnTreatsCommandChangesAsSameWorld() {
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), ids()
+        ));
+        final Map<String, String> overworld = Map.of(
+            "brand", "vanilla", "commands", "commands-a", "dimension", "overworld",
+            "dimension_type", "overworld", "biomes", "overworld-biomes"
+        );
+        service.onGameJoin(OptionalLong.empty());
+        service.observeSignals(overworld);
+        final WorldIdentity first = service.resolve(ADDRESS).orElseThrow();
+
+        service.onRespawn(OptionalLong.empty());
+        service.observeSignals(Map.of(
+            "brand", "vanilla", "commands", "commands-b", "dimension", "overworld",
+            "dimension_type", "overworld", "biomes", "overworld-biomes"
+        ));
+
+        assertEquals(first, service.resolve(ADDRESS).orElseThrow());
+    }
+
+    @Test
+    void emptySeedRespawnStopsUsingOldProfileWhenSignalsShowAnotherWorld() {
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), ids()
+        ));
+        final Map<String, String> overworld = Map.of(
+            "brand", "vanilla", "commands", "c", "dimension", "overworld",
+            "dimension_type", "overworld", "biomes", "biomes-a"
+        );
+        service.onGameJoin(OptionalLong.empty());
+        service.observeSignals(overworld);
+        service.resolve(ADDRESS).orElseThrow();
+
+        service.onRespawn(OptionalLong.empty());
+        service.observeSignals(Map.of(
+            "brand", "vanilla", "commands", "c", "dimension", "overworld",
+            "dimension_type", "overworld", "biomes", "biomes-b"
+        ));
+
+        assertEquals(
+            ClientWorldResolution.State.AMBIGUOUS,
+            service.resolveProfile(ADDRESS).state()
+        );
+        assertTrue(service.resolve(ADDRESS).isEmpty());
+    }
+
+    @Test
+    void emptySeedRespawnStopsUsingOldProfileWhenServerSignalsChangeAcrossDimensions() {
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), ids()
+        ));
+        final Map<String, String> overworld = Map.of(
+            "brand", "vanilla", "commands", "c", "dimension", "overworld",
+            "dimension_type", "overworld", "biomes", "biomes-a"
+        );
+        service.onGameJoin(OptionalLong.empty());
+        service.observeSignals(overworld);
+        service.resolve(ADDRESS).orElseThrow();
+
+        service.onRespawn(OptionalLong.empty());
+        service.observeSignals(Map.of(
+            "brand", "paper", "commands", "other", "dimension", "the_nether",
+            "dimension_type", "nether", "biomes", "biomes-b"
+        ));
+
+        assertEquals(
+            ClientWorldResolution.State.AMBIGUOUS,
+            service.resolveProfile(ADDRESS).state()
+        );
+        assertTrue(service.resolve(ADDRESS).isEmpty());
+    }
+
+    @Test
     void profileLockDoesNotLeakAcrossServerAddresses() {
         final ClientMultiworldService service = service(new ClientWorldProfileResolver(
             new ClientWorldProfileRegistry(), ids()
