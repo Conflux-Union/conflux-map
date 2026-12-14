@@ -1,4 +1,11 @@
 {
+  "confluxmap.map.timeline.title": "Map Timeline",
+  "confluxmap.map.timeline.save": "Save Snapshot",
+  "confluxmap.map.timeline.play": "Play",
+  "confluxmap.map.timeline.pause": "Pause",
+  "confluxmap.map.timeline.live": "Live",
+  "confluxmap.map.timeline.delete": "Delete this map snapshot?",
+  "confluxmap.map.timeline.error": "Snapshot failed. Check the log.",
   "confluxmap.live_terrain.paused": "Live terrain paused — check the log",
   "key.categories.confluxmap": "Conflux Map",
   "key.category.confluxmap.controls": "Conflux Map",

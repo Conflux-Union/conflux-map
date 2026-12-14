@@ -447,8 +447,7 @@ final class MapLocationMenuController {
                 if (!ConfluxMapClient.get().companionSession().waypointsAllowed()) {
                     return;
                 }
-                screen.gameBridge.player().ifPresent(player -> MinecraftAccess.setScreen(
-                    MinecraftClient.getInstance(),
+                screen.gameBridge.player().ifPresent(player -> screen.openChildScreen(
                     WaypointEditScreen.forCreate(
                         returnTo,
                         screen.viewSession().dimension(),
@@ -491,8 +490,7 @@ final class MapLocationMenuController {
             }
             case LOOT -> {
                 if (structure != null) {
-                    MinecraftAccess.setScreen(
-                        MinecraftClient.getInstance(),
+                    screen.openChildScreen(
                         StructureLootScreen.create(structure, screen.structureMarkers)
                     );
                 }
@@ -602,19 +600,17 @@ final class MapLocationMenuController {
             Waypoint.Type.NORMAL,
             System.currentTimeMillis()
         );
-        MinecraftAccess.setScreen(client, new WaypointShareConfirmScreen(
+        screen.openChildScreen(new WaypointShareConfirmScreen(
             returnTo, temporary, WaypointShareConfirmScreen.Target.CHAT
         ));
     }
 
     private void shareWaypoint(final WaypointRenderEntry waypoint, final Screen returnTo) {
-        final MinecraftClient client = MinecraftClient.getInstance();
         if (waypoint.local()) {
             screen.viewWaypointService().list().stream()
                 .filter(local -> local.id.equals(waypoint.id()))
                 .findFirst()
-                .ifPresent(local -> MinecraftAccess.setScreen(
-                    client,
+                .ifPresent(local -> screen.openChildScreen(
                     new WaypointShareConfirmScreen(
                         returnTo, local, WaypointShareConfirmScreen.Target.CHAT
                     )
@@ -622,8 +618,7 @@ final class MapLocationMenuController {
             return;
         }
         screen.sharedWaypoints.find(waypoint.id()).ifPresent(shared ->
-            MinecraftAccess.setScreen(
-                client,
+            screen.openChildScreen(
                 WaypointShareConfirmScreen.forSharedWaypoint(
                     returnTo,
                     shared
@@ -683,8 +678,8 @@ final class MapLocationMenuController {
             screen.viewWaypointService().list().stream()
                 .filter(local -> local.id.equals(waypoint.id()))
                 .findFirst()
-                .ifPresent(local -> MinecraftAccess.setScreen(
-                    MinecraftClient.getInstance(), WaypointEditScreen.forEdit(
+                .ifPresent(local -> screen.openChildScreen(
+                    WaypointEditScreen.forEdit(
                         returnTo, local, screen::viewWaypointStore
                     )
                 ));
@@ -692,8 +687,8 @@ final class MapLocationMenuController {
         }
         screen.sharedWaypoints.find(waypoint.id())
             .filter(screen.sharedWaypoints::canUpdate)
-            .ifPresent(shared -> MinecraftAccess.setScreen(
-                MinecraftClient.getInstance(), WaypointEditScreen.forPublicEdit(returnTo, shared)
+            .ifPresent(shared -> screen.openChildScreen(
+                WaypointEditScreen.forPublicEdit(returnTo, shared)
             ));
     }
 

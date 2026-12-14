@@ -296,6 +296,7 @@ public final class UiResourceTheme {
         mapNativeIcon(icons, "map_biome_off.png");
         mapNativeIcon(icons, "map_terrain.png");
         mapNativeIcon(icons, "map_import.png");
+        mapNativeIcon(icons, "map_timeline.png");
         mapNativeIcon(icons, "measure.png");
         mapNativeIcon(icons, "end_gateway_visibility.png");
         mapNativeIcon(icons, "map_coordinate_jump.png");

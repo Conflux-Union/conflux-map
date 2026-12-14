@@ -1,0 +1,151 @@
+package cn.net.rms.confluxmap.core.cache;
+
+import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
+import cn.net.rms.confluxmap.core.util.AtomicFiles;
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.List;
+import java.util.stream.Stream;
+import org.apache.logging.log4j.Logger;
+
+/** Complete, independently removable copies of persistent terrain. Called on the cache IO queue. */
+final class MapSnapshots {
+    private final Path source;
+    private final Path directory;
+
+    MapSnapshots(final Path cache, final WorldIdentity world) {
+        this(cache, world, null);
+    }
+
+    MapSnapshots(final Path cache, final WorldIdentity world, final Logger logger) {
+        final Path relative = Path.of(component(world.serverId()), component(world.worldId()));
+        source = cache.resolve(relative);
+        final Path snapshotsRoot = cache.resolveSibling("snapshots");
+        directory = logger != null
+            ? WorldStorageMigration.directory(snapshotsRoot, world, logger)
+            : snapshotsRoot.resolve(relative);
+    }
+
+    private static String component(final String name) {
+        if (name.isBlank() || name.equals(".") || name.equals("..")
+            || name.contains("/") || name.contains("\\") || name.contains(":")) {
+            throw new IllegalArgumentException("Invalid world directory");
+        }
+        return name;
+    }
+
+    Path at(final long timestamp) {
+        return directory.resolve(Long.toString(timestamp));
+    }
+
+    List<Long> list() throws IOException {
+        if (Files.notExists(directory)) return List.of();
+        cleanupOrphans();
+        try (Stream<Path> paths = Files.list(directory)) {
+            return paths.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                .map(path -> path.getFileName().toString())
+                .filter(name -> name.matches("[1-9][0-9]{0,17}"))
+                .map(Long::valueOf).sorted().toList();
+        }
+    }
+
+    long save(final long requestedTimestamp) throws IOException {
+        Files.createDirectories(directory);
+        cleanupOrphans();
+        final Path staging = Files.createTempDirectory(directory, ".saving-");
+        Throwable primary = null;
+        try {
+            if (Files.exists(source)) {
+                Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
+                    @Override
+                    public FileVisitResult visitFile(final Path file, final BasicFileAttributes attrs) throws IOException {
+                        final Path relative = source.relativize(file);
+                        if (attrs.isRegularFile() && relative.getNameCount() == 3
+                            && file.getFileName().toString().endsWith(".cfr")) {
+                            final Path target = staging.resolve(relative);
+                            Files.createDirectories(target.getParent());
+                            Files.copy(file, target);
+                        }
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
+            }
+            long timestamp = Math.max(1L, requestedTimestamp);
+            while (Files.exists(at(timestamp))) {
+                timestamp++;
+            }
+            AtomicFiles.moveAtomicOrPlain(staging, at(timestamp));
+            return timestamp;
+        } catch (final Throwable failure) {
+            primary = failure;
+            throw failure;
+        } finally {
+            if (Files.exists(staging)) {
+                try {
+                    removeTree(staging);
+                } catch (final IOException cleanupError) {
+                    if (primary != null) {
+                        primary.addSuppressed(cleanupError);
+                    }
+                }
+            }
+        }
+    }
+
+    void delete(final long timestamp) throws IOException {
+        final Path target = at(timestamp);
+        if (Files.notExists(target)) {
+            return;
+        }
+        // A failed cleanup must never expose a partially deleted map for playback.
+        final Path retired = Files.createTempDirectory(directory, ".deleting-");
+        Files.delete(retired);
+        AtomicFiles.moveAtomicOrPlain(target, retired);
+        removeTree(retired);
+    }
+
+    private void cleanupOrphans() {
+        if (Files.notExists(directory)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.list(directory)) {
+            paths.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                .filter(path -> {
+                    final String name = path.getFileName().toString();
+                    return name.startsWith(".saving-") || name.startsWith(".deleting-");
+                })
+                .forEach(orphan -> {
+                    try {
+                        removeTree(orphan);
+                    } catch (final IOException ignored) {
+                        // Best-effort orphan cleanup; retry on next snapshot operation.
+                    }
+                });
+        } catch (final IOException ignored) {
+            // Best-effort listing; caller handles real IO failures.
+        }
+    }
+
+    private static void removeTree(final Path root) throws IOException {
+        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult visitFile(final Path file, final BasicFileAttributes attrs) throws IOException {
+                Files.delete(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(final Path dir, final IOException error) throws IOException {
+                if (error != null) throw error;
+                Files.delete(dir);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+}

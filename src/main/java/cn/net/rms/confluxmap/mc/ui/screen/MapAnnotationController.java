@@ -659,7 +659,7 @@ final class MapAnnotationController {
         screen.rebuildWaypointControls();
         if (openEraserSettings) {
             lastEraserButtonClickMs = Long.MIN_VALUE;
-            MinecraftAccess.setScreen(MinecraftClient.getInstance(), new AnnotationEraserSettingsScreen(screen, screen.config));
+            screen.openChildScreen(new AnnotationEraserSettingsScreen(screen, screen.config));
         }
     }
 
@@ -750,7 +750,7 @@ final class MapAnnotationController {
         if (store == null) {
             return;
         }
-        selectedAnnotation().ifPresent(annotation -> MinecraftAccess.setScreen(MinecraftClient.getInstance(),
+        selectedAnnotation().ifPresent(annotation -> screen.openChildScreen(
             new AnnotationLabelScreen(screen, store, annotation)
         ));
     }
