@@ -52,6 +52,8 @@ final class MapTargetSelectors {
     private TargetSelector openTargetSelector;
     private int targetDropdownScrollOffset;
     private int keyboardRow = -1;
+    private int lastDropdownMouseX = Integer.MIN_VALUE;
+    private int lastDropdownMouseY = Integer.MIN_VALUE;
     /** Reveal of the target dropdown; both selectors share it since only one opens at a time. */
     private final PopupReveal reveal = new PopupReveal();
     /** Last dropdown drawn, kept across a close so the fade-out has geometry and rows. */
@@ -330,7 +332,8 @@ final class MapTargetSelectors {
     }
 
     void cycleDimension() {
-        if (dimensionSelectorButton == null) refreshTargetOptions();
+        if (screen.displayMode() != cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode.TERRAIN) return;
+        refreshTargetOptions();
         final List<DimensionId> options = dimensionOptions();
         if (options.isEmpty()) return;
         final int current = options.indexOf(screen.viewSession().dimension());
@@ -403,6 +406,13 @@ final class MapTargetSelectors {
         final List<?> options,
         final int offset
     ) {
+        if (mouseX != lastDropdownMouseX || mouseY != lastDropdownMouseY) {
+            if (lastDropdownMouseX != Integer.MIN_VALUE) {
+                keyboardRow = -1;
+            }
+            lastDropdownMouseX = mouseX;
+            lastDropdownMouseY = mouseY;
+        }
         draw.fillPopup(
             dropdown.x() - 1,
             dropdown.y() - 1,
@@ -417,9 +427,11 @@ final class MapTargetSelectors {
             }
             final Object option = options.get(optionIndex);
             final int rowY = dropdown.y() + visibleIndex * TARGET_DROPDOWN_ROW_HEIGHT;
-            final boolean hovered = optionIndex == keyboardRow || mouseX >= dropdown.x()
-                && mouseX < dropdown.x() + dropdown.width()
-                && mouseY >= rowY && mouseY < rowY + TARGET_DROPDOWN_ROW_HEIGHT;
+            final boolean hovered = keyboardRow >= 0
+                ? optionIndex == keyboardRow
+                : mouseX >= dropdown.x()
+                    && mouseX < dropdown.x() + dropdown.width()
+                    && mouseY >= rowY && mouseY < rowY + TARGET_DROPDOWN_ROW_HEIGHT;
             final boolean selected = isTargetOptionSelected(option);
             draw.fillPopup(
                 dropdown.x(), rowY,

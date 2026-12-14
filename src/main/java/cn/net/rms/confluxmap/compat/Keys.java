@@ -25,6 +25,12 @@ public final class Keys {
     //$$ public static final int D = InputConstants.KEY_D;
     //$$ public static final int LEFT_SHIFT = InputConstants.KEY_LSHIFT;
     //$$ public static final int RIGHT_SHIFT = InputConstants.KEY_RSHIFT;
+    //$$ public static final int LEFT_CONTROL = InputConstants.KEY_LCONTROL;
+    //$$ public static final int RIGHT_CONTROL = InputConstants.KEY_RCONTROL;
+    //$$ public static final int LEFT_ALT = InputConstants.KEY_LALT;
+    //$$ public static final int RIGHT_ALT = InputConstants.KEY_RALT;
+    //$$ public static final int LEFT_SUPER = InputConstants.KEY_LGUI;
+    //$$ public static final int RIGHT_SUPER = InputConstants.KEY_RGUI;
     //$$ public static final int B = InputConstants.KEY_B;
     //$$ public static final int COMMA = InputConstants.KEY_COMMA;
     //$$ public static final int DIGIT_1 = InputConstants.KEY_1;
@@ -54,6 +60,7 @@ public final class Keys {
     //$$ public static final int UNKNOWN = InputConstants.UNKNOWN.getValue();
     //$$ public static final int MOD_CONTROL = InputConstants.MOD_CONTROL;
     //$$ public static final int MOD_SHIFT = InputConstants.MOD_SHIFT;
+    //$$ public static final int MOD_ALT = InputConstants.MOD_ALT;
     //$$ public static final int MOD_SUPER = InputConstants.MOD_SUPER;
     //#else
     public static final int R = org.lwjgl.glfw.GLFW.GLFW_KEY_R;
@@ -65,6 +72,12 @@ public final class Keys {
     public static final int D = org.lwjgl.glfw.GLFW.GLFW_KEY_D;
     public static final int LEFT_SHIFT = org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SHIFT;
     public static final int RIGHT_SHIFT = org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_SHIFT;
+    public static final int LEFT_CONTROL = org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_CONTROL;
+    public static final int RIGHT_CONTROL = org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_CONTROL;
+    public static final int LEFT_ALT = org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_ALT;
+    public static final int RIGHT_ALT = org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_ALT;
+    public static final int LEFT_SUPER = org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SUPER;
+    public static final int RIGHT_SUPER = org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_SUPER;
     public static final int B = org.lwjgl.glfw.GLFW.GLFW_KEY_B;
     public static final int COMMA = org.lwjgl.glfw.GLFW.GLFW_KEY_COMMA;
     public static final int DIGIT_1 = org.lwjgl.glfw.GLFW.GLFW_KEY_1;
@@ -94,7 +107,32 @@ public final class Keys {
     public static final int UNKNOWN = org.lwjgl.glfw.GLFW.GLFW_KEY_UNKNOWN;
     public static final int MOD_CONTROL = org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
     public static final int MOD_SHIFT = org.lwjgl.glfw.GLFW.GLFW_MOD_SHIFT;
+    public static final int MOD_ALT = org.lwjgl.glfw.GLFW.GLFW_MOD_ALT;
     public static final int MOD_SUPER = org.lwjgl.glfw.GLFW.GLFW_MOD_SUPER;
+    //#endif
+
+    //#if MC>=260300
+    //$$ public static boolean isKeyDown(final int key) {
+    //$$     return InputConstants.isKeyDown(key);
+    //$$ }
+    //#elseif MC>=260100
+    //$$ public static boolean isKeyDown(final int key) {
+    //$$     return com.mojang.blaze3d.platform.InputConstants.isKeyDown(
+    //$$         net.minecraft.client.Minecraft.getInstance().getWindow(), key
+    //$$     );
+    //$$ }
+    //#elseif MC>=12109
+    //$$ public static boolean isKeyDown(final int key) {
+    //$$     return net.minecraft.client.util.InputUtil.isKeyPressed(
+    //$$         net.minecraft.client.MinecraftClient.getInstance().getWindow(), key
+    //$$     );
+    //$$ }
+    //#else
+    public static boolean isKeyDown(final int key) {
+        return net.minecraft.client.util.InputUtil.isKeyPressed(
+            net.minecraft.client.MinecraftClient.getInstance().getWindow().getHandle(), key
+        );
+    }
     //#endif
 
     private Keys() {

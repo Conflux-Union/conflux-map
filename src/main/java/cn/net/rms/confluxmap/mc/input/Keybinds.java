@@ -145,18 +145,24 @@ public final class Keybinds {
 
     /** Only the fullscreen screen consumes these events. Never poll or drain player movement. */
     //#if MC>=12109
-    //$$ public KeybindAction mapAction(final KeyInput input, final boolean controlDown) {
+    //$$ public KeybindAction mapAction(final KeyInput input, final boolean controlDown, final boolean altDown) {
     //$$     final int key = input.key();
     //#else
-    public KeybindAction mapAction(final int key, final int scanCode, final boolean controlDown) {
+    public KeybindAction mapAction(
+        final int key, final int scanCode, final boolean controlDown, final boolean altDown
+    ) {
     //#endif
-        if (controlDown && maliLibBackend == null) return null;
+        if (maliLibBackend == null && (controlDown || altDown || cn.net.rms.confluxmap.compat.Keys.isKeyDown(
+            cn.net.rms.confluxmap.compat.Keys.F3
+        ))) {
+            return null;
+        }
         KeybindAction matched = null;
         int matchedKeys = -1;
         for (final KeybindAction action : KeybindAction.values()) {
             if (!action.mapOnly()) continue;
             if (maliLibBackend != null) {
-                if (maliLibBackend.matchesMapKey(action, key)) {
+                if (maliLibBackend.matchesMapKey(action, key, controlDown, altDown)) {
                     final int chordSize = maliLibBackend.mapChordSize(action);
                     if (chordSize > matchedKeys) {
                         matched = action;
@@ -177,6 +183,10 @@ public final class Keybinds {
 
     public boolean mapChordContains(final KeybindAction action, final int key) {
         return maliLibBackend != null && maliLibBackend.mapChordContains(action, key);
+    }
+
+    public boolean mapChordSubsumes(final KeybindAction wider, final KeybindAction narrower) {
+        return maliLibBackend != null && maliLibBackend.mapChordSubsumes(wider, narrower);
     }
 
     private KeyBinding mapBinding(final KeybindAction action) {

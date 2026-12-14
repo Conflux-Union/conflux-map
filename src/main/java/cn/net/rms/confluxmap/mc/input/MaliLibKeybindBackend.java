@@ -86,16 +86,72 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         hotkeys = Collections.unmodifiableList(orderedHotkeys);
     }
 
-    boolean matchesMapKey(final KeybindAction action, final int key) {
-        return mapChordContains(action, key) && mapKeys.get(action).isKeybindHeld();
+    boolean matchesMapKey(
+        final KeybindAction action,
+        final int key,
+        final boolean controlDown,
+        final boolean altDown
+    ) {
+        final IKeybind keybind = mapKeys.get(action);
+        if (keybind == null || shouldDeferToVanillaDebugShortcut(keybind)) {
+            return false;
+        }
+        final List<Integer> keys = keybind.getKeys();
+        if (!keys.contains(key) || !keybind.isKeybindHeld()) {
+            return false;
+        }
+        if (controlDown && !containsAny(
+            keys,
+            cn.net.rms.confluxmap.compat.Keys.LEFT_CONTROL,
+            cn.net.rms.confluxmap.compat.Keys.RIGHT_CONTROL,
+            cn.net.rms.confluxmap.compat.Keys.LEFT_SUPER,
+            cn.net.rms.confluxmap.compat.Keys.RIGHT_SUPER
+        )) {
+            return false;
+        }
+        if (altDown && !containsAny(
+            keys,
+            cn.net.rms.confluxmap.compat.Keys.LEFT_ALT,
+            cn.net.rms.confluxmap.compat.Keys.RIGHT_ALT
+        )) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean containsAny(final List<Integer> keys, final int... candidates) {
+        for (final int candidate : candidates) {
+            if (keys.contains(candidate)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     boolean mapChordContains(final KeybindAction action, final int key) {
-        return mapKeys.get(action).getKeys().contains(key);
+        final IKeybind keybind = mapKeys.get(action);
+        return keybind != null && keybind.getKeys().contains(key);
+    }
+
+    boolean mapChordSubsumes(final KeybindAction wider, final KeybindAction narrower) {
+        if (wider == narrower) {
+            return false;
+        }
+        final IKeybind widerBind = mapKeys.get(wider);
+        final IKeybind narrowerBind = mapKeys.get(narrower);
+        if (widerBind == null || narrowerBind == null) {
+            return false;
+        }
+        final List<Integer> widerKeys = widerBind.getKeys();
+        final List<Integer> narrowerKeys = narrowerBind.getKeys();
+        return !narrowerKeys.isEmpty()
+            && widerKeys.size() > narrowerKeys.size()
+            && widerKeys.containsAll(narrowerKeys);
     }
 
     int mapChordSize(final KeybindAction action) {
-        return mapKeys.get(action).getKeys().size();
+        final IKeybind keybind = mapKeys.get(action);
+        return keybind == null ? 0 : keybind.getKeys().size();
     }
 
     private static boolean shouldDeferToVanillaDebugShortcut(final IKeybind keybind) {

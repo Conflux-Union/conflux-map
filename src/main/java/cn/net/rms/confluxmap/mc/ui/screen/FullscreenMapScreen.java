@@ -1277,29 +1277,44 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
     }
 
-    private boolean navigable(final ButtonWidget button) {
-        if (!button.active || !Widgets.isVisible(button)) return false;
+    private boolean navigable(final ClickableWidget widget) {
+        if (!widget.active || !Widgets.isVisible(widget)) return false;
         final var retiring = toolPanel.retiring();
-        if (retiring != null && retiring.buttons().stream().anyMatch(entry -> entry.button() == button)) {
+        if (retiring != null && retiring.buttons().stream().anyMatch(entry -> entry.button() == widget)) {
             return false;
         }
-        if (locationMenu.isOpen()) return locationMenu.ownsTooltipWidget(button);
+        if (locationMenu.isOpen()) return locationMenu.ownsTooltipWidget(widget);
         return !annotations.isColorMenuOpen() || annotationColorMenuBounds == null
-            || annotationColorMenuBounds.contains(Widgets.x(button), Widgets.y(button));
+            || annotationColorMenuBounds.contains(Widgets.x(widget), Widgets.y(widget));
     }
 
     private void focusNextButton(final boolean reverse) {
-        final List<ButtonWidget> buttons = new ArrayList<>();
+        final List<ClickableWidget> widgets = new ArrayList<>();
         for (final var child : children()) {
-            if (child instanceof ButtonWidget button && navigable(button)) buttons.add(button);
+            if (child instanceof ClickableWidget widget && navigable(widget)) widgets.add(widget);
         }
-        if (buttons.isEmpty()) return;
-        final int current = buttons.indexOf(getFocused());
-        //#if MC<11904
-        // Old widgets toggle their own focus bit when traversed.
-        if (getFocused() instanceof ButtonWidget old && old.isFocused()) old.changeFocus(!reverse);
+        if (widgets.isEmpty()) return;
+        final int current = widgets.indexOf(getFocused());
+        final int nextIndex = MapKeyboard.nextIndex(current, widgets.size(), reverse);
+        if (nextIndex < 0) return;
+        final ClickableWidget next = widgets.get(nextIndex);
+        //#if MC>=11904
+        //$$ setFocused(next);
+        //#else
+        for (final var child : children()) {
+            if (child instanceof ClickableWidget widget && widget != next && widget.isFocused()) {
+                widget.changeFocus(false);
+            }
+        }
+        setFocused(next);
+        if (!next.isFocused()) {
+            next.changeFocus(true);
+        }
         //#endif
-        setInitialFocus(buttons.get(MapKeyboard.nextIndex(current, buttons.size(), reverse)));
+    }
+
+    private boolean isPointerInteracting() {
+        return regionSelectDragging || regionSelectPress || annotations.isPointerDown() || mapPointerPress;
     }
 
     @Override
@@ -1317,25 +1332,27 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
     //#endif
         regionSelection = null;
-        if ((modifiers & (Keys.MOD_CONTROL | Keys.MOD_SUPER)) != 0) keyboard.cancelShift();
+        final boolean controlDown = (modifiers & (cn.net.rms.confluxmap.compat.Keys.MOD_CONTROL | cn.net.rms.confluxmap.compat.Keys.MOD_SUPER)) != 0;
+        final boolean altDown = (modifiers & cn.net.rms.confluxmap.compat.Keys.MOD_ALT) != 0;
+        final boolean shiftDown = (modifiers & cn.net.rms.confluxmap.compat.Keys.MOD_SHIFT) != 0;
+        if (controlDown || altDown) keyboard.cancelShift();
         final boolean enter = keyCode == Keys.ENTER || keyCode == Keys.KP_ENTER;
-        if (keyCode == Keys.TAB || enter) {
+        if ((keyCode == Keys.TAB || enter) && !controlDown && !altDown && !isPointerInteracting()) {
             keyboard.cancelShift();
-            final boolean reverse = (modifiers & Keys.MOD_SHIFT) != 0;
-            if (selectors.navigate(enter, reverse)) return true;
+            if (selectors.navigate(enter, shiftDown)) return true;
             if (!enter) {
-                focusNextButton(reverse);
+                focusNextButton(shiftDown);
                 return true;
             }
-            if (getFocused() instanceof ButtonWidget button && navigable(button)) {
+            if (getFocused() instanceof ClickableWidget widget && navigable(widget)) {
                 //#if MC>=12109
-                //$$ button.keyPressed(input);
+                //$$ final boolean handled = widget.keyPressed(input);
                 //#else
-                button.keyPressed(keyCode, scanCode, modifiers);
+                final boolean handled = widget.keyPressed(keyCode, scanCode, modifiers);
                 //#endif
                 locationMenu.performPendingLocationAction();
+                if (handled) return true;
             }
-            return true;
         }
         if (regionSelectDragging && keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE) {
             regionSelectDragging = false;
@@ -1353,8 +1370,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 return true;
             }
         }
-        final boolean controlDown = (modifiers & (cn.net.rms.confluxmap.compat.Keys.MOD_CONTROL | cn.net.rms.confluxmap.compat.Keys.MOD_SUPER)) != 0;
-        final boolean shiftDown = (modifiers & cn.net.rms.confluxmap.compat.Keys.MOD_SHIFT) != 0;
         if (controlDown && keyCode == cn.net.rms.confluxmap.compat.Keys.Z && !shiftDown && annotations.isMeasureMode()) {
             annotations.undoMeasurePoint();
             return true;
@@ -1407,22 +1422,28 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             onClose();
             return true;
         }
+        final var keybinds = ConfluxMapClient.get().keybinds();
         //#if MC>=12109
-        //$$ final KeybindAction action = ConfluxMapClient.get().keybinds().mapAction(input, controlDown);
+        //$$ final KeybindAction action = keybinds.mapAction(input, controlDown, altDown);
         //#else
-        final KeybindAction action = ConfluxMapClient.get().keybinds().mapAction(keyCode, scanCode, controlDown);
+        final KeybindAction action = keybinds.mapAction(keyCode, scanCode, controlDown, altDown);
         //#endif
         if (action != null && canNavigateMap()) {
+            keyboard.cancelMatching(heldAction -> keybinds.mapChordSubsumes(action, heldAction));
             if (keyboard.press(action, keyCode, System.nanoTime()) && action == KeybindAction.MAP_DIMENSION) {
                 selectors.cycleDimension();
             }
             return true;
         }
         //#if MC>=12109
-        //$$ return super.keyPressed(input);
+        //$$ final boolean handled = super.keyPressed(input);
         //#else
-        return super.keyPressed(keyCode, scanCode, modifiers);
+        final boolean handled = super.keyPressed(keyCode, scanCode, modifiers);
         //#endif
+        if (handled && locationMenu.isOpen()) {
+            locationMenu.performPendingLocationAction();
+        }
+        return handled;
     }
 
     @Override
@@ -1443,7 +1464,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private boolean canNavigateMap() {
         return !isClosing() && !selectors.dropdownOpen() && !locationMenu.isOpen()
             && !annotations.isColorMenuOpen() && !exportControls.selecting()
-            && coordinateJump == null && embeddedLayout == null;
+            && !isPointerInteracting() && coordinateJump == null && embeddedLayout == null;
     }
 
     private void updateKeyboard() {
@@ -1539,6 +1560,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             mapPointerPress = false;
             return true;
         }
+        setFocused(null);
         if (annotations.isColorMenuOpen()) {
             annotations.closeColorMenu();
             rebuildWaypointControls();
@@ -2316,7 +2338,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         //$$     final int y = Widgets.y(this);
         //$$     final Identifier background = !active
         //$$         ? Ids.of("widget/button_disabled")
-        //$$         : isHovered() ? Ids.of("widget/button_highlighted") : Ids.of("widget/button");
+        //$$         : Widgets.isHoveredOrFocused(this) ? Ids.of("widget/button_highlighted") : Ids.of("widget/button");
         //$$     context.drawGuiTexture(
         //$$         RenderPipelines.GUI_TEXTURED,
         //$$         background,
@@ -2339,7 +2361,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         //$$     final int y = Widgets.y(this);
         //$$     final Identifier background = !active
         //$$         ? Ids.of("widget/button_disabled")
-        //$$         : isHovered() ? Ids.of("widget/button_highlighted") : Ids.of("widget/button");
+        //$$         : Widgets.isHoveredOrFocused(this) ? Ids.of("widget/button_highlighted") : Ids.of("widget/button");
         //$$     context.drawGuiTexture(
         //$$         RenderLayer::getGuiTextured,
         //$$         background,
@@ -2363,7 +2385,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         //$$     final int y = Widgets.y(this);
         //$$     final Identifier background = !active
         //$$         ? Ids.of("widget/button_disabled")
-        //$$         : isHovered() ? Ids.of("widget/button_highlighted") : Ids.of("widget/button");
+        //$$         : Widgets.isHoveredOrFocused(this) ? Ids.of("widget/button_highlighted") : Ids.of("widget/button");
         //$$     context.setShaderColor(1.0f, 1.0f, 1.0f, alpha * GuiShapes.revealAlpha());
         //$$     context.drawGuiTexture(background, x, y, getWidth(), getHeight());
         //$$     context.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
@@ -2378,7 +2400,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         //$$     final float delta
         //$$ ) {
         //$$     context.setShaderColor(1.0f, 1.0f, 1.0f, alpha * GuiShapes.revealAlpha());
-        //$$     final int v = 46 + (!active ? 0 : isHovered() ? 2 : 1) * 20;
+        //$$     final int v = 46 + (!active ? 0 : Widgets.isHoveredOrFocused(this) ? 2 : 1) * 20;
         //$$     final int x = Widgets.x(this);
         //$$     final int y = Widgets.y(this);
         //$$     final int leftW = getWidth() / 2;

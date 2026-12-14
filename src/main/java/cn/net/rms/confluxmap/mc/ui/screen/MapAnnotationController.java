@@ -540,9 +540,12 @@ final class MapAnnotationController {
             draw.matrices(), x + inset, y + inset, swatchSize, swatchSize,
             Argb.scaleAlpha(displayedColor | 0xFF000000, alpha)
         );
-        if (opensMenu ? annotationColorMenuOpen : color == selectedAnnotationColor()) {
-            final int border = Argb.scaleAlpha(0xFFFFFFFF, alpha);
-            final int borderWidth = screen.uiTheme.useVanillaButtonStyle() ? 1 : 2;
+        final boolean selected = opensMenu ? annotationColorMenuOpen : color == selectedAnnotationColor();
+        final boolean focusedOrHovered = !screen.uiTheme.useVanillaButtonStyle()
+            && Widgets.isHoveredOrFocused(button);
+        if (selected || focusedOrHovered) {
+            final int border = Argb.scaleAlpha(selected ? 0xFFFFFFFF : 0xCCFFFFFF, alpha);
+            final int borderWidth = screen.uiTheme.useVanillaButtonStyle() ? 1 : (selected ? 2 : 1);
             GuiShapes.fillRect(
                 draw.matrices(), x + inset, y + inset, swatchSize, borderWidth, border
             );

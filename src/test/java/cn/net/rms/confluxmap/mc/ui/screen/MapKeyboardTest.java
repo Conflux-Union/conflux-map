@@ -28,13 +28,58 @@ final class MapKeyboardTest {
     void shiftTabDoesNotZoomAndDimensionRepeatIsIgnored() {
         final var input = new MapKeyboard();
         input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 0);
-        assertEquals(0, input.advance(80_000_000).zoomSteps());
+        assertNull(input.advance(80_000_000));
         input.cancelShift();
-        assertNull(input.advance(200_000_000));
+        // Repeated Shift key events while Shift stays held for Shift+Tab must not re-arm zoom.
+        assertFalse(input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 100_000_000));
+        assertNull(input.advance(300_000_000));
+        // Releasing Shift clears suppression so a fresh Shift press zooms again.
+        input.release(Keys.LEFT_SHIFT, action -> false);
+        assertTrue(input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 400_000_000));
+        assertTrue(input.advance(600_000_000).zoomSteps() < 0);
+
         assertTrue(input.press(MAP_DIMENSION, Keys.R, 0));
         assertFalse(input.press(MAP_DIMENSION, Keys.R, 1));
         assertTrue(input.release(Keys.R, action -> false));
         assertTrue(input.press(MAP_DIMENSION, Keys.R, 2));
+    }
+
+    @Test
+    void dimensionHoldDoesNotSpinMotionOrCorruptLastFrame() {
+        final var input = new MapKeyboard();
+        assertTrue(input.press(MAP_DIMENSION, Keys.R, 0));
+        assertNull(input.advance(100_000_000));
+        assertTrue(input.press(MAP_RIGHT, Keys.D, 500_000_000));
+        // First motion frame after pressing D should measure from D's press (20ms), not R's press.
+        final var motion = input.advance(520_000_000);
+        assertNotNull(motion);
+        assertEquals(240.0 * 0.02, motion.x(), 1e-6);
+    }
+
+    @Test
+    void nonMonotonicClockDoesNotMoveBackwardsAndShiftGraceAppliesOnlyToZoom() {
+        final var input = new MapKeyboard();
+        input.press(MAP_UP, Keys.LEFT_SHIFT, 100_000_000);
+        // Rebinding pan to Shift must not incur the 150ms zoom grace delay or cancel on Tab.
+        final var up = input.advance(120_000_000);
+        assertNotNull(up);
+        assertTrue(up.z() < 0);
+        input.cancelShift();
+        assertTrue(input.advance(140_000_000).z() < 0);
+        // Backwards clock delta clamps to 0.
+        assertEquals(0.0, input.advance(100_000_000).z(), 1e-9);
+    }
+
+    @Test
+    void cancelMatchingStopsSubsumedPrefixActions() {
+        final var input = new MapKeyboard();
+        input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 0);
+        input.press(MAP_UP, Keys.W, 0);
+        input.cancelMatching(action -> action == MAP_ZOOM_IN);
+        final var motion = input.advance(200_000_000);
+        assertNotNull(motion);
+        assertEquals(0.0, motion.zoomSteps(), 1e-9);
+        assertTrue(motion.z() < 0);
     }
 
     @Test
@@ -66,5 +111,6 @@ final class MapKeyboardTest {
         assertEquals(0, MapKeyboard.nextIndex(2, 3, false));
         assertEquals(2, MapKeyboard.nextIndex(0, 3, true));
         assertEquals(0, MapKeyboard.nextIndex(0, 1, true));
+        assertEquals(-1, MapKeyboard.nextIndex(0, 0, false));
     }
 }
