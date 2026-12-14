@@ -587,21 +587,31 @@ public final class RegionDiskCache {
      * already return null (the new session has rotated in), so this deliberately does not use
      * that check and instead trusts the world it was handed.
      */
-    void flushAllOnSessionEnd(final MapWorld world) {
-        io.execute(() -> {
-            int flushed = 0;
-            for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
-                final ColumnStore store = world.store(new MapLayer(type, 0));
-                for (final RegionColumns region : store.allRegions()) {
-                    if (writeRegion(region, type) >= 0) {
-                        flushed++;
+    CompletableFuture<Void> flushAllOnSessionEnd(final MapWorld world) {
+        final CompletableFuture<Void> done = new CompletableFuture<>();
+        try {
+            io.execute(() -> {
+                try {
+                    int flushed = 0;
+                    for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
+                        final ColumnStore store = world.store(new MapLayer(type, 0));
+                        for (final RegionColumns region : store.allRegions()) {
+                            if (writeRegion(region, type) >= 0) {
+                                flushed++;
+                            }
+                        }
                     }
+                    if (flushed > 0) {
+                        logger.info("cache: flushed {} regions", flushed);
+                    }
+                } finally {
+                    done.complete(null);
                 }
-            }
-            if (flushed > 0) {
-                logger.info("cache: flushed {} regions", flushed);
-            }
-        });
+            });
+        } catch (final RejectedExecutionException rejected) {
+            done.complete(null);
+        }
+        return done;
     }
 
     private int writeRegion(final RegionColumns region, final MapLayer.Type type) {

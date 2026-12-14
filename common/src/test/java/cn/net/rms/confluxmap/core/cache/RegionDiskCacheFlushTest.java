@@ -154,6 +154,16 @@ class RegionDiskCacheFlushTest {
     }
 
     @Test
+    void snapshotTimestampNeverMovesBackwardWhenWallClockRegresses() throws Exception {
+        final MapSnapshots snapshots = new MapSnapshots(tempDir.resolve("missing-cache"), session.world());
+        final long first = snapshots.save(2_000L);
+        final long second = snapshots.save(1_500L);
+        assertEquals(2_000L, first);
+        assertEquals(2_001L, second);
+        assertEquals(List.of(2_000L, 2_001L), snapshots.list());
+    }
+
+    @Test
     void flushForSnapshotMergesDirtyRegionWithoutLoadingOrRewritingUntouchedRegions() throws Exception {
         final Path root = tempDir.resolve("cache-merge");
         final var logger = LogManager.getLogger("snapshot-merge-test");

@@ -14,10 +14,11 @@ import java.util.List;
 import java.util.stream.Stream;
 import org.apache.logging.log4j.Logger;
 
-/** Complete, independently removable copies of persistent terrain. Called on the cache IO queue. */
+/** Complete, independently removable copies of persistent terrain. Called on the snapshot queue. */
 final class MapSnapshots {
     private final Path source;
     private final Path directory;
+    private final Logger logger;
 
     MapSnapshots(final Path cache, final WorldIdentity world) {
         this(cache, world, null);
@@ -30,6 +31,7 @@ final class MapSnapshots {
         directory = logger != null
             ? WorldStorageMigration.directory(snapshotsRoot, world, logger)
             : snapshotsRoot.resolve(relative);
+        this.logger = logger;
     }
 
     private static String component(final String name) {
@@ -77,6 +79,10 @@ final class MapSnapshots {
                 });
             }
             long timestamp = Math.max(1L, requestedTimestamp);
+            final long newest = newestSnapshotTimestamp();
+            if (newest >= timestamp) {
+                timestamp = newest + 1L;
+            }
             while (Files.exists(at(timestamp))) {
                 timestamp++;
             }
@@ -98,16 +104,46 @@ final class MapSnapshots {
         }
     }
 
+    private long newestSnapshotTimestamp() throws IOException {
+        long newest = Long.MIN_VALUE;
+        if (Files.isDirectory(directory)) {
+            try (Stream<Path> paths = Files.list(directory)) {
+                for (final Path path : (Iterable<Path>) paths::iterator) {
+                    if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+                        continue;
+                    }
+                    final String name = path.getFileName().toString();
+                    if (!name.matches("[1-9][0-9]{0,17}")) {
+                        continue;
+                    }
+                    try {
+                        newest = Math.max(newest, Long.parseLong(name));
+                    } catch (final NumberFormatException ignored) {
+                        // Matches extreme numeric names that cannot be a timestamp; skip them.
+                    }
+                }
+            }
+        }
+        return newest;
+    }
+
     void delete(final long timestamp) throws IOException {
         final Path target = at(timestamp);
         if (Files.notExists(target)) {
             return;
         }
-        // A failed cleanup must never expose a partially deleted map for playback.
+        // Move first so the snapshot stops being listed atomically; cleanup of the retired copy
+        // is best-effort and must not turn a completed delete into a reported failure.
         final Path retired = Files.createTempDirectory(directory, ".deleting-");
         Files.delete(retired);
         AtomicFiles.moveAtomicOrPlain(target, retired);
-        removeTree(retired);
+        try {
+            removeTree(retired);
+        } catch (final IOException cleanupError) {
+            if (logger != null) {
+                logger.warn("Could not remove retired snapshot {} ({})", retired, cleanupError.toString());
+            }
+        }
     }
 
     private void cleanupOrphans() {
