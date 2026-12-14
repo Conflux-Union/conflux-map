@@ -244,6 +244,8 @@ public final class ConfluxConfig {
     public enum UiTransitionSpeed { FAST, STANDARD, RELAXED }
 
     public boolean minimapEnabled = true;
+    /** Persisted when the player explicitly unbinds the map-only dimension shortcut. */
+    public boolean mapDimensionExplicitUnbound = false;
     /** Legacy schema-v1 field. Null after migration and omitted from newly written JSON. */
     @Deprecated
     public Corner minimapCorner;

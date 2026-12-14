@@ -40,7 +40,10 @@ public final class Keybinds {
     public static final String CATEGORY = "key.categories.confluxmap";
     //#endif
 
+    private final ConfluxConfig config;
+    private final ConfigIo configIo;
     private final Map<KeybindAction, KeyBinding> vanillaBindings = new EnumMap<>(KeybindAction.class);
+    private int lastMapDimensionKey = Integer.MIN_VALUE;
     private final KeybindActionHandler actionHandler;
     private final MaliLibKeybindBackend maliLibBackend;
     private final KeyBinding maliLibHint;
@@ -49,6 +52,8 @@ public final class Keybinds {
     //#endif
 
     public Keybinds(final ConfluxConfig config, final ConfigIo configIo, final LayerSelector layerSelector) {
+        this.config = config;
+        this.configIo = configIo;
         MaliLibKeybindBackend detectedBackend = null;
         KeybindActionHandler detectedHandler = null;
         if (FabricLoader.getInstance().isModLoaded("malilib")) {
@@ -77,9 +82,15 @@ public final class Keybinds {
         } else {
             for (final KeybindAction action : KeybindAction.values()) {
                 // Registering duplicate WASD bindings would shadow gameplay movement on older versions.
-                if (action.mapOnly() && action != KeybindAction.MAP_DIMENSION) continue;
+                if (action.mapOnly()) continue;
                 vanillaBindings.put(action, registerTranslation(action.translationKey(), action.vanillaDefaultKey()));
             }
+            // The map-only dimension key is configurable but starts unbound globally so it never
+            // claims R from gameplay or another mod; the map accepts R only while focused.
+            vanillaBindings.put(
+                KeybindAction.MAP_DIMENSION,
+                registerTranslation(KeybindAction.MAP_DIMENSION.translationKey(), Keys.UNKNOWN)
+            );
             actionHandler = new KeybindActionHandler(
                 config,
                 configIo,
@@ -87,6 +98,7 @@ public final class Keybinds {
                 vanillaBindings.get(KeybindAction.OPEN_MAP)
             );
             maliLibHint = null;
+            lastMapDimensionKey = boundKeyCode(vanillaBindings.get(KeybindAction.MAP_DIMENSION));
         }
         ClientTickEvents.END_CLIENT_TICK.register(client -> poll());
         //#if MC>=260300
@@ -185,8 +197,20 @@ public final class Keybinds {
             }
             final KeyBinding binding = mapBinding(action);
             //#if MC>=12109
+            //$$ if (action == KeybindAction.MAP_DIMENSION
+            //$$     && boundKeyCode(binding) == Keys.UNKNOWN
+            //$$     && input.key() == Keys.R && !controlDown && !altDown
+            //$$     && !config.mapDimensionExplicitUnbound) {
+            //$$     return action;
+            //$$ }
             //$$ if (binding.matchesKey(input)) return action;
             //#else
+            if (action == KeybindAction.MAP_DIMENSION
+                && boundKeyCode(binding) == Keys.UNKNOWN
+                && key == Keys.R && !controlDown && !altDown
+                && !config.mapDimensionExplicitUnbound) {
+                return action;
+            }
             if (binding.matchesKey(key, scanCode)) return action;
             //#endif
         }
@@ -249,6 +273,29 @@ public final class Keybinds {
         //#endif
     }
 
+    /** Tracks an explicit in-game unbind/rebind independently of options.txt's UNKNOWN writes. */
+    private void updateMapDimensionBinding() {
+        final KeyBinding binding = vanillaBindings.get(KeybindAction.MAP_DIMENSION);
+        if (binding == null) {
+            return;
+        }
+        final int current = boundKeyCode(binding);
+        if (lastMapDimensionKey == Integer.MIN_VALUE || current == lastMapDimensionKey) {
+            lastMapDimensionKey = current;
+            return;
+        }
+        if (current == Keys.UNKNOWN && lastMapDimensionKey != Keys.UNKNOWN) {
+            if (!config.mapDimensionExplicitUnbound) {
+                config.mapDimensionExplicitUnbound = true;
+                configIo.save(config);
+            }
+        } else if (current != Keys.UNKNOWN && config.mapDimensionExplicitUnbound) {
+            config.mapDimensionExplicitUnbound = false;
+            configIo.save(config);
+        }
+        lastMapDimensionKey = current;
+    }
+
     public boolean mapChordContains(final KeybindAction action, final int key) {
         return maliLibBackend != null && maliLibBackend.mapChordContains(action, key);
     }
@@ -302,6 +349,7 @@ public final class Keybinds {
             }
             return;
         }
+        updateMapDimensionBinding();
         for (final KeybindAction action : KeybindAction.values()) {
             if (action.mapOnly()) continue;
             final KeyBinding binding = vanillaBindings.get(action);
