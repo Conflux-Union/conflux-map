@@ -59,8 +59,11 @@ public final class RoutePlanner {
     public record Route(TravelNode entry, double distance, int transfers) {
     }
 
-    /** One walkable segment in a single dimension for map rendering. */
-    public record Leg(DimensionId dimension, double fromX, double fromZ, double toX, double toZ, TravelNode nextNode) {
+    /** One walkable segment in a single travel layer for map rendering. */
+    public record Leg(Layer layer, double fromX, double fromZ, double toX, double toZ, TravelNode nextNode) {
+        public DimensionId dimension() {
+            return layer.dimension();
+        }
     }
 
     private record Crossing(TravelNode node, Point entry, Point exit, double penalty) {
@@ -167,7 +170,7 @@ public final class RoutePlanner {
                 return List.of();
             }
             return List.of(new Leg(
-                player.layer().dimension(), player.x(), player.z(), destination.x(), destination.z(), null
+                player.layer(), player.x(), player.z(), destination.x(), destination.z(), null
             ));
         }
         final List<Leg> legs = new ArrayList<>();
@@ -177,14 +180,14 @@ public final class RoutePlanner {
         while (current >= 0 && guard++ <= crossings.size()) {
             final Crossing crossing = crossings.get(current);
             legs.add(new Leg(
-                cursor.layer().dimension(), cursor.x(), cursor.z(),
+                cursor.layer(), cursor.x(), cursor.z(),
                 crossing.entry.x(), crossing.entry.z(), crossing.node
             ));
             cursor = crossing.exit;
             current = nextCrossing[current];
         }
         legs.add(new Leg(
-            cursor.layer().dimension(), cursor.x(), cursor.z(), destination.x(), destination.z(), null
+            cursor.layer(), cursor.x(), cursor.z(), destination.x(), destination.z(), null
         ));
         return List.copyOf(legs);
     }

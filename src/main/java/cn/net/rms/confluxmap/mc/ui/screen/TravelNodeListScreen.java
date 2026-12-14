@@ -15,11 +15,14 @@ import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointDimensionFilter;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
+import cn.net.rms.confluxmap.mc.navigation.PortalContact;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.ui.WaypointMarkerRenderer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.Text;
 
@@ -42,6 +45,7 @@ final class TravelNodeListScreen extends WaypointTabScreen {
     private int visible;
     private TravelNode deleting;
     private boolean writeFailed;
+    private int addButtonWidth;
     private List<Text> tooltip = List.of();
 
     private record Row(TravelNode node, String name, String details, WaypointRenderEntry icon, List<Text> tooltip) {
@@ -88,9 +92,7 @@ final class TravelNodeListScreen extends WaypointTabScreen {
             final String details = details(node);
             if (WaypointSearch.matches(query, node.name(), type + " " + details,
                 dimensionLabel(node.dimension()), node.x(), node.y(), node.z())) {
-                final var icon = new WaypointRenderEntry(node.id(), type, node.dimension(), node.x(), node.y(),
-                    node.z(), portal ? 0xFFAA66DD : 0xFF55BBAA, "", portal ? "◇" : "↕", Waypoint.Type.NORMAL,
-                    WaypointRenderEntry.Source.LOCAL, false);
+                final var icon = MapNavigationOverlay.nodeMarker(node, type, false);
                 final String name = trimWithEllipsis(node.name(), available);
                 final boolean compact = this.textRenderer.getWidth(details) > available;
                 final String summary = compact
@@ -140,8 +142,37 @@ final class TravelNodeListScreen extends WaypointTabScreen {
         for (int i = scroll; i < Math.min(rows.size(), scroll + visible); i++) {
             addRowActions(rows.get(i).node(), LIST_TOP + (i - scroll) * ROW_HEIGHT + 3);
         }
+        final Text addLabel = Texts.translatable("confluxmap.travel.add_node");
+        addButtonWidth = Math.max(96, Math.min(148, this.textRenderer.getWidth(addLabel) + 16));
+        final ButtonWidget addButton = addDrawableChild(Widgets.button(chrome.left(), height - 24, addButtonWidth, 20,
+            addLabel, button -> openCreateAtPlayer()));
+        addButton.active = store.writable() && TravelNode.supported(current) && app.gameBridge().player().isPresent();
         addDrawableChild(Widgets.button(chrome.right() - 80, height - 24, 80, 20,
             Texts.translatable("confluxmap.screen.waypoint.done"), button -> onClose()));
+    }
+
+    private void openCreateAtPlayer() {
+        if (!store.writable() || !TravelNode.supported(current)) {
+            return;
+        }
+        app.gameBridge().player().ifPresent(player -> {
+            final Integer portalY = PortalContact.findPortalBaseY(
+                MinecraftClient.getInstance().world, player.blockX(), player.blockY(), player.blockZ()
+            );
+            final int y = portalY != null ? portalY : player.blockY();
+            MinecraftAccess.setScreen(MinecraftClient.getInstance(), new TravelNodeEditScreen(
+                this,
+                new TravelNode(
+                    UUID.randomUUID(),
+                    Texts.translatable("confluxmap.travel.portal").getString(),
+                    TravelNode.Kind.PORTAL,
+                    current,
+                    player.blockX(),
+                    y,
+                    player.blockZ()
+                )
+            ));
+        });
     }
 
     private void addRowActions(final TravelNode node, final int y) {
@@ -239,10 +270,11 @@ final class TravelNodeListScreen extends WaypointTabScreen {
         }
         drawListScrollbar(draw, chrome.right() + 3, LIST_TOP, visible * ROW_HEIGHT - 4, rows.size(), visible, scroll);
         if (writeFailed) {
-            final int maxWarningWidth = Math.max(40, chrome.right() - 88 - chrome.left());
+            final int warnLeft = chrome.left() + addButtonWidth + 8;
+            final int maxWarningWidth = Math.max(40, chrome.right() - 88 - warnLeft);
             final String warning = trimWithEllipsis(
                 Texts.translatable("confluxmap.travel.write_failed").getString(), maxWarningWidth);
-            draw.drawTextWithShadow(this.textRenderer, warning, chrome.left(), height - 18, 0xFFFF6666);
+            draw.drawTextWithShadow(this.textRenderer, warning, warnLeft, height - 18, 0xFFFF6666);
         }
     }
 
@@ -253,6 +285,6 @@ final class TravelNodeListScreen extends WaypointTabScreen {
         }
     }
 
-    @Override public void onClose() { requestClose(parent); }
+    @Override public void onClose() { requestClose(parent.closeTarget()); }
     @Override public boolean isPauseScreen() { return false; }
 }

@@ -45,8 +45,11 @@ class RoutePlannerTest {
         assertNull(planner.from(at(Layer.ROOF, 100)));
         final var legs = planner.pathFrom(at(Layer.OVERWORLD, -810));
         assertEquals(3, legs.size());
+        assertEquals(Layer.OVERWORLD, legs.get(0).layer());
         assertEquals(OVERWORLD, legs.get(0).dimension());
+        assertEquals(Layer.LOWER, legs.get(1).layer());
         assertEquals(NETHER, legs.get(1).dimension());
+        assertEquals(Layer.OVERWORLD, legs.get(2).layer());
         assertEquals(OVERWORLD, legs.get(2).dimension());
     }
 
