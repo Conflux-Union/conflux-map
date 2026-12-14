@@ -104,8 +104,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '!**/.gradle/**', '!**/build/**') }}
+          key: ${{ runner.os }}-gradle-unified-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}
           restore-keys: |
+            ${{ runner.os }}-gradle-unified-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}-
             ${{ runner.os }}-gradle-unified-
             ${{ runner.os }}-gradle-
       - name: Clean stale Gradle and Loom lock files
@@ -120,13 +121,13 @@ jobs:
           ./gradlew --stop
           find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Save unified Gradle cache
-        if: success() && matrix.minecraft_version == needs.Get-Versions.outputs.latest && steps.gradle-cache.outputs.cache-hit != 'true'
+        if: success() && matrix.minecraft_version == needs.Get-Versions.outputs.latest && steps.gradle-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v5
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '!**/.gradle/**', '!**/build/**') }}
+          key: ${{ runner.os }}-gradle-unified-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}-build-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload build artifacts
         uses: actions/upload-artifact@v5
         with:
@@ -150,13 +151,14 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
       - name: Cache Gradle packages
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-paper-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '!**/.gradle/**', '!**/build/**') }}
+          key: ${{ runner.os }}-gradle-paper-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}
           restore-keys: |
+            ${{ runner.os }}-gradle-paper-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}-
             ${{ runner.os }}-gradle-paper-
             ${{ runner.os }}-gradle-
       - name: Clean stale Gradle and Loom lock files

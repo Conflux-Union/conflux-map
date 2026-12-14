@@ -1,0 +1,14 @@
+// Shared CI cache warm-up: resolves every dependency configuration used by checks and packaging.
+allprojects {
+    tasks.register('resolveWarmupArtifacts') {
+        doLast {
+            configurations.findAll {
+                it.canBeResolved &&
+                !it.name.endsWith('DecompilerClasspath') &&
+                !it.name.startsWith('preprocess-incoming-')
+            }.each { cfg ->
+                cfg.resolve()
+            }
+        }
+    }
+}
