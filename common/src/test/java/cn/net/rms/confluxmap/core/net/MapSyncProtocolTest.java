@@ -566,6 +566,33 @@ class MapSyncProtocolTest {
         ));
     }
 
+    @Test
+    void legacySessionAllowListExcludesNewerCapabilitiesAndPinsVersionsToV1() {
+        final MapSyncProtocol.ServerHandshake handshake = MapSyncProtocol.acceptClient(
+            new HelloC2S("0.2.0", PREDICTOR + "|sync:1|wire:4.0|patch:4|region:2|source-light:1"),
+            "0.2.0",
+            PREDICTOR
+        );
+        final NegotiatedMapSync serverSession = handshake.session();
+        assertEquals(1, serverSession.capabilityVersion(MapSyncCapability.FLAT_BASELINE));
+        assertEquals(1, serverSession.capabilityVersion(MapSyncCapability.REGION_INVALIDATION));
+        assertFalse(serverSession.supports(MapSyncCapability.DATAPACK_BIOME_LANGS));
+        assertFalse(serverSession.supports(MapSyncCapability.FULL_SYNC));
+        assertFalse(serverSession.supports(MapSyncCapability.QUADRA_LAYOUT));
+        assertFalse(serverSession.supports(MapSyncCapability.SERVER_VIEW_DISTANCE));
+
+        final NegotiatedMapSync clientSession = MapSyncProtocol.acceptServer(
+            handshake.selection(),
+            policy(true),
+            PREDICTOR
+        );
+        assertEquals(1, clientSession.capabilityVersion(MapSyncCapability.FLAT_BASELINE));
+        assertEquals(1, clientSession.capabilityVersion(MapSyncCapability.REGION_INVALIDATION));
+        assertEquals(1, clientSession.capabilityVersion(MapSyncCapability.SERVER_VIEW_DISTANCE));
+        assertFalse(clientSession.supports(MapSyncCapability.DATAPACK_BIOME_LANGS));
+        assertFalse(clientSession.supports(MapSyncCapability.FULL_SYNC));
+    }
+
     private static HelloPolicyS2C policy(final boolean corrections) {
         return new HelloPolicyS2C(
             new HelloPolicyS2C.Flags(false, corrections, false, false),

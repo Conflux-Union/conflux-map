@@ -109,8 +109,11 @@ final class ReliefRows {
         final int end = Math.min(SIZE, last + 1);
         if (outside) {
             final RegionColumns neighbor = area.at(0, dz);
-            for (int x = from; x < end; x++) {
-                row.edge(x + 1, neighbor, x, localZ);
+            if (neighbor == null) {
+                Arrays.fill(row.surface, from + 1, end + 1, NO_HEIGHT);
+                Arrays.fill(row.floor, from + 1, end + 1, NO_HEIGHT);
+            } else {
+                neighbor.copyReliefRow(localZ, from, end, row.surface, row.floor, from + 1, NO_HEIGHT);
             }
             return;
         }

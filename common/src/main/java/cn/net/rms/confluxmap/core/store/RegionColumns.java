@@ -167,32 +167,6 @@ public final class RegionColumns {
     }
 
     /**
-     * Copies consecutive rows into their matching offsets in full-region destination arrays.
-     * For a single rendering mode, use {@link #copyTerrainRows} or {@link #copyBiomeRows}
-     * to skip the unused planes.
-     */
-    public synchronized void copyRowsAtSameOffset(
-        final int startRow,
-        final int rows,
-        final short[] outSurfaceY,
-        final String[] outBiomeId,
-        final byte[] outFluidDepth,
-        final int[] outBaseArgb,
-        final int[] outXaeroBaseArgb,
-        final int[] outTintArgb,
-        final int[] outOverlayArgb,
-        final int[] outXaeroOverlayArgb,
-        final byte[] outKind,
-        final byte[] outLight
-    ) {
-        copyRows(
-            startRow, rows, startRow * SIZE,
-            outSurfaceY, outBiomeId, outFluidDepth, outBaseArgb, outXaeroBaseArgb,
-            outTintArgb, outOverlayArgb, outXaeroOverlayArgb, outKind, outLight
-        );
-    }
-
-    /**
      * Caller-owned rendering snapshot, indexed in region coordinates. Only the requested
      * rows and planes are valid after a copy. The two terrain styles share the color buffers.
      */
@@ -310,6 +284,44 @@ public final class RegionColumns {
         }
         final int floorY = y - (fluidDepth[index] & 0xFF);
         return floorY <= ChunkSnapshot.NO_SURFACE ? ChunkSnapshot.NO_SURFACE + 1 : (short) floorY;
+    }
+
+    /**
+     * Copies one contiguous horizontal slice of relief heights (both visible surface and
+     * bathymetry floor) under a single monitor acquisition so neighbor border rows never
+     * straddle concurrent chunk writes.
+     */
+    public synchronized void copyReliefRow(
+        final int localZ,
+        final int fromX,
+        final int endX,
+        final int[] outSurface,
+        final int[] outFloor,
+        final int destOffset,
+        final int noHeight
+    ) {
+        final int rowBase = localZ * SIZE;
+        for (int x = fromX, dst = destOffset; x < endX; x++, dst++) {
+            final int index = rowBase + x;
+            final short y = surfaceY[index];
+            final byte surfaceKind = kind[index];
+            if (y == ChunkSnapshot.NO_SURFACE
+                || surfaceKind == SurfaceKind.UNKNOWN.ordinal()
+                || surfaceKind == SurfaceKind.VOID.ordinal()) {
+                outSurface[dst] = noHeight;
+                outFloor[dst] = noHeight;
+                continue;
+            }
+            outSurface[dst] = y;
+            if (surfaceKind == SurfaceKind.WATER.ordinal() || surfaceKind == SurfaceKind.ICE.ordinal()) {
+                final int floorY = y - (fluidDepth[index] & 0xFF);
+                outFloor[dst] = floorY <= ChunkSnapshot.NO_SURFACE
+                    ? ChunkSnapshot.NO_SURFACE + 1
+                    : (short) floorY;
+            } else {
+                outFloor[dst] = y;
+            }
+        }
     }
 
     /**

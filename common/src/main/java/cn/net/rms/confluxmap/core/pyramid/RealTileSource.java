@@ -428,9 +428,7 @@ public final class RealTileSource implements TileSource {
                 );
             }
         }
-        // Both styles leave surface colors unchanged in full daylight.
-        if (settings.layerType == MapLayer.Type.SURFACE && (!settings.applyDaylight
-            || settings.daylightFactor == 1f && Float.isFinite(settings.gamma))) {
+        if (isIdentityLighting(settings)) {
             return;
         }
         final int[] lighting = scratch.lighting(settings, pixels.length);
@@ -624,6 +622,38 @@ public final class RealTileSource implements TileSource {
         };
     }
 
+    private static boolean isIdentityLighting(final ComposeSettings settings) {
+        if (settings.applyDaylight) {
+            return settings.layerType == MapLayer.Type.SURFACE
+                && settings.daylightFactor == 1f
+                && Float.isFinite(settings.gamma);
+        }
+        return switch (settings.layerType) {
+            case SURFACE -> true;
+            case NETHER_CEILING -> settings.style == MapColorStyle.XAERO;
+            case END_SURFACE -> false;
+            case CAVE_AUTO, CAVE_SLICE, NETHER_CURRENT, NETHER_SLICE -> settings.gamma <= 0f;
+        };
+    }
+
+    private record LightingKey(
+        MapLayer.Type layerType,
+        MapColorStyle style,
+        boolean applyDaylight,
+        float daylightFactor,
+        float gamma
+    ) {
+        static LightingKey of(final ComposeSettings settings) {
+            return new LightingKey(
+                settings.layerType,
+                settings.style,
+                settings.applyDaylight,
+                settings.daylightFactor,
+                settings.gamma
+            );
+        }
+    }
+
     /** Worker-local planes reused across compositions; no instance escapes into an upload. */
     private static final class ComposeScratch {
         final RegionColumns.TileRows rows = new RegionColumns.TileRows();
@@ -631,12 +661,13 @@ public final class RealTileSource implements TileSource {
         final byte[] light = new byte[RegionColumns.SIZE * RegionColumns.SIZE];
         final ReliefRows.Row[] heights = {new ReliefRows.Row(), new ReliefRows.Row(), new ReliefRows.Row()};
         private final int[] table = new int[16 * 256];
-        private ComposeSettings previous;
+        private LightingKey previous;
 
         // Each channel depends only on its own byte and the block-light level. Feeding gray
         // through the original operators tabulates all three channels with identical rounding.
         int[] lighting(final ComposeSettings settings, final int pixelCount) {
-            if (settings.equals(previous)) {
+            final LightingKey key = LightingKey.of(settings);
+            if (key.equals(previous)) {
                 return table;
             }
             if (pixelCount < table.length) {
@@ -647,7 +678,7 @@ public final class RealTileSource implements TileSource {
                     table[level * 256 + value] = applyLighting(value * 0x010101, level, settings);
                 }
             }
-            previous = settings;
+            previous = key;
             return table;
         }
     }

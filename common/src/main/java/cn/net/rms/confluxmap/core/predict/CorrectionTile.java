@@ -5,6 +5,7 @@ import cn.net.rms.confluxmap.core.net.CorrectionProfile;
 import cn.net.rms.confluxmap.core.net.PatchCodec;
 import cn.net.rms.confluxmap.core.net.Proto;
 import cn.net.rms.confluxmap.core.net.MapSyncCompatibility;
+import cn.net.rms.confluxmap.core.util.ChunkRegionSlice;
 import java.util.Arrays;
 
 /** Thread-safe committed corrections, source profile, and generated-chunk presence for one tile. */
@@ -281,27 +282,17 @@ public final class CorrectionTile {
         final long ttlMillis
     ) {
         checkRegionSlice(minTileChunkX, minTileChunkZ, chunkWidth, chunkHeight);
-        for (int z = 0; z < chunkHeight; z++) {
-            for (int x = 0; x < chunkWidth; x++) {
-                final long stamp = chunkValidatedAtMillis[
-                    (minTileChunkZ + z) * chunksPerSide + minTileChunkX + x
-                ];
-                if (stamp <= 0L || nowMillis < stamp || nowMillis - stamp > ttlMillis) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        return isSubSliceFresh(minTileChunkX, minTileChunkZ, chunkWidth, chunkHeight, nowMillis, ttlMillis);
     }
 
     /**
      * Crops fresh outer rows and columns from {@code slice} under one lock, returning {@code null}
      * when every chunk in {@code slice} is already fresh.
      */
-    public synchronized cn.net.rms.confluxmap.core.util.ChunkRegionSlice trimFreshBorders(
+    public synchronized ChunkRegionSlice trimFreshBorders(
         final int minTileChunkX,
         final int minTileChunkZ,
-        final cn.net.rms.confluxmap.core.util.ChunkRegionSlice slice,
+        final ChunkRegionSlice slice,
         final long nowMillis,
         final long ttlMillis
     ) {
@@ -322,19 +313,14 @@ public final class CorrectionTile {
             right--;
         }
         final int width = right - left + 1;
-        while (top <= bottom && isSubSliceFresh(baseTileX + left, baseTileZ + top, width, 1, nowMillis, ttlMillis)) {
+        while (top < bottom && isSubSliceFresh(baseTileX + left, baseTileZ + top, width, 1, nowMillis, ttlMillis)) {
             top++;
-        }
-        if (top > bottom) {
-            return null;
         }
         while (bottom > top && isSubSliceFresh(baseTileX + left, baseTileZ + bottom, width, 1, nowMillis, ttlMillis)) {
             bottom--;
         }
         return width == slice.width() && bottom - top + 1 == slice.height() ? slice
-            : new cn.net.rms.confluxmap.core.util.ChunkRegionSlice(
-                slice.regionX(), slice.regionZ(), left, top, right, bottom
-            );
+            : new ChunkRegionSlice(slice.regionX(), slice.regionZ(), left, top, right, bottom);
     }
 
     private boolean isSubSliceFresh(
@@ -360,7 +346,7 @@ public final class CorrectionTile {
     public synchronized long regionSliceRevision(
         final int minTileChunkX,
         final int minTileChunkZ,
-        final cn.net.rms.confluxmap.core.util.ChunkRegionSlice slice
+        final ChunkRegionSlice slice
     ) {
         if (slice == null) {
             return Long.MIN_VALUE;

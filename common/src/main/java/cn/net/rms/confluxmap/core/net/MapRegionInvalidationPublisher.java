@@ -52,7 +52,7 @@ public final class MapRegionInvalidationPublisher {
                 continue;
             }
             final RegionMask visible = visibleMask(subscription.request, region);
-            if (!visible.isEmpty()) {
+            if (visible != null) {
                 subscription.pending.computeIfAbsent(region, ignored -> new RegionMask()).or(visible);
             }
         }
@@ -160,10 +160,10 @@ public final class MapRegionInvalidationPublisher {
         final MapRegionSyncSubscribeC2S request,
         final MapRegionInvalidateS2C.Region region
     ) {
-        final long minX = (long) region.regionX() * 16L;
-        final long minZ = (long) region.regionZ() * 16L;
-        final long maxX = minX + 15L;
-        final long maxZ = minZ + 15L;
+        final long minX = (long) region.regionX() * ChunkRegionSlice.REGION_CHUNKS;
+        final long minZ = (long) region.regionZ() * ChunkRegionSlice.REGION_CHUNKS;
+        final long maxX = minX + ChunkRegionSlice.REGION_CHUNKS - 1L;
+        final long maxZ = minZ + ChunkRegionSlice.REGION_CHUNKS - 1L;
         return minX <= request.maxChunkX() && maxX >= request.minChunkX()
             && minZ <= request.maxChunkZ() && maxZ >= request.minChunkZ();
     }
@@ -172,16 +172,16 @@ public final class MapRegionInvalidationPublisher {
         final MapRegionSyncSubscribeC2S request,
         final MapRegionInvalidateS2C.Region region
     ) {
-        final long baseX = (long) region.regionX() * 16L;
-        final long baseZ = (long) region.regionZ() * 16L;
+        final long baseX = (long) region.regionX() * ChunkRegionSlice.REGION_CHUNKS;
+        final long baseZ = (long) region.regionZ() * ChunkRegionSlice.REGION_CHUNKS;
         final long loX = Math.max(baseX, request.minChunkX());
-        final long hiX = Math.min(baseX + 15L, request.maxChunkX());
+        final long hiX = Math.min(baseX + ChunkRegionSlice.REGION_CHUNKS - 1L, request.maxChunkX());
         final long loZ = Math.max(baseZ, request.minChunkZ());
-        final long hiZ = Math.min(baseZ + 15L, request.maxChunkZ());
-        final RegionMask mask = new RegionMask();
+        final long hiZ = Math.min(baseZ + ChunkRegionSlice.REGION_CHUNKS - 1L, request.maxChunkZ());
         if (loX > hiX || loZ > hiZ) {
-            return mask;
+            return null;
         }
+        final RegionMask mask = new RegionMask();
         mask.setRect((int) (loX - baseX), (int) (loZ - baseZ), (int) (hiX - baseX), (int) (hiZ - baseZ));
         return mask;
     }
@@ -193,6 +193,9 @@ public final class MapRegionInvalidationPublisher {
     ) {
         for (final Map.Entry<MapRegionInvalidateS2C.Region, RegionMask> entry : source.entrySet()) {
             final RegionMask visible = visibleMask(request, entry.getKey());
+            if (visible == null) {
+                continue;
+            }
             visible.and(entry.getValue());
             if (!visible.isEmpty()) {
                 target.put(entry.getKey(), visible);
@@ -229,19 +232,21 @@ public final class MapRegionInvalidationPublisher {
             }
         }
 
+        private static int rowBits(final int minX, final int maxX) {
+            return ((1 << (maxX - minX + 1)) - 1) << minX;
+        }
+
         void setRect(final int minX, final int minZ, final int maxX, final int maxZ) {
-            final int rowBits = ((1 << (maxX - minX + 1)) - 1) << minX;
+            final int bits = rowBits(minX, maxX);
             for (int z = minZ; z <= maxZ; z++) {
-                words[z >>> 2] |= ((long) rowBits) << ((z & 3) * 16);
+                words[z >>> 2] |= ((long) bits) << ((z & 3) * 16);
             }
         }
 
         void clearSlice(final ChunkRegionSlice slice) {
-            final int minX = slice.minLocalChunkX();
-            final int maxX = slice.maxLocalChunkX();
-            final int rowBits = ((1 << (maxX - minX + 1)) - 1) << minX;
+            final int bits = rowBits(slice.minLocalChunkX(), slice.maxLocalChunkX());
             for (int z = slice.minLocalChunkZ(); z <= slice.maxLocalChunkZ(); z++) {
-                words[z >>> 2] &= ~(((long) rowBits) << ((z & 3) * 16));
+                words[z >>> 2] &= ~(((long) bits) << ((z & 3) * 16));
             }
         }
     }

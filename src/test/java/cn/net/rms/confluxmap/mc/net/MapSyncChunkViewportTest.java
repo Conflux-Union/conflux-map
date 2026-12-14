@@ -453,4 +453,72 @@ class MapSyncChunkViewportTest {
             executors.shutdown(2_000L);
         }
     }
+
+    @Test
+    void invalidatedInFlightRequestFromPreviousViewportIsDiscarded(@TempDir final Path tempDir) {
+        final DimensionId dimension = DimensionId.OVERWORLD;
+        final SessionGuard sessions = new SessionGuard();
+        sessions.begin(WorldIdentity.singleplayer("superseded-pan"), dimension);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final ConfluxConfig config = new ConfluxConfig();
+            config.predictionDebounceMs = 100;
+            final PredictionTileService predictions = new PredictionTileService(
+                sessions, new PredictionState(), executors,
+                new TileService(new MapWorldService(), executors, config, new DaylightModel())
+            );
+            final CorrectionStore corrections = new CorrectionStore(tempDir);
+            corrections.onSessionChanged(sessions.current());
+            predictions.bindCorrectionStore(corrections);
+            final CompanionSession companion = new CompanionSession();
+            MapSyncTestCompanion.activateWithCapabilities(companion, new HelloPolicyS2C(
+                new HelloPolicyS2C.Flags(false, true, false, false, false, true, true),
+                "superseded-pan", "1.17", new HelloPolicyS2C.Budgets(256 * 1024, 8, 0, 4),
+                List.of(new HelloPolicyS2C.DimDescriptor(
+                    dimension.toString(), "overworld", true, false, 0L, WorldPreset.DEFAULT
+                ))
+            ), MapSyncCapability.all());
+            final List<Message> sent = new ArrayList<>();
+            final long[] now = {1_000L};
+            final MapSyncClient client = new MapSyncClient(
+                companion, message -> {
+                    sent.add(message);
+                    return 10;
+                }, corrections, predictions, config, () -> now[0]
+            );
+            final ChunkViewport first = new ChunkViewport(0, 0, 0, 0);
+            client.reportViewport(dimension, 4, 0, 0, 0, 0, first);
+            now[0] += 150L;
+            client.reportViewport(dimension, 4, 0, 0, 0, 0, first);
+            final MapRegionViewReqC2S firstReq = assertInstanceOf(MapRegionViewReqC2S.class, sent.get(1));
+            final MapRegionViewReqC2S.RegionReq inFlightRegion = firstReq.regions().get(0);
+
+            // Pan to another region while firstReq is still in flight, then invalidate region (0, 0).
+            final ChunkViewport second = new ChunkViewport(16, 16, 0, 0);
+            client.reportViewport(dimension, 4, 0, 0, 0, 0, second);
+            client.onRegionInvalidation(new MapRegionInvalidateS2C(
+                0, 4, List.of(new MapRegionInvalidateS2C.Region(0, 0))
+            ));
+
+            final ChunkPatchCodec.Patch stalePatch = new ChunkPatchCodec.Patch(
+                1, 1, 1, new byte[] {1}, new byte[] {1},
+                List.of(new PatchCodec.Sample(0, 0, 77, 1, 1, 0))
+            );
+            client.onRegionPatch(new MapRegionPatchS2C(
+                firstReq.reqId(), firstReq.dimIndex(), firstReq.lod(),
+                inFlightRegion.regionX(), inFlightRegion.regionZ(),
+                inFlightRegion.minLocalChunkX(), inFlightRegion.minLocalChunkZ(),
+                inFlightRegion.maxLocalChunkX(), inFlightRegion.maxLocalChunkZ(),
+                Proto.PATCH_MODE_ABSOLUTE, 9L, ChunkPatchCodec.encode(stalePatch)
+            ), 5);
+
+            assertFalse(corrections.regionSliceFreshAt(
+                dimension.toString(), 4, inFlightRegion.slice(), now[0],
+                PredictionTileService.CORRECTION_REUSE_TTL_MS, Proto.PATCH_MODE_RESIDUAL,
+                companion.mapSyncBaselineProfile(), companion.mapSyncCorrectionProfile()
+            ));
+        } finally {
+            executors.shutdown(2_000L);
+        }
+    }
 }
