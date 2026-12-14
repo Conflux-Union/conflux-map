@@ -61,7 +61,7 @@ final class ChunkTintSampler {
             blendRadius, westClear, eastClear, northClear, southClear
         );
         biomeIdentityWindow = BiomeSampleWindow.of(
-            BiomeIdentityCapture.VORONOI_BORDER_INSET,
+            BiomeIdentityCapture.identityBorderInset(),
             westClear,
             eastClear,
             northClear,

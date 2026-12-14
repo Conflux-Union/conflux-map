@@ -17,6 +17,15 @@ final class BiomeIdentityCapture {
      */
     static final int VORONOI_BORDER_INSET = 2;
 
+    /** 26.4 stores per-block biome sections, so identity sampling needs no Voronoi margin. */
+    static int identityBorderInset() {
+        //#if MC>=260400
+        //$$ return 0;
+        //#else
+        return VORONOI_BORDER_INSET;
+        //#endif
+    }
+
     @FunctionalInterface
     interface Resolver {
         String biomeIdAt(int blockX, int blockY, int blockZ);
@@ -35,6 +44,28 @@ final class BiomeIdentityCapture {
         final BiomeSampleWindow sampleWindow
     ) {
         capture(
+            world,
+            null,
+            pos,
+            baseX,
+            baseZ,
+            surfaceY,
+            biomeId,
+            sampleWindow
+        );
+    }
+
+    static void capture(
+        final ClientWorld world,
+        final net.minecraft.world.chunk.WorldChunk chunk,
+        final BlockPos.Mutable pos,
+        final int baseX,
+        final int baseZ,
+        final short[] surfaceY,
+        final String[] biomeId,
+        final BiomeSampleWindow sampleWindow
+    ) {
+        capture(
             baseX,
             baseZ,
             surfaceY,
@@ -42,7 +73,13 @@ final class BiomeIdentityCapture {
             sampleWindow,
             (blockX, blockY, blockZ) -> {
                 pos.set(blockX, blockY, blockZ);
-                final Identifier id = Regs.biomeIdAt(world, pos);
+                final Identifier id;
+                //#if MC>=260400
+                //$$ id = chunk == null ? Regs.biomeIdAt(world, pos)
+                //$$     : Regs.chunkBiomeIdAt(world, chunk, blockX, blockY, blockZ);
+                //#else
+                id = Regs.biomeIdAt(world, pos);
+                //#endif
                 return id == null ? null : id.toString();
             }
         );
