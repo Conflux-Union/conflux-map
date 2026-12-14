@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.core.store;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
+import java.util.Arrays;
 
 /**
  * 256x256 columns of map samples covering 16x16 chunks. Column arrays are
@@ -22,10 +23,12 @@ public final class RegionColumns {
     private final String[] biomeId = new String[SIZE * SIZE];
     private final byte[] fluidDepth = new byte[SIZE * SIZE];
     private final int[] baseArgb = new int[SIZE * SIZE];
-    private final int[] xaeroBaseArgb = new int[SIZE * SIZE];
     private final int[] tintArgb = new int[SIZE * SIZE];
     private final int[] overlayArgb = new int[SIZE * SIZE];
-    private final int[] xaeroOverlayArgb = new int[SIZE * SIZE];
+    // Many layers capture identical colors for both styles. Split each plane on its first
+    // difference under the region monitor, before overwriting the shared colors.
+    private int[] xaeroBaseArgb = baseArgb;
+    private int[] xaeroOverlayArgb = overlayArgb;
     private final byte[] kind = new byte[SIZE * SIZE];
     /** Block-light (0-15) per column; see {@link ChunkSnapshot#light}. Only read back by the SURFACE layer. */
     private final byte[] light = new byte[SIZE * SIZE];
@@ -37,8 +40,8 @@ public final class RegionColumns {
     public RegionColumns(final int regionX, final int regionZ) {
         this.regionX = regionX;
         this.regionZ = regionZ;
-        java.util.Arrays.fill(surfaceY, ChunkSnapshot.NO_SURFACE);
-        java.util.Arrays.fill(chunkSourceRevision, Long.MIN_VALUE);
+        Arrays.fill(surfaceY, ChunkSnapshot.NO_SURFACE);
+        Arrays.fill(chunkSourceRevision, Long.MIN_VALUE);
     }
 
     /** Monotonic change counter; bumps on every accepted write. */
@@ -61,6 +64,12 @@ public final class RegionColumns {
             // byte-identical recapture would bump the version and invalidate tiles for nothing.
             return false;
         }
+        if (xaeroBaseArgb == baseArgb && !Arrays.equals(snapshot.baseArgb, snapshot.xaeroBaseArgb)) {
+            xaeroBaseArgb = baseArgb.clone();
+        }
+        if (xaeroOverlayArgb == overlayArgb && !Arrays.equals(snapshot.overlayArgb, snapshot.xaeroOverlayArgb)) {
+            xaeroOverlayArgb = overlayArgb.clone();
+        }
         for (int z = 0; z < 16; z++) {
             final int rowFrom = z * 16;
             final int rowTo = (baseZ + z) * SIZE + baseX;
@@ -68,10 +77,14 @@ public final class RegionColumns {
             System.arraycopy(snapshot.biomeId, rowFrom, biomeId, rowTo, 16);
             System.arraycopy(snapshot.fluidDepth, rowFrom, fluidDepth, rowTo, 16);
             System.arraycopy(snapshot.baseArgb, rowFrom, baseArgb, rowTo, 16);
-            System.arraycopy(snapshot.xaeroBaseArgb, rowFrom, xaeroBaseArgb, rowTo, 16);
+            if (xaeroBaseArgb != baseArgb) {
+                System.arraycopy(snapshot.xaeroBaseArgb, rowFrom, xaeroBaseArgb, rowTo, 16);
+            }
             System.arraycopy(snapshot.tintArgb, rowFrom, tintArgb, rowTo, 16);
             System.arraycopy(snapshot.overlayArgb, rowFrom, overlayArgb, rowTo, 16);
-            System.arraycopy(snapshot.xaeroOverlayArgb, rowFrom, xaeroOverlayArgb, rowTo, 16);
+            if (xaeroOverlayArgb != overlayArgb) {
+                System.arraycopy(snapshot.xaeroOverlayArgb, rowFrom, xaeroOverlayArgb, rowTo, 16);
+            }
             System.arraycopy(snapshot.kind, rowFrom, kind, rowTo, 16);
             System.arraycopy(snapshot.light, rowFrom, light, rowTo, 16);
         }
@@ -87,16 +100,16 @@ public final class RegionColumns {
         for (int z = 0; z < 16; z++) {
             final int from = z * 16;
             final int to = (baseZ + z) * SIZE + baseX;
-            if (!java.util.Arrays.equals(surfaceY, to, to + 16, snapshot.surfaceY, from, from + 16)
-                || !java.util.Arrays.equals(biomeId, to, to + 16, snapshot.biomeId, from, from + 16)
-                || !java.util.Arrays.equals(fluidDepth, to, to + 16, snapshot.fluidDepth, from, from + 16)
-                || !java.util.Arrays.equals(baseArgb, to, to + 16, snapshot.baseArgb, from, from + 16)
-                || !java.util.Arrays.equals(xaeroBaseArgb, to, to + 16, snapshot.xaeroBaseArgb, from, from + 16)
-                || !java.util.Arrays.equals(tintArgb, to, to + 16, snapshot.tintArgb, from, from + 16)
-                || !java.util.Arrays.equals(overlayArgb, to, to + 16, snapshot.overlayArgb, from, from + 16)
-                || !java.util.Arrays.equals(xaeroOverlayArgb, to, to + 16, snapshot.xaeroOverlayArgb, from, from + 16)
-                || !java.util.Arrays.equals(kind, to, to + 16, snapshot.kind, from, from + 16)
-                || !java.util.Arrays.equals(light, to, to + 16, snapshot.light, from, from + 16)) {
+            if (!Arrays.equals(surfaceY, to, to + 16, snapshot.surfaceY, from, from + 16)
+                || !Arrays.equals(biomeId, to, to + 16, snapshot.biomeId, from, from + 16)
+                || !Arrays.equals(fluidDepth, to, to + 16, snapshot.fluidDepth, from, from + 16)
+                || !Arrays.equals(baseArgb, to, to + 16, snapshot.baseArgb, from, from + 16)
+                || !Arrays.equals(xaeroBaseArgb, to, to + 16, snapshot.xaeroBaseArgb, from, from + 16)
+                || !Arrays.equals(tintArgb, to, to + 16, snapshot.tintArgb, from, from + 16)
+                || !Arrays.equals(overlayArgb, to, to + 16, snapshot.overlayArgb, from, from + 16)
+                || !Arrays.equals(xaeroOverlayArgb, to, to + 16, snapshot.xaeroOverlayArgb, from, from + 16)
+                || !Arrays.equals(kind, to, to + 16, snapshot.kind, from, from + 16)
+                || !Arrays.equals(light, to, to + 16, snapshot.light, from, from + 16)) {
                 return false;
             }
         }
@@ -154,29 +167,41 @@ public final class RegionColumns {
     }
 
     /**
-     * Copies consecutive rows into their matching offsets in full-region destination arrays.
-     * Incremental tile composition uses this to retain native region coordinates while reading
-     * only the changed rows and the one-row relief stencil around them.
+     * Caller-owned rendering snapshot, indexed in region coordinates. Only the requested
+     * rows and planes are valid after a copy. The two terrain styles share the color buffers.
      */
-    public synchronized void copyRowsAtSameOffset(
-        final int startRow,
-        final int rows,
-        final short[] outSurfaceY,
-        final String[] outBiomeId,
-        final byte[] outFluidDepth,
-        final int[] outBaseArgb,
-        final int[] outXaeroBaseArgb,
-        final int[] outTintArgb,
-        final int[] outOverlayArgb,
-        final int[] outXaeroOverlayArgb,
-        final byte[] outKind,
-        final byte[] outLight
+    public static final class TileRows {
+        public final byte[] kind = new byte[SIZE * SIZE];
+        public final String[] biomeId = new String[SIZE * SIZE];
+        public final short[] surfaceY = new short[SIZE * SIZE];
+        public final byte[] fluidDepth = new byte[SIZE * SIZE];
+        public final int[] baseArgb = new int[SIZE * SIZE];
+        public final int[] tintArgb = new int[SIZE * SIZE];
+        public final int[] overlayArgb = new int[SIZE * SIZE];
+        public final byte[] light = new byte[SIZE * SIZE];
+    }
+
+    /** Flat biome maps need only the biome identifier and the unknown/void mask. */
+    public synchronized void copyBiomeRows(final int startRow, final int rows, final TileRows out) {
+        final int offset = startRow * SIZE;
+        final int length = rows * SIZE;
+        System.arraycopy(kind, offset, out.kind, offset, length);
+        System.arraycopy(biomeId, offset, out.biomeId, offset, length);
+    }
+
+    /** Copy only the active style's terrain planes, under one lock for a consistent snapshot. */
+    public synchronized void copyTerrainRows(
+        final int startRow, final int rows, final boolean xaero, final TileRows out
     ) {
-        copyRows(
-            startRow, rows, startRow * SIZE,
-            outSurfaceY, outBiomeId, outFluidDepth, outBaseArgb, outXaeroBaseArgb,
-            outTintArgb, outOverlayArgb, outXaeroOverlayArgb, outKind, outLight
-        );
+        final int offset = startRow * SIZE;
+        final int length = rows * SIZE;
+        System.arraycopy(kind, offset, out.kind, offset, length);
+        System.arraycopy(surfaceY, offset, out.surfaceY, offset, length);
+        System.arraycopy(fluidDepth, offset, out.fluidDepth, offset, length);
+        System.arraycopy(xaero ? xaeroBaseArgb : baseArgb, offset, out.baseArgb, offset, length);
+        System.arraycopy(tintArgb, offset, out.tintArgb, offset, length);
+        System.arraycopy(xaero ? xaeroOverlayArgb : overlayArgb, offset, out.overlayArgb, offset, length);
+        System.arraycopy(light, offset, out.light, offset, length);
     }
 
     /** Copies biome identifiers and chunk provenance for read-only location searches. */
@@ -259,6 +284,44 @@ public final class RegionColumns {
         }
         final int floorY = y - (fluidDepth[index] & 0xFF);
         return floorY <= ChunkSnapshot.NO_SURFACE ? ChunkSnapshot.NO_SURFACE + 1 : (short) floorY;
+    }
+
+    /**
+     * Copies one contiguous horizontal slice of relief heights (both visible surface and
+     * bathymetry floor) under a single monitor acquisition so neighbor border rows never
+     * straddle concurrent chunk writes.
+     */
+    public synchronized void copyReliefRow(
+        final int localZ,
+        final int fromX,
+        final int endX,
+        final int[] outSurface,
+        final int[] outFloor,
+        final int destOffset,
+        final int noHeight
+    ) {
+        final int rowBase = localZ * SIZE;
+        for (int x = fromX, dst = destOffset; x < endX; x++, dst++) {
+            final int index = rowBase + x;
+            final short y = surfaceY[index];
+            final byte surfaceKind = kind[index];
+            if (y == ChunkSnapshot.NO_SURFACE
+                || surfaceKind == SurfaceKind.UNKNOWN.ordinal()
+                || surfaceKind == SurfaceKind.VOID.ordinal()) {
+                outSurface[dst] = noHeight;
+                outFloor[dst] = noHeight;
+                continue;
+            }
+            outSurface[dst] = y;
+            if (surfaceKind == SurfaceKind.WATER.ordinal() || surfaceKind == SurfaceKind.ICE.ordinal()) {
+                final int floorY = y - (fluidDepth[index] & 0xFF);
+                outFloor[dst] = floorY <= ChunkSnapshot.NO_SURFACE
+                    ? ChunkSnapshot.NO_SURFACE + 1
+                    : (short) floorY;
+            } else {
+                outFloor[dst] = y;
+            }
+        }
     }
 
     /**

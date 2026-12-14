@@ -74,9 +74,12 @@ public final class XaeroMapStyle {
                     terrainDepthMultiplier(height))
                 : argb;
         }
-        final float verticalSlope = (height - northHeight) / (float) blocksPerPixel;
-        final float diagonalSlope = (height - northWestHeight) / (float) blocksPerPixel;
-        final float directLight = directLight(verticalSlope, diagonalSlope);
+        final int vertical = height - northHeight;
+        final int diagonal = height - northWestHeight;
+        final float directLight = blocksPerPixel == 1 && vertical >= 0 && vertical < SLOPE_RANGE
+            && diagonal >= -SLOPE_RANGE && diagonal < SLOPE_RANGE
+            ? DIRECT_LIGHT[vertical * 2 * SLOPE_RANGE + diagonal + SLOPE_RANGE]
+            : directLight(vertical / (float) blocksPerPixel, diagonal / (float) blocksPerPixel);
         final float whiteLight = AMBIENT_WHITE + directLight;
         final float depth = terrainDepth ? terrainDepthMultiplier(height) : 1f;
         return multiplyRgb(
@@ -110,6 +113,18 @@ public final class XaeroMapStyle {
         final int level = clampLevel(blockLevel);
         final float pixelLight = level == 0 ? 0f : (LIGHT_BASE + level) / LIGHT_DENOMINATOR;
         return Math.max(globalBrightness, pixelLight);
+    }
+
+    // Unit-spaced relief uses integral slopes. Negative vertical slopes already skip the square root.
+    private static final int SLOPE_RANGE = 64;
+    private static final float[] DIRECT_LIGHT = new float[2 * SLOPE_RANGE * SLOPE_RANGE];
+
+    static {
+        for (int v = 0; v < SLOPE_RANGE; v++) {
+            for (int d = -SLOPE_RANGE; d < SLOPE_RANGE; d++) {
+                DIRECT_LIGHT[v * 2 * SLOPE_RANGE + d + SLOPE_RANGE] = directLight(v, d);
+            }
+        }
     }
 
     private static float directLight(final float verticalSlope, final float diagonalSlope) {

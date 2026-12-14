@@ -400,6 +400,15 @@ class MapSyncProtocolTest {
         assertEquals(CorrectionProfile.SOURCE_LIGHT_V2, handshake.session().correctionProfile());
         assertEquals(NegotiatedMapSync.CorrectionMode.RESIDUAL, handshake.session().correctionMode());
         assertInstanceOf(MapCompatibilityS2C.class, handshake.selection());
+
+        final NegotiatedMapSync client = MapSyncProtocol.acceptServer(
+            handshake.selection(), policy(true), PREDICTOR
+        );
+        assertEquals(1, handshake.session().capabilityVersion(MapSyncCapability.REGION_INVALIDATION));
+        assertEquals(1, client.capabilityVersion(MapSyncCapability.REGION_INVALIDATION));
+        assertFalse(client.supports(MapSyncCapability.SERVER_INSTANCE));
+        assertFalse(client.supports(MapSyncCapability.PLAYER_POSITIONS));
+        assertFalse(client.supports(MapSyncCapability.QUADRA_LAYOUT));
     }
 
     @Test
@@ -555,6 +564,33 @@ class MapSyncProtocolTest {
                 new MapRegionViewReqC2S.RegionReq(0, 0, 0, 0, 0, 0, 0L)
             ))
         ));
+    }
+
+    @Test
+    void legacySessionAllowListExcludesNewerCapabilitiesAndPinsVersionsToV1() {
+        final MapSyncProtocol.ServerHandshake handshake = MapSyncProtocol.acceptClient(
+            new HelloC2S("0.2.0", PREDICTOR + "|sync:1|wire:4.0|patch:4|region:2|source-light:1"),
+            "0.2.0",
+            PREDICTOR
+        );
+        final NegotiatedMapSync serverSession = handshake.session();
+        assertEquals(1, serverSession.capabilityVersion(MapSyncCapability.FLAT_BASELINE));
+        assertEquals(1, serverSession.capabilityVersion(MapSyncCapability.REGION_INVALIDATION));
+        assertFalse(serverSession.supports(MapSyncCapability.DATAPACK_BIOME_LANGS));
+        assertFalse(serverSession.supports(MapSyncCapability.FULL_SYNC));
+        assertFalse(serverSession.supports(MapSyncCapability.QUADRA_LAYOUT));
+        assertFalse(serverSession.supports(MapSyncCapability.SERVER_VIEW_DISTANCE));
+
+        final NegotiatedMapSync clientSession = MapSyncProtocol.acceptServer(
+            handshake.selection(),
+            policy(true),
+            PREDICTOR
+        );
+        assertEquals(1, clientSession.capabilityVersion(MapSyncCapability.FLAT_BASELINE));
+        assertEquals(1, clientSession.capabilityVersion(MapSyncCapability.REGION_INVALIDATION));
+        assertEquals(1, clientSession.capabilityVersion(MapSyncCapability.SERVER_VIEW_DISTANCE));
+        assertFalse(clientSession.supports(MapSyncCapability.DATAPACK_BIOME_LANGS));
+        assertFalse(clientSession.supports(MapSyncCapability.FULL_SYNC));
     }
 
     private static HelloPolicyS2C policy(final boolean corrections) {

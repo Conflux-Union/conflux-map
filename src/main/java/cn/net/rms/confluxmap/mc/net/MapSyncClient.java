@@ -15,6 +15,7 @@ import cn.net.rms.confluxmap.core.net.MapRegionInvalidateS2C;
 import cn.net.rms.confluxmap.core.net.MapRegionPatchS2C;
 import cn.net.rms.confluxmap.core.net.MapRegionSyncSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.MapRegionViewReqC2S;
+import cn.net.rms.confluxmap.core.net.MapSyncCapability;
 import cn.net.rms.confluxmap.core.net.MapSyncProgress;
 import cn.net.rms.confluxmap.core.net.MapSyncCompatibility;
 import cn.net.rms.confluxmap.core.net.MapSyncSubscribeC2S;
@@ -23,6 +24,7 @@ import cn.net.rms.confluxmap.core.net.PatchCodec;
 import cn.net.rms.confluxmap.core.net.Proto;
 import cn.net.rms.confluxmap.core.net.ProtoException;
 import cn.net.rms.confluxmap.core.predict.CorrectionStore;
+import cn.net.rms.confluxmap.core.predict.CorrectionTile;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.predict.ViewRequestPlanner;
 import cn.net.rms.confluxmap.core.util.ChunkRegionSlice;
@@ -153,7 +155,9 @@ public final class MapSyncClient {
         /** Unanswered full-sync regions with their attempt counts; null for viewport requests. */
         List<FullSyncPendingRegion> fullSyncEntries;
         long lastActivityMs;
-        final Set<RegionStamp> pending = new HashSet<>();
+        // The wire rectangle may exclude fresh borders. Demand and progress track the visible page.
+        final Map<ChunkRegionSlice, RegionStamp> pending = new HashMap<>();
+        final Set<RegionStamp> superseded = new HashSet<>();
 
         RegionInFlightRequest(
             final String dimension, final int dimIndex, final int lod, final long sentAtMs
@@ -304,7 +308,7 @@ public final class MapSyncClient {
                     }
                 }
                 final CorrectionStore.Key key = new CorrectionStore.Key(dimensionId, lod, x, z);
-                final cn.net.rms.confluxmap.core.predict.CorrectionTile tile = corrections.get(key);
+                final CorrectionTile tile = corrections.get(key);
                 materialRegistrar.accept(tile.copyPatch().samples());
                 final byte[] presence = tile.presence();
                 boolean empty = true;
@@ -441,13 +445,36 @@ public final class MapSyncClient {
             || now < suppressedUntil || regionInFlightRequests.size() >= MAX_INFLIGHT_REQUESTS) {
             return;
         }
-        final List<ChunkRegionSlice> candidates = new ArrayList<>();
+        final boolean canCropFreshBorders = companion.supportsServer(
+            MapSyncCapability.REGION_INVALIDATION, 2
+        );
+        record PendingSlice(ChunkRegionSlice slice, ChunkRegionSlice needed) {
+        }
+        final List<PendingSlice> candidates = new ArrayList<>();
         for (final ChunkRegionSlice slice : visibleRegionSlices(chunks, excludedChunks)) {
             final RegionStamp stamp = new RegionStamp(dimensionId, lod, slice);
             if (settledRegions.contains(stamp) || regionInFlightStamps.contains(stamp)) {
                 continue;
             }
-            if (!invalidatedRegions.contains(stamp) && corrections.regionSliceFreshAt(
+            final ChunkRegionSlice needed;
+            if (invalidatedRegions.contains(stamp)) {
+                needed = slice;
+            } else if (canCropFreshBorders) {
+                needed = corrections.trimFreshRegionSlice(
+                    dimensionId,
+                    lod,
+                    slice,
+                    now,
+                    PredictionTileService.CORRECTION_REUSE_TTL_MS,
+                    activePatchMode(),
+                    activeBaselineProfile(),
+                    activeCorrectionProfile()
+                );
+                if (needed == null) {
+                    settledRegions.add(stamp);
+                    continue;
+                }
+            } else if (corrections.regionSliceFreshAt(
                 dimensionId,
                 lod,
                 slice,
@@ -459,19 +486,26 @@ public final class MapSyncClient {
             )) {
                 settledRegions.add(stamp);
                 continue;
+            } else {
+                needed = slice;
             }
-            candidates.add(slice);
+            candidates.add(new PendingSlice(slice, needed));
         }
         if (candidates.isEmpty()) {
             return;
         }
         if (!batchPrepared) {
-            progress.beginRegionBatch(dimIndex, lod, candidates);
+            final List<ChunkRegionSlice> batchSlices = new ArrayList<>(candidates.size());
+            for (final PendingSlice candidate : candidates) {
+                batchSlices.add(candidate.slice());
+            }
+            progress.beginRegionBatch(dimIndex, lod, batchSlices);
             batchPrepared = true;
         }
         final long centerChunkX = ((long) chunks.minChunkX() + chunks.maxChunkX()) / 2L;
         final long centerChunkZ = ((long) chunks.minChunkZ() + chunks.maxChunkZ()) / 2L;
-        candidates.sort(java.util.Comparator.comparingLong(slice -> {
+        candidates.sort(java.util.Comparator.comparingLong(candidate -> {
+            final ChunkRegionSlice slice = candidate.slice();
             final long dx = (long) slice.minChunkX() + slice.width() / 2L - centerChunkX;
             final long dz = (long) slice.minChunkZ() + slice.height() / 2L - centerChunkZ;
             return dx * dx + dz * dz;
@@ -483,16 +517,17 @@ public final class MapSyncClient {
             ),
             candidates.size()
         );
+        final RegionInFlightRequest inFlight = new RegionInFlightRequest(dimensionId, dimIndex, lod, now);
         final List<MapRegionViewReqC2S.RegionReq> regions = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            final ChunkRegionSlice slice = candidates.get(i);
-            regions.add(new MapRegionViewReqC2S.RegionReq(
-                slice,
-                corrections.regionSliceRevision(
-                    dimensionId, lod, slice, activePatchMode(), activeBaselineProfile(),
-                    activeCorrectionProfile()
-                )
-            ));
+            final PendingSlice candidate = candidates.get(i);
+            final RegionStamp stamp = new RegionStamp(dimensionId, lod, candidate.slice());
+            final ChunkRegionSlice needed = candidate.needed();
+            final long revision = corrections.regionSliceRevision(
+                dimensionId, lod, needed, activePatchMode(), activeBaselineProfile(), activeCorrectionProfile()
+            );
+            regions.add(new MapRegionViewReqC2S.RegionReq(needed, revision));
+            inFlight.pending.put(needed, stamp);
         }
         final MapRegionViewReqC2S request = new MapRegionViewReqC2S(
             nextReqId++ & 0x7FFF, dimIndex, lod, regions
@@ -503,14 +538,7 @@ public final class MapSyncClient {
         }
         lastSent = now;
         progress.requestStarted(request, payloadBytes, System.nanoTime());
-        final RegionInFlightRequest inFlight = new RegionInFlightRequest(
-            dimensionId, dimIndex, lod, now
-        );
-        for (final MapRegionViewReqC2S.RegionReq region : regions) {
-            final RegionStamp stamp = new RegionStamp(dimensionId, lod, region.slice());
-            inFlight.pending.add(stamp);
-            regionInFlightStamps.add(stamp);
-        }
+        regionInFlightStamps.addAll(inFlight.pending.values());
         regionInFlightRequests.put(request.reqId(), inFlight);
     }
 
@@ -542,8 +570,8 @@ public final class MapSyncClient {
         if (request == null || request.dimIndex != patch.dimIndex() || request.lod != patch.lod()) {
             return;
         }
-        final RegionStamp stamp = new RegionStamp(request.dimension, request.lod, patch.slice());
-        if (!request.pending.remove(stamp)) {
+        final RegionStamp stamp = request.pending.remove(patch.slice());
+        if (stamp == null) {
             return;
         }
         regionInFlightStamps.remove(stamp);
@@ -551,36 +579,10 @@ public final class MapSyncClient {
         if (request.pending.isEmpty()) {
             regionInFlightRequests.remove(patch.reqId());
         }
-        boolean accepted = false;
-        if (patch.mode() == Proto.PATCH_MODE_UNAVAILABLE) {
-            accepted = true;
-        } else if (patch.mode() == Proto.PATCH_MODE_UNCHANGED) {
-            accepted = predictionTiles.validateRegionCorrection(
-                request.dimension, patch.lod(), patch.slice(),
-                patch.regionRevision(), millisClock.getAsLong(), activeCorrectionProfile()
-            );
-        } else if (patch.mode() == Proto.PATCH_MODE_RESIDUAL
-            || patch.mode() == Proto.PATCH_MODE_ABSOLUTE) {
-            try {
-                final ChunkPatchCodec.Patch decoded = ChunkPatchCodec.decode(patch.body());
-                materialRegistrar.accept(decoded.samples());
-                if (ChunkPatchCodec.regionRevision(
-                    patch.lod(), patch.slice(), decoded, activeCorrectionProfile()
-                )
-                    == patch.regionRevision()) {
-                    accepted = predictionTiles.applyRegionCorrection(
-                        request.dimension, patch.lod(), patch.slice(), decoded,
-                        patch.mode(), baselineProfile(patch.mode()), millisClock.getAsLong(),
-                        activeCorrectionProfile()
-                    );
-                }
-            } catch (final ProtoException | IllegalArgumentException e) {
-                ConfluxMapMod.LOGGER.warn(
-                    "companion: malformed MAP_REGION_PATCH body ({})", e.getMessage()
-                );
-            }
-        }
-        if (accepted) {
+        // An invalidation during a cropped request also covers the omitted borders.
+        final boolean accepted = !request.superseded.contains(stamp) && applyRegionPatch(request.dimension, patch);
+        if (accepted && lastChunkViewport != null && stamp.dimension().equals(lastDimension)
+            && stamp.lod() == lastLod && isVisibleRegionSlice(stamp.slice(), lastChunkViewport, lastExcludedChunkViewport)) {
             invalidatedRegions.remove(stamp);
             settledRegions.add(stamp);
         }
@@ -593,6 +595,39 @@ public final class MapSyncClient {
             }
         }
         progress.regionPatchReceived(patch, payloadBytes, accepted, System.nanoTime());
+    }
+
+    private boolean applyRegionPatch(final String dimension, final MapRegionPatchS2C patch) {
+        if (patch.mode() == Proto.PATCH_MODE_UNAVAILABLE) {
+            return true;
+        }
+        if (patch.mode() == Proto.PATCH_MODE_UNCHANGED) {
+            return predictionTiles.validateRegionCorrection(
+                dimension, patch.lod(), patch.slice(),
+                patch.regionRevision(), millisClock.getAsLong(), activeCorrectionProfile()
+            );
+        }
+        if (patch.mode() == Proto.PATCH_MODE_RESIDUAL || patch.mode() == Proto.PATCH_MODE_ABSOLUTE) {
+            try {
+                final ChunkPatchCodec.Patch decoded = ChunkPatchCodec.decode(patch.body());
+                materialRegistrar.accept(decoded.samples());
+                if (ChunkPatchCodec.regionRevision(
+                    patch.lod(), patch.slice(), decoded, activeCorrectionProfile()
+                )
+                    == patch.regionRevision()) {
+                    return predictionTiles.applyRegionCorrection(
+                        dimension, patch.lod(), patch.slice(), decoded,
+                        patch.mode(), baselineProfile(patch.mode()), millisClock.getAsLong(),
+                        activeCorrectionProfile()
+                    );
+                }
+            } catch (final ProtoException | IllegalArgumentException e) {
+                ConfluxMapMod.LOGGER.warn(
+                    "companion: malformed MAP_REGION_PATCH body ({})", e.getMessage()
+                );
+            }
+        }
+        return false;
     }
 
     private boolean applyPatch(final MapPatchS2C patch) {
@@ -707,33 +742,40 @@ public final class MapSyncClient {
 
     public synchronized void onRegionInvalidation(final MapRegionInvalidateS2C invalidation) {
         final HelloPolicyS2C policy = companion.policy();
-        if (!companion.isActive() || policy == null || lastChunkViewport == null
-            || invalidation.dimIndex() < 0 || invalidation.dimIndex() >= policy.dims().size()
-            || invalidation.dimIndex() != lastDimIndex || invalidation.lod() != lastLod) {
+        if (!companion.isActive() || policy == null
+            || invalidation.dimIndex() < 0 || invalidation.dimIndex() >= policy.dims().size()) {
             return;
         }
         final String dimension = policy.dims().get(invalidation.dimIndex()).dimId();
-        final Map<Long, List<ChunkRegionSlice>> visible = new HashMap<>();
-        for (final ChunkRegionSlice slice : visibleRegionSlices(
-            lastChunkViewport, lastExcludedChunkViewport
-        )) {
-            visible.computeIfAbsent(
-                regionKey(slice.regionX(), slice.regionZ()), ignored -> new ArrayList<>()
-            ).add(slice);
-        }
+        // Always drop freshness and supersede in-flight requests even if the viewport changed
+        // or closed while the invalidation was in transit.
+        final Set<Long> changed = new HashSet<>();
+        final int last = ChunkRegionSlice.REGION_CHUNKS - 1;
         for (final MapRegionInvalidateS2C.Region region : invalidation.regions()) {
-            final List<ChunkRegionSlice> slices = visible.get(
-                regionKey(region.regionX(), region.regionZ())
-            );
-            if (slices == null) {
+            if (changed.add(regionKey(region.regionX(), region.regionZ()))) {
+                predictionTiles.invalidateRegionCorrection(dimension, invalidation.lod(),
+                    new ChunkRegionSlice(region.regionX(), region.regionZ(), 0, 0, last, last));
+            }
+        }
+        if (lastChunkViewport != null && invalidation.dimIndex() == lastDimIndex
+            && invalidation.lod() == lastLod) {
+            for (final ChunkRegionSlice slice : visibleRegionSlices(lastChunkViewport, lastExcludedChunkViewport)) {
+                if (changed.contains(regionKey(slice.regionX(), slice.regionZ()))) {
+                    final RegionStamp stamp = new RegionStamp(dimension, invalidation.lod(), slice);
+                    settledRegions.remove(stamp);
+                    invalidatedRegions.add(stamp);
+                }
+            }
+        }
+        for (final RegionInFlightRequest request : regionInFlightRequests.values()) {
+            if (request.fullSync || request.lod != invalidation.lod() || !dimension.equals(request.dimension)) {
                 continue;
             }
-            for (final ChunkRegionSlice slice : slices) {
-                final RegionStamp stamp = new RegionStamp(dimension, invalidation.lod(), slice);
-                settledRegions.remove(stamp);
-                invalidatedRegions.add(stamp);
-                predictionTiles.invalidateRegionCorrection(dimension, invalidation.lod(), slice);
-            }
+            request.pending.forEach((wire, stamp) -> {
+                if (changed.contains(regionKey(wire.regionX(), wire.regionZ()))) {
+                    request.superseded.add(stamp);
+                }
+            });
         }
     }
 
@@ -793,7 +835,7 @@ public final class MapSyncClient {
                     continue;
                 }
                 final TileStamp stamp = new TileStamp(dimensionId, lod, x, z);
-                final cn.net.rms.confluxmap.core.predict.CorrectionTile tile = corrections.get(
+                final CorrectionTile tile = corrections.get(
                     new CorrectionStore.Key(dimensionId, lod, x, z)
                 );
                 materialRegistrar.accept(tile.copyPatch().samples());
@@ -966,7 +1008,7 @@ public final class MapSyncClient {
                 if (request.fullSyncEntries != null) {
                     requeueFullSyncRegions(request.fullSyncEntries);
                 }
-                regionInFlightStamps.removeAll(request.pending);
+                regionInFlightStamps.removeAll(request.pending.values());
                 pending.remove();
             }
         }
@@ -974,7 +1016,7 @@ public final class MapSyncClient {
 
     private void rollbackPendingRegions() {
         for (final RegionInFlightRequest request : regionInFlightRequests.values()) {
-            regionInFlightStamps.removeAll(request.pending);
+            regionInFlightStamps.removeAll(request.pending.values());
         }
         regionInFlightRequests.clear();
     }
@@ -1131,7 +1173,7 @@ public final class MapSyncClient {
         final List<MapRegionViewReqC2S.RegionReq> regions = new ArrayList<>(batch.size());
         for (final FullSyncPendingRegion entry : batch) {
             final RegionStamp stamp = new RegionStamp(dimension, fullSyncLod, entry.slice());
-            inFlight.pending.add(stamp);
+            inFlight.pending.put(stamp.slice(), stamp);
             regionInFlightStamps.add(stamp);
             regions.add(new MapRegionViewReqC2S.RegionReq(
                 entry.slice(),
@@ -1147,7 +1189,7 @@ public final class MapSyncClient {
         // Pace even a failed send so a dead channel cannot drain the queue in one frame.
         lastFullSyncSentMs = now;
         if (payloadBytes < 0) {
-            for (final RegionStamp stamp : inFlight.pending) {
+            for (final RegionStamp stamp : inFlight.pending.values()) {
                 regionInFlightStamps.remove(stamp);
             }
             requeueFullSyncRegions(batch);

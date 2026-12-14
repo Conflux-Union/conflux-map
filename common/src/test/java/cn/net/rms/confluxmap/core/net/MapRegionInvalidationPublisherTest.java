@@ -78,4 +78,32 @@ class MapRegionInvalidationPublisherTest {
         publisher.invalidateRegion(0, 0, 0);
         assertNotNull(publisher.poll(player));
     }
+
+    @Test
+    void partialSliceAcknowledgementRetainsRemainingInvalidatedChunks() {
+        final UUID player = UUID.randomUUID();
+        final MapRegionInvalidationPublisher publisher = new MapRegionInvalidationPublisher();
+        publisher.subscribe(player, new MapRegionSyncSubscribeC2S(
+            0, 0, true, 0, 14, 0, 0
+        ));
+
+        publisher.invalidateRegion(0, 0, 0);
+        // Client pans and requests only the new column (14, 0) while (0..13, 0) stay dirty.
+        publisher.acknowledge(player, new MapRegionViewReqC2S(
+            1, 0, 0, List.of(new MapRegionViewReqC2S.RegionReq(0, 0, 14, 0, 14, 0, Long.MIN_VALUE))
+        ));
+        final MapRegionInvalidateS2C remaining = publisher.poll(player);
+        assertNotNull(remaining, "partial slice ack must not drop invalidation for unrequested chunks");
+        assertEquals(List.of(new MapRegionInvalidateS2C.Region(0, 0)), remaining.regions());
+
+        // Acknowledging all visible chunks in the region clears the pending invalidation.
+        publisher.invalidateRegion(0, 0, 0);
+        publisher.acknowledge(player, new MapRegionViewReqC2S(
+            2, 0, 0, List.of(
+                new MapRegionViewReqC2S.RegionReq(0, 0, 0, 0, 13, 0, Long.MIN_VALUE),
+                new MapRegionViewReqC2S.RegionReq(0, 0, 14, 0, 14, 0, Long.MIN_VALUE)
+            )
+        ));
+        assertNull(publisher.poll(player));
+    }
 }

@@ -10,7 +10,8 @@ public enum MapSyncCapability {
     LOAD_STATE(2, 1),
     MAP_INVALIDATION(3, 1),
     REGION_CORRECTION(4, 1),
-    REGION_INVALIDATION(5, 1),
+    /** Version 2 tracks slice-accurate invalidation acknowledgement for cropped {@code MAP_REGION_VIEW_REQ} requests. */
+    REGION_INVALIDATION(5, 2),
     SERVER_VIEW_DISTANCE(6, 1),
     SERVER_INSTANCE(7, 1),
     PLAYER_POSITIONS(8, 1),

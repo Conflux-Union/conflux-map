@@ -179,7 +179,7 @@ public final class MapSyncProtocol {
                     : selectedMode(legacy.correctionMode(), policy.flags().correctionsEnabled()),
                 validResidual && legacy.correctionMode() == MapCompatibilityS2C.MODE_RESIDUAL
                     ? legacy.serverPredictorVersion() : "",
-                MapSyncCapability.all()
+                legacyCapabilities(true)
             );
         }
         final boolean released = policy.flags().correctionsEnabled()
@@ -354,17 +354,19 @@ public final class MapSyncProtocol {
     private static Map<MapSyncCapability, Integer> legacyCapabilities(
         final boolean serverViewDistance
     ) {
-        final EnumMap<MapSyncCapability, Integer> capabilities =
-            new EnumMap<>(MapSyncCapability.all());
-        if (!serverViewDistance) {
-            capabilities.remove(MapSyncCapability.SERVER_VIEW_DISTANCE);
-        }
         // Predictor tokens are frozen at the shapes released peers already speak, so any
-        // capability added after them can only be negotiated through caps2. Granting one here
-        // would send a legacy client a message id its codec rejects outright.
-        capabilities.remove(MapSyncCapability.SERVER_INSTANCE);
-        capabilities.remove(MapSyncCapability.PLAYER_POSITIONS);
-        capabilities.remove(MapSyncCapability.QUADRA_LAYOUT);
+        // capability added after them can only be negotiated through caps2. Enumerate the
+        // legacy allow-list explicitly so future capabilities never leak to legacy peers.
+        final EnumMap<MapSyncCapability, Integer> capabilities =
+            new EnumMap<>(MapSyncCapability.class);
+        capabilities.put(MapSyncCapability.FLAT_BASELINE, 1);
+        capabilities.put(MapSyncCapability.LOAD_STATE, 1);
+        capabilities.put(MapSyncCapability.MAP_INVALIDATION, 1);
+        capabilities.put(MapSyncCapability.REGION_CORRECTION, 1);
+        capabilities.put(MapSyncCapability.REGION_INVALIDATION, 1);
+        if (serverViewDistance) {
+            capabilities.put(MapSyncCapability.SERVER_VIEW_DISTANCE, 1);
+        }
         return capabilities;
     }
 

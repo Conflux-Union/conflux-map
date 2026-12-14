@@ -26,7 +26,8 @@ public final class MapSyncProgress {
 
     private final Map<Integer, RequestProgress> inFlight = new HashMap<>();
     private final Set<Long> pendingBatchTiles = new HashSet<>();
-    private final Set<RegionKey> pendingBatchRegions = new HashSet<>();
+    private final Map<Long, Set<ChunkRegionSlice>> pendingBatchRegions = new HashMap<>();
+    private int pendingPageCount;
     private Snapshot snapshot = Snapshot.IDLE;
     private int batchDimIndex = -1;
     private int batchLod = -1;
@@ -55,9 +56,11 @@ public final class MapSyncProgress {
         batchDimIndex = dimIndex;
         batchLod = lod;
         for (final ChunkRegionSlice region : regions) {
-            pendingBatchRegions.add(RegionKey.from(region));
+            if (pendingBatchRegions.computeIfAbsent(regionKey(region), ignored -> new HashSet<>()).add(region)) {
+                pendingPageCount++;
+            }
         }
-        totalTiles = pendingBatchRegions.size();
+        totalTiles = pendingPageCount;
     }
 
     public synchronized void requestStarted(
@@ -126,13 +129,12 @@ public final class MapSyncProgress {
         final boolean accepted,
         final long nowNanos
     ) {
-        final RegionKey regionKey = RegionKey.from(patch.slice());
-        if (!matchesBatch(patch.dimIndex(), patch.lod()) || !pendingBatchRegions.contains(regionKey)) {
+        final RequestProgress request = inFlight.get(patch.reqId());
+        if (request == null || request.dimIndex != patch.dimIndex() || request.lod != patch.lod()) {
             return;
         }
-        final RequestProgress request = inFlight.get(patch.reqId());
-        if (request == null || request.dimIndex != patch.dimIndex() || request.lod != patch.lod()
-            || !request.pendingRegions.remove(regionKey)) {
+        final ChunkRegionSlice page = request.pendingRegions.remove(patch.slice());
+        if (page == null) {
             return;
         }
         trafficBytes += Math.max(0, payloadBytes);
@@ -140,7 +142,14 @@ public final class MapSyncProgress {
             inFlight.remove(patch.reqId());
         }
         if (accepted) {
-            pendingBatchRegions.remove(regionKey);
+            final long key = regionKey(page);
+            final Set<ChunkRegionSlice> pages = pendingBatchRegions.get(key);
+            if (pages != null && pages.remove(page)) {
+                pendingPageCount--;
+                if (pages.isEmpty()) {
+                    pendingBatchRegions.remove(key);
+                }
+            }
         }
         updateAfterProgress(nowNanos);
     }
@@ -191,6 +200,7 @@ public final class MapSyncProgress {
         inFlight.clear();
         pendingBatchTiles.clear();
         pendingBatchRegions.clear();
+        pendingPageCount = 0;
         snapshot = Snapshot.IDLE;
         batchDimIndex = -1;
         batchLod = -1;
@@ -230,7 +240,7 @@ public final class MapSyncProgress {
     }
 
     private int completedTiles() {
-        return totalTiles - pendingBatchTiles.size() - pendingBatchRegions.size();
+        return totalTiles - pendingBatchTiles.size() - pendingPageCount;
     }
 
     private long elapsedNanos(final long nowNanos) {
@@ -241,34 +251,21 @@ public final class MapSyncProgress {
         return ((long) tileX << 32) ^ (tileZ & 0xFFFFFFFFL);
     }
 
-    private record RegionKey(
-        int regionX,
-        int regionZ,
-        int minLocalChunkX,
-        int minLocalChunkZ,
-        int maxLocalChunkX,
-        int maxLocalChunkZ
-    ) {
-        private static RegionKey from(final ChunkRegionSlice slice) {
-            return new RegionKey(
-                slice.regionX(), slice.regionZ(),
-                slice.minLocalChunkX(), slice.minLocalChunkZ(),
-                slice.maxLocalChunkX(), slice.maxLocalChunkZ()
-            );
-        }
+    private static long regionKey(final ChunkRegionSlice slice) {
+        return tileKey(slice.regionX(), slice.regionZ());
     }
 
     private static final class RequestProgress {
         private final int dimIndex;
         private final int lod;
         private final Set<Long> pendingTiles;
-        private final Set<RegionKey> pendingRegions;
+        private final Map<ChunkRegionSlice, ChunkRegionSlice> pendingRegions;
 
         private RequestProgress(
             final int dimIndex,
             final int lod,
             final Set<Long> pendingTiles,
-            final Set<RegionKey> pendingRegions
+            final Map<ChunkRegionSlice, ChunkRegionSlice> pendingRegions
         ) {
             this.dimIndex = dimIndex;
             this.lod = lod;
@@ -286,17 +283,25 @@ public final class MapSyncProgress {
                     pendingTiles.add(key);
                 }
             }
-            return new RequestProgress(request.dimIndex(), request.lod(), pendingTiles, new HashSet<>());
+            return new RequestProgress(request.dimIndex(), request.lod(), pendingTiles, new HashMap<>());
         }
 
         private static RequestProgress from(
-            final MapRegionViewReqC2S request, final Set<RegionKey> pendingBatchRegions
+            final MapRegionViewReqC2S request, final Map<Long, Set<ChunkRegionSlice>> pendingBatchRegions
         ) {
-            final Set<RegionKey> pendingRegions = new HashSet<>();
+            // The planner sends one rectangle per disjoint visible page, omitting fresh borders.
+            // Only the exact requested rectangle may complete its containing page.
+            final Map<ChunkRegionSlice, ChunkRegionSlice> pendingRegions = new HashMap<>();
             for (final MapRegionViewReqC2S.RegionReq region : request.regions()) {
-                final RegionKey key = RegionKey.from(region.slice());
-                if (pendingBatchRegions.contains(key)) {
-                    pendingRegions.add(key);
+                final ChunkRegionSlice wire = region.slice();
+                for (final ChunkRegionSlice page : pendingBatchRegions.getOrDefault(regionKey(wire), Set.of())) {
+                    if (wire.minLocalChunkX() >= page.minLocalChunkX()
+                        && wire.maxLocalChunkX() <= page.maxLocalChunkX()
+                        && wire.minLocalChunkZ() >= page.minLocalChunkZ()
+                        && wire.maxLocalChunkZ() <= page.maxLocalChunkZ()) {
+                        pendingRegions.put(wire, page);
+                        break;
+                    }
                 }
             }
             return new RequestProgress(request.dimIndex(), request.lod(), new HashSet<>(), pendingRegions);
