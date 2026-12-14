@@ -11,6 +11,7 @@ import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.portal.PortalKind;
 import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.mc.net.WebMapClient;
+import cn.net.rms.confluxmap.server.web.ServerConfigControl;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.nativepredict.GpuBackend;
@@ -1000,16 +1001,12 @@ final class ConfigRows {
                 break;
             case SERVER:
                 if (WebMapClient.adminAllowed()) {
-                    y = addSectionRow(y, "confluxmap.webmap.server_live");
-                    for (String key : List.of("sharePlayers", "allowPlayerSearch", "allowWaypointSearch",
-                        "showWaypointImages", "waypointImageMode", "enableChat", "showGameChat",
-                        "allowWebChat", "defaultMode", "shareChunkLoadState", "allowBiomeMap",
-                        "allowStructureSearch", "allowEntityRadar", "allowNonOperatorSharedWaypointManagement",
-                        "maxTilesPerRequest", "minRequestIntervalMs", "maxSharedWaypointsPerPlayer")) {
-                        y = addServerSettingRow(y, key);
-                    }
+                    y = addSectionRow(y, "confluxmap.webmap.server_map");
+                    for (String key : ServerConfigControl.SERVER_SETTINGS) y = addServerSettingRow(y, key);
+                    y = addSectionRow(y, "confluxmap.webmap.server_web");
+                    for (String key : ServerConfigControl.WEB_SETTINGS) y = addServerSettingRow(y, key);
                 } else {
-                    y = addSectionRow(y, "confluxmap.webmap.server_unavailable");
+                    y = addSectionRow(y, WebMapClient.serverConfigNoticeKey());
                 }
                 if (WebMapClient.flag("review")) {
                     y = addActionRow(y, "confluxmap.webmap.review", () -> MinecraftAccess.setScreen(

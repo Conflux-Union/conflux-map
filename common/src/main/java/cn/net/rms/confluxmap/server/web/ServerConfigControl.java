@@ -5,27 +5,53 @@ import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Game-channel settings which remain available when the HTTP map is disabled. */
 public final class ServerConfigControl {
     private static final Gson JSON = new Gson();
-    private static final String[] WEB_SETTINGS = {
+    public static final List<String> WEB_SETTINGS = List.of(
         "sharePlayers", "allowPlayerSearch", "allowWaypointSearch", "showWaypointImages",
         "waypointImageMode", "enableChat", "showGameChat", "allowWebChat", "defaultMode"
-    };
+    );
 
-    private static final String[] SERVER_SETTINGS = {
+    public static final List<String> SERVER_SETTINGS = List.of(
         "shareChunkLoadState", "allowBiomeMap", "allowStructureSearch", "allowEntityRadar",
         "allowNonOperatorSharedWaypointManagement", "maxTilesPerRequest", "minRequestIntervalMs",
         "maxSharedWaypointsPerPlayer"
-    };
+    );
 
     private ServerConfigControl() {}
 
+    public enum Actor {
+        OWNER, OPERATOR, PLAYER;
+
+        /** Both IDs come from the server session, never from the request. */
+        public static Actor of(UUID integratedOwner, UUID sender, boolean operator) {
+            if (integratedOwner != null && integratedOwner.equals(sender)) return OWNER;
+            return operator ? OPERATOR : PLAYER;
+        }
+
+        private String denial(ServerConfig config) {
+            if (this == OWNER) return null;
+            if (this != OPERATOR) return "not_operator";
+            if (!config.enabled) return "disabled";
+            return config.webMap.allowOperatorClientConfig ? null : "operator_disabled";
+        }
+    }
+
     public static boolean handle(
         byte[] payload, ServerConfig config, boolean operator, BooleanSupplier save,
+        Runnable settingsChanged, Consumer<byte[]> reply
+    ) {
+        return handle(payload, config, operator ? Actor.OPERATOR : Actor.PLAYER, save, settingsChanged, reply);
+    }
+
+    public static boolean handle(
+        byte[] payload, ServerConfig config, Actor actor, BooleanSupplier save,
         Runnable settingsChanged, Consumer<byte[]> reply
     ) {
         final JsonObject request;
@@ -37,7 +63,8 @@ public final class ServerConfigControl {
             return false;
         }
         if (!type.equals("admin-status") && !type.equals("admin-set")) return false;
-        final boolean allowed = operator && config.enabled && config.webMap.allowOperatorClientConfig;
+        final String denial = actor.denial(config);
+        final boolean allowed = denial == null;
         if (type.equals("admin-set")) {
             String message = "Forbidden";
             if (allowed) {
@@ -60,6 +87,8 @@ public final class ServerConfigControl {
             for (String key : WEB_SETTINGS) status.addProperty(key, value(config.webMap, key));
             for (String key : SERVER_SETTINGS) status.addProperty(key, value(config, key));
             status.addProperty("maxSharedWaypointsPerWorld", config.maxSharedWaypointsPerWorld);
+        } else {
+            status.addProperty("reason", denial);
         }
         reply.accept(encode(status));
         return true;

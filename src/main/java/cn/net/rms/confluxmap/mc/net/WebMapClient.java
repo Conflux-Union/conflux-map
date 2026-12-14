@@ -18,6 +18,7 @@ import java.util.*;
 
 public final class WebMapClient {
     private static final Identifier CHANNEL = Ids.of("confluxmap:webmap_v1");
+    private static final int STATUS_INTERVAL_TICKS = 40;
     private static final Gson JSON = new Gson();
     private static final ArrayDeque<byte[]> queue = new ArrayDeque<>();
     private static ClientPlayNetworkHandler connection;
@@ -124,11 +125,13 @@ public final class WebMapClient {
             configResult = "Request timed out";
             ++configRevision;
         }
-        if (ticks++ % 40 == 0) {
+        if (ticks % STATUS_INTERVAL_TICKS == 0) {
             publications.values().removeIf(pending -> pending.deadline() < System.nanoTime());
             send(packet("status"));
-            send(packet("admin-status"));
+            refreshServerConfig();
+            if (ticks == STATUS_INTERVAL_TICKS && !admin.has("allowed")) ++configRevision;
         }
+        ++ticks;
     }
 
     private static JsonObject packet(String type) {
@@ -184,6 +187,27 @@ public final class WebMapClient {
 
     public static boolean adminAllowed() {
         return admin.has("allowed") && admin.get("allowed").getAsBoolean();
+    }
+
+    public static void refreshServerConfig() {
+        if (connection != null) send(packet("admin-status"));
+    }
+
+    public static String serverConfigNoticeKey() {
+        if (connection == null) return "confluxmap.webmap.server_disconnected";
+        if (!admin.has("allowed")) {
+            return ticks <= STATUS_INTERVAL_TICKS
+                ? "confluxmap.webmap.server_waiting" : "confluxmap.webmap.server_no_reply";
+        }
+        if (admin.get("reason") instanceof JsonPrimitive reason) {
+            return switch (reason.getAsString()) {
+                case "not_operator" -> "confluxmap.webmap.server_not_operator";
+                case "disabled" -> "confluxmap.webmap.server_disabled";
+                case "operator_disabled" -> "confluxmap.webmap.server_operator_disabled";
+                default -> "confluxmap.webmap.server_unavailable";
+            };
+        }
+        return "confluxmap.webmap.server_unavailable";
     }
 
     public static String setting(String key) {

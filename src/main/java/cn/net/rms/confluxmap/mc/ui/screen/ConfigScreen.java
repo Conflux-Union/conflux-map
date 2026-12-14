@@ -474,6 +474,7 @@ public final class ConfigScreen extends ConfluxScreen {
     /** Swaps the rows in place: the transitions-off path and the pre-transition behavior. */
     private void switchTo(final Category c) {
         category = c;
+        if (c == Category.SERVER) WebMapClient.refreshServerConfig();
         pane.scrollOffset(0);
         rebuild();
     }

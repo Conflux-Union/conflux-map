@@ -15,6 +15,7 @@ import cn.net.rms.confluxmap.server.shared.SharedWaypointService;
 import cn.net.rms.confluxmap.server.shared.SharedWaypointStore;
 import cn.net.rms.confluxmap.server.shared.SharedWaypointValidator;
 import cn.net.rms.confluxmap.server.PlayerPositionBroadcastGate;
+import cn.net.rms.confluxmap.server.web.ServerConfigControl;
 import cn.net.rms.confluxmap.server.web.WebMapServer;
 import cn.net.rms.confluxmap.server.web.WebMapPrivacyStore;
 import java.io.IOException;
@@ -95,8 +96,15 @@ public final class ConfluxMapCompanion {
                 java.util.function.Consumer<byte[]> reply = data -> sendWebMapPacket(player, data);
                 java.util.function.BooleanSupplier operator =
                     () -> cn.net.rms.confluxmap.compat.MinecraftAccess.hasPermission(player, 2);
-                if (cn.net.rms.confluxmap.server.web.ServerConfigControl.handle(
-                    payload, config, operator.getAsBoolean(), this::saveWebMapConfig,
+                //#if MC==260300
+                //$$ final var owner = server.isDedicatedServer() ? null : server.getSingleplayerProfile();
+                //$$ final UUID ownerId = owner == null ? null : owner.id();
+                //#else
+                final UUID ownerId = null;
+                //#endif
+                if (ServerConfigControl.handle(
+                    payload, config, ServerConfigControl.Actor.of(ownerId, player.getUuid(), operator.getAsBoolean()),
+                    this::saveWebMapConfig,
                     () -> applyServerSettings(server), reply
                 )) return;
                 if (backend != null && backend == current) backend.features().handle(
@@ -171,7 +179,11 @@ public final class ConfluxMapCompanion {
 
     private void onServerStarting(final MinecraftServer server) {
         ServerChunkDirtyHandler.bind(null);
+        //#if MC==260300
+        //$$ config = configIo.load(server.isDedicatedServer());
+        //#else
         config = configIo.load();
+        //#endif
         if (server.isDedicated()) {
             GpuBackend.configure(config.predictionBackend);
         }
@@ -304,7 +316,7 @@ public final class ConfluxMapCompanion {
     java.nio.file.Path webMapImageDirectory(String worldId){return configIo.directory().resolve("webmap-images").resolve(instanceId().toString()).resolve(worldId);}
     public void sendWebMapPacket(net.minecraft.server.network.ServerPlayerEntity player, byte[] payload) {
         var channel = cn.net.rms.confluxmap.compat.Ids.of("confluxmap:webmap_v1");
-        if (net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.canSend(player, channel)) {
+        if (cn.net.rms.confluxmap.compat.PlayNetworking.canSendServer(player, channel)) {
             cn.net.rms.confluxmap.compat.PlayNetworking.sendServer(player, channel, payload);
         }
     }
