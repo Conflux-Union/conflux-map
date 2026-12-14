@@ -98,29 +98,35 @@ jobs:
       # One shared cache for the whole matrix; only the highest version's job
       # saves, since its build covers the full preprocessor chain (see check.yml).
       - name: Cache Gradle packages
+        id: gradle-cache
         uses: actions/cache/restore@v5
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '!**/.gradle/**', '!**/build/**') }}
           restore-keys: |
             ${{ runner.os }}-gradle-unified-
             ${{ runner.os }}-gradle-
+      - name: Clean stale Gradle and Loom lock files
+        run: find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
       - name: Build for ${{ matrix.minecraft_version }}
         run: ./gradlew :${{ matrix.minecraft_version }}:build
       - name: Stop Gradle daemon
-        run: ./gradlew --stop
+        if: always()
+        run: |
+          ./gradlew --stop
+          find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Save unified Gradle cache
-        if: always() && matrix.minecraft_version == needs.Get-Versions.outputs.latest
+        if: success() && matrix.minecraft_version == needs.Get-Versions.outputs.latest && steps.gradle-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '!**/.gradle/**', '!**/build/**') }}
       - name: Upload build artifacts
         uses: actions/upload-artifact@v5
         with:
@@ -149,17 +155,21 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-paper-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-paper-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '!**/.gradle/**', '!**/build/**') }}
           restore-keys: |
             ${{ runner.os }}-gradle-paper-
             ${{ runner.os }}-gradle-
+      - name: Clean stale Gradle and Loom lock files
+        run: find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
       - name: Build Paper companion
         run: ./gradlew :paper:build
       - name: Stop Gradle daemon
         if: always()
-        run: ./gradlew --stop
+        run: |
+          ./gradlew --stop
+          find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Upload Paper build artifact
         uses: actions/upload-artifact@v5
         with:
