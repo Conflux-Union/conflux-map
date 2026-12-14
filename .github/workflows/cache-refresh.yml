@@ -44,10 +44,12 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '!**/.gradle/**', '!**/build/**') }}
           restore-keys: |
             ${{ runner.os }}-gradle-unified-
             ${{ runner.os }}-gradle-
+      - name: Clean stale Gradle and Loom lock files
+        run: find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
       - name: Refresh cache for every Minecraft version
@@ -59,7 +61,9 @@ jobs:
           done
       - name: Stop Gradle daemon
         if: always()
-        run: ./gradlew --stop
+        run: |
+          ./gradlew --stop
+          find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
 
   Refresh-Paper:
     runs-on: ubuntu-24.04
@@ -81,14 +85,18 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-paper-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-paper-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '!**/.gradle/**', '!**/build/**') }}
           restore-keys: |
             ${{ runner.os }}-gradle-paper-
             ${{ runner.os }}-gradle-
+      - name: Clean stale Gradle and Loom lock files
+        run: find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
       - name: Refresh Paper cache
         run: ./gradlew :paper:dependencies
       - name: Stop Gradle daemon
         if: always()
-        run: ./gradlew --stop
+        run: |
+          ./gradlew --stop
+          find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
