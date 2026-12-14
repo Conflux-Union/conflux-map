@@ -274,7 +274,7 @@ public final class RealTileSource implements TileSource {
         final boolean carriesLight = !biomeMode && layer.type() == MapLayer.Type.SURFACE;
         final boolean applyDaylight = carriesLight && dynamicLighting;
         final ComposeSettings settings = new ComposeSettings(
-            biomeMode, layer.type(), config.mapColorStyle, XaeroMapStyle.shadowFor(key.dimension()),
+            biomeMode, layer.cacheId(), layer.type(), config.mapColorStyle, XaeroMapStyle.shadowFor(key.dimension()),
             config.voidColumnColor.argb(), applyDaylight, applyDaylight ? requestedDaylightFactor : 1f, gamma
         );
         final RegionColumns region = key.lod() == 0 ? store.region(key.tileX(), key.tileZ()) : null;
@@ -305,6 +305,7 @@ public final class RealTileSource implements TileSource {
     /** One consistent snapshot of rendering options for every region in the tile. */
     private record ComposeSettings(
         boolean biomeMode,
+        String layerId,
         MapLayer.Type layerType,
         MapColorStyle style,
         XaeroMapStyle.Shadow shadow,
@@ -333,10 +334,8 @@ public final class RealTileSource implements TileSource {
         final int baseRegionZ = key.tileZ() << lod;
         final List<TileUpdate.Rect> changed = new ArrayList<>();
         final ComposeScratch scratch = COMPOSE_SCRATCH.get();
-        // A column's base color is consumed only by that column. Reuse the snapshot for
-        // shaded pixels and downsample both planes before copying to the independent upload.
-        final int[] pixels = scratch.rows.baseArgb;
-        final byte[] light = outLight == null ? null : scratch.rows.light;
+        final int[] pixels = scratch.pixels;
+        final byte[] light = outLight == null ? null : scratch.light;
         for (int dz = 0; dz < regionsPerSide; dz++) {
             for (int dx = 0; dx < regionsPerSide; dx++) {
                 final int regionX = baseRegionX + dx;
@@ -408,10 +407,12 @@ public final class RealTileSource implements TileSource {
             composeBiomes(rows, bounds, pixels, settings.voidColor);
             return;
         }
-        final RegionShadeCache.Neighborhood area = new RegionShadeCache.Neighborhood(store, region);
+        final RegionShadeCache.Neighborhood area = new RegionShadeCache.Neighborhood(
+            settings.layerId, store, region
+        );
         final boolean full = bounds.equals(DirtyWork.FULL_RECT);
         final RegionShadeCache.Style style = new RegionShadeCache.Style(
-            settings.style, settings.shadow, settings.voidColor
+            settings.style, settings.shadow, settings.layerType, settings.voidColor
         );
         if (!full || !shades.load(area, style, rows, pixels)) {
             shadeTerrain(area, settings, bounds, pixels, scratch);
@@ -419,7 +420,7 @@ public final class RealTileSource implements TileSource {
                 shades.save(area, style, rows, pixels, allowEviction);
             }
         }
-        if (light != null && light != rows.light) {
+        if (light != null) {
             for (int row = 0; row < bounds.height(); row++) {
                 System.arraycopy(
                     rows.light, (bounds.y() + row) * RegionColumns.SIZE + bounds.x(),
@@ -547,7 +548,7 @@ public final class RealTileSource implements TileSource {
             for (int y = MIN_Y; y <= MAX_Y; y++) {
                 final double shade = ShadingPipeline.detailedHeightShade(y, ShadingPipeline.REFERENCE_HEIGHT);
                 for (int value = 0; value < 256; value++) {
-                    CHANNELS[(y - MIN_Y) * 256 + value] = (byte) ShadingPipeline.applyShade(value, shade);
+                    CHANNELS[(y - MIN_Y) * 256 + value] = (byte) ShadingPipeline.shadeChannel(value, shade);
                 }
             }
         }
@@ -558,8 +559,12 @@ public final class RealTileSource implements TileSource {
                     ShadingPipeline.detailedHeightShade(height, ShadingPipeline.REFERENCE_HEIGHT));
             }
             final int offset = (height - MIN_Y) * 256;
-            return Argb.pack(Argb.alpha(color), CHANNELS[offset + Argb.red(color)],
-                CHANNELS[offset + Argb.green(color)], CHANNELS[offset + Argb.blue(color)]);
+            return Argb.pack(
+                Argb.alpha(color),
+                CHANNELS[offset + Argb.red(color)] & 0xFF,
+                CHANNELS[offset + Argb.green(color)] & 0xFF,
+                CHANNELS[offset + Argb.blue(color)] & 0xFF
+            );
         }
     }
 
@@ -622,6 +627,8 @@ public final class RealTileSource implements TileSource {
     /** Worker-local planes reused across compositions; no instance escapes into an upload. */
     private static final class ComposeScratch {
         final RegionColumns.TileRows rows = new RegionColumns.TileRows();
+        final int[] pixels = new int[RegionColumns.SIZE * RegionColumns.SIZE];
+        final byte[] light = new byte[RegionColumns.SIZE * RegionColumns.SIZE];
         final ReliefRows.Row[] heights = {new ReliefRows.Row(), new ReliefRows.Row(), new ReliefRows.Row()};
         private final int[] table = new int[16 * 256];
         private ComposeSettings previous;

@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.core.pyramid;
 
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.color.XaeroMapStyle;
+import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
 import java.lang.ref.WeakReference;
@@ -14,17 +15,22 @@ import java.util.LinkedHashMap;
  */
 final class RegionShadeCache {
     static final int CAPACITY = 16;
-    private final LinkedHashMap<Long, Entry> entries = new LinkedHashMap<>(CAPACITY, 0.75f, true);
+    private final LinkedHashMap<CacheKey, Entry> entries = new LinkedHashMap<>(CAPACITY, 0.75f, true);
 
-    record Style(MapColorStyle colors, XaeroMapStyle.Shadow shadow, int voidColor) {
+    private record CacheKey(String layerId, long regionKey) {
+    }
+
+    record Style(MapColorStyle colors, XaeroMapStyle.Shadow shadow, MapLayer.Type layerType, int voidColor) {
     }
 
     /** Pin the exact neighbors used by this pass, even if a region is evicted mid-compose. */
     static final class Neighborhood {
+        private final String layerId;
         private final RegionColumns[] regions = new RegionColumns[9];
         private final int[] versions = new int[9];
 
-        Neighborhood(final ColumnStore store, final RegionColumns center) {
+        Neighborhood(final String layerId, final ColumnStore store, final RegionColumns center) {
+            this.layerId = layerId;
             for (int i = 0; i < regions.length; i++) {
                 final RegionColumns region = i == 4 ? center
                     : store.region(center.regionX + i % 3 - 1, center.regionZ + i / 3 - 1);
@@ -37,8 +43,8 @@ final class RegionShadeCache {
             return regions[4 + dz * 3 + dx];
         }
 
-        private long key() {
-            return DirtyWork.regionKey(regions[4].regionX, regions[4].regionZ);
+        private CacheKey key() {
+            return new CacheKey(layerId, DirtyWork.regionKey(regions[4].regionX, regions[4].regionZ));
         }
     }
 
@@ -65,7 +71,7 @@ final class RegionShadeCache {
                 return;
             }
         }
-        final long key = area.key();
+        final CacheKey key = area.key();
         Entry entry = entries.get(key);
         if (entry == null) {
             if (entries.size() < CAPACITY) {

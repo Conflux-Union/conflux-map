@@ -381,6 +381,11 @@ public final class CompanionSession {
         return negotiated != null && negotiated.supports(capability);
     }
 
+    public boolean supportsServer(final MapSyncCapability capability, final int minVersion) {
+        final NegotiatedMapSync negotiated = negotiatedMapSync;
+        return negotiated != null && negotiated.capabilityVersion(capability) >= minVersion;
+    }
+
     byte[] encodeOutbound(final Message message) throws ProtoException {
         final NegotiatedMapSync negotiated = negotiatedMapSync;
         return negotiated == null ? MsgCodec.encode(message) : negotiated.encodeOutbound(message);

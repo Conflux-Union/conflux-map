@@ -15,6 +15,7 @@ import cn.net.rms.confluxmap.core.net.MapRegionInvalidateS2C;
 import cn.net.rms.confluxmap.core.net.MapRegionPatchS2C;
 import cn.net.rms.confluxmap.core.net.MapRegionSyncSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.MapRegionViewReqC2S;
+import cn.net.rms.confluxmap.core.net.MapSyncCapability;
 import cn.net.rms.confluxmap.core.net.MapSyncProgress;
 import cn.net.rms.confluxmap.core.net.MapSyncCompatibility;
 import cn.net.rms.confluxmap.core.net.MapSyncSubscribeC2S;
@@ -486,18 +487,33 @@ public final class MapSyncClient {
             ),
             candidates.size()
         );
+        final boolean canCropFreshBorders = companion.supportsServer(
+            MapSyncCapability.REGION_INVALIDATION, 2
+        );
         final RegionInFlightRequest inFlight = new RegionInFlightRequest(dimensionId, dimIndex, lod, now);
         final List<MapRegionViewReqC2S.RegionReq> regions = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             final ChunkRegionSlice slice = candidates.get(i);
             final RegionStamp stamp = new RegionStamp(dimensionId, lod, slice);
-            final ChunkRegionSlice needed = invalidatedRegions.contains(stamp)
-                ? slice : trimFreshBorders(stamp, now);
+            final ChunkRegionSlice needed = !canCropFreshBorders || invalidatedRegions.contains(stamp)
+                ? slice
+                : corrections.trimFreshRegionSlice(
+                    dimensionId, lod, slice, now,
+                    PredictionTileService.CORRECTION_REUSE_TTL_MS,
+                    activePatchMode(), activeBaselineProfile(), activeCorrectionProfile()
+                );
+            if (needed == null) {
+                settledRegions.add(stamp);
+                continue;
+            }
             final long revision = corrections.regionSliceRevision(
                 dimensionId, lod, needed, activePatchMode(), activeBaselineProfile(), activeCorrectionProfile()
             );
             regions.add(new MapRegionViewReqC2S.RegionReq(needed, revision));
             inFlight.pending.put(needed, stamp);
+        }
+        if (regions.isEmpty()) {
+            return;
         }
         final MapRegionViewReqC2S request = new MapRegionViewReqC2S(
             nextReqId++ & 0x7FFF, dimIndex, lod, regions
@@ -510,40 +526,6 @@ public final class MapSyncClient {
         progress.requestStarted(request, payloadBytes, System.nanoTime());
         regionInFlightStamps.addAll(inFlight.pending.values());
         regionInFlightRequests.put(request.reqId(), inFlight);
-    }
-
-    /** Keep a single request per visible page, even when the missing chunks are disjoint. */
-    private ChunkRegionSlice trimFreshBorders(final RegionStamp stamp, final long now) {
-        final ChunkRegionSlice slice = stamp.slice();
-        final int lod = stamp.lod();
-        final CorrectionTile tile = corrections.get(new CorrectionStore.Key(
-            stamp.dimension(), lod, slice.regionX() >> lod, slice.regionZ() >> lod
-        ));
-        if (!tile.matchesSource(activePatchMode(), activeBaselineProfile(), activeCorrectionProfile())) {
-            return slice;
-        }
-        final int offsetX = Math.floorMod(slice.regionX(), 1 << lod) * ChunkRegionSlice.REGION_CHUNKS;
-        final int offsetZ = Math.floorMod(slice.regionZ(), 1 << lod) * ChunkRegionSlice.REGION_CHUNKS;
-        final long ttl = PredictionTileService.CORRECTION_REUSE_TTL_MS;
-        int left = slice.minLocalChunkX();
-        int right = slice.maxLocalChunkX();
-        int top = slice.minLocalChunkZ();
-        int bottom = slice.maxLocalChunkZ();
-        while (left < right && tile.regionSliceFreshAt(offsetX + left, offsetZ + top, 1, slice.height(), now, ttl)) {
-            left++;
-        }
-        while (right > left && tile.regionSliceFreshAt(offsetX + right, offsetZ + top, 1, slice.height(), now, ttl)) {
-            right--;
-        }
-        final int width = right - left + 1;
-        while (top < bottom && tile.regionSliceFreshAt(offsetX + left, offsetZ + top, width, 1, now, ttl)) {
-            top++;
-        }
-        while (bottom > top && tile.regionSliceFreshAt(offsetX + left, offsetZ + bottom, width, 1, now, ttl)) {
-            bottom--;
-        }
-        return width == slice.width() && bottom - top + 1 == slice.height() ? slice
-            : new ChunkRegionSlice(slice.regionX(), slice.regionZ(), left, top, right, bottom);
     }
 
     public synchronized void onPatch(final MapPatchS2C patch, final int payloadBytes) {
@@ -746,14 +728,13 @@ public final class MapSyncClient {
 
     public synchronized void onRegionInvalidation(final MapRegionInvalidateS2C invalidation) {
         final HelloPolicyS2C policy = companion.policy();
-        if (!companion.isActive() || policy == null || lastChunkViewport == null
-            || invalidation.dimIndex() < 0 || invalidation.dimIndex() >= policy.dims().size()
-            || invalidation.dimIndex() != lastDimIndex || invalidation.lod() != lastLod) {
+        if (!companion.isActive() || policy == null
+            || invalidation.dimIndex() < 0 || invalidation.dimIndex() >= policy.dims().size()) {
             return;
         }
         final String dimension = policy.dims().get(invalidation.dimIndex()).dimId();
-        // The server invalidates a region, even when a pan changed the visible rectangle
-        // since the request. Drop freshness for omitted borders as well as the current view.
+        // Always drop freshness and supersede in-flight requests even if the viewport changed
+        // or closed while the invalidation was in transit.
         final Set<Long> changed = new HashSet<>();
         final int last = ChunkRegionSlice.REGION_CHUNKS - 1;
         for (final MapRegionInvalidateS2C.Region region : invalidation.regions()) {
@@ -762,11 +743,14 @@ public final class MapSyncClient {
                     new ChunkRegionSlice(region.regionX(), region.regionZ(), 0, 0, last, last));
             }
         }
-        for (final ChunkRegionSlice slice : visibleRegionSlices(lastChunkViewport, lastExcludedChunkViewport)) {
-            if (changed.contains(regionKey(slice.regionX(), slice.regionZ()))) {
-                final RegionStamp stamp = new RegionStamp(dimension, invalidation.lod(), slice);
-                settledRegions.remove(stamp);
-                invalidatedRegions.add(stamp);
+        if (lastChunkViewport != null && invalidation.dimIndex() == lastDimIndex
+            && invalidation.lod() == lastLod) {
+            for (final ChunkRegionSlice slice : visibleRegionSlices(lastChunkViewport, lastExcludedChunkViewport)) {
+                if (changed.contains(regionKey(slice.regionX(), slice.regionZ()))) {
+                    final RegionStamp stamp = new RegionStamp(dimension, invalidation.lod(), slice);
+                    settledRegions.remove(stamp);
+                    invalidatedRegions.add(stamp);
+                }
             }
         }
         for (final RegionInFlightRequest request : regionInFlightRequests.values()) {
@@ -774,7 +758,7 @@ public final class MapSyncClient {
                 continue;
             }
             request.pending.forEach((wire, stamp) -> {
-                if (!wire.equals(stamp.slice()) && changed.contains(regionKey(wire.regionX(), wire.regionZ()))) {
+                if (changed.contains(regionKey(wire.regionX(), wire.regionZ()))) {
                     request.superseded.add(stamp);
                 }
             });

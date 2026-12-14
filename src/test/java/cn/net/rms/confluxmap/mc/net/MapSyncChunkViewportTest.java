@@ -15,6 +15,7 @@ import cn.net.rms.confluxmap.core.net.MapRegionInvalidateS2C;
 import cn.net.rms.confluxmap.core.net.MapRegionSyncSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.MapRegionPatchS2C;
 import cn.net.rms.confluxmap.core.net.MapRegionViewReqC2S;
+import cn.net.rms.confluxmap.core.net.MapSyncCapability;
 import cn.net.rms.confluxmap.core.net.MapSyncProgress;
 import cn.net.rms.confluxmap.core.net.Message;
 import cn.net.rms.confluxmap.core.net.Proto;
@@ -241,13 +242,13 @@ class MapSyncChunkViewportTest {
             corrections.onSessionChanged(sessions.current());
             predictions.bindCorrectionStore(corrections);
             final CompanionSession companion = new CompanionSession();
-            MapSyncTestCompanion.activate(companion, new HelloPolicyS2C(
+            MapSyncTestCompanion.activateWithCapabilities(companion, new HelloPolicyS2C(
                 new HelloPolicyS2C.Flags(false, true, false, false, false, true, true),
                 "pan", "1.17", new HelloPolicyS2C.Budgets(256 * 1024, 8, 0, 4),
                 List.of(new HelloPolicyS2C.DimDescriptor(
                     dimension.toString(), "overworld", true, false, 0L, WorldPreset.DEFAULT
                 ))
-            ));
+            ), MapSyncCapability.all());
             final List<Message> sent = new ArrayList<>();
             final long[] now = {1_000L};
             final MapSyncClient client = new MapSyncClient(
@@ -382,5 +383,74 @@ class MapSyncChunkViewportTest {
         assertTrue(MapSyncClient.isVisibleRegionSlice(
             new ChunkRegionSlice(0, 0, 0, 0, 15, 15), chunks, null
         ));
+    }
+
+    @Test
+    void legacyRegionInvalidationV1ServerReceivesUncroppedRequests(@TempDir final Path tempDir) {
+        final DimensionId dimension = DimensionId.OVERWORLD;
+        final SessionGuard sessions = new SessionGuard();
+        sessions.begin(WorldIdentity.singleplayer("legacy-pan"), dimension);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final ConfluxConfig config = new ConfluxConfig();
+            config.predictionDebounceMs = 100;
+            final PredictionTileService predictions = new PredictionTileService(
+                sessions, new PredictionState(), executors,
+                new TileService(new MapWorldService(), executors, config, new DaylightModel())
+            );
+            final CorrectionStore corrections = new CorrectionStore(tempDir);
+            corrections.onSessionChanged(sessions.current());
+            predictions.bindCorrectionStore(corrections);
+            final CompanionSession companion = new CompanionSession();
+            MapSyncTestCompanion.activateWithCapabilities(companion, new HelloPolicyS2C(
+                new HelloPolicyS2C.Flags(false, true, false, false, false, true, true),
+                "legacy-pan", "1.17", new HelloPolicyS2C.Budgets(256 * 1024, 8, 0, 4),
+                List.of(new HelloPolicyS2C.DimDescriptor(
+                    dimension.toString(), "overworld", true, false, 0L, WorldPreset.DEFAULT
+                ))
+            ), java.util.Map.of(
+                MapSyncCapability.REGION_CORRECTION, 1,
+                MapSyncCapability.REGION_INVALIDATION, 1
+            ));
+            final List<Message> sent = new ArrayList<>();
+            final long[] now = {1_000L};
+            final MapSyncClient client = new MapSyncClient(
+                companion, message -> {
+                    sent.add(message);
+                    return 10;
+                }, corrections, predictions, config, () -> now[0]
+            );
+            final ChunkRegionSlice cached = new ChunkRegionSlice(0, 0, 0, 0, 13, 0);
+            corrections.applyRegionSlice(
+                dimension.toString(), 4, cached,
+                new ChunkPatchCodec.Patch(
+                    14, 1, 1, new byte[2], new byte[2], List.of()
+                ),
+                Proto.PATCH_MODE_RESIDUAL, companion.mapSyncBaselineProfile(), now[0],
+                companion.mapSyncCorrectionProfile()
+            );
+            final ChunkViewport panned = new ChunkViewport(0, 14, 0, 0);
+            client.reportViewport(dimension, 4, 0, 0, 0, 0, panned);
+            now[0] += 150L;
+            client.reportViewport(dimension, 4, 0, 0, 0, 0, panned);
+            final MapRegionViewReqC2S req = assertInstanceOf(MapRegionViewReqC2S.class, sent.get(1));
+            assertEquals(
+                new ChunkRegionSlice(0, 0, 0, 0, 14, 0),
+                req.regions().get(0).slice(),
+                "servers without REGION_INVALIDATION v2 must receive uncropped visible slices"
+            );
+
+            // An invalidation arriving after clearViewport() must still drop freshness in CorrectionStore.
+            client.clearViewport();
+            client.onRegionInvalidation(new MapRegionInvalidateS2C(
+                0, 4, List.of(new MapRegionInvalidateS2C.Region(0, 0))
+            ));
+            assertFalse(corrections.regionSliceFreshAt(
+                dimension.toString(), 4, cached, now[0], PredictionTileService.CORRECTION_REUSE_TTL_MS,
+                Proto.PATCH_MODE_RESIDUAL, companion.mapSyncBaselineProfile(), companion.mapSyncCorrectionProfile()
+            ));
+        } finally {
+            executors.shutdown(2_000L);
+        }
     }
 }

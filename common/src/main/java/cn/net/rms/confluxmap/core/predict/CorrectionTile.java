@@ -294,6 +294,69 @@ public final class CorrectionTile {
         return true;
     }
 
+    /**
+     * Crops fresh outer rows and columns from {@code slice} under one lock, returning {@code null}
+     * when every chunk in {@code slice} is already fresh.
+     */
+    public synchronized cn.net.rms.confluxmap.core.util.ChunkRegionSlice trimFreshBorders(
+        final int minTileChunkX,
+        final int minTileChunkZ,
+        final cn.net.rms.confluxmap.core.util.ChunkRegionSlice slice,
+        final long nowMillis,
+        final long ttlMillis
+    ) {
+        checkRegionSlice(minTileChunkX, minTileChunkZ, slice.width(), slice.height());
+        final int baseTileX = minTileChunkX - slice.minLocalChunkX();
+        final int baseTileZ = minTileChunkZ - slice.minLocalChunkZ();
+        int left = slice.minLocalChunkX();
+        int right = slice.maxLocalChunkX();
+        int top = slice.minLocalChunkZ();
+        int bottom = slice.maxLocalChunkZ();
+        while (left <= right && isSubSliceFresh(baseTileX + left, baseTileZ + top, 1, bottom - top + 1, nowMillis, ttlMillis)) {
+            left++;
+        }
+        if (left > right) {
+            return null;
+        }
+        while (right > left && isSubSliceFresh(baseTileX + right, baseTileZ + top, 1, bottom - top + 1, nowMillis, ttlMillis)) {
+            right--;
+        }
+        final int width = right - left + 1;
+        while (top <= bottom && isSubSliceFresh(baseTileX + left, baseTileZ + top, width, 1, nowMillis, ttlMillis)) {
+            top++;
+        }
+        if (top > bottom) {
+            return null;
+        }
+        while (bottom > top && isSubSliceFresh(baseTileX + left, baseTileZ + bottom, width, 1, nowMillis, ttlMillis)) {
+            bottom--;
+        }
+        return width == slice.width() && bottom - top + 1 == slice.height() ? slice
+            : new cn.net.rms.confluxmap.core.util.ChunkRegionSlice(
+                slice.regionX(), slice.regionZ(), left, top, right, bottom
+            );
+    }
+
+    private boolean isSubSliceFresh(
+        final int minTileChunkX,
+        final int minTileChunkZ,
+        final int chunkWidth,
+        final int chunkHeight,
+        final long nowMillis,
+        final long ttlMillis
+    ) {
+        for (int z = 0; z < chunkHeight; z++) {
+            final int row = (minTileChunkZ + z) * chunksPerSide + minTileChunkX;
+            for (int x = 0; x < chunkWidth; x++) {
+                final long stamp = chunkValidatedAtMillis[row + x];
+                if (stamp <= 0L || nowMillis < stamp || nowMillis - stamp > ttlMillis) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     public synchronized long regionSliceRevision(
         final int minTileChunkX,
         final int minTileChunkZ,

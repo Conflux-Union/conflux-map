@@ -400,4 +400,32 @@ class RealTileSourceTest {
             executors.shutdown(1000L);
         }
     }
+
+    @Test
+    void regionShadeCacheSeparatesLayersAtSameRegionCoordinates() {
+        final Fixture fx = new Fixture();
+        try {
+            final ChunkSnapshot surface = fx.snapshot(0, 0);
+            final ChunkSnapshot roof = fx.snapshot(0, 0);
+            Arrays.fill(surface.surfaceY, (short) 120);
+            Arrays.fill(roof.surfaceY, (short) 120);
+            Arrays.fill(surface.baseArgb, 0xFF4080C0);
+            Arrays.fill(roof.baseArgb, 0xFF4080C0);
+            fx.world.put(MapLayer.SURFACE, surface, SampleSource.REAL_LIVE);
+            fx.world.put(MapLayer.NETHER_CEILING, roof, SampleSource.REAL_LIVE);
+
+            final ConfluxConfig config = new ConfluxConfig();
+            final RealTileSource source = new RealTileSource(fx.mapWorlds, config, new DaylightModel());
+            final TileKey surfaceKey = fx.key(MapLayer.SURFACE.cacheId());
+            final TileKey roofKey = fx.key(MapLayer.NETHER_CEILING.cacheId());
+            final TileUpdate surfaceTile = source.composeDirect(surfaceKey, DirtyWork.full(1L), false, 1f, 0f);
+            final TileUpdate roofTile = source.composeDirect(roofKey, DirtyWork.full(1L), false, 1f, 0f);
+            final TileUpdate surfaceAgain = source.composeDirect(surfaceKey, DirtyWork.full(1L), false, 1f, 0f);
+            assertEquals(surfaceTile.pixelAt(0, 0), surfaceAgain.pixelAt(0, 0));
+            // SURFACE applies absolute height shade at Y=120 while NETHER_CEILING uses REFERENCE_HEIGHT.
+            assertTrue(surfaceTile.pixelAt(0, 0) != roofTile.pixelAt(0, 0));
+        } finally {
+            fx.shutdown();
+        }
+    }
 }

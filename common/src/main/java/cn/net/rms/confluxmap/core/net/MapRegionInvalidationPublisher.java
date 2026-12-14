@@ -1,11 +1,11 @@
 package cn.net.rms.confluxmap.core.net;
 
+import cn.net.rms.confluxmap.core.util.ChunkRegionSlice;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /** Coalesces source-region changes for one exact chunk viewport per player. */
@@ -48,9 +48,12 @@ public final class MapRegionInvalidationPublisher {
     ) {
         final MapRegionInvalidateS2C.Region region = new MapRegionInvalidateS2C.Region(regionX, regionZ);
         for (final Subscription subscription : subscriptions.values()) {
-            if (subscription.request.dimIndex() == dimIndex
-                && contains(subscription.request, region)) {
-                subscription.pending.add(region);
+            if (subscription.request.dimIndex() != dimIndex) {
+                continue;
+            }
+            final RegionMask visible = visibleMask(subscription.request, region);
+            if (!visible.isEmpty()) {
+                subscription.pending.computeIfAbsent(region, ignored -> new RegionMask()).or(visible);
             }
         }
     }
@@ -63,12 +66,12 @@ public final class MapRegionInvalidationPublisher {
         final List<MapRegionInvalidateS2C.Region> regions = new ArrayList<>(Math.min(
             subscription.pending.size(), Proto.MAX_REGION_INVALIDATIONS
         ));
-        final java.util.Iterator<MapRegionInvalidateS2C.Region> iterator =
-            subscription.pending.iterator();
+        final java.util.Iterator<Map.Entry<MapRegionInvalidateS2C.Region, RegionMask>> iterator =
+            subscription.pending.entrySet().iterator();
         while (iterator.hasNext() && regions.size() < Proto.MAX_REGION_INVALIDATIONS) {
-            final MapRegionInvalidateS2C.Region region = iterator.next();
+            final Map.Entry<MapRegionInvalidateS2C.Region, RegionMask> entry = iterator.next();
             iterator.remove();
-            regions.add(region);
+            regions.add(entry.getKey());
         }
         return new MapRegionInvalidateS2C(
             subscription.request.dimIndex(), subscription.request.lod(), regions
@@ -87,7 +90,14 @@ public final class MapRegionInvalidationPublisher {
             final MapRegionInvalidateS2C.Region key = new MapRegionInvalidateS2C.Region(
                 region.regionX(), region.regionZ()
             );
-            subscription.pending.remove(key);
+            final RegionMask pendingMask = subscription.pending.get(key);
+            if (pendingMask == null) {
+                continue;
+            }
+            pendingMask.clearSlice(region.slice());
+            if (pendingMask.isEmpty()) {
+                subscription.pending.remove(key);
+            }
         }
     }
 
@@ -158,24 +168,81 @@ public final class MapRegionInvalidationPublisher {
             && minZ <= request.maxChunkZ() && maxZ >= request.minChunkZ();
     }
 
+    private static RegionMask visibleMask(
+        final MapRegionSyncSubscribeC2S request,
+        final MapRegionInvalidateS2C.Region region
+    ) {
+        final long baseX = (long) region.regionX() * 16L;
+        final long baseZ = (long) region.regionZ() * 16L;
+        final long loX = Math.max(baseX, request.minChunkX());
+        final long hiX = Math.min(baseX + 15L, request.maxChunkX());
+        final long loZ = Math.max(baseZ, request.minChunkZ());
+        final long hiZ = Math.min(baseZ + 15L, request.maxChunkZ());
+        final RegionMask mask = new RegionMask();
+        if (loX > hiX || loZ > hiZ) {
+            return mask;
+        }
+        mask.setRect((int) (loX - baseX), (int) (loZ - baseZ), (int) (hiX - baseX), (int) (hiZ - baseZ));
+        return mask;
+    }
+
     private static void copyVisible(
-        final Set<MapRegionInvalidateS2C.Region> source,
-        final Set<MapRegionInvalidateS2C.Region> target,
+        final Map<MapRegionInvalidateS2C.Region, RegionMask> source,
+        final Map<MapRegionInvalidateS2C.Region, RegionMask> target,
         final MapRegionSyncSubscribeC2S request
     ) {
-        for (final MapRegionInvalidateS2C.Region region : source) {
-            if (contains(request, region)) {
-                target.add(region);
+        for (final Map.Entry<MapRegionInvalidateS2C.Region, RegionMask> entry : source.entrySet()) {
+            final RegionMask visible = visibleMask(request, entry.getKey());
+            visible.and(entry.getValue());
+            if (!visible.isEmpty()) {
+                target.put(entry.getKey(), visible);
             }
         }
     }
 
     private static final class Subscription {
         final MapRegionSyncSubscribeC2S request;
-        final Set<MapRegionInvalidateS2C.Region> pending = new LinkedHashSet<>();
+        final Map<MapRegionInvalidateS2C.Region, RegionMask> pending = new LinkedHashMap<>();
 
         Subscription(final MapRegionSyncSubscribeC2S request) {
             this.request = request;
+        }
+    }
+
+    /** 16x16 per-chunk pending invalidation mask for one source region. */
+    private static final class RegionMask {
+        private final long[] words = new long[4];
+
+        boolean isEmpty() {
+            return (words[0] | words[1] | words[2] | words[3]) == 0L;
+        }
+
+        void or(final RegionMask other) {
+            for (int i = 0; i < words.length; i++) {
+                words[i] |= other.words[i];
+            }
+        }
+
+        void and(final RegionMask other) {
+            for (int i = 0; i < words.length; i++) {
+                words[i] &= other.words[i];
+            }
+        }
+
+        void setRect(final int minX, final int minZ, final int maxX, final int maxZ) {
+            final int rowBits = ((1 << (maxX - minX + 1)) - 1) << minX;
+            for (int z = minZ; z <= maxZ; z++) {
+                words[z >>> 2] |= ((long) rowBits) << ((z & 3) * 16);
+            }
+        }
+
+        void clearSlice(final ChunkRegionSlice slice) {
+            final int minX = slice.minLocalChunkX();
+            final int maxX = slice.maxLocalChunkX();
+            final int rowBits = ((1 << (maxX - minX + 1)) - 1) << minX;
+            for (int z = slice.minLocalChunkZ(); z <= slice.maxLocalChunkZ(); z++) {
+                words[z >>> 2] &= ~(((long) rowBits) << ((z & 3) * 16));
+            }
         }
     }
 }

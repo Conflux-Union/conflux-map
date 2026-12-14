@@ -365,6 +365,7 @@ public final class MapSyncProtocol {
         capabilities.remove(MapSyncCapability.SERVER_INSTANCE);
         capabilities.remove(MapSyncCapability.PLAYER_POSITIONS);
         capabilities.remove(MapSyncCapability.QUADRA_LAYOUT);
+        capabilities.put(MapSyncCapability.REGION_INVALIDATION, 1);
         return capabilities;
     }
 

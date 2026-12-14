@@ -15,18 +15,20 @@ public final class BiomeColorPalette {
     // Resolve the byte-sized cubiomes palette and all vanilla aliases once, off the pixel path.
     // Never retain arbitrary registry names supplied by a mod or server.
     private static final int[] BY_ID = new int[256];
-    private static final Map<String, Integer> BY_NAME = new HashMap<>();
+    private static final Map<String, Integer> BY_NAME;
 
     static {
+        final Map<String, Integer> byName = new HashMap<>();
         for (int id = 0; id < BY_ID.length; id++) {
             final List<String> names = CubiomesBiomeIds.namesForId(id);
             final int natural = names.isEmpty() ? Argb.TRANSPARENT : naturalVanillaColor(names.get(0));
             BY_ID[id] = natural == Argb.TRANSPARENT ? fallbackColor("cubiomes:" + id) : natural;
             for (final String name : names) {
                 final String key = "minecraft:" + name;
-                BY_NAME.put(key, natural == Argb.TRANSPARENT ? fallbackColor(key) : natural);
+                byName.put(key, natural == Argb.TRANSPARENT ? fallbackColor(key) : natural);
             }
         }
+        BY_NAME = Map.copyOf(byName);
     }
 
     private BiomeColorPalette() {
