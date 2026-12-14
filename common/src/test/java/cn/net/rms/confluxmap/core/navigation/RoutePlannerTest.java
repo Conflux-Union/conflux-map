@@ -36,11 +36,18 @@ class RoutePlannerTest {
         final TravelNetwork network = TravelNetwork.EMPTY.save(west, null).save(westExit, west.id())
             .save(east, null).save(eastExit, east.id());
         final RoutePlanner planner = new RoutePlanner(network, at(Layer.OVERWORLD, 820));
-        assertEquals(new Route(west, 229, 2), planner.from(at(Layer.OVERWORLD, -810)));
-        assertEquals(new Route(eastExit, 219, 1), planner.from(at(Layer.LOWER, -99)));
+        assertEquals(new Route(west, 229 + 2 * RoutePlanner.PORTAL_TRANSFER_PENALTY, 2),
+            planner.from(at(Layer.OVERWORLD, -810)));
+        assertEquals(new Route(eastExit, 219 + RoutePlanner.PORTAL_TRANSFER_PENALTY, 1),
+            planner.from(at(Layer.LOWER, -99)));
         assertEquals(new Route(null, 20, 0), planner.from(at(Layer.OVERWORLD, 800)));
         assertEquals(new Route(null, 820, 0), planner.from(at(Layer.OVERWORLD, 0)));
         assertNull(planner.from(at(Layer.ROOF, 100)));
+        final var legs = planner.pathFrom(at(Layer.OVERWORLD, -810));
+        assertEquals(3, legs.size());
+        assertEquals(OVERWORLD, legs.get(0).dimension());
+        assertEquals(NETHER, legs.get(1).dimension());
+        assertEquals(OVERWORLD, legs.get(2).dimension());
     }
 
     @Test
@@ -52,11 +59,11 @@ class RoutePlannerTest {
         assertNull(new RoutePlanner(TravelNetwork.EMPTY, goal).from(below));
         final TravelNode opening = hole(25, 0);
         final RoutePlanner planner = new RoutePlanner(TravelNetwork.EMPTY.save(opening, null), goal);
-        assertEquals(new Route(opening, 50, 1), planner.from(below));
+        assertEquals(new Route(opening, 50 + RoutePlanner.HOLE_TRANSFER_PENALTY, 1), planner.from(below));
         assertFalse(planner.arrived(below));
         assertFalse(planner.arrived(at(Layer.OVERWORLD, 0)));
-        assertTrue(planner.arrived(at(Layer.ROOF, 64)));
-        assertFalse(planner.arrived(at(Layer.ROOF, 65)));
+        assertTrue(planner.arrived(at(Layer.ROOF, RoutePlanner.ARRIVAL_RADIUS)));
+        assertFalse(planner.arrived(at(Layer.ROOF, RoutePlanner.ARRIVAL_RADIUS + 1)));
     }
 
     @Test
@@ -71,8 +78,13 @@ class RoutePlannerTest {
         final Point source = at(Layer.OVERWORLD, 0);
         final Point goal = at(Layer.OVERWORLD, 100);
         assertEquals(new Route(null, 100, 0), new RoutePlanner(linked, goal).from(source));
+        // With transfer penalties (2 * 32 + 12 = 76), a 10-block Nether trip costs 86 < 100,
+        // while a 30-block Nether trip costs 106 > 100 so direct walking wins.
         final TravelNode closer = new TravelNode(d.id(), "Moved", d.kind(), NETHER, 10, 128, 0);
-        assertEquals(new Route(a, 10, 3), new RoutePlanner(linked.save(closer, b.id()), goal).from(source));
+        assertEquals(new Route(a, 10 + 2 * RoutePlanner.PORTAL_TRANSFER_PENALTY + RoutePlanner.HOLE_TRANSFER_PENALTY, 3),
+            new RoutePlanner(linked.save(closer, b.id()), goal).from(source));
+        final TravelNode marginal = new TravelNode(d.id(), "Marginal", d.kind(), NETHER, 30, 128, 0);
+        assertEquals(new Route(null, 100, 0), new RoutePlanner(linked.save(marginal, b.id()), goal).from(source));
     }
 
     @Test
@@ -80,6 +92,7 @@ class RoutePlannerTest {
         final Random random = new Random(213);
         for (int trial = 0; trial < 100; trial++) {
             final List<Point> vertices = new ArrayList<>();
+            final List<Double> pairPenalty = new ArrayList<>();
             TravelNetwork network = TravelNetwork.EMPTY;
             for (int i = 0; i < 7; i++) {
                 final int x = random.nextInt(50), z = random.nextInt(50);
@@ -87,12 +100,14 @@ class RoutePlannerTest {
                     network = network.save(hole(x, z), null);
                     vertices.add(new Point(Layer.LOWER, x + 0.5, z + 0.5));
                     vertices.add(new Point(Layer.ROOF, x + 0.5, z + 0.5));
+                    pairPenalty.add(RoutePlanner.HOLE_TRANSFER_PENALTY);
                 } else {
                     final TravelNode a = portal(OVERWORLD, x * 8, 70, z * 8);
                     final TravelNode b = portal(NETHER, x, random.nextBoolean() ? 130 : 90, z);
                     network = network.save(a, null).save(b, a.id());
                     vertices.add(new Point(Layer.OVERWORLD, a.x() + 0.5, a.z() + 0.5));
                     vertices.add(new Point(b.y() >= 128 ? Layer.ROOF : Layer.LOWER, x + 0.5, z + 0.5));
+                    pairPenalty.add(RoutePlanner.PORTAL_TRANSFER_PENALTY);
                 }
             }
             final int n = vertices.size();
@@ -102,7 +117,7 @@ class RoutePlannerTest {
             for (int i = 0; i <= n; i++) {
                 for (int j = 0; j <= n; j++) {
                     final Point a = vertices.get(i), b = vertices.get(j);
-                    cost[i][j] = (i ^ 1) == j ? 0 : a.layer() == b.layer()
+                    cost[i][j] = i < n && (i ^ 1) == j ? pairPenalty.get(i / 2) : a.layer() == b.layer()
                         ? Math.hypot(a.x() - b.x(), a.z() - b.z()) : Double.POSITIVE_INFINITY;
                 }
             }

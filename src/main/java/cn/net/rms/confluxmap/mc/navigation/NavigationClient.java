@@ -15,7 +15,9 @@ import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderCatalog.Guidance;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import net.minecraft.client.MinecraftClient;
@@ -36,6 +38,8 @@ public final class NavigationClient {
     private RoutePlanner planner;
     private int cooldown;
     private Guidance guidance;
+    private List<RoutePlanner.Leg> activeRoute = List.of();
+    private TravelNode nextStop;
 
     private record Destination(String name, DimensionId dimension, double x, double y, double z) {
     }
@@ -50,16 +54,40 @@ public final class NavigationClient {
     }
 
     public void onSessionChanged(final SessionGuard.Session next) {
-        if (!session.world().equals(next.world()) || !TravelNode.supported(next.dimension())) {
+        if (!next.active()) {
+            // Preserve navigation/traversal across transient Session.NONE during dimension changes;
+            // only reset if we leave the world cleanly on disconnect or switch to another world.
+            session = next;
+            store.onSessionChanged(next);
+            return;
+        }
+        if (session.active() && !session.world().equals(next.world())) {
             cancel();
             traversal.clear();
-        } else if (!session.dimension().equals(next.dimension())) {
+        } else if (!TravelNode.supported(next.dimension())) {
+            cancel();
+            traversal.clear();
+        } else if (session.active() && !session.dimension().equals(next.dimension())) {
             traversal.changedDimension(next.dimension());
             guidance = null;
+            activeRoute = List.of();
+            nextStop = null;
             cooldown = 0;
         }
         session = next;
         store.onSessionChanged(next);
+    }
+
+    public boolean isActive() {
+        return target != null;
+    }
+
+    public List<RoutePlanner.Leg> activeRoute() {
+        return activeRoute;
+    }
+
+    public TravelNode nextStop() {
+        return nextStop;
     }
 
     public boolean navigatingTo(final WaypointRenderEntry entry) {
@@ -81,6 +109,8 @@ public final class NavigationClient {
         target = null;
         destination = null;
         guidance = null;
+        activeRoute = List.of();
+        nextStop = null;
         plannedNetwork = null;
         planner = null;
         if (pending != null) {
@@ -125,8 +155,8 @@ public final class NavigationClient {
                 final TravelNetwork current = store.network();
                 final TravelNetwork next = traversal.contact(current, contact,
                     Texts.translatable("confluxmap.travel.portal").getString());
-                if (next != current) {
-                    store.update(session.world(), current, next);
+                if (next != current && store.update(session.world(), current, next)) {
+                    sendChat(client, Texts.translatable("confluxmap.travel.paired_auto"));
                 }
             }
         } else {
@@ -161,9 +191,12 @@ public final class NavigationClient {
         if (plannedNetwork != store.network()) {
             if (pending != null) {
                 pending.cancel(true);
+                pending = null;
             }
             planner = null;
             guidance = null;
+            activeRoute = List.of();
+            nextStop = null;
             final TravelNetwork snapshot = store.network();
             plannedNetwork = snapshot;
             final Point goal = Point.at(destination.dimension, destination.x, destination.y, destination.z);
@@ -174,47 +207,70 @@ public final class NavigationClient {
                 cooldown = 0;
                 return false;
             }
+            final Future<RoutePlanner> finished = pending;
+            pending = null;
             try {
-                planner = pending.get();
-                pending = null;
+                planner = finished.get();
+            } catch (final CancellationException cancelled) {
+                plannedNetwork = null;
+                cooldown = 0;
+                return false;
             } catch (final InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
+                plannedNetwork = null;
                 return false;
             } catch (final ExecutionException fault) {
+                if (fault.getCause() instanceof CancellationException) {
+                    plannedNetwork = null;
+                    cooldown = 0;
+                    return false;
+                }
                 ConfluxMapMod.LOGGER.error("Could not plan waypoint route", fault.getCause());
                 cancel();
                 return false;
             }
         }
-        return true;
+        return planner != null;
     }
 
     private void updateGuidance(final MinecraftClient client) {
         final var player = client.player;
         final Point position = Point.at(session.dimension(), player.getX(), player.getY(), player.getZ());
         if (planner.arrived(position)) {
+            final String arrivedName = destination.name;
             cancel();
+            sendChat(client, Texts.translatable("confluxmap.travel.arrived", arrivedName));
             return;
         }
         final var route = planner.from(position);
         if (route == null) {
             cancel();
-            final var message = Texts.translatable("confluxmap.travel.unreachable");
-            //#if MC>=260100
-            //$$ player.sendSystemMessage(message);
-            //#else
-            player.sendMessage(message, false);
-            //#endif
+            sendChat(client, Texts.translatable("confluxmap.travel.unreachable"));
             return;
         }
+        activeRoute = planner.pathFrom(position);
         final TravelNode next = route.entry();
+        nextStop = next;
         final String name = next == null ? destination.name : stopLabel(next);
+        final double markerY = next == null ? destination.y
+            : next.kind() == TravelNode.Kind.HOLE
+                ? (player.getY() >= RoutePlanner.ROOF_Y ? RoutePlanner.ROOF_Y : Math.min(RoutePlanner.ROOF_Y - 1, next.y()))
+                : next.y();
         final var marker = new WaypointRenderEntry(WaypointRenderEntry.NAVIGATION_ID, "➤ " + name, session.dimension(),
             next == null ? destination.x : next.x() + 0.5,
-            next == null ? destination.y : next.y(),
+            markerY,
             next == null ? destination.z : next.z() + 0.5,
             0xFF55FFAA, Waypoint.Type.TEMPORARY, WaypointRenderEntry.Source.LOCAL);
         guidance = new Guidance(target, shared, marker);
+    }
+
+    private static void sendChat(final MinecraftClient client, final net.minecraft.text.Text message) {
+        if (client.player == null) return;
+        //#if MC>=260100
+        //$$ client.player.sendSystemMessage(message);
+        //#else
+        client.player.sendMessage(message, false);
+        //#endif
     }
 
     private static String stopLabel(final TravelNode node) {

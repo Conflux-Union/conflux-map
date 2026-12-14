@@ -312,6 +312,9 @@ final class MapLocationMenuController {
                     ? FullscreenMapLocationMenu.Action.CANCEL_NAVIGATION : FullscreenMapLocationMenu.Action.NAVIGATE);
             }
         }
+        if (app.navigation().isActive() && !actions.contains(FullscreenMapLocationMenu.Action.CANCEL_NAVIGATION)) {
+            actions.add(FullscreenMapLocationMenu.Action.CANCEL_NAVIGATION);
+        }
         return actions;
     }
 

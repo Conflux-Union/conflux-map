@@ -56,10 +56,11 @@ public final class TravelStore {
         if (world.equals(session.world())) {
             return;
         }
-        pending.join();
+        awaitPending();
         world = session.world();
         network = TravelNetwork.EMPTY;
         file = null;
+        writeFailed = false;
         if (session.active()) {
             final Path path = WorldStorageMigration.file(root, world, ".json", logger);
             try {
@@ -73,6 +74,14 @@ public final class TravelStore {
         }
     }
 
+    private void awaitPending() {
+        try {
+            pending.join();
+        } catch (final RuntimeException fault) {
+            logger.warn("Pending travel network save ended with an error", fault);
+        }
+    }
+
     /** A stale editor cannot overwrite a newer portal pairing or a different world's data. */
     public boolean update(final WorldIdentity owner, final TravelNetwork expected, final TravelNetwork next) {
         if (!writable() || !world.equals(owner) || network != expected) {
@@ -82,14 +91,10 @@ public final class TravelStore {
         final Path target = file;
         final String content = GSON.toJson(encode(next));
         pending = pending.handle((ignored, error) -> null).thenRunAsync(() -> {
-            try {
-                Files.createDirectories(target.getParent());
-                final Path temporary = target.resolveSibling(target.getFileName() + ".tmp");
-                Files.writeString(temporary, content, java.nio.charset.StandardCharsets.UTF_8);
-                AtomicFiles.moveReplacing(temporary, target);
-            } catch (final IOException | RuntimeException fault) {
+            if (!AtomicFiles.writeStringAtomicChecked(
+                target, content, logger, "Failed to save travel network {}"
+            )) {
                 writeFailed = true;
-                logger.error("Failed to save travel network {}", target, fault);
             }
         }, io);
         return true;

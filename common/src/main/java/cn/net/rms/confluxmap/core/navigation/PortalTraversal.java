@@ -6,14 +6,24 @@ import java.util.UUID;
 /** Only contact with a registered, unpaired entrance can arm an exit observation. */
 public final class PortalTraversal {
     /** Inclusive bounds of the observed portal interior, in block coordinates. */
-    public record Interior(DimensionId dimension, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
-        private boolean contains(final TravelNode node) {
+    public record Interior(
+        DimensionId dimension, int minX, int minY, int minZ, int maxX, int maxY, int maxZ, boolean xAxis
+    ) {
+        public Interior(
+            final DimensionId dimension,
+            final int minX, final int minY, final int minZ,
+            final int maxX, final int maxY, final int maxZ
+        ) {
+            this(dimension, minX, minY, minZ, maxX, maxY, maxZ, minX != maxX);
+        }
+
+        boolean contains(final TravelNode node) {
             return node.kind() == TravelNode.Kind.PORTAL && node.dimension().equals(dimension)
                 && RoutePlanner.Layer.at(dimension, minY) == RoutePlanner.Layer.at(dimension, node.y())
                 && node.y() >= minY - 1 && node.y() <= maxY + 1
-                && (minX == maxX
-                    ? node.x() == minX && node.z() >= minZ - 1 && node.z() <= maxZ + 1
-                    : node.z() == minZ && node.x() >= minX - 1 && node.x() <= maxX + 1);
+                && (xAxis
+                    ? node.z() == minZ && node.x() >= minX - 1 && node.x() <= maxX + 1
+                    : node.x() == minX && node.z() >= minZ - 1 && node.z() <= maxZ + 1);
         }
     }
 
@@ -34,7 +44,7 @@ public final class PortalTraversal {
             return;
         }
         awaitingExit = true;
-        remaining = 40; // Allow the destination chunk to arrive.
+        remaining = 200; // Allow up to 10s for multiplayer / initial destination chunk loading.
     }
 
     public void tick() {

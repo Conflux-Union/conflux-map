@@ -32,6 +32,7 @@ final class TravelNodeEditScreen extends ConfluxScreen {
     private ButtonWidget typeButton, dimensionButton, pairButton, save;
     private WaypointEditLayout.TravelRows rows;
     private boolean confirmDelete;
+    private boolean writeFailed;
     private String errorKey;
 
     TravelNodeEditScreen(final Screen parent, final TravelNode node) {
@@ -151,7 +152,9 @@ final class TravelNodeEditScreen extends ConfluxScreen {
     }
 
     private void validateForm() {
-        if (!store.writable() || snapshot != store.network()) {
+        if (!store.writable()) {
+            errorKey = "confluxmap.travel.read_only";
+        } else if (snapshot != store.network()) {
             errorKey = "confluxmap.travel.changed";
         } else if (Widgets.text(name).isBlank()) {
             errorKey = "confluxmap.screen.waypoint.error.name_required";
@@ -179,7 +182,7 @@ final class TravelNodeEditScreen extends ConfluxScreen {
             requestClose(null);
             return;
         }
-        if (store.consumeWriteFailure()) errorKey = "confluxmap.travel.write_failed";
+        if (store.consumeWriteFailure()) writeFailed = true;
         if (snapshot != store.network()) validateForm();
         Widgets.tick(name);
         Widgets.tick(x);
@@ -196,14 +199,19 @@ final class TravelNodeEditScreen extends ConfluxScreen {
         centered(draw, Texts.translatable("confluxmap.travel.type"), labelY(rows.typeY()));
         centered(draw, Texts.translatable("confluxmap.travel.dimension"), labelY(rows.dimensionY()));
         centered(draw, Texts.translatable("confluxmap.travel.link"), labelY(rows.pairingY()));
-        if (errorKey != null) {
-            centered(draw, Texts.translatable(errorKey), rows.statusY());
+        final String statusKey = errorKey != null ? errorKey : (writeFailed ? "confluxmap.travel.write_failed" : null);
+        if (statusKey != null) {
+            centered(draw, Texts.translatable(statusKey), rows.statusY(), 0xFFFF6666);
         }
     }
 
     private void centered(final GuiDraw draw, final Text label, final int y) {
+        centered(draw, label, y, 0xFFFFFFFF);
+    }
+
+    private void centered(final GuiDraw draw, final Text label, final int y, final int color) {
         final String text = this.textRenderer.trimToWidth(label.getString(), width - 16);
-        draw.drawTextWithShadow(this.textRenderer, text, (width - this.textRenderer.getWidth(text)) / 2, y, 0xFFFFFFFF);
+        draw.drawTextWithShadow(this.textRenderer, text, (width - this.textRenderer.getWidth(text)) / 2, y, color);
     }
 
     @Override public void onClose() { requestClose(parent); }

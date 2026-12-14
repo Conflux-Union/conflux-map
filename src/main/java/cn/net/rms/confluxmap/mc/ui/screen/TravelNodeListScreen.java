@@ -41,6 +41,7 @@ final class TravelNodeListScreen extends WaypointTabScreen {
     private int scroll;
     private int visible;
     private TravelNode deleting;
+    private boolean writeFailed;
     private List<Text> tooltip = List.of();
 
     private record Row(TravelNode node, String name, String details, WaypointRenderEntry icon, List<Text> tooltip) {
@@ -65,6 +66,7 @@ final class TravelNodeListScreen extends WaypointTabScreen {
             chrome.headerWidth(), 20, Texts.translatable("confluxmap.screen.waypoints.search"));
         search.setMaxLength(64);
         Widgets.setText(search, query);
+        if (store.consumeWriteFailure()) writeFailed = true;
         refresh();
         setInitialFocus(search);
     }
@@ -92,7 +94,7 @@ final class TravelNodeListScreen extends WaypointTabScreen {
                 final String name = trimWithEllipsis(node.name(), available);
                 final boolean compact = this.textRenderer.getWidth(details) > available;
                 final String summary = compact
-                    ? trimWithEllipsis(TravelNodeEditScreen.coordinates(node) + " ...", available) : details;
+                    ? trimWithEllipsis(TravelNodeEditScreen.coordinates(node), available) : details;
                 final List<Text> tooltip = compact || !name.equals(node.name())
                     ? List.of(Texts.literal(node.name()), Texts.literal(details)) : List.of();
                 matches.add(new Row(node, name, summary, icon, tooltip));
@@ -116,10 +118,16 @@ final class TravelNodeListScreen extends WaypointTabScreen {
     }
 
     private void rebuild(final TravelNode confirmation) {
+        final boolean searchFocused = getFocused() == search;
         clearChildren();
         deleting = confirmation;
         addWaypointTabs(Page.TRAVEL, availability);
         addDrawableChild(search);
+        if (searchFocused) {
+            setFocused(search);
+        } else {
+            setFocused(null);
+        }
         addDrawableChild(Widgets.button((width - chrome.headerWidth()) / 2, DIMENSION_FILTER_Y, chrome.headerWidth(),
             20, Texts.translatable("confluxmap.screen.waypoints.dimension_filter",
                 dimensionFilterLabel(filter, current), rows.size()), button -> {
@@ -144,6 +152,7 @@ final class TravelNodeListScreen extends WaypointTabScreen {
             node == deleting ? "confluxmap.screen.waypoints.confirm" : "confluxmap.screen.waypoints.delete"
         ), button -> {
             if (node == deleting) {
+                writeFailed = false;
                 store.update(owner, snapshot, snapshot.remove(node.id()));
                 refresh();
             } else {
@@ -164,7 +173,10 @@ final class TravelNodeListScreen extends WaypointTabScreen {
             requestClose(null);
             return;
         }
-        if (store.consumeWriteFailure()) refresh();
+        if (store.consumeWriteFailure()) {
+            writeFailed = true;
+            refresh();
+        }
         Widgets.tick(search);
         if (!query.equals(Widgets.text(search))) {
             query = Widgets.text(search);
@@ -226,6 +238,12 @@ final class TravelNodeListScreen extends WaypointTabScreen {
             draw.drawTextWithShadow(this.textRenderer, row.details(), textX, y + 15, 0xFFBBBBBB);
         }
         drawListScrollbar(draw, chrome.right() + 3, LIST_TOP, visible * ROW_HEIGHT - 4, rows.size(), visible, scroll);
+        if (writeFailed) {
+            final int maxWarningWidth = Math.max(40, chrome.right() - 88 - chrome.left());
+            final String warning = trimWithEllipsis(
+                Texts.translatable("confluxmap.travel.write_failed").getString(), maxWarningWidth);
+            draw.drawTextWithShadow(this.textRenderer, warning, chrome.left(), height - 18, 0xFFFF6666);
+        }
     }
 
     @Override

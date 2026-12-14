@@ -1866,6 +1866,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         annotations.drawAnnotations(draw, mouseX, mouseY);
         drawStructures(draw, mouseX, mouseY);
         drawPortals(draw, mouseX, mouseY);
+        drawNavigationOverlay(draw, mouseX, mouseY);
         drawRadar(draw, tickDelta, mouseX, mouseY);
 
         mapPhotoMarkers.beginFrame(width, height);
@@ -2871,6 +2872,88 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      * client-observed facts, so unlike predicted structures they need no seed
      * or companion permission - only a live world to belong to.
      */
+    private void drawNavigationOverlay(final GuiDraw draw, final int mouseX, final int mouseY) {
+        if (!viewingLiveWorld() || !companion.waypointsAllowed()) {
+            return;
+        }
+        final var nav = ConfluxMapClient.get().navigation();
+        final DimensionId viewed = viewSession().dimension();
+        final double pxPerBlock = 1.0 / scale;
+
+        // Draw planned route legs in the viewed dimension as crisp dashed lines.
+        final var legs = nav.activeRoute();
+        if (!legs.isEmpty()) {
+            final List<GuiShapes.ColoredRect> dots = new ArrayList<>();
+            for (int i = 0; i < legs.size(); i++) {
+                final var leg = legs.get(i);
+                if (!viewed.equals(leg.dimension())) {
+                    continue;
+                }
+                final double x0 = width / 2.0 + (leg.fromX() - centerX) * pxPerBlock;
+                final double y0 = height / 2.0 + (leg.fromZ() - centerZ) * pxPerBlock;
+                final double x1 = width / 2.0 + (leg.toX() - centerX) * pxPerBlock;
+                final double y1 = height / 2.0 + (leg.toZ() - centerZ) * pxPerBlock;
+                final double length = Math.hypot(x1 - x0, y1 - y0);
+                if (length < 1.0) {
+                    continue;
+                }
+                final int color = i == 0 ? 0xEE55FFAA : 0xBB55DDFF;
+                final double step = 6.0;
+                final int count = Math.min(600, Math.max(1, (int) Math.ceil(length / step)));
+                for (int s = 0; s <= count; s++) {
+                    final double t = s / (double) count;
+                    final float sx = (float) (x0 + (x1 - x0) * t);
+                    final float sy = (float) (y0 + (y1 - y0) * t);
+                    if (sx < -4f || sx > width + 4f || sy < -4f || sy > height + 4f) {
+                        continue;
+                    }
+                    dots.add(new GuiShapes.ColoredRect(sx - 1.5f, sy - 1.5f, 3f, 3f, color));
+                }
+            }
+            if (!dots.isEmpty()) {
+                GuiShapes.fillRects(draw.matrices(), dots);
+            }
+        }
+
+        // Draw recorded travel nodes (portals and bedrock holes) in the viewed dimension.
+        final var nodes = nav.store().network().nodes().values();
+        if (nodes.isEmpty()) {
+            return;
+        }
+        final var nextStop = nav.nextStop();
+        for (final var node : nodes) {
+            if (!viewed.equals(node.dimension())) {
+                continue;
+            }
+            final float sx = (float) (width / 2.0 + (node.x() + 0.5 - centerX) * pxPerBlock);
+            final float sy = (float) (height / 2.0 + (node.z() + 0.5 - centerZ) * pxPerBlock);
+            if (sx < -16f || sx > width + 16f || sy < -16f || sy > height + 16f) {
+                continue;
+            }
+            final boolean portal = node.kind() == cn.net.rms.confluxmap.core.navigation.TravelNode.Kind.PORTAL;
+            final boolean isNext = nextStop != null && nextStop.id().equals(node.id());
+            final boolean hovered = Math.hypot(mouseX - sx, mouseY - sy) <= 9.0;
+            final int color = isNext ? 0xFF55FFAA : portal ? 0xFFAA66DD : 0xFF55BBAA;
+            final var entry = new WaypointRenderEntry(
+                node.id(), node.name(), node.dimension(), node.x(), node.y(), node.z(),
+                color, "", portal ? "◇" : "↕", Waypoint.Type.NORMAL,
+                WaypointRenderEntry.Source.LOCAL, false
+            );
+            WaypointMarkerRenderer.draw(
+                draw, this.textRenderer, entry, sx, sy,
+                isNext ? 7f : 6f, 1f, hovered || isNext, WaypointVerticalRelation.NONE
+            );
+            if (hovered || isNext || scale <= NAME_LABEL_MAX_SCALE) {
+                final String label = node.name();
+                final int lw = this.textRenderer.getWidth(label);
+                draw.drawTextWithShadow(
+                    this.textRenderer, label, (int) (sx - lw / 2f), (int) (sy + 8f),
+                    isNext ? 0xFF55FFAA : 0xFFE6E6E6
+                );
+            }
+        }
+    }
+
     private void drawPortals(final GuiDraw draw, final int mouseX, final int mouseY) {
         if (!viewingLiveWorld() || !config.portalMarkersEnabled) {
             return;

@@ -93,8 +93,13 @@ class TravelNetworkTest {
         assertSame(initial, traversal.contact(initial, arrival, "Exit"));
         traversal.contact(initial, entrance, "Exit");
         traversal.changedDimension(NETHER);
-        for (int i = 0; i < 41; i++) traversal.tick();
+        for (int i = 0; i < 201; i++) traversal.tick();
         assertSame(initial, traversal.contact(initial, arrival, "Exit"));
+        // Slow chunk loading (e.g. 60 ticks) should still succeed within the 200-tick window.
+        traversal.contact(initial, entrance, "Exit");
+        traversal.changedDimension(NETHER);
+        for (int i = 0; i < 60; i++) traversal.tick();
+        assertEquals(2, traversal.contact(initial, arrival, "Exit").nodes().size());
         traversal.contact(initial, entrance, "Exit");
         traversal.changedDimension(NETHER);
         assertSame(TravelNetwork.EMPTY, traversal.contact(TravelNetwork.EMPTY, arrival, "Exit"));
@@ -124,5 +129,16 @@ class TravelNetworkTest {
         assertFalse(store.writable());
         assertFalse(store.update(a, store.network(), initial));
         assertEquals(newer, Files.readString(path));
+    }
+
+    @Test
+    void explicitPortalAxisMatchesSingleBlockWidePortalsAlongEitherAxis() {
+        final Interior xPortal = new Interior(OVERWORLD, 10, 64, 5, 10, 66, 5, true);
+        final Interior zPortal = new Interior(OVERWORLD, 10, 64, 5, 10, 66, 5, false);
+        // Frame along X: x = 9..11, z = 5; frame along Z: x = 10, z = 4..6.
+        assertTrue(xPortal.contains(new TravelNode(UUID.randomUUID(), "XFrame", TravelNode.Kind.PORTAL, OVERWORLD, 9, 64, 5)));
+        assertFalse(xPortal.contains(new TravelNode(UUID.randomUUID(), "ZFrame", TravelNode.Kind.PORTAL, OVERWORLD, 10, 64, 4)));
+        assertTrue(zPortal.contains(new TravelNode(UUID.randomUUID(), "ZFrame", TravelNode.Kind.PORTAL, OVERWORLD, 10, 64, 4)));
+        assertFalse(zPortal.contains(new TravelNode(UUID.randomUUID(), "XFrame", TravelNode.Kind.PORTAL, OVERWORLD, 9, 64, 5)));
     }
 }
