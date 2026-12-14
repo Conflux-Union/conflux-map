@@ -113,7 +113,7 @@ public final class FullscreenMapBrowseService {
     /** Avoid advancing playback while this node is still fetching regions or uploading tiles. */
     public boolean loadingTerrain() {
         final var disk = cache.current();
-        return disk != null && (disk.loadingRegions() || tiles.pendingWorkCount() > 0
+        return disk != null && (disk.loadingRegions() || tiles.hasPendingWork()
             || tiles.pendingUploadCount() > 0);
     }
 

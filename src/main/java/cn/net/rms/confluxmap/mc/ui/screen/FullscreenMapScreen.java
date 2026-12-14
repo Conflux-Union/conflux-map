@@ -1171,8 +1171,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         if (timeline != null) {
             if (timeline.sessionChanged()) {
-                timeline = null;
-                rebuildWaypointControls();
+                exitTimeline();
                 return;
             }
             timeline.tick();
@@ -1284,7 +1283,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     @Override
     public void removed() {
-        if (coordinateJump == null) {
+        if (coordinateJump == null && (timeline == null || !timeline.isConfirmingDelete())) {
             detachMapScreen();
         }
         super.removed();
@@ -1297,6 +1296,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         mapPhotoMarkers.clear();
         chunkLoadStates.deactivate();
         ConfluxMapClient.get().mapSyncClient().clearViewport();
+        mapBrowser.clear();
         embeddedBlur.close();
         if (openAnnounced) {
             openAnnounced = false;
@@ -1340,7 +1340,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         final boolean controlDown = (modifiers & (cn.net.rms.confluxmap.compat.Keys.MOD_CONTROL | cn.net.rms.confluxmap.compat.Keys.MOD_SUPER)) != 0;
         final boolean shiftDown = (modifiers & cn.net.rms.confluxmap.compat.Keys.MOD_SHIFT) != 0;
-        if (timeline != null && controlDown) return true;
+        if (timeline != null && (controlDown || keyCode == cn.net.rms.confluxmap.compat.Keys.F9)) return true;
         if (controlDown && keyCode == cn.net.rms.confluxmap.compat.Keys.Z && !shiftDown && annotations.isMeasureMode()) {
             annotations.undoMeasurePoint();
             return true;
@@ -1366,9 +1366,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return true;
         }
         if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE && timeline != null) {
-            timeline = null;
-            showTimelineNode(null);
-            rebuildWaypointControls();
+            exitTimeline();
             return true;
         }
         if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE && annotations.isColorMenuOpen()) {
@@ -2471,7 +2469,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final double previousCenterX = centerX;
         final double previousCenterZ = centerZ;
         final SessionGuard.Session live = gameBridge.session();
-        if (!target.world().equals(previous.world())) timeline = null;
+        if (!target.world().equals(previous.world())) {
+            timeline = null;
+        } else if (timeline != null) {
+            timeline.onDimensionChanged();
+        }
         mapBrowser.select(target, live, timeline == null ? null : timeline.selected());
         final SessionGuard.Session selected = viewSession();
         if (targetChanged) {
@@ -2499,6 +2501,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         chunkLoadStates.deactivate();
         loadedRange.clear();
         locationMenu.dismissLocationMenu();
+        rebuildWaypointControls();
+    }
+
+    void exitTimeline() {
+        timeline = null;
+        showTimelineNode(null);
         rebuildWaypointControls();
     }
 

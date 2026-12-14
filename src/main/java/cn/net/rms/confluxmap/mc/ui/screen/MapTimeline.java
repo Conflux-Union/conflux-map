@@ -25,7 +25,7 @@ final class MapTimeline {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
         .withZone(ZoneId.systemDefault());
     private static final int STEP = 20;
-    private static final int LEFT = 136;
+    private static final int SCROLL_GUTTER = 14;
     private final FullscreenMapScreen screen;
     private final RegionCacheService cache;
     private final WorldIdentity world;
@@ -35,8 +35,11 @@ final class MapTimeline {
     private Long selected;
     private ButtonWidget save;
     private ButtonWidget play;
+    private ButtonWidget exit;
+    private int trackLeft = 176;
     private boolean playing;
     private boolean failed;
+    private boolean confirmingDelete;
     private int ticks;
     private int first;
     private int scroll;
@@ -54,6 +57,16 @@ final class MapTimeline {
         return sessionToken != screen.gameBridge.session().token();
     }
 
+    boolean isConfirmingDelete() {
+        return confirmingDelete;
+    }
+
+    void onDimensionChanged() {
+        playing = false;
+        ticks = 0;
+        refresh();
+    }
+
     Long selected() {
         return selected;
     }
@@ -63,17 +76,30 @@ final class MapTimeline {
     }
 
     private int capacity() {
-        return Math.max(1, (screen.width - LEFT - 20) / STEP);
+        final int usable = screen.width - trackLeft - SCROLL_GUTTER - 8;
+        return Math.max(1, usable / STEP);
     }
 
     void addControls() {
-        save = screen.addWidget(Widgets.button(8, top(), 76, 20, Texts.translatable(PREFIX + "save"),
+        final var font = screen.font();
+        final var saveLabel = Texts.translatable(PREFIX + "save");
+        final var playLabel = Texts.translatable(PREFIX + "play");
+        final var pauseLabel = Texts.translatable(PREFIX + "pause");
+        final var exitLabel = Texts.translatable("gui.back");
+        final int saveW = Math.max(76, font.getWidth(saveLabel) + 12);
+        final int playW = Math.max(44, Math.max(font.getWidth(playLabel), font.getWidth(pauseLabel)) + 12);
+        final int exitW = Math.max(38, font.getWidth(exitLabel) + 12);
+        int x = 8;
+        save = screen.addWidget(Widgets.button(x, top(), saveW, 20, saveLabel,
             ignored -> {
+                if (sessionChanged() || pending != null || selected != null) return;
                 pending = cache.saveSnapshot(world);
                 refresh();
             }));
-        play = screen.addWidget(Widgets.button(87, top(), 44, 20, Texts.translatable(PREFIX + "play"),
+        x += saveW + 4;
+        play = screen.addWidget(Widgets.button(x, top(), playW, 20, playLabel,
             ignored -> {
+                if (sessionChanged() || pending != null || nodes.size() < 2) return;
                 playing = !playing;
                 if (playing && (selected == null || selected.equals(nodes.get(nodes.size() - 1)))) {
                     select(nodes.get(0));
@@ -81,13 +107,18 @@ final class MapTimeline {
                 ticks = 0;
                 refresh();
             }));
+        x += playW + 4;
+        exit = screen.addWidget(Widgets.button(x, top(), exitW, 20, exitLabel,
+            ignored -> screen.exitTimeline()));
+        trackLeft = x + exitW + 4 + SCROLL_GUTTER;
         refresh();
         reveal();
     }
 
     private void refresh() {
+        if (save == null || play == null) return;
         save.active = pending == null && selected == null;
-        play.active = pending == null && !nodes.isEmpty();
+        play.active = pending == null && nodes.size() >= 2;
         play.setMessage(Texts.translatable(PREFIX + (playing ? "pause" : "play")));
     }
 
@@ -96,6 +127,11 @@ final class MapTimeline {
             try {
                 nodes = pending.join();
                 failed = false;
+                if (selected != null && selectedIndex(nodes, selected) < 0) {
+                    playing = false;
+                    selected = null;
+                    screen.showTimelineNode(null);
+                }
                 reveal();
             } catch (final CompletionException error) {
                 failed = true;
@@ -105,9 +141,11 @@ final class MapTimeline {
             refresh();
         }
         if (playing && !screen.mapBrowser.loadingTerrain() && ++ticks >= 20) {
-            final int next = selectedIndex(nodes, selected) + 1;
-            if (next < nodes.size()) select(nodes.get(next));
-            if (next >= nodes.size() - 1) {
+            final int next = nextPlaybackIndex(nodes, selected);
+            if (next >= 0 && next < nodes.size()) {
+                select(nodes.get(next));
+            }
+            if (next < 0 || next >= nodes.size() - 1) {
                 playing = false;
                 refresh();
             }
@@ -122,6 +160,14 @@ final class MapTimeline {
         return selected == null ? nodes.size() : java.util.Collections.binarySearch(nodes, selected);
     }
 
+    static int nextPlaybackIndex(final List<Long> nodes, final Long selected) {
+        final int current = selectedIndex(nodes, selected);
+        if (current < 0 || current + 1 >= nodes.size()) {
+            return -1;
+        }
+        return current + 1;
+    }
+
     private void select(final Long timestamp) {
         ticks = 0;
         selected = timestamp;
@@ -131,7 +177,7 @@ final class MapTimeline {
     }
 
     private void reveal() {
-        final int index = selectedIndex(nodes, selected);
+        final int index = Math.max(0, selectedIndex(nodes, selected));
         first = clampFirst(index - capacity() / 2, nodes.size(), capacity());
     }
 
@@ -141,8 +187,9 @@ final class MapTimeline {
     }
 
     private int hit(final double x, final double y) {
-        if (y < top() || y >= top() + 20 || x < LEFT || x >= LEFT + capacity() * STEP) return -1;
-        final int index = first + (int) (x - LEFT) / STEP;
+        final int right = Math.min(screen.width - 8, trackLeft + capacity() * STEP);
+        if (y < top() || y >= top() + 20 || x < trackLeft || x >= right) return -1;
+        final int index = first + (int) (x - trackLeft) / STEP;
         return index <= nodes.size() ? index : -1;
     }
 
@@ -157,7 +204,9 @@ final class MapTimeline {
         } else if (button == MouseButtons.RIGHT && index < nodes.size()) {
             final Long node = nodes.get(index);
             final MinecraftClient client = MinecraftClient.getInstance();
+            confirmingDelete = true;
             MinecraftAccess.setScreen(client, new ConfirmScreen(confirmed -> {
+                confirmingDelete = false;
                 if (confirmed && !sessionChanged()) {
                     if (node.equals(selected)) select(null);
                     pending = cache.deleteSnapshot(world, node);
@@ -175,26 +224,44 @@ final class MapTimeline {
 
     void draw(final GuiDraw draw, final int mouseX, final int mouseY) {
         final int y = top() + 10;
-        final int right = LEFT + capacity() * STEP;
+        final int visible = capacity();
+        final int right = Math.min(screen.width - 8, trackLeft + visible * STEP);
         final int hovered = hit(mouseX, mouseY);
+        final boolean canScrollLeft = first > 0;
+        final boolean canScrollRight = first + visible <= nodes.size();
         scroll = 0;
-        if (Math.abs(mouseY - y) <= 12 && mouseX >= LEFT - 4 && mouseX < screen.width) {
-            if (mouseX < LEFT + 6 && first > 0) scroll = -1;
-            if (mouseX >= right - 6 && first + capacity() <= nodes.size()) scroll = 1;
+        if (Math.abs(mouseY - y) <= 10) {
+            if (canScrollLeft && mouseX >= trackLeft - SCROLL_GUTTER && mouseX < trackLeft) scroll = -1;
+            if (canScrollRight && mouseX >= right && mouseX < right + SCROLL_GUTTER) scroll = 1;
         }
         draw.fill(4, top() - 4, screen.width - 4, top() + 24, 0xD0101010);
-        draw.fill(LEFT, y, right, y + 1, 0xFF999999);
-        for (int i = first; i <= nodes.size() && i < first + capacity(); i++) {
-            final int x = LEFT + (i - first) * STEP + STEP / 2;
-            final boolean live = i == nodes.size();
-            final boolean active = live ? selected == null : nodes.get(i).equals(selected);
-            final int radius = active ? 5 : 3;
-            draw.fill(x - radius, y - radius, x + radius, y + radius,
-                i == hovered ? 0xFFFFFFFF : active ? 0xFFFFCC55 : live ? 0xFF66EE88 : 0xFFAAAAAA);
+        if (right > trackLeft) {
+            draw.fill(trackLeft, y, right, y + 1, 0xFF999999);
+            for (int i = first; i <= nodes.size() && i < first + visible; i++) {
+                final int x = trackLeft + (i - first) * STEP + STEP / 2;
+                if (x + 5 > right) break;
+                final boolean live = i == nodes.size();
+                final boolean active = live ? selected == null : nodes.get(i).equals(selected);
+                final int radius = active ? 5 : 3;
+                draw.fill(x - radius, y - radius, x + radius, y + radius,
+                    i == hovered ? 0xFFFFFFFF : active ? 0xFFFFCC55 : live ? 0xFF66EE88 : 0xFFAAAAAA);
+            }
+        }
+        if (canScrollLeft) {
+            draw.drawTextWithShadow(screen.font(), "<", trackLeft - SCROLL_GUTTER + 3, top() + 6,
+                scroll < 0 ? 0xFFFFFFFF : 0xFFAAAAAA);
+        }
+        if (canScrollRight) {
+            draw.drawTextWithShadow(screen.font(), ">", right + 3, top() + 6,
+                scroll > 0 ? 0xFFFFFFFF : 0xFFAAAAAA);
         }
         final Long node = hovered < 0 ? selected : hovered == nodes.size() ? null : nodes.get(hovered);
-        final String text = pending != null ? "..." : failed ? Texts.translatable(PREFIX + "error").getString()
-            : label(node);
-        draw.drawTextWithShadow(screen.font(), text, 8, top() - 15, 0xFFFFFFFF);
+        final String statusText = pending != null ? "..." : label(node);
+        draw.drawTextWithShadow(screen.font(), statusText, 8, top() - 15, 0xFFFFFFFF);
+        if (failed && pending == null) {
+            final String err = Texts.translatable(PREFIX + "error").getString();
+            final int errX = 8 + screen.font().getWidth(statusText) + 12;
+            draw.drawTextWithShadow(screen.font(), err, errX, top() - 15, 0xFFFF6666);
+        }
     }
 }

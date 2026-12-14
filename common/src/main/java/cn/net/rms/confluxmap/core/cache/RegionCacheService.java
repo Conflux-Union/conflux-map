@@ -77,7 +77,14 @@ public final class RegionCacheService {
         if (waitForEndingFlush) {
             // Both jobs use the single IO queue. The previous session's flush therefore writes
             // into its old namespace before this move, rather than recreating it afterwards.
-            executors.io().execute(() -> WorldStorageMigration.directory(root, session.world(), logger));
+            executors.io().execute(() -> {
+                WorldStorageMigration.directory(root, session.world(), logger);
+                WorldStorageMigration.directory(root.resolveSibling("snapshots"), session.world(), logger);
+            });
+        } else if (!readOnly && session.active()) {
+            executors.io().execute(
+                () -> WorldStorageMigration.directory(root.resolveSibling("snapshots"), session.world(), logger)
+            );
         }
         current = next;
         currentSession = session;
@@ -99,12 +106,11 @@ public final class RegionCacheService {
     public CompletableFuture<List<Long>> saveSnapshot(final WorldIdentity world) {
         final RegionDiskCache cache = current;
         final MapWorld live = mapWorlds.current();
-        final long timestamp = System.currentTimeMillis();
         return updateSnapshots(world, snapshots -> {
-            if (live != null && live.session().world().equals(world)) {
-                cache.flushForSnapshot(live);
+            if (cache != null && live != null && live.session().world().equals(world)) {
+                cache.flushForSnapshot();
             }
-            snapshots.save(timestamp);
+            snapshots.save(System.currentTimeMillis());
         });
     }
 
@@ -123,7 +129,7 @@ public final class RegionCacheService {
         if (readOnly) throw new IllegalStateException("Snapshot management requires the live cache");
         return CompletableFuture.supplyAsync(() -> {
             try {
-                final MapSnapshots snapshots = new MapSnapshots(root, world);
+                final MapSnapshots snapshots = new MapSnapshots(root, world, logger);
                 operation.run(snapshots);
                 return snapshots.list();
             } catch (final IOException e) {

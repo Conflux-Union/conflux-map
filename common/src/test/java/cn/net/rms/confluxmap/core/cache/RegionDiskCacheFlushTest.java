@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.core.cache;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.color.DaylightModel;
@@ -119,13 +120,80 @@ class RegionDiskCacheFlushTest {
     }
 
     @Test
-    void incompleteSnapshotsAreNeverListed() throws Exception {
-        final MapSnapshots snapshots = new MapSnapshots(tempDir.resolve("cache"), session.world());
-        org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class, () -> snapshots.save(123));
+    void orphanStagingAndDeletingDirectoriesAreCleanedAndNeverListed() throws Exception {
+        final Path root = tempDir.resolve("cache");
+        final MapSnapshots snapshots = new MapSnapshots(root, session.world());
+        final Path snapshotDir = snapshots.at(1).getParent();
+        Files.createDirectories(snapshotDir.resolve(".saving-aborted/overworld/surface"));
+        Files.createDirectories(snapshotDir.resolve(".deleting-aborted/overworld/surface"));
+        Files.writeString(snapshotDir.resolve(".saving-aborted/overworld/surface/r.0.0.cfr"), "partial");
+        Files.writeString(snapshotDir.resolve(".deleting-aborted/overworld/surface/r.0.0.cfr"), "old");
+
         assertEquals(List.of(), snapshots.list());
+        assertFalse(Files.exists(snapshotDir.resolve(".saving-aborted")));
+        assertFalse(Files.exists(snapshotDir.resolve(".deleting-aborted")));
+    }
+
+    @Test
+    void missingSourceDirectoryAndSameMillisecondSavesSucceedMonotonically() throws Exception {
+        final MapSnapshots snapshots = new MapSnapshots(tempDir.resolve("missing-cache"), session.world());
+        final long first = snapshots.save(1_000L);
+        final long second = snapshots.save(1_000L);
+        assertEquals(1_000L, first);
+        assertEquals(1_001L, second);
+        assertEquals(List.of(1_000L, 1_001L), snapshots.list());
+    }
+
+    @Test
+    void flushForSnapshotMergesDirtyRegionWithoutLoadingOrRewritingUntouchedRegions() throws Exception {
+        final Path root = tempDir.resolve("cache-merge");
+        final var logger = LogManager.getLogger("snapshot-merge-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+
+        // Seed two regions on disk: r.0.0 (chunk 0,0) and untouched r.5.5 (chunk 80,80).
+        putChunk(0, 0, session.token());
+        putChunk(80, 80, session.token());
+        cache.saveSnapshot(session.world()).join();
+
+        // Start a fresh session so neither region is resident in memory, then capture only chunk (1,0) in r.0.0.
+        final var nextSession = new SessionGuard.Session(TOKEN + 1, session.world(), session.dimension());
+        cache.onSessionChanged(nextSession);
+        // Drain the ending session's queued final flush before sampling the untouched file's mtime.
+        executors.io().submit(() -> {}).get();
+        final Path untouched = root.resolve("local/flush-test")
+            .resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId())
+            .resolve("r.5.5.cfr");
+        final var untouchedTime = Files.getLastModifiedTime(untouched);
+        putChunk(1, 0, nextSession.token());
+
+        final List<Long> saved = cache.saveSnapshot(session.world()).join();
+        assertEquals(2, saved.size());
+        assertNull(
+            mapWorlds.current().store(MapLayer.SURFACE).region(5, 5),
+            "untouched disk regions must not be loaded into live MapWorld memory during snapshot save"
+        );
+        assertEquals(
+            untouchedTime, Files.getLastModifiedTime(untouched),
+            "untouched disk regions must not be rewritten during snapshot save"
+        );
+
+        final var archive = new MapWorldService();
+        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
+        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        browser.browseSnapshot(nextSession, saved.get(1));
+        browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
+        assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(1, 0));
     }
 
     private void putChunk(final int chunkX, final int chunkZ) {
+        putChunk(chunkX, chunkZ, TOKEN);
+    }
+
+    private void putChunk(final int chunkX, final int chunkZ, final long sessionToken) {
         final short[] surfaceY = new short[ChunkSnapshot.COLUMNS];
         Arrays.fill(surfaceY, (short) 64);
         final String[] biomeId = new String[ChunkSnapshot.COLUMNS];
@@ -136,11 +204,11 @@ class RegionDiskCacheFlushTest {
         Arrays.fill(kind, (byte) SurfaceKind.LAND.ordinal());
         mapWorlds.current().put(
             MapLayer.SURFACE,
-            new ChunkSnapshot(chunkX, chunkZ, TOKEN, 5L,
+            new ChunkSnapshot(chunkX, chunkZ, sessionToken, 5L,
                 surfaceY, biomeId, new byte[ChunkSnapshot.COLUMNS],
                 color, color, new int[ChunkSnapshot.COLUMNS], kind,
                 new byte[ChunkSnapshot.COLUMNS]),
-            SampleSource.REAL_CACHED
+            SampleSource.REAL_LIVE
         );
     }
 

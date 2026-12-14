@@ -590,9 +590,9 @@ public final class TileService {
         return uploads.pending();
     }
 
-    /** Work that is queued or composing and can still change the visible terrain. */
-    public int pendingWorkCount() {
-        return pyramid.workKeysForTest().size();
+    /** Whether any tile work is queued, composing, or awaiting upload. */
+    public boolean hasPendingWork() {
+        return pyramid.hasPendingWork();
     }
 
     /** Hard bound on the upload queue before enqueueing a new update evicts the oldest one. */

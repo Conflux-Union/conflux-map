@@ -1,15 +1,19 @@
 package cn.net.rms.confluxmap.core.cache;
 
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
 import java.util.stream.Stream;
+import org.apache.logging.log4j.Logger;
 
 /** Complete, independently removable copies of persistent terrain. Called on the cache IO queue. */
 final class MapSnapshots {
@@ -17,9 +21,16 @@ final class MapSnapshots {
     private final Path directory;
 
     MapSnapshots(final Path cache, final WorldIdentity world) {
+        this(cache, world, null);
+    }
+
+    MapSnapshots(final Path cache, final WorldIdentity world, final Logger logger) {
         final Path relative = Path.of(component(world.serverId()), component(world.worldId()));
         source = cache.resolve(relative);
-        directory = cache.resolveSibling("snapshots").resolve(relative);
+        final Path snapshotsRoot = cache.resolveSibling("snapshots");
+        directory = logger != null
+            ? WorldStorageMigration.directory(snapshotsRoot, world, logger)
+            : snapshotsRoot.resolve(relative);
     }
 
     private static String component(final String name) {
@@ -36,6 +47,7 @@ final class MapSnapshots {
 
     List<Long> list() throws IOException {
         if (Files.notExists(directory)) return List.of();
+        cleanupOrphans();
         try (Stream<Path> paths = Files.list(directory)) {
             return paths.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
                 .map(path -> path.getFileName().toString())
@@ -44,34 +56,89 @@ final class MapSnapshots {
         }
     }
 
-    void save(final long timestamp) throws IOException {
+    long save(final long requestedTimestamp) throws IOException {
         Files.createDirectories(directory);
+        cleanupOrphans();
         final Path staging = Files.createTempDirectory(directory, ".saving-");
+        Throwable primary = null;
         try {
-            Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
-                @Override
-                public FileVisitResult visitFile(final Path file, final BasicFileAttributes attrs) throws IOException {
-                    final Path relative = source.relativize(file);
-                    if (attrs.isRegularFile() && relative.getNameCount() == 3
-                        && file.getFileName().toString().endsWith(".cfr")) {
-                        final Path target = staging.resolve(relative);
-                        Files.createDirectories(target.getParent());
-                        Files.copy(file, target);
+            if (Files.exists(source)) {
+                Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
+                    @Override
+                    public FileVisitResult visitFile(final Path file, final BasicFileAttributes attrs) throws IOException {
+                        final Path relative = source.relativize(file);
+                        if (attrs.isRegularFile() && relative.getNameCount() == 3
+                            && file.getFileName().toString().endsWith(".cfr")) {
+                            final Path target = staging.resolve(relative);
+                            Files.createDirectories(target.getParent());
+                            Files.copy(file, target);
+                        }
+                        return FileVisitResult.CONTINUE;
                     }
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-            Files.move(staging, at(timestamp));
+                });
+            }
+            long timestamp = Math.max(1L, requestedTimestamp);
+            while (Files.exists(at(timestamp))) {
+                timestamp++;
+            }
+            moveAtomicOrPlain(staging, at(timestamp));
+            return timestamp;
+        } catch (final Throwable failure) {
+            primary = failure;
+            throw failure;
         } finally {
-            if (Files.exists(staging)) removeTree(staging);
+            if (Files.exists(staging)) {
+                try {
+                    removeTree(staging);
+                } catch (final IOException cleanupError) {
+                    if (primary != null) {
+                        primary.addSuppressed(cleanupError);
+                    }
+                }
+            }
         }
     }
 
     void delete(final long timestamp) throws IOException {
         final Path target = at(timestamp);
+        if (Files.notExists(target)) {
+            return;
+        }
         // A failed cleanup must never expose a partially deleted map for playback.
-        final Path retired = Files.move(target, directory.resolve(".deleting-" + timestamp));
+        final Path retired = Files.createTempDirectory(directory, ".deleting-");
+        Files.delete(retired);
+        moveAtomicOrPlain(target, retired);
         removeTree(retired);
+    }
+
+    private void cleanupOrphans() {
+        if (Files.notExists(directory)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.list(directory)) {
+            paths.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                .filter(path -> {
+                    final String name = path.getFileName().toString();
+                    return name.startsWith(".saving-") || name.startsWith(".deleting-");
+                })
+                .forEach(orphan -> {
+                    try {
+                        removeTree(orphan);
+                    } catch (final IOException ignored) {
+                        // Best-effort orphan cleanup; retry on next snapshot operation.
+                    }
+                });
+        } catch (final IOException ignored) {
+            // Best-effort listing; caller handles real IO failures.
+        }
+    }
+
+    private static void moveAtomicOrPlain(final Path from, final Path to) throws IOException {
+        try {
+            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
+        } catch (final AtomicMoveNotSupportedException e) {
+            Files.move(from, to);
+        }
     }
 
     private static void removeTree(final Path root) throws IOException {

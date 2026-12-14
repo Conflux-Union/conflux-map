@@ -21,4 +21,15 @@ final class MapTimelineTest {
         assertEquals(2, MapTimeline.selectedIndex(nodes, 50L));
         assertEquals(3, MapTimeline.selectedIndex(nodes, null));
     }
+
+    @Test
+    void missingSelectedNodeStopsPlaybackInsteadOfIndexingNegatively() {
+        final List<Long> nodes = List.of(10L, 20L, 50L);
+        assertEquals(1, MapTimeline.nextPlaybackIndex(nodes, 10L));
+        assertEquals(2, MapTimeline.nextPlaybackIndex(nodes, 20L));
+        assertEquals(-1, MapTimeline.nextPlaybackIndex(nodes, 50L));
+        assertEquals(-1, MapTimeline.nextPlaybackIndex(nodes, null));
+        assertEquals(-1, MapTimeline.nextPlaybackIndex(nodes, 35L));
+        assertEquals(-1, MapTimeline.nextPlaybackIndex(nodes, 5L));
+    }
 }

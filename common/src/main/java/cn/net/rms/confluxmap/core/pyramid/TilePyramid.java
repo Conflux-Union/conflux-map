@@ -456,6 +456,21 @@ public final class TilePyramid {
         }
     }
 
+    /** Returns true when any tile has queued, composing, or pending-upload work. */
+    public boolean hasPendingWork() {
+        synchronized (this) {
+            if (!composing.isEmpty()) {
+                return true;
+            }
+            for (final TileNode node : nodes.values()) {
+                if (node.work != TileNode.Work.IDLE || node.uploadQueued) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     /**
      * Test seam: every node with work in the pipeline - queued, running, composing, or with an
      * upload still queued.

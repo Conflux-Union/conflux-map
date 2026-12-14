@@ -363,8 +363,12 @@ public final class RegionDiskCache {
         try (InputStream in = new BufferedInputStream(Files.newInputStream(file))) {
             data = RegionFileCodec.decode(in, regionX, regionZ, layerType.ordinal());
         } catch (final IOException | RegionFileCodec.RegionFileException e) {
-            logger.warn("cache: region file {} unreadable ({}), quarantining and treating as empty", file, e.toString());
-            if (quarantineCorruptFiles) quarantine(file);
+            if (quarantineCorruptFiles) {
+                logger.warn("cache: region file {} unreadable ({}), quarantining and treating as empty", file, e.toString());
+                quarantine(file);
+            } else {
+                logger.warn("cache: region file {} unreadable ({}), treating as empty", file, e.toString());
+            }
             return false;
         }
 
@@ -523,25 +527,27 @@ public final class RegionDiskCache {
     }
 
     /** Runs in the same IO task as the copy, after any already queued cache loads. */
-    void flushForSnapshot(final MapWorld world) throws IOException {
+    void flushForSnapshot() throws IOException {
+        final MapWorld active = mapWorlds.ifCurrent(token);
+        if (active == null) {
+            // Session already rotated: flushAllOnSessionEnd was queued ahead of this task.
+            return;
+        }
         for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
-            // Snapshot flushing runs on the IO executor itself. Drain any region files that
-            // are still absent from the live world synchronously here, instead of enqueueing a
-            // load behind this task and replacing the file with only newly captured regions.
-            final Path directory = baseDir.resolve(new MapLayer(type, 0).cacheId());
-            if (Files.isDirectory(directory)) {
-                try (var files = Files.list(directory)) {
-                    files.filter(path -> path.getFileName().toString().startsWith("r.")
-                            && path.getFileName().toString().endsWith(".cfr"))
-                        .forEach(path -> {
-                            final String[] parts = path.getFileName().toString().split("\\.");
-                            if (parts.length == 4) {
-                                loadRegion(type, Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
-                            }
-                        });
+            for (final RegionColumns region : active.store(new MapLayer(type, 0)).allRegions()) {
+                final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
+                final Integer last = flushedVersion.get(slot);
+                if (last != null && region.version() <= last) {
+                    continue;
                 }
-            }
-            for (final RegionColumns region : world.store(new MapLayer(type, 0)).allRegions()) {
+                final CompletableFuture<Void> load = regionLoadCompletions.get(slot);
+                if (load == null || !load.isDone()) {
+                    loadRegion(type, region.regionX, region.regionZ);
+                    regionLoadTouched.add(slot);
+                    regionLoadCompletions.computeIfAbsent(
+                        slot, ignored -> CompletableFuture.completedFuture(null)
+                    );
+                }
                 if (flushIfDirty(region, type).diskVersion() < 0) {
                     throw new IOException("Could not persist region for snapshot");
                 }
