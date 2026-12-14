@@ -95,8 +95,14 @@ jobs:
       # shape the CPU fallback must survive.
       - name: Install software Vulkan and OpenCL drivers
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers pocl-opencl-icd
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y --fix-missing --no-install-recommends mesa-vulkan-drivers pocl-opencl-icd; then
+              exit 0
+            fi
+            echo "apt-get install failed (attempt $attempt/3), retrying in 10s..."
+            sleep 10
+          done
+          exit 1
       - name: Check shard
         id: check
         run: |
@@ -350,8 +356,14 @@ jobs:
       # kernel paths; PoCL provides a CPU one so CI coverage is real.
       - name: Install PoCL OpenCL CPU driver
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pocl-opencl-icd
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y --fix-missing --no-install-recommends pocl-opencl-icd; then
+              exit 0
+            fi
+            echo "apt-get install failed (attempt $attempt/3), retrying in 10s..."
+            sleep 10
+          done
+          exit 1
       - name: Run gametests for shard
         id: gametest
         run: |
