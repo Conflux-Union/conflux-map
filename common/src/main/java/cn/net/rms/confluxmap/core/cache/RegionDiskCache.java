@@ -16,6 +16,7 @@ import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayDeque;
@@ -66,6 +67,12 @@ public final class RegionDiskCache {
     private record FlushResult(boolean written, int diskVersion) {
     }
 
+    /** Opens an existing region file for the pre-write merge; overridable in tests to inject IO failures. */
+    @FunctionalInterface
+    interface RegionInputOpener {
+        InputStream open(Path file) throws IOException;
+    }
+
     private final Path baseDir;
     private final long token;
     private final DimensionId dimension;
@@ -74,6 +81,7 @@ public final class RegionDiskCache {
     private final TileService tiles;
     private final Logger logger;
     private final boolean quarantineCorruptFiles;
+    private final RegionInputOpener openRegionInput;
 
     /** Regions {@link #ensureRegionLoaded} has already claimed, per (layer, region), this session. */
     private final Set<RegionSlot> regionLoadTouched = ConcurrentHashMap.newKeySet();
@@ -142,6 +150,14 @@ public final class RegionDiskCache {
         final Executor io, final TileService tiles, final Logger logger,
         final boolean quarantineCorruptFiles
     ) {
+        this(session, worldDir, mapWorlds, io, tiles, logger, quarantineCorruptFiles, Files::newInputStream);
+    }
+
+    RegionDiskCache(
+        final SessionGuard.Session session, final Path worldDir, final MapWorldService mapWorlds,
+        final Executor io, final TileService tiles, final Logger logger,
+        final boolean quarantineCorruptFiles, final RegionInputOpener openRegionInput
+    ) {
         this.baseDir = worldDir.resolve(session.dimension().fileName());
         this.token = session.token();
         this.dimension = session.dimension();
@@ -150,6 +166,7 @@ public final class RegionDiskCache {
         this.tiles = tiles;
         this.logger = logger;
         this.quarantineCorruptFiles = quarantineCorruptFiles;
+        this.openRegionInput = openRegionInput;
     }
 
     /**
@@ -626,21 +643,34 @@ public final class RegionDiskCache {
             surfaceY, fluidDepth, kind, biomeId,
             baseArgb, xaeroBaseArgb, tintArgb, overlayArgb, xaeroOverlayArgb, light
         );
-        if (!regionMergedFromDisk.contains(slot)) {
-            mergeMissingChunksFromDisk(file, type, data);
+        if (!regionMergedFromDisk.contains(slot)
+            && !mergeMissingChunksFromDisk(file, type, data)) {
+            return -1;
         }
         return RegionFileWriter.writeAtomic(file, data, type.ordinal(), logger) ? copiedVersion : -1;
     }
 
-    private void mergeMissingChunksFromDisk(
+    /**
+     * Merges unexplored-in-memory chunks from an existing region file before it is replaced.
+     * Returns {@code true} only when the existing file is confirmed absent or was decoded
+     * successfully; an existing file whose contents cannot be read or decoded must block the
+     * write so the live data cannot clobber unexplored disk chunks.
+     */
+    private boolean mergeMissingChunksFromDisk(
         final Path file,
         final MapLayer.Type type,
         final RegionFileCodec.RegionData target
     ) {
-        if (!Files.isRegularFile(file)) {
-            return;
+        final InputStream opened;
+        try {
+            opened = openRegionInput.open(file);
+        } catch (final NoSuchFileException e) {
+            // The file genuinely does not exist yet, so creating it is safe.
+            return true;
+        } catch (final IOException e) {
+            return regionMergeFailed(file, e);
         }
-        try (InputStream in = new BufferedInputStream(Files.newInputStream(file))) {
+        try (InputStream in = new BufferedInputStream(opened)) {
             final RegionFileCodec.RegionData disk = RegionFileCodec.decode(
                 in, target.rx(), target.rz(), type.ordinal()
             );
@@ -655,12 +685,18 @@ public final class RegionDiskCache {
                     RegionFileCodec.copyChunkColumns(disk, target, chunkLocalX, chunkLocalZ);
                 }
             }
+            return true;
         } catch (final IOException | RegionFileCodec.RegionFileException e) {
-            logger.warn(
-                "cache: existing region file {} unreadable during flush merge ({}), writing live chunks only",
-                file, e.toString()
-            );
+            return regionMergeFailed(file, e);
         }
+    }
+
+    private boolean regionMergeFailed(final Path file, final Exception error) {
+        logger.warn(
+            "cache: existing region file {} unreadable during flush merge ({}), refusing to overwrite it",
+            file, error.toString()
+        );
+        return false;
     }
 
     private void quarantine(final Path file) {
