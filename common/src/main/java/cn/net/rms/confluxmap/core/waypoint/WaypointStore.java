@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -144,6 +145,11 @@ public final class WaypointStore {
             out.add(w.copy());
         }
         return out;
+    }
+
+    /** Single-point lookup with the same copy semantics as list(). */
+    public Optional<Waypoint> find(final UUID id) {
+        return Optional.ofNullable(byId.get(id)).map(Waypoint::copy);
     }
 
     /** Default collection first, followed by custom collections in creation/load order. */

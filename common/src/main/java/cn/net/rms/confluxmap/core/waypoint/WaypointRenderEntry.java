@@ -26,6 +26,9 @@ public record WaypointRenderEntry(
     String originWorldLabel,
     Double crossDimensionY
 ) {
+    /** Reserved for the transient HUD marker. Never inserted into a waypoint store. */
+    public static final UUID NAVIGATION_ID = new UUID(0x434f4e464c555858L, 0x4E41564947415445L);
+
     public enum Source { LOCAL, SHARED, SIBLING }
 
     public WaypointRenderEntry {

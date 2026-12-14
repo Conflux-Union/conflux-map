@@ -4,6 +4,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$ import cn.net.rms.confluxmap.ConfluxMapClient;
 //$$ import cn.net.rms.confluxmap.compat.MinecraftAccess;
 //$$ import cn.net.rms.confluxmap.compat.Widgets;
+//$$ import cn.net.rms.confluxmap.core.navigation.TravelNode;
 //$$ import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 //$$ import cn.net.rms.confluxmap.core.waypoint.library.*;
 //$$ import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -49,6 +50,14 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             context.setScreen(WaypointListScreen::openedFromHotkey);
 //$$             context.waitForScreen(WaypointListScreen.class); context.waitTicks(8);
 //$$             context.takeScreenshot("waypoint-native-layout");
+//$$             testTravelNodes(context, app);
+//$$             context.runOnClient(client -> {
+//$$                 var far = app.waypointRenderCatalog().snapshot(DimensionId.OVERWORLD).stream()
+//$$                     .filter(entry -> entry.name().equals("Library test 95")).findFirst().orElseThrow();
+//$$                 app.navigation().start(far);
+//$$             });
+//$$             context.waitFor(client -> app.navigation().guidance() != null, 100);
+//$$             context.runOnClient(client -> app.navigation().cancel());
 //$$             context.clickScreenButton("confluxmap.enhancements.settings");
 //$$             context.waitForScreen(ConfigScreen.class);
 //$$             context.takeScreenshot("waypoint-native-settings");
@@ -361,6 +370,58 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         context.runOnClient(client -> search.setValue("qzxv-test-no-settings"));
 //$$         context.waitFor(client -> (Integer) field(MinecraftAccess.screen(client), "contentHeight") == 0, 100);
 //$$         context.setScreen(() -> null);
+//$$     }
+//$$
+//$$     private static void testTravelNodes(ClientGameTestContext context, ConfluxMapClient app) {
+//$$         context.clickScreenButton("confluxmap.travel.title");
+//$$         context.waitForScreen(TravelNodeListScreen.class);
+//$$         var node = new TravelNode(java.util.UUID.randomUUID(), "Spawn", TravelNode.Kind.PORTAL,
+//$$             DimensionId.OVERWORLD, 80, 64, 16);
+//$$         var list = context.computeOnClient(client -> (TravelNodeListScreen) MinecraftAccess.screen(client));
+//$$         context.setScreen(() -> new TravelNodeEditScreen(list, node));
+//$$         context.waitForScreen(TravelNodeEditScreen.class);
+//$$         context.takeScreenshot("waypoint-travel-create");
+//$$         context.clickScreenButton("confluxmap.screen.waypoint.done");
+//$$         context.waitForScreen(TravelNodeListScreen.class);
+//$$         var store = app.navigation().store();
+//$$         context.waitFor(client -> store.network().nodes().containsKey(node.id()), 40);
+//$$         context.runOnClient(client -> {
+//$$             var before = store.network();
+//$$             var roof = new TravelNode(java.util.UUID.randomUUID(), "Ice road", TravelNode.Kind.PORTAL,
+//$$                 DimensionId.NETHER, 10, 129, 2);
+//$$             var hole = new TravelNode(java.util.UUID.randomUUID(), "Roof access", TravelNode.Kind.HOLE,
+//$$                 DimensionId.NETHER, 16, 127, 4);
+//$$             var network = before.save(roof, node.id()).save(hole, null);
+//$$             for (int i = 1; i <= 8; i++) {
+//$$                 network = network.save(new TravelNode(java.util.UUID.randomUUID(), "Station " + i,
+//$$                     TravelNode.Kind.PORTAL, DimensionId.NETHER, i * 100, 80, 40), null);
+//$$             }
+//$$             store.update(app.gameBridge().session().world(), before, network);
+//$$         });
+//$$         context.waitTicks(3);
+//$$         context.takeScreenshot("waypoint-travel-list");
+//$$         context.getInput().resizeWindow(640, 480);
+//$$         context.waitTicks(4);
+//$$         context.takeScreenshot("waypoint-travel-small");
+//$$         context.getInput().setCursorPos(120, 300);
+//$$         context.waitFor(client -> !((java.util.List<?>) field(list, "tooltip")).isEmpty(), 40);
+//$$         context.takeScreenshot("waypoint-travel-tooltip");
+//$$         context.getInput().scroll(-2);
+//$$         context.waitFor(client -> (Integer) field(list, "scroll") > 0, 40);
+//$$         context.runOnClient(client -> ((net.minecraft.client.gui.components.EditBox) field(list, "search")).setValue("80, 64, 16"));
+//$$         context.waitFor(client -> ((java.util.List<?>) field(list, "rows")).size() == 1, 40);
+//$$         context.clickScreenButton("confluxmap.screen.waypoints.edit");
+//$$         context.waitForScreen(TravelNodeEditScreen.class);
+//$$         context.takeScreenshot("waypoint-travel-edit");
+//$$         context.clickScreenButton("confluxmap.screen.waypoints.delete");
+//$$         context.clickScreenButton("confluxmap.screen.waypoints.confirm");
+//$$         context.waitForScreen(TravelNodeListScreen.class);
+//$$         context.waitFor(client -> !store.network().nodes().containsKey(node.id()), 40);
+//$$         context.runOnClient(client -> store.update(app.gameBridge().session().world(), store.network(),
+//$$             cn.net.rms.confluxmap.core.navigation.TravelNetwork.EMPTY));
+//$$         context.getInput().resizeWindow(1280, 720);
+//$$         context.clickScreenButton("confluxmap.screen.waypoints.tab.local");
+//$$         context.waitForScreen(WaypointListScreen.class);
 //$$     }
 //$$
 //$$     private static void testSingleplayerLoadStates(

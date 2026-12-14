@@ -239,7 +239,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     /** Below this on-screen chunk width, skip the chunk grid/highlight entirely to avoid moire noise when zoomed out. */
     private static final double MIN_CHUNK_GRID_SPACING_PX = 6.0;
     /** Blocks-per-pixel threshold below which every marker's name shows continuously, not just on hover (deliverable C). */
-    private static final double NAME_LABEL_MAX_SCALE = 2.0;
+    static final double NAME_LABEL_MAX_SCALE = 2.0;
     private static final double HOVER_RADIUS_PX = 6.0;
     /** Cursor travel between left-press and left-release below which a hovered marker click edits it, not pans (see {@link #mouseReleased}). */
     static final double CLICK_DRAG_TOLERANCE_PX = 4.0;
@@ -2093,6 +2093,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         annotations.drawAnnotations(draw, mouseX, mouseY);
         drawStructures(draw, mouseX, mouseY);
         drawPortals(draw, mouseX, mouseY);
+        MapNavigationOverlay.draw(this, draw, mouseX, mouseY);
         drawRadar(draw, tickDelta, mouseX, mouseY);
 
         mapPhotoMarkers.beginFrame(width, height);
