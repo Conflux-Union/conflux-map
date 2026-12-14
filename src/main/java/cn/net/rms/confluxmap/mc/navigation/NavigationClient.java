@@ -37,6 +37,7 @@ public final class NavigationClient {
     private TravelNetwork plannedNetwork;
     private Future<RoutePlanner> pending;
     private RoutePlanner planner;
+    private boolean captureArrival;
     private int cooldown;
     private Guidance guidance;
     private List<RoutePlanner.Leg> activeRoute = List.of();
@@ -69,10 +70,8 @@ public final class NavigationClient {
             traversal.clear();
         } else if (lastActiveSession.active() && !lastActiveSession.dimension().equals(next.dimension())) {
             traversal.changedDimension(next.dimension());
-            guidance = null;
-            activeRoute = List.of();
-            nextStop = null;
-            cooldown = 0;
+            captureArrival = true;
+            resetRoute();
         }
         session = next;
         lastActiveSession = next;
@@ -111,11 +110,17 @@ public final class NavigationClient {
         shared = false;
         revision = Long.MIN_VALUE;
         destination = null;
+        captureArrival = false;
+        resetRoute();
+    }
+
+    private void resetRoute() {
         guidance = null;
         activeRoute = List.of();
         nextStop = null;
         plannedNetwork = null;
         planner = null;
+        cooldown = 0;
         if (pending != null) {
             pending.cancel(true);
             pending = null;
@@ -143,6 +148,7 @@ public final class NavigationClient {
             if (client.getNetworkHandler() == null) {
                 cancel();
                 traversal.clear();
+                captureArrival = false;
                 lastActiveSession = SessionGuard.Session.NONE;
                 store.onSessionChanged(SessionGuard.Session.NONE);
             }
@@ -157,6 +163,10 @@ public final class NavigationClient {
         }
         if (client.player == null || client.world == null || !TravelNode.supported(session.dimension())) {
             return;
+        }
+        if (captureArrival) {
+            captureArrival = false;
+            traversal.arrivedAt(client.player.getX(), client.player.getZ());
         }
         if (!app.companionSession().waypointsAllowed()) {
             cancel();
@@ -175,7 +185,7 @@ public final class NavigationClient {
 
     private void observePortals(final MinecraftClient client) {
         if (store.network().hasUnpaired()) {
-            traversal.tick();
+            traversal.tick(client.player.getX(), client.player.getZ());
             final var contact = PortalContact.find(client, session.dimension());
             if (contact != null) {
                 final TravelNetwork current = store.network();

@@ -171,7 +171,12 @@ final class TravelNodeEditScreen extends ConfluxScreen {
     }
 
     private void commit() {
-        if (!save.active || isClosing() || !app.companionSession().waypointsAllowed()) return;
+        if (!save.active || isClosing() || !app.companionSession().waypointsAllowed()
+            || !store.writable() || !TravelNode.supported(dimension)
+            || (kind == Kind.HOLE && !DimensionId.NETHER.equals(dimension))) {
+            validateForm();
+            return;
+        }
         final TravelNode node = new TravelNode(original.id(), Widgets.text(name), kind, dimension,
             coordinate(x), coordinate(y), coordinate(z));
         if (store.update(owner, snapshot, snapshot.save(node, partner == null ? null : partner.id()))) {

@@ -86,6 +86,22 @@ class TravelNetworkTest {
     }
 
     @Test
+    void leavingTheArrivalAreaOrTouchingAFarPortalCancelsAutoPairing() {
+        final PortalTraversal waiting = new PortalTraversal();
+        waiting.contact(initial, entrance, "Exit");
+        waiting.changedDimension(NETHER, 120.0, 120.0);
+        waiting.tick(200.0, 200.0);
+        assertSame(initial, waiting.contact(initial, arrival, "Exit"));
+
+        final PortalTraversal farPortal = new PortalTraversal();
+        farPortal.contact(initial, entrance, "Exit");
+        farPortal.changedDimension(NETHER, 0.0, 0.0);
+        assertSame(initial, farPortal.contact(initial, new Interior(
+            NETHER, 200, 64, 200, 201, 66, 200
+        ), "Exit"));
+    }
+
+    @Test
     void staleContactOrChangedRegistrationCannotCreateAnExit() {
         traversal.contact(initial, entrance, "Exit");
         for (int i = 0; i < 10; i++) traversal.tick();

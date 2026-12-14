@@ -509,6 +509,7 @@ class FullscreenMapLocationMenuTest {
         assertEquals(0, FullscreenMapLocationMenu.hotkeyIndex(Keys.DIGIT_1));
         assertEquals(4, FullscreenMapLocationMenu.hotkeyIndex(Keys.DIGIT_5));
         assertEquals(5, FullscreenMapLocationMenu.hotkeyIndex(Keys.DIGIT_6));
+        assertEquals(8, FullscreenMapLocationMenu.hotkeyIndex(Keys.DIGIT_9));
         assertEquals(-1, FullscreenMapLocationMenu.hotkeyIndex(Keys.ESCAPE));
     }
 
