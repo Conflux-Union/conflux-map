@@ -596,9 +596,9 @@ final class ReliefInteractionTest {
         ctx.getInput().holdMouse(MouseButtons.RIGHT);
         try {
             move(ctx, x + map.width / 8, y);
-            ctx.waitFor(mc -> Math.abs(map.rotation.degrees() - 45) <= 1, 40);
+            ctx.waitFor(mc -> Math.abs(map.rotation.degrees() - 45) <= 1 && map.rotation.liveProjection(), 40);
             ctx.runOnClient(mc -> {
-                if (!map.lowSurfacePreview() || map.config.reliefQuality != ReliefQuality.HIGH)
+                if (!map.rotation.liveProjection() || map.config.reliefQuality != ReliefQuality.HIGH)
                     throw new AssertionError("Drag must use low preview without changing quality");
             });
             ctx.takeScreenshot("temporary-low");
@@ -607,7 +607,8 @@ final class ReliefInteractionTest {
         }
         ctx.waitTicks(5);
         ctx.runOnClient(mc -> {
-            if (map.lowSurfacePreview()) throw new AssertionError("Release must restore selected quality");
+            if (map.rotation.liveProjection() || map.config.reliefQuality != ReliefQuality.HIGH)
+                throw new AssertionError("Release must restore selected quality");
             if (map.selectedRegion() != null || map.locationMenu.isOpen()) throw new AssertionError("Rotation competed with selection");
             double dx = 30, dy = 20;
             var point = map.reliefPoint(map.width*.5+map.rotation.x(dx,dy),map.height*.5+map.rotation.y(dx,dy));
@@ -677,12 +678,24 @@ final class ReliefInteractionTest {
             ctx.waitTicks(22);
             ctx.takeScreenshot("balanced-surface");
             ctx.clickScreenButton("confluxmap.map.relief.rotate");
-            ctx.runOnClient(mc -> dragBy(map,37));
+            int startX = map.width / 3;
+            move(ctx,startX,cy);
+            ctx.getInput().holdMouse(MouseButtons.RIGHT);
+            try {
+                for (int degrees : new int[]{17,37}) {
+                    move(ctx,startX + (int)Math.round(map.width * degrees / 360.0),cy);
+                    ctx.waitFor(mc -> map.rotation.liveProjection()
+                        && Math.abs(map.rotation.degrees()-degrees) <= 1,40);
+                    ctx.takeScreenshot("low-drag-" + degrees);
+                }
+            } finally {
+                ctx.getInput().releaseMouse(MouseButtons.RIGHT);
+            }
             ctx.waitTicks(10);
             ctx.takeScreenshot("balanced-turn");
             ctx.runOnClient(mc -> {
                 var p = map.reliefPoint(cx,cy);
-                if (map.rotation.degrees() != 37 || p == null || !p.hasFaceY())
+                if (!map.rotation.liveProjection() || Math.abs(map.rotation.degrees()-37) > 1 || p == null || !p.hasFaceY())
                     throw new AssertionError("Lost center after turning " + p);
                 System.out.println("BALANCED_MAP near hit, distant fallback, selection, zoom, turn, center=" + p);
             });

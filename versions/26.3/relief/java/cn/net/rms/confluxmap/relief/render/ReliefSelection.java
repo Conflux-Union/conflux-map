@@ -23,7 +23,7 @@ public final class ReliefSelection implements AutoCloseable {
     private static final int UNKNOWN = Integer.MIN_VALUE;
     private final Map<TileKey, Ground> tiles = new HashMap<>();
     private MapTexture texture;
-    private int[] pixels, rows;
+    private int[] pixels, rows, columns;
     private int size, frame;
     private MapViewport.View lastView;
     private ReliefMap.Camera lastPlane;
@@ -53,14 +53,13 @@ public final class ReliefSelection implements AutoCloseable {
         return z;
     }
 
-    public void draw(MapCanvas canvas, MapLevel level, MapViewport.View view, TerrainPreview preview,
-                     ReliefMap.Camera plane, MapExportBounds bounds, int grid, int fill, int border) {
+    private boolean prepare(MapViewport.View view, MapExportBounds bounds, int grid) {
         if (bounds == null && grid == 0) {
             if (texture != null) close();
-            return;
+            return false;
         }
         int width = view.width(), height = view.height();
-        if (width <= 0 || height <= 0) return;
+        if (width <= 0 || height <= 0) return false;
         int edge = Math.max(width, height);
         if (size != edge) {
             close();
@@ -69,6 +68,29 @@ public final class ReliefSelection implements AutoCloseable {
             pixels = new int[size * size];
             rows = new int[size * size];
         }
+        return true;
+    }
+
+    public void drawTurning(MapCanvas canvas, MapViewport.View view, TurningSurface surface,
+                            MapExportBounds bounds, int grid, int fill, int border) {
+        if (!prepare(view, bounds, grid)) return;
+        if (columns == null) columns = new int[pixels.length];
+        if (surface.revision() != previewRevision || lastView == null) {
+            for (int y = 0; y < view.height(); y++) for (int x = 0; x < view.width(); x++) {
+                int i = y * size + x;
+                columns[i] = surface.worldX(x + .5,y + .5);
+                rows[i] = surface.worldZ(x + .5,y + .5);
+            }
+        }
+        present(canvas, view, null, bounds, grid, fill, border, surface.revision(),
+            surface.revision() != previewRevision || lastView == null || !java.util.Objects.equals(bounds,lastSelection)
+                || grid != lastGrid || fill != lastFill || border != lastBorder);
+    }
+
+    public void draw(MapCanvas canvas, MapLevel level, MapViewport.View view, TerrainPreview preview,
+                     ReliefMap.Camera plane, MapExportBounds bounds, int grid, int fill, int border) {
+        if (!prepare(view, bounds, grid)) return;
+        int width = view.width(), height = view.height();
         frame++;
         long stamp = preview == null ? 0 : preview.revision();
         boolean moved = !view.equals(lastView) || !java.util.Objects.equals(plane, lastPlane) || stamp != previewRevision;
@@ -112,6 +134,12 @@ public final class ReliefSelection implements AutoCloseable {
             }
         }
         tiles.values().removeIf(g -> { if (g.used == frame) return false; g.cancel(); return true; });
+        present(canvas, view, plane, bounds, grid, fill, border, stamp, changed);
+    }
+
+    private void present(MapCanvas canvas, MapViewport.View view, ReliefMap.Camera plane,
+                         MapExportBounds bounds, int grid, int fill, int border, long stamp, boolean changed) {
+        int width = view.width(), height = view.height();
         if (changed) {
             paint(view, bounds, grid, fill, border);
             texture.write(0, 0, 0, size, pixels);
@@ -152,20 +180,21 @@ public final class ReliefSelection implements AutoCloseable {
             int previousX = UNKNOWN;
             for (int x = 0; x < view.width(); x++) {
                 int at = y * size + x, z = rows[at];
-                int wx = (int)Math.floor(view.minU() + (x + .5) / view.zoom());
+                int wx = columns != null ? columns[at] : (int)Math.floor(view.minU() + (x + .5) / view.zoom());
                 int color = 0;
                 if (z != UNKNOWN) {
                     boolean line = x > 0 && ((wx >> 4) != (previousX >> 4) || (z >> 4) != (rows[at - 1] >> 4))
-                        || y > 0 && (z >> 4) != (rows[at - size] >> 4);
+                        || y > 0 && ((z >> 4) != (rows[at - size] >> 4)
+                        || columns != null && (wx >> 4) != (columns[at-size] >> 4));
                     if (line) color = grid;
                     if (bounds != null && wx >= bounds.minX() && wx <= bounds.maxX() && inside(z, bounds)) {
                         // Elevation can change the projected Z between adjacent columns as well as rows.
-                        boolean edge = view.minU() + (x - .5) / view.zoom() < bounds.minX()
-                            || view.minU() + (x + 1.5) / view.zoom() >= bounds.maxX() + 1.0
-                            || x > 0 && !inside(rows[at - 1], bounds)
-                            || x + 1 < view.width() && !inside(rows[at + 1], bounds)
-                            || y > 0 && !inside(rows[at - size], bounds)
-                            || y + 1 < view.height() && !inside(rows[at + size], bounds);
+                        boolean edge = columns == null && (view.minU() + (x - .5) / view.zoom() < bounds.minX()
+                            || view.minU() + (x + 1.5) / view.zoom() >= bounds.maxX() + 1.0)
+                            || x > 0 && outside(at - 1, bounds)
+                            || x + 1 < view.width() && outside(at + 1, bounds)
+                            || y > 0 && outside(at - size, bounds)
+                            || y + 1 < view.height() && outside(at + size, bounds);
                         color = edge ? border : color == 0 ? fill : color;
                         minX = Math.min(minX, x);
                         maxX = Math.max(maxX, x);
@@ -181,6 +210,9 @@ public final class ReliefSelection implements AutoCloseable {
         labelY = (minY + maxY) / 2;
     }
 
+    private boolean outside(int index, MapExportBounds b) {
+        return !inside(rows[index], b) || columns != null && (columns[index] < b.minX() || columns[index] > b.maxX());
+    }
     private static boolean inside(int z, MapExportBounds b) { return z >= b.minZ() && z <= b.maxZ(); }
     public int labelX() { return labelX; }
     public int labelY() { return labelY; }
@@ -191,7 +223,7 @@ public final class ReliefSelection implements AutoCloseable {
         if (texture != null) texture.close();
         texture = null;
         size = 0;
-        pixels = rows = null;
+        pixels = rows = columns = null;
         lastView = null;
         lastPlane = null;
     }

@@ -44,13 +44,14 @@ public final class MapViewport {
 	/** The map the mask was built from. Weak, so a minimap left over after leaving a world doesn't keep its map. */
 	private WeakReference<MapLevel> maskLevel = new WeakReference<>(null);
 
-	private record MaskInputs(long coverageVersion, long memoryVersion, int layer, int lod, int memoryLod, double originU, double originV, double texel, boolean rounded, int scaleSteps, int fraction, boolean fast, int nearU, int nearV) {
+	private record MaskInputs(long coverageVersion, long memoryVersion, int layer, int lod, int memoryLod, double originU, double originV, double texel, boolean rounded, int scaleSteps, int fraction, boolean fast, int nearU, int nearV, long turningRevision) {
 		/**
 		 * Whether a mask built from these lies over the screen as one built from {@code other} does:
 		 * same place, scale and fog. Only what the map knows differs, which may show a frame late.
 		 */
 		boolean sameGeometry(MaskInputs other) {
-			return this.layer == other.layer && this.originU == other.originU && this.originV == other.originV && this.texel == other.texel
+			return this.turningRevision == other.turningRevision
+				&& this.layer == other.layer && this.originU == other.originU && this.originV == other.originV && this.texel == other.texel
 				&& this.rounded == other.rounded && this.scaleSteps == other.scaleSteps && this.fraction == other.fraction && this.fast == other.fast;
 		}
 	}
@@ -199,6 +200,7 @@ public final class MapViewport {
 	 */
 	/** Draws the sky view this far into the night (0..1) whatever the time, or as {@link NightLook} has it for -1. */
     public TerrainPreview preview;
+    public TurningSurface turning;
     public Runnable drawPreview;
     public boolean fog = true;
     public double detailRadius = Double.POSITIVE_INFINITY;
@@ -739,12 +741,16 @@ public final class MapViewport {
 		int nearV = drawsNear ? (int) Math.floor(view.centerV() / Projection.TILE_UNITS) : Integer.MIN_VALUE;
 		// The memory's level can change with the zoom while the real tiles' doesn't.
 		int memoryLod = memory == null ? -1 : memory.lod(view, lod);
-		MaskInputs inputs = new MaskInputs(light ? ~preview.revision() : level.coverageVersion() + (preview == null ? 0 : preview.revision()), memory == null ? 0 : memory.version(), view.layer(), lod, memoryLod, originU, originV, texel, rounded, scaleSteps, fraction, fast, nearU, nearV);
+		long coverage = light ? ~preview.revision() : level.coverageVersion() + (preview == null ? 0 : preview.revision());
+		MaskInputs inputs = new MaskInputs(coverage, memory == null ? 0 : memory.version(), view.layer(), lod, memoryLod, originU, originV, texel, rounded, scaleSteps, fraction, fast, nearU, nearV,
+			turning == null ? 0 : turning.revision());
 		boolean sameLevel = this.maskLevel.get() == level;
 		this.takeFinished();
 		if (sameLevel && inputs.equals(this.maskInputs)) {
 			return;
 		}
+		// Live surface pixels already include yaw. The previous angle's fog would hide newly
+		// exposed terrain even though origin, scale and mask size have not changed.
 		boolean later = sameLevel && this.maskInputs != null && inputs.sameGeometry(this.maskInputs);
 		if (this.finishing != null) {
 			if (later) {
@@ -780,7 +786,7 @@ public final class MapViewport {
 						double u = originU + (i + spots[spot]) * texel;
 						double v = originV + (j + spots[spot + 1]) * texel;
                         if (light) {
-                            if (preview.covered(u,v)) most = 1;
+                            if (turning != null ? turning.covered(view.screenX(u),view.screenY(v)) : preview.covered(u,v)) most = 1;
                             continue;
                         }
 						float known = tiles.coverageAt(layer, lod, u, v);

@@ -16,12 +16,14 @@ final class ReliefRotation {
     private double bearing;
     private double cos = 1;
     private double sin;
+    private boolean live;
 
     boolean enabled() { return enabled; }
     float turn() { return (float) -Math.toRadians(bearing); }
     int degrees() { return (int) Math.round(bearing) % 360; }
 
     void setEnabled(boolean enabled) {
+        live = false;
         this.enabled = enabled;
         if (enabled) enabledAt = System.nanoTime();
         facing = 0;
@@ -58,20 +60,34 @@ final class ReliefRotation {
         return (int)Math.ceil(Math.abs(width * cos) + Math.abs(height * sin) - 1e-9);
     }
 
-    double across(double dx, double dz) {
+    void liveProjection(boolean active) { live = active; }
+    boolean liveProjection() { return live; }
+
+    private double cardinalX(double dx, double dz) {
         return switch (facing) { case 1 -> dz; case 2 -> -dx; case 3 -> -dz; default -> dx; };
     }
-    double along(double dx, double dz) {
+    private double cardinalZ(double dx, double dz) {
         return switch (facing) { case 1 -> -dx; case 2 -> -dz; case 3 -> dx; default -> dz; };
     }
 
+    double across(double dx, double dz) {
+        return live ? x(cardinalX(dx,dz),cardinalZ(dx,dz)) : cardinalX(dx,dz);
+    }
+    double along(double dx, double dz) {
+        return live ? y(cardinalX(dx,dz),cardinalZ(dx,dz)) : cardinalZ(dx,dz);
+    }
+    double projectedX(double dx, double dy) { return live ? dx : x(dx,dy); }
+    double projectedY(double dx, double dy) { return live ? dy : y(dx,dy); }
+
     double worldX(double dx, double dy, double tilt) {
-        double u = unrotateX(dx, dy), z = unrotateY(dx, dy) / tilt;
-        return across(u, -z);
+        double u = unrotateX(dx, live ? dy / tilt : dy);
+        double z = live ? unrotateY(dx, dy / tilt) : unrotateY(dx, dy) / tilt;
+        return cardinalX(u, -z);
     }
     double worldZ(double dx, double dy, double tilt) {
-        double u = unrotateX(dx, dy), z = unrotateY(dx, dy) / tilt;
-        return along(-u, z);
+        double u = unrotateX(dx, live ? dy / tilt : dy);
+        double z = live ? unrotateY(dx, dy / tilt) : unrotateY(dx, dy) / tilt;
+        return cardinalZ(-u, z);
     }
 
     private void setBearing(double degrees) {

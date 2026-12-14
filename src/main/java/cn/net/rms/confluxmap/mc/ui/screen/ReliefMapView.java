@@ -13,10 +13,17 @@ final class ReliefMapView implements AutoCloseable {
     //$$ private final cn.net.rms.confluxmap.relief.ReliefViewport viewport = new cn.net.rms.confluxmap.relief.ReliefViewport();
     //#endif
 
-    void draw(GuiDraw draw, ReliefMap.Camera camera, int facing, float turn, boolean lowSurface, ColumnStore store,
+    void draw(GuiDraw draw, ReliefMap.Camera camera, int facing, float turn, boolean dragging, ColumnStore store,
               TileService tiles, int minY, int maxY, ConfluxConfig config, MapLayer layer) {
         //#if MC==260300
-        //$$ viewport.draw(draw.context(), camera, facing, turn, lowSurface, store, tiles, minY, maxY, config, layer);
+        //$$ viewport.draw(draw.context(), camera, facing, turn, dragging, store, tiles, minY, maxY, config, layer);
+        //#endif
+    }
+    boolean liveProjection() {
+        //#if MC==260300
+        //$$ return viewport.liveProjection();
+        //#else
+        return false;
         //#endif
     }
     ReliefMap.Point pick(double x, double y) {

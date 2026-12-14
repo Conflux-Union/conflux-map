@@ -3090,7 +3090,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             float screenY = (float) (camera == null ? height / 2.0 + (ez - centerZ) * pxPerBlock
                 : camera.screenY(centerZ + rotation.along(ex - centerX, ez - centerZ), live == null ? player.y() + yDelta
                     : MathHelper.lerp(tickDelta, live.prevY, live.getY())));
-            if (rotation.enabled()) {
+            if (rotation.enabled() && !rotation.liveProjection()) {
                 double dx = screenX - width * .5, dy = screenY - height * .5;
                 screenX = (float)(width * .5 + rotation.x(dx, dy));
                 screenY = (float)(height * .5 + rotation.y(dx, dy));
@@ -3433,8 +3433,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         double dx = rotation.across(player.x() - centerX, player.z() - centerZ) * pxPerBlock;
         double dz = rotation.along(player.x() - centerX, player.z() - centerZ);
         double dy = relief == null ? dz * pxPerBlock : reliefCamera().screenY(centerZ + dz, player.y()) - height * .5;
-        final float screenX = (float)(width * .5 + rotation.x(dx, dy));
-        final float screenY = (float)(height * .5 + rotation.y(dx, dy));
+        final float screenX = (float)(width * .5 + rotation.projectedX(dx, dy));
+        final float screenY = (float)(height * .5 + rotation.projectedY(dx, dy));
         PlayerMarkerRenderer.draw(
             this.client,
             matrices,
@@ -3447,15 +3447,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         );
     }
 
-    boolean lowSurfacePreview() {
-        return (regionSelectDragging && rotatingGesture) || config.reliefQuality == ConfluxConfig.ReliefQuality.LOW;
-    }
-
     private void drawRelief(GuiDraw draw, int mouseX, int mouseY, float tickDelta, Optional<PlayerView> observer) {
         MapWorld world = viewMapWorlds().current();
         if (world == null || this.client.world == null || !reliefAvailable()) return;
-        relief.draw(draw, reliefCamera(), rotation.facing(), rotation.groundTurn(), lowSurfacePreview(), world.store(MapLayer.SURFACE),
+        relief.draw(draw, reliefCamera(), rotation.facing(), rotation.groundTurn(), regionSelectDragging && rotatingGesture, world.store(MapLayer.SURFACE),
             viewTiles(), this.client.world.getBottomY(), this.client.world.getTopY(), config, viewLayer());
+        rotation.liveProjection(relief.liveProjection());
         if (exportControls.selectingRelief()) {
             relief.drawSelection(draw, exportControls.preview(mouseX, mouseY), 0, config.regionFill(), config.regionBorder());
             exportControls.drawExportSelection(draw, mouseX, mouseY);
@@ -3509,8 +3506,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             double dx = rotation.across(waypoint.x() - centerX, waypoint.z() - centerZ) * pxPerBlock;
             double dz = rotation.along(waypoint.x() - centerX, waypoint.z() - centerZ);
             double dy = relief == null ? dz * pxPerBlock : reliefCamera().screenY(centerZ + dz, waypoint.y()) - height * .5;
-            final float screenX = (float)(width * .5 + rotation.x(dx, dy));
-            final float screenY = (float)(height * .5 + rotation.y(dx, dy));
+            final float screenX = (float)(width * .5 + rotation.projectedX(dx, dy));
+            final float screenY = (float)(height * .5 + rotation.projectedY(dx, dy));
             if (screenX < -markerHalfSize || screenX > width + markerHalfSize
                 || screenY < -markerHalfSize || screenY > height + markerHalfSize) {
                 continue;

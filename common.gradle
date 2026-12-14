@@ -252,6 +252,7 @@ final String minecraftDependency = oldestMinecraftVersion == newestMinecraftVers
         : ">=$oldestMinecraftVersion <=$newestMinecraftVersion"
 if (mcVersion == 260300) {
     tasks.named('compileJava') { source file('relief/java') }
+    tasks.named('compileTestJava') { source file('relief/test') }
     tasks.named('compileGametestJava') { source file('relief/gametest') }
     tasks.matching { it.name == 'sourcesJar' }.configureEach { from file('relief/java'); from file('relief/resources') }
 }
