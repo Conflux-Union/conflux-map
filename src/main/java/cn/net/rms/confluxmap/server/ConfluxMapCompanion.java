@@ -126,6 +126,7 @@ public final class ConfluxMapCompanion {
         ServerLifecycleEvents.SERVER_STARTED.register(this::onServerStarted);
         ServerLifecycleEvents.SERVER_STOPPING.register(this::onServerStopping);
         ServerLifecycleEvents.SERVER_STOPPED.register(this::onServerStopped);
+        ServerTickEvents.START_SERVER_TICK.register(this::onServerTickStart);
         ServerTickEvents.END_SERVER_TICK.register(this::onServerTick);
         //#if MC>=260100
         //$$ ServerChunkEvents.CHUNK_LOAD.register((world, chunk, generated) -> {
@@ -152,6 +153,10 @@ public final class ConfluxMapCompanion {
             }
         });
         ConfluxMapMod.LOGGER.info("[ConfluxMap] companion initialized");
+    }
+
+    private void onServerTickStart(final MinecraftServer server) {
+        chunkTimings.beginTick();
     }
 
     private void onServerTick(final MinecraftServer server) {

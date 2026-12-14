@@ -40,8 +40,9 @@ public final class ChunkTimingClient {
 
     public void update(final DimensionId dimension, final int x, final int z) {
         final MinecraftServer server = localServer();
+        final var companion = server == null ? null : ConfluxMapMod.companion();
         final int dim = server == null ? remoteIndex(dimension)
-            : ConfluxMapMod.companion().localLoadStateDimension(server, dimension);
+            : companion == null ? -1 : companion.localLoadStateDimension(server, dimension);
         if (dim < 0) {
             deactivate();
             return;

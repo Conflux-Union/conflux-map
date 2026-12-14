@@ -12,13 +12,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ServerWorld.class)
 public abstract class ServerWorldTimingMixin {
+    @Unique private int confluxmap$chunkDepth;
     @Unique private long confluxmap$chunkStart;
+    @Unique private int confluxmap$entityDepth;
     @Unique private long confluxmap$entityStart;
     @Unique private int confluxmap$entityX;
     @Unique private int confluxmap$entityZ;
 
     @Inject(method = "tickChunk", at = @At("HEAD"))
     private void confluxmap$beginChunk(final WorldChunk chunk, final int speed, final CallbackInfo ci) {
+        if (confluxmap$chunkDepth++ != 0) return;
         final var samples = ChunkTimingService.samples((ServerWorld) (Object) this);
         confluxmap$chunkStart = samples == null ? 0
             : samples.start(chunk.getPos().getStartX() >> 4, chunk.getPos().getStartZ() >> 4);
@@ -26,11 +29,15 @@ public abstract class ServerWorldTimingMixin {
 
     @Inject(method = "tickChunk", at = @At("RETURN"))
     private void confluxmap$endChunk(final WorldChunk chunk, final int speed, final CallbackInfo ci) {
-        if (confluxmap$chunkStart == 0) return;
+        if (--confluxmap$chunkDepth > 0) return;
+        confluxmap$chunkDepth = 0;
+        final long start = confluxmap$chunkStart;
+        confluxmap$chunkStart = 0;
+        if (start == 0) return;
         final var samples = ChunkTimingService.samples((ServerWorld) (Object) this);
         if (samples != null) {
             samples.record(chunk.getPos().getStartX() >> 4, chunk.getPos().getStartZ() >> 4,
-                System.nanoTime() - confluxmap$chunkStart);
+                System.nanoTime() - start);
         }
     }
 
@@ -41,6 +48,7 @@ public abstract class ServerWorldTimingMixin {
     @Inject(method = "tickEntity", at = @At("HEAD"))
     //#endif
     private void confluxmap$beginEntity(final Entity entity, final CallbackInfo ci) {
+        if (confluxmap$entityDepth++ != 0) return;
         final var samples = ChunkTimingService.samples((ServerWorld) (Object) this);
         confluxmap$entityStart = 0;
         if (samples != null) {
@@ -56,10 +64,14 @@ public abstract class ServerWorldTimingMixin {
     @Inject(method = "tickEntity", at = @At("RETURN"))
     //#endif
     private void confluxmap$endEntity(final Entity entity, final CallbackInfo ci) {
-        if (confluxmap$entityStart == 0) return;
+        if (--confluxmap$entityDepth > 0) return;
+        confluxmap$entityDepth = 0;
+        final long start = confluxmap$entityStart;
+        confluxmap$entityStart = 0;
+        if (start == 0) return;
         final var samples = ChunkTimingService.samples((ServerWorld) (Object) this);
         if (samples != null) {
-            samples.record(confluxmap$entityX, confluxmap$entityZ, System.nanoTime() - confluxmap$entityStart);
+            samples.record(confluxmap$entityX, confluxmap$entityZ, System.nanoTime() - start);
         }
     }
 }

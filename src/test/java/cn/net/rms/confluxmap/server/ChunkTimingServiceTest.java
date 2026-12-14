@@ -1,24 +1,69 @@
 package cn.net.rms.confluxmap.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.net.LoadStateSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 final class ChunkTimingServiceTest {
     @Test
-    void combinesWorkPerTickAndFiltersEachViewersSnapshot() {
+    void combinesWorkPerTickAndPreservesIntermittentSpikes() {
         final var samples = new ChunkTimingService.Samples();
-        samples.record(-1, -2, 15_000);
-        samples.record(-1, -2, 5_000);
-        samples.record(-2, -1, 7_000);
         final var first = new LoadStateSubscribeC2S(1, 0, true, -1, -2, -1, -2);
         final var second = new LoadStateSubscribeC2S(2, 0, true, -2, -1, -2, -1);
+        samples.setPendingRegions(new ArrayList<>(List.of(first, second)));
+
+        // Mid-tick subscription before latchTick() must not advance the window.
+        assertFalse(samples.finishTick());
+
+        // Chunk (-1,-2) is active on only 2 of 20 ticks; chunk (-2,-1) on only 1 of 20 ticks.
+        for (int tick = 0; tick < ChunkTimingService.WINDOW; tick++) {
+            samples.latchTick();
+            if (tick == 0) {
+                assertTrue(samples.start(-1, -2) > 0);
+                samples.record(-1, -2, 15_000);
+            }
+            if (tick == 10) {
+                assertTrue(samples.start(-1, -2) > 0);
+                samples.record(-1, -2, 5_000);
+                assertTrue(samples.start(-2, -1) > 0);
+                samples.record(-2, -1, 7_000);
+            }
+            assertEquals(tick == ChunkTimingService.WINDOW - 1, samples.finishTick());
+        }
+
         assertEquals(new TimingSnapshotS2C(1, List.of(new TimingSnapshotS2C.Entry(-1, -2, 1000))),
             samples.snapshot(first));
         assertEquals(new TimingSnapshotS2C(2, List.of(new TimingSnapshotS2C.Entry(-2, -1, 350))),
             samples.snapshot(second));
+    }
+
+    @Test
+    void midWindowPanExcludesNewlyEnteredChunksUntilFullWindowCompletes() {
+        final var samples = new ChunkTimingService.Samples();
+        final var initial = new LoadStateSubscribeC2S(1, 0, true, 0, 0, 0, 0);
+        final var panned = new LoadStateSubscribeC2S(2, 0, true, 0, 0, 1, 0);
+        samples.setPendingRegions(new ArrayList<>(List.of(initial)));
+
+        for (int tick = 0; tick < ChunkTimingService.WINDOW; tick++) {
+            if (tick == 10) {
+                samples.setPendingRegions(new ArrayList<>(List.of(panned)));
+            }
+            samples.latchTick();
+            if (samples.start(0, 0) > 0) samples.record(0, 0, 2_000);
+            if (samples.start(1, 0) > 0) samples.record(1, 0, 4_000);
+            assertEquals(tick == ChunkTimingService.WINDOW - 1, samples.finishTick());
+        }
+
+        // Chunk (0,0) was covered all 20 ticks; chunk (1,0) entered halfway through and is withheld.
+        assertEquals(
+            new TimingSnapshotS2C(2, List.of(new TimingSnapshotS2C.Entry(0, 0, 2_000))),
+            samples.snapshot(panned)
+        );
     }
 }

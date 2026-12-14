@@ -155,10 +155,10 @@ final class MapLoadStateOverlay {
             int end = start + 1;
             while (end <= r && outline.extent(end) == extent) end++;
             final float length = (end - start) * size;
-            GuiShapes.fillRect(draw.matrices(), x + start * size, y - extent * size - 1, length, 2, color);
-            GuiShapes.fillRect(draw.matrices(), x + start * size, y + (extent + 1) * size - 1, length, 2, color);
-            GuiShapes.fillRect(draw.matrices(), x - extent * size - 1, y + start * size, 2, length, color);
-            GuiShapes.fillRect(draw.matrices(), x + (extent + 1) * size - 1, y + start * size, 2, length, color);
+            GuiShapes.fillRect(draw.matrices(), x + start * size - 1, y - extent * size - 1, length + 2, 2, color);
+            GuiShapes.fillRect(draw.matrices(), x + start * size - 1, y + (extent + 1) * size - 1, length + 2, 2, color);
+            GuiShapes.fillRect(draw.matrices(), x - extent * size - 1, y + start * size - 1, 2, length + 2, color);
+            GuiShapes.fillRect(draw.matrices(), x + (extent + 1) * size - 1, y + start * size - 1, 2, length + 2, color);
             start = end;
         }
     }

@@ -22,6 +22,8 @@ public abstract class BlockEntityTimingMixin {
 
     @Inject(method = "tick", at = @At("HEAD"))
     private void confluxmap$beginTick(final CallbackInfo ci) {
+        confluxmap$start = 0;
+        if (blockEntity.isRemoved() || !blockEntity.hasWorld()) return;
         if (blockEntity.getWorld() instanceof final ServerWorld world) {
             final var samples = ChunkTimingService.samples(world);
             if (samples != null) {

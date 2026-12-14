@@ -38,7 +38,7 @@
   "confluxmap.map.display_mode.chunk_load_state": "加载等级",
   "confluxmap.map.display_mode.biome": "群系",
   "confluxmap.map.display_mode.biome_disabled_by_server": "%s · 此服务器已禁用群系地图",
-  "confluxmap.map.load_state.display": "显示精度：%s",
+  "confluxmap.map.load_state.display": "显示内容：%s",
   "confluxmap.map.load_state.both": "全部",
   "confluxmap.map.load_state.distance": "仅视距",
   "confluxmap.map.load_state.levels": "仅加载等级",
