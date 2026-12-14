@@ -185,10 +185,9 @@ public final class TileService {
     public void onSessionChanged(final SessionGuard.Session session) {
         pyramid.clearDemand(DemandRegistry.FULLSCREEN);
         pyramid.clearDemand(DemandRegistry.MINIMAP);
-        // The dead world's nodes stop existing: a compose of theirs can never land, so a
-        // surviving node would be re-dispatched on every demand refresh and hold the plane's
-        // idle judgment open forever.
-        pyramid.forgetWorldsOtherThan(session.world());
+        // Every session has its own tile identity (including timeline snapshots in the same world),
+        // so stale nodes, uploadQueued flags, and in-flight compose entries must not survive.
+        pyramid.clearAll();
         // The dead session's running compositions stop counting against admission at once;
         // their workers drop their results on the way out.
         scheduler.abandonRunning();

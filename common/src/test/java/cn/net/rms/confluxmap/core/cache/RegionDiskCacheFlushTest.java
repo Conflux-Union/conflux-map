@@ -265,6 +265,105 @@ class RegionDiskCacheFlushTest {
         assertTrue(Files.isRegularFile(savedRegion), "snapshot must contain the dirty region even after session rotation");
     }
 
+    @Test
+    void sessionEndFlushPreservesDiskChunkEvenIfQueuedLoadWasSkippedBySessionRotation() throws Exception {
+        final Path root = tempDir.resolve("cache-skipped-load");
+        final var logger = LogManager.getLogger("skipped-load-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+
+        // First session persists chunk (0,0) at y=64.
+        putChunk(0, 0, session.token(), (short) 64);
+        cache.onSessionChanged(new SessionGuard.Session(TOKEN + 1, session.world(), session.dimension()));
+        executors.io().submit(() -> {}).get();
+
+        // Second session captures chunk (1,0) at y=90, blocks IO, queues region load, then rotates session.
+        final var second = new SessionGuard.Session(TOKEN + 1, session.world(), session.dimension());
+        putChunk(1, 0, second.token(), (short) 90);
+        final CountDownLatch ioStarted = new CountDownLatch(1);
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        executors.io().execute(() -> {
+            ioStarted.countDown();
+            try {
+                releaseIo.await(5, TimeUnit.SECONDS);
+            } catch (final InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(ioStarted.await(5, TimeUnit.SECONDS));
+        cache.current().ensureRegionLoaded(MapLayer.SURFACE.type(), 0, 0);
+        // Session rotates before drainRegionLoads runs: loadRegion sees stale token and skips merging (0,0),
+        // yet flushAllOnSessionEnd runs right after and must still preserve (0,0) from disk.
+        cache.onSessionChanged(new SessionGuard.Session(TOKEN + 2, session.world(), DimensionId.NETHER));
+        releaseIo.countDown();
+        executors.io().submit(() -> {}).get();
+
+        final var verifyWorlds = new MapWorldService();
+        final var verifyTiles = new TileService(verifyWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var verifyCache = new RegionCacheService(root, verifyWorlds, executors, verifyTiles, logger, true);
+        verifyCache.onSessionChanged(new SessionGuard.Session(TOKEN + 3, session.world(), DimensionId.OVERWORLD));
+        verifyCache.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertEquals((short) 64, verifyWorlds.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0));
+        assertEquals((short) 90, verifyWorlds.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(16, 0));
+    }
+
+    @Test
+    void flushMergeDoesNotLetLowerPriorityImportedChunkOverwriteDiskRealLiveChunk() throws Exception {
+        final Path root = tempDir.resolve("cache-priority-merge");
+        final var logger = LogManager.getLogger("priority-merge-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+
+        // Persist REAL_LIVE chunk (0,0) at y=100.
+        putChunk(0, 0, session.token(), (short) 100, SampleSource.REAL_LIVE);
+        cache.onSessionChanged(new SessionGuard.Session(TOKEN + 1, session.world(), session.dimension()));
+        executors.io().submit(() -> {}).get();
+
+        // Next session writes lower-priority IMPORTED chunk (0,0) at y=50 before disk load runs.
+        putChunk(0, 0, TOKEN + 1, (short) 50, SampleSource.IMPORTED);
+        final List<Long> saved = cache.saveSnapshot(session.world()).join();
+        assertEquals(1, saved.size());
+
+        final var archive = new MapWorldService();
+        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
+        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        browser.browseSnapshot(new SessionGuard.Session(TOKEN + 2, session.world(), session.dimension()), saved.get(0));
+        browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertEquals(
+            (short) 100,
+            archive.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0),
+            "lower-priority IMPORTED chunk must not overwrite higher-priority REAL_LIVE chunk on disk"
+        );
+    }
+
+    @Test
+    void sameWorldSessionChangeClearsQueuedTileUploadsSoPendingWorkReturnsFalse() throws Exception {
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        tiles.onSessionChanged(session);
+        putChunk(0, 0, session.token(), (short) 70);
+        tiles.markRegionsStored(
+            session.token(), session.dimension(), MapLayer.SURFACE, List.of(new TileService.RegionUnit(0, 0))
+        );
+        tiles.requestTile(new cn.net.rms.confluxmap.core.model.TileKey(
+            session.world(), session.dimension(), MapLayer.SURFACE.cacheId(), 0, 0, 0
+        ));
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!tiles.hasPendingWork() && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        // Wait briefly for the worker to publish an un-drained upload into UploadMailbox.
+        Thread.sleep(50);
+
+        // Rotate to a new session token in the SAME world (timeline snapshot switch).
+        tiles.onSessionChanged(new SessionGuard.Session(TOKEN + 1, session.world(), session.dimension()));
+        assertFalse(
+            tiles.hasPendingWork(),
+            "same-world session switch must clear stale uploadQueued flags so timeline playback never stalls"
+        );
+    }
+
     private void putChunk(final int chunkX, final int chunkZ) {
         putChunk(chunkX, chunkZ, TOKEN, (short) 64);
     }
@@ -274,6 +373,16 @@ class RegionDiskCacheFlushTest {
     }
 
     private void putChunk(final int chunkX, final int chunkZ, final long sessionToken, final short height) {
+        putChunk(chunkX, chunkZ, sessionToken, height, SampleSource.REAL_LIVE);
+    }
+
+    private void putChunk(
+        final int chunkX,
+        final int chunkZ,
+        final long sessionToken,
+        final short height,
+        final SampleSource source
+    ) {
         final short[] surfaceY = new short[ChunkSnapshot.COLUMNS];
         Arrays.fill(surfaceY, height);
         final String[] biomeId = new String[ChunkSnapshot.COLUMNS];
@@ -288,7 +397,7 @@ class RegionDiskCacheFlushTest {
                 surfaceY, biomeId, new byte[ChunkSnapshot.COLUMNS],
                 color, color, new int[ChunkSnapshot.COLUMNS], kind,
                 new byte[ChunkSnapshot.COLUMNS]),
-            SampleSource.REAL_LIVE
+            source
         );
     }
 

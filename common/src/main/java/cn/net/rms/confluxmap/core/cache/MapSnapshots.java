@@ -2,14 +2,13 @@ package cn.net.rms.confluxmap.core.cache;
 
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
+import cn.net.rms.confluxmap.core.util.AtomicFiles;
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
 import java.util.stream.Stream;
@@ -81,7 +80,7 @@ final class MapSnapshots {
             while (Files.exists(at(timestamp))) {
                 timestamp++;
             }
-            moveAtomicOrPlain(staging, at(timestamp));
+            AtomicFiles.moveAtomicOrPlain(staging, at(timestamp));
             return timestamp;
         } catch (final Throwable failure) {
             primary = failure;
@@ -107,7 +106,7 @@ final class MapSnapshots {
         // A failed cleanup must never expose a partially deleted map for playback.
         final Path retired = Files.createTempDirectory(directory, ".deleting-");
         Files.delete(retired);
-        moveAtomicOrPlain(target, retired);
+        AtomicFiles.moveAtomicOrPlain(target, retired);
         removeTree(retired);
     }
 
@@ -130,14 +129,6 @@ final class MapSnapshots {
                 });
         } catch (final IOException ignored) {
             // Best-effort listing; caller handles real IO failures.
-        }
-    }
-
-    private static void moveAtomicOrPlain(final Path from, final Path to) throws IOException {
-        try {
-            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
-        } catch (final AtomicMoveNotSupportedException e) {
-            Files.move(from, to);
         }
     }
 
