@@ -32,6 +32,19 @@ public final class MinecraftAccess {
         //#endif
     }
 
+    /** Effective chunk render distance after server-side clamping on all supported MC versions. */
+    public static int effectiveRenderDistance(final MinecraftClient client, final int serverViewDistance) {
+        //#if MC>=260100
+        //$$ return client.options.getEffectiveRenderDistance();
+        //#elseif MC>=12000
+        //$$ return client.options.getClampedViewDistance();
+        //#elseif MC>=11800
+        //$$ return client.options.getViewDistance();
+        //#else
+        return Math.min(viewDistance(client), serverViewDistance > 0 ? serverViewDistance : Integer.MAX_VALUE);
+        //#endif
+    }
+
     /** The client's selected language code (e.g. {@code "zh_cn"}). */
     public static String language(final MinecraftClient client) {
         //#if MC>=260100

@@ -16,6 +16,7 @@ import cn.net.rms.confluxmap.core.net.FlatBaselineS2C;
 import cn.net.rms.confluxmap.core.net.HelloC2S;
 import cn.net.rms.confluxmap.core.net.HelloPolicyS2C;
 import cn.net.rms.confluxmap.core.net.LoadStateSubscribeC2S;
+import cn.net.rms.confluxmap.core.net.TimingSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.MapFullSyncManifestS2C;
 import cn.net.rms.confluxmap.core.net.MapSyncCapability;
 import cn.net.rms.confluxmap.core.net.MapRegionSyncSubscribeC2S;
@@ -95,6 +96,7 @@ public final class ServerNetworking {
             malformedStrikes.remove(uuid);
             mutedPlayers.remove(uuid);
             peerSessions.remove(uuid);
+            companion.chunkTimings().remove(uuid);
             biomeLangRequests.remove(uuid);
             final RegionSummaryService summaries = companion.summaries();
             if (summaries != null) {
@@ -143,6 +145,18 @@ public final class ServerNetworking {
                 handleHello(server, player, hello);
             } else if (msg instanceof final MapViewReqC2S req) {
                 handleMapViewReq(server, player, req, payload.length);
+            } else if (msg instanceof final TimingSubscribeC2S req) {
+                if (session != null && session.supports(MapSyncCapability.CHUNK_TIMINGS)) {
+                    final UUID id = player.getUuid();
+                    server.execute(() -> {
+                        if (peerSessions.get(id) != session) return;
+                        companion.chunkTimings().subscribe(server, id, req.viewport(),
+                            () -> companion.isEnabled() && peerSessions.get(id) == session
+                                && server.getPlayerManager().getPlayer(id) == player
+                                && MinecraftAccess.hasPermission(player, 2),
+                            snapshot -> sendNegotiated(player, session, snapshot));
+                    });
+                }
             } else if (msg instanceof final LoadStateSubscribeC2S req) {
                 handleLoadStateSubscribe(server, player, req);
             } else if (msg instanceof final MapSyncSubscribeC2S req) {
@@ -305,7 +319,7 @@ public final class ServerNetworking {
             return;
         }
         final MapSyncProtocol.ServerHandshake handshake = MapSyncProtocol.acceptClient(
-            hello, ConfluxMapMod.getVersion(), PredictorVersion.full()
+            hello, ConfluxMapMod.getVersion(), PredictorVersion.full(), MinecraftAccess.hasPermission(player, 2)
         );
         final NegotiatedMapSync session = handshake.session();
         companion.summaries().remove(player.getUuid());

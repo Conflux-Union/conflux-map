@@ -33,8 +33,16 @@ The world map provides three layers — **map**, **biome**, and **load level** �
 - **Waypoints & Structures**: Toggle structure icons, nether portals, end gateways, and map screenshots independently. Waypoint photos get a map entry when **Show photos at waypoints** is on (see [Waypoints](waypoints.md)).
 - **View**: Toggle the real-map coverage highlight, the chunk grid, and the load-level layer. Right-click and drag a box on the map to show the chunk grid temporarily.
 
+In **Load Levels**, use **Display** to show both overlays (default), render distance alone, or load levels alone. The cyan outline follows your render distance. Without server load data only the outline is available.
+
 !!! tip "Real Map Coverage"
     The coverage highlight marks terrain the client has actually seen — predicted terrain never counts as covered. Choose **Dim Prediction and Blank Areas** or a **white solid-and-dashed outline**, and dim the unexplored underlay further with **Prediction and Blank Area Brightness** (0–100%); real terrain always keeps its own brightness.
+
+## Chunk performance
+
+Enable **Chunk performance** in **View** and zoom in to read average milliseconds per game tick directly on each chunk. The map updates every 20 ticks. Green changes to yellow at 0.1 ms, orange at 0.5 ms and red at 1 ms. Numbers disappear when they no longer fit. Transparent chunks have no samples. Pan to center the area of interest.
+
+Singleplayer works locally. Multiplayer requires a compatible Fabric companion and permission level 2 or higher. Turning the overlay off, selecting Load Levels, opening Map Timeline, or leaving the map ends the subscription.
 
 ## Map timeline
 

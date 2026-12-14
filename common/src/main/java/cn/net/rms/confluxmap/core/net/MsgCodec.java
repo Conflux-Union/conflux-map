@@ -80,6 +80,19 @@ public final class MsgCodec {
                 encodeErrorS2C(out, m);
             } else if (msg instanceof final FlatBaselineS2C m) {
                 encodeFlatBaselineS2C(out, m, carriesTopMaterial(negotiated, MapSyncCapability.FLAT_BASELINE));
+            } else if (msg instanceof final TimingSubscribeC2S m) {
+                validateTimingViewport(m.viewport());
+                encodeLoadStateSubscribeC2S(out, m.viewport());
+            } else if (msg instanceof final TimingSnapshotS2C m) {
+                validateTimingCount(m.entries().size());
+                out.writeInt(m.subscriptionId());
+                out.writeShort(m.entries().size());
+                for (final TimingSnapshotS2C.Entry entry : m.entries()) {
+                    out.writeInt(entry.chunkX());
+                    out.writeInt(entry.chunkZ());
+                    if (entry.nanosPerTick() < 0) throw new ProtoException("negative chunk timing");
+                    out.writeInt(entry.nanosPerTick());
+                }
             } else if (msg instanceof final LoadStateSubscribeC2S m) {
                 encodeLoadStateSubscribeC2S(out, m);
             } else if (msg instanceof final LoadStateDeltaS2C m) {
@@ -679,6 +692,12 @@ public final class MsgCodec {
                 case Proto.MSG_ERROR_S2C -> decodeErrorS2C(in);
                 case Proto.MSG_FLAT_BASELINE_S2C -> decodeFlatBaselineS2C(
                     in, carriesTopMaterial(negotiated, MapSyncCapability.FLAT_BASELINE));
+                case Proto.MSG_TIMING_SUBSCRIBE_C2S -> {
+                    final LoadStateSubscribeC2S viewport = decodeLoadStateSubscribeC2S(in);
+                    validateTimingViewport(viewport);
+                    yield new TimingSubscribeC2S(viewport);
+                }
+                case Proto.MSG_TIMING_SNAPSHOT_S2C -> decodeTimingSnapshot(in);
                 case Proto.MSG_LOAD_STATE_SUBSCRIBE_C2S -> decodeLoadStateSubscribeC2S(in);
                 case Proto.MSG_LOAD_STATE_DELTA_S2C -> decodeLoadStateDeltaS2C(in);
                 case Proto.MSG_MAP_SYNC_SUBSCRIBE_C2S -> decodeMapSyncSubscribeC2S(in);
@@ -1011,6 +1030,38 @@ public final class MsgCodec {
             )));
         }
         return new QuadraLayoutS2C(entries);
+    }
+
+    private static void validateTimingViewport(final LoadStateSubscribeC2S viewport) throws ProtoException {
+        if (!viewport.active()) {
+            return;
+        }
+        if ((long) viewport.maxChunkX() - viewport.minChunkX() >= TimingSubscribeC2S.MAX_SIDE
+            || (long) viewport.maxChunkZ() - viewport.minChunkZ() >= TimingSubscribeC2S.MAX_SIDE) {
+            throw new ProtoException("timing viewport too large");
+        }
+    }
+
+    private static void validateTimingCount(final int count) throws ProtoException {
+        if (count > TimingSubscribeC2S.MAX_SIDE * TimingSubscribeC2S.MAX_SIDE) {
+            throw new ProtoException("too many chunk timings");
+        }
+    }
+
+    private static TimingSnapshotS2C decodeTimingSnapshot(final DataInputStream in)
+        throws IOException, ProtoException {
+        final int id = in.readInt();
+        final int count = in.readUnsignedShort();
+        validateTimingCount(count);
+        final List<TimingSnapshotS2C.Entry> entries = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            final TimingSnapshotS2C.Entry entry = new TimingSnapshotS2C.Entry(
+                in.readInt(), in.readInt(), in.readInt()
+            );
+            if (entry.nanosPerTick() < 0) throw new ProtoException("negative chunk timing");
+            entries.add(entry);
+        }
+        return new TimingSnapshotS2C(id, entries);
     }
 
     private static LoadStateSubscribeC2S decodeLoadStateSubscribeC2S(

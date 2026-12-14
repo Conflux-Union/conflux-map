@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.server;
 
+import cn.net.rms.confluxmap.compat.Dimensions;
 import cn.net.rms.confluxmap.core.net.ChunkLoadStatePublisher;
 import cn.net.rms.confluxmap.core.net.LoadStateDeltaS2C;
 import cn.net.rms.confluxmap.core.net.LoadStateSubscribeC2S;
@@ -57,7 +58,7 @@ public final class ChunkLoadStateService {
         final LoadedKey key = new LoadedKey(world, chunkX(pos), chunkZ(pos));
         loadedChunks.remove(key);
         levelCheckQueue.remove(key);
-        final int dimIndex = worldIndex(world.getServer(), world);
+        final int dimIndex = Dimensions.indexOf(world.getServer(), world);
         if (dimIndex >= 0) {
             publisher.remove(dimIndex, key.chunkX(), key.chunkZ());
         }
@@ -74,7 +75,7 @@ public final class ChunkLoadStateService {
             remove(playerId);
             return true;
         }
-        if (worldAt(server, request.dimIndex()) == null) {
+        if (Dimensions.worldAt(server, request.dimIndex()) == null) {
             return false;
         }
         publisher.subscribe(playerId, request);
@@ -137,7 +138,7 @@ public final class ChunkLoadStateService {
     }
 
     private void refresh(final LoadedKey key, final ChunkPos pos) {
-        final int dimIndex = worldIndex(key.world().getServer(), key.world());
+        final int dimIndex = Dimensions.indexOf(key.world().getServer(), key.world());
         if (dimIndex < 0) {
             return;
         }
@@ -145,30 +146,6 @@ public final class ChunkLoadStateService {
             state -> publisher.update(dimIndex, key.chunkX(), key.chunkZ(), state.level(), state.band()),
             () -> publisher.remove(dimIndex, key.chunkX(), key.chunkZ())
         );
-    }
-
-    private static ServerWorld worldAt(final MinecraftServer server, final int targetIndex) {
-        if (targetIndex < 0) {
-            return null;
-        }
-        int index = 0;
-        for (final ServerWorld world : server.getWorlds()) {
-            if (index++ == targetIndex) {
-                return world;
-            }
-        }
-        return null;
-    }
-
-    private static int worldIndex(final MinecraftServer server, final ServerWorld target) {
-        int index = 0;
-        for (final ServerWorld world : server.getWorlds()) {
-            if (world == target) {
-                return index;
-            }
-            index++;
-        }
-        return -1;
     }
 
     private static int chunkX(final ChunkPos pos) {

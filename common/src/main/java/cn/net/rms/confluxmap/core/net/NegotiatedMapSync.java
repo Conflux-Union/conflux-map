@@ -113,6 +113,8 @@ public final class NegotiatedMapSync {
     private void requireCapability(final int typeId) throws ProtoException {
         final MapSyncCapability required = switch (typeId) {
             case Proto.MSG_FLAT_BASELINE_S2C -> MapSyncCapability.FLAT_BASELINE;
+            case Proto.MSG_TIMING_SUBSCRIBE_C2S, Proto.MSG_TIMING_SNAPSHOT_S2C ->
+                MapSyncCapability.CHUNK_TIMINGS;
             case Proto.MSG_LOAD_STATE_SUBSCRIBE_C2S, Proto.MSG_LOAD_STATE_DELTA_S2C ->
                 MapSyncCapability.LOAD_STATE;
             case Proto.MSG_MAP_SYNC_SUBSCRIBE_C2S, Proto.MSG_MAP_INVALIDATE_S2C ->

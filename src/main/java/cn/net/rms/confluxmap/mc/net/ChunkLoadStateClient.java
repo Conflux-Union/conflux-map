@@ -262,12 +262,7 @@ public final class ChunkLoadStateClient {
         if (server != null) {
             return ConfluxMapMod.companion().localLoadStateDimension(server, dimension);
         }
-        for (int i = 0; i < companion.policy().dims().size(); i++) {
-            if (dimension.toString().equals(companion.policy().dims().get(i).dimId())) {
-                return i;
-            }
-        }
-        return -1;
+        return companion.dimensionIndex(dimension);
     }
 
     private int send(final LoadStateSubscribeC2S request) {

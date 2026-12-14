@@ -14,6 +14,7 @@ import cn.net.rms.confluxmap.core.net.QuadraLayoutS2C;
 import cn.net.rms.confluxmap.core.net.HelloC2S;
 import cn.net.rms.confluxmap.core.net.HelloPolicyS2C;
 import cn.net.rms.confluxmap.core.net.LoadStateDeltaS2C;
+import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
 import cn.net.rms.confluxmap.core.net.MapCapabilitiesS2C;
 import cn.net.rms.confluxmap.core.net.MapCompatibilityS2C;
 import cn.net.rms.confluxmap.core.net.MapFullSyncManifestS2C;
@@ -54,6 +55,7 @@ public final class ClientNetworking {
     private final CompanionSession session;
     private volatile MapSyncClient mapSync;
     private volatile ChunkLoadStateClient chunkLoadStates;
+    private volatile ChunkTimingClient chunkTimings;
     private volatile ServerPlayerRadarState playerRadar;
 
     public ClientNetworking(final CompanionSession session) {
@@ -72,6 +74,10 @@ public final class ClientNetworking {
 
     public void bindChunkLoadStates(final ChunkLoadStateClient chunkLoadStates) {
         this.chunkLoadStates = chunkLoadStates;
+    }
+
+    public void bindChunkTimings(final ChunkTimingClient chunkTimings) {
+        this.chunkTimings = chunkTimings;
     }
 
     public void bindPlayerRadar(final ServerPlayerRadarState playerRadar) {
@@ -134,6 +140,11 @@ public final class ClientNetworking {
             if (sync != null) {
                 sync.onRegionInvalidation(invalidation);
             }
+        } else if (msg instanceof final TimingSnapshotS2C snapshot) {
+            final ChunkTimingClient timings = chunkTimings;
+            if (timings != null) {
+                timings.accept(snapshot);
+            }
         } else if (msg instanceof final LoadStateDeltaS2C delta) {
             final ChunkLoadStateClient loadStates = chunkLoadStates;
             if (loadStates != null) {
@@ -172,6 +183,10 @@ public final class ClientNetworking {
             final ClientPlayNetworkHandler current = client.getNetworkHandler();
             if (current != null && current != handler) {
                 return;
+            }
+            final ChunkTimingClient timings = chunkTimings;
+            if (timings != null) {
+                timings.resetOnDisconnect();
             }
             session.reset();
             final MapSyncClient sync = mapSync;

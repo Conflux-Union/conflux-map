@@ -124,7 +124,9 @@ final class MapExportSelectionController {
     ) {
         final SessionGuard.Session session = screen.viewSession();
         final MapLayer layer = screen.viewLayer();
-        final boolean biome = screen.displayMode() == FullscreenDisplayMode.BIOME;
+        final FullscreenDisplayMode mode = screen.loadStateMode() && !screen.loadStateOverlay.showLevels()
+            ? FullscreenDisplayMode.TERRAIN : screen.displayMode();
+        final boolean biome = mode == FullscreenDisplayMode.BIOME;
         final boolean prediction = screen.predictionActive(layer, session, biome);
         final AnnotationStore annotations = screen.viewAnnotationStore();
         return new MapExportRequest(
@@ -132,14 +134,14 @@ final class MapExportSelectionController {
             layer,
             bounds,
             resolution,
-            screen.displayMode(),
+            mode,
             prediction,
             screen.predictionTiles.viewMode(),
             0xFFFFFFFF,
             BACKGROUND_COLOR,
             screen.config.dynamicLighting,
             screen.daylightModel.factor(),
-            screen.displayMode() == FullscreenDisplayMode.CHUNK_LOAD_STATE
+            mode == FullscreenDisplayMode.CHUNK_LOAD_STATE
                 ? new MapExportLoadState(screen.chunkLoadStates.snapshot().entries())
                 : MapExportLoadState.empty()
         ).withAnnotations(
