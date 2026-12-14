@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.core.config;
 
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.loadstate.ChunkLoadDetailMode;
+import cn.net.rms.confluxmap.core.loadstate.ChunkLoadDisplay;
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.portal.PortalKind;
 import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
@@ -284,6 +285,7 @@ public final class ConfluxConfig {
     /** Last requested fullscreen base plane; unavailable server-authoritative modes fall back safely. */
     public FullscreenDisplayMode fullscreenDisplayMode = FullscreenDisplayMode.TERRAIN;
     /** Local presentation choice for server chunk levels. */
+    public ChunkLoadDisplay chunkLoadDisplay = ChunkLoadDisplay.BOTH;
     public ChunkLoadDetailMode chunkLoadDetailMode = ChunkLoadDetailMode.BANDS;
 
     /** cave-nether-layers.md §1/§6: manual pin, or AUTO for the per-dimension automatic detection. */
@@ -534,6 +536,7 @@ public final class ConfluxConfig {
         c.annotationsOnHud = annotationsOnHud;
         c.annotationEraserSize = annotationEraserSize;
         c.fullscreenDisplayMode = fullscreenDisplayMode;
+        c.chunkLoadDisplay = chunkLoadDisplay;
         c.chunkLoadDetailMode = chunkLoadDetailMode;
         c.layerOverride = layerOverride;
         c.showLayerIndicator = showLayerIndicator;
@@ -825,6 +828,9 @@ public final class ConfluxConfig {
         }
         if (fullscreenDisplayMode == null) {
             fullscreenDisplayMode = FullscreenDisplayMode.TERRAIN;
+        }
+        if (chunkLoadDisplay == null) {
+            chunkLoadDisplay = ChunkLoadDisplay.BOTH;
         }
         if (chunkLoadDetailMode == null) {
             chunkLoadDetailMode = ChunkLoadDetailMode.BANDS;

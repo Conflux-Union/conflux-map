@@ -18,6 +18,18 @@ public final class AtomicFiles {
     }
 
     /**
+     * Moves {@code source} to {@code target} without replacing an existing target.
+     * The move is atomic where the filesystem supports it and plain otherwise.
+     */
+    public static void moveAtomicOrPlain(final Path source, final Path target) throws IOException {
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (final AtomicMoveNotSupportedException e) {
+            Files.move(source, target);
+        }
+    }
+
+    /**
      * Moves {@code temporary} onto {@code file}, replacing any existing file.
      * The move is atomic where the filesystem supports it and plain otherwise.
      */

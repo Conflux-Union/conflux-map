@@ -66,6 +66,34 @@ public final class RegionFileCodec {
     private RegionFileCodec() {
     }
 
+    /** Copies one 16x16 chunk's table entry and all 10 column planes from {@code source} into {@code target}. */
+    public static void copyChunkColumns(
+        final RegionData source,
+        final RegionData target,
+        final int chunkLocalX,
+        final int chunkLocalZ
+    ) {
+        final int chunkIndex = chunkLocalZ * RegionColumns.CHUNKS + chunkLocalX;
+        target.chunkSourceOrdinal()[chunkIndex] = source.chunkSourceOrdinal()[chunkIndex];
+        target.chunkUpdateEpochSeconds()[chunkIndex] = source.chunkUpdateEpochSeconds()[chunkIndex];
+        target.chunkSourceRevision()[chunkIndex] = source.chunkSourceRevision()[chunkIndex];
+        final int baseX = chunkLocalX * 16;
+        final int baseZ = chunkLocalZ * 16;
+        for (int z = 0; z < 16; z++) {
+            final int row = (baseZ + z) * RegionColumns.SIZE + baseX;
+            System.arraycopy(source.surfaceY(), row, target.surfaceY(), row, 16);
+            System.arraycopy(source.biomeId(), row, target.biomeId(), row, 16);
+            System.arraycopy(source.fluidDepth(), row, target.fluidDepth(), row, 16);
+            System.arraycopy(source.kind(), row, target.kind(), row, 16);
+            System.arraycopy(source.baseArgb(), row, target.baseArgb(), row, 16);
+            System.arraycopy(source.xaeroBaseArgb(), row, target.xaeroBaseArgb(), row, 16);
+            System.arraycopy(source.biomeTint(), row, target.biomeTint(), row, 16);
+            System.arraycopy(source.overlayArgb(), row, target.overlayArgb(), row, 16);
+            System.arraycopy(source.xaeroOverlayArgb(), row, target.xaeroOverlayArgb(), row, 16);
+            System.arraycopy(source.light(), row, target.light(), row, 16);
+        }
+    }
+
     /** Corrupt, foreign, or version/coordinate-mismatched region file. Callers should quarantine and treat as empty. */
     public static final class RegionFileException extends Exception {
         public RegionFileException(final String message) {

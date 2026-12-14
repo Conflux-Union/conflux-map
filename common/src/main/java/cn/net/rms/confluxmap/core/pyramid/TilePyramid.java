@@ -182,6 +182,24 @@ public final class TilePyramid {
     }
 
     /**
+     * Full session teardown: cancels every queued tile, drops every tracked node, and clears
+     * stale {@code uploadQueued} / {@code composing} flags even when the next session shares the
+     * same {@link WorldIdentity} (for example switching timeline snapshots or dimensions).
+     */
+    public void clearAll() {
+        synchronized (this) {
+            for (final TileNode node : nodes.values()) {
+                node.demand = 0;
+                node.uploadQueued = false;
+                scheduler.cancelIfQueued(node);
+            }
+            nodes.clear();
+            composing.clear();
+            slotDemands.clear();
+        }
+    }
+
+    /**
      * Session teardown's demand half: drops every node of every world other than {@code current},
      * with its per-slot demand bits. A dead session's node must not survive as
      * tracked or demanded work: its composition can never land (the source's own session precheck
@@ -453,6 +471,21 @@ public final class TilePyramid {
                 }
             }
             return keys;
+        }
+    }
+
+    /** Returns true when any tile has queued, composing, or pending-upload work. */
+    public boolean hasPendingWork() {
+        synchronized (this) {
+            if (!composing.isEmpty()) {
+                return true;
+            }
+            for (final TileNode node : nodes.values()) {
+                if (node.work != TileNode.Work.IDLE || node.uploadQueued) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 

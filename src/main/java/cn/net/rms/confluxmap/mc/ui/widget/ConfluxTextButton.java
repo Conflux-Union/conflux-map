@@ -266,6 +266,13 @@ public class ConfluxTextButton extends ButtonWidget {
         //#endif
     }
 
+    //#if MC<11904
+    /** Clears ClickableWidget's internal focus flag even if this button became inactive or hidden. */
+    public void clearFocusCompat() {
+        setFocused(false);
+    }
+    //#endif
+
     private static boolean useVanillaButtonStyle() {
         final ConfluxMapClient app = ConfluxMapClient.get();
         return app != null && app.uiResourceTheme() != null

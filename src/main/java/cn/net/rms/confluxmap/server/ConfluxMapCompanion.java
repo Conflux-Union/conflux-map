@@ -51,7 +51,13 @@ public final class ConfluxMapCompanion {
     private volatile UUID instanceId;
     private volatile RegionSummaryService summaries;
     private volatile DatapackLangService datapackLangs;
+    private final ChunkTimingService chunkTimings = new ChunkTimingService();
     private volatile ChunkLoadStateService chunkLoadStates;
+
+    public ChunkTimingService chunkTimings() {
+        return chunkTimings;
+    }
+
     private volatile SharedWaypointService sharedWaypoints;
     private record LocalLoadStates(MinecraftServer server,
         java.util.List<cn.net.rms.confluxmap.core.model.DimensionId> dimensions) {}
@@ -120,6 +126,7 @@ public final class ConfluxMapCompanion {
         ServerLifecycleEvents.SERVER_STARTED.register(this::onServerStarted);
         ServerLifecycleEvents.SERVER_STOPPING.register(this::onServerStopping);
         ServerLifecycleEvents.SERVER_STOPPED.register(this::onServerStopped);
+        ServerTickEvents.START_SERVER_TICK.register(this::onServerTickStart);
         ServerTickEvents.END_SERVER_TICK.register(this::onServerTick);
         //#if MC>=260100
         //$$ ServerChunkEvents.CHUNK_LOAD.register((world, chunk, generated) -> {
@@ -148,8 +155,13 @@ public final class ConfluxMapCompanion {
         ConfluxMapMod.LOGGER.info("[ConfluxMap] companion initialized");
     }
 
+    private void onServerTickStart(final MinecraftServer server) {
+        chunkTimings.beginTick();
+    }
+
     private void onServerTick(final MinecraftServer server) {
         activateIfNeeded(server);
+        chunkTimings.tick();
         final RegionSummaryService current = summaries;
         if (current != null && isEnabled()) {
             current.tick(server);
@@ -224,6 +236,7 @@ public final class ConfluxMapCompanion {
         if (currentWebMap != null) {
             currentWebMap.close();
         }
+        chunkTimings.clear();
         sharedWaypointNetworking.onServerStopping();
         if (!runtime.isActive()) {
             return;

@@ -51,6 +51,9 @@ final class MapTargetSelectors {
     private final FullscreenMapScreen screen;
     private TargetSelector openTargetSelector;
     private int targetDropdownScrollOffset;
+    private int keyboardRow = -1;
+    private int lastDropdownMouseX = Integer.MIN_VALUE;
+    private int lastDropdownMouseY = Integer.MIN_VALUE;
     /** Reveal of the target dropdown; both selectors share it since only one opens at a time. */
     private final PopupReveal reveal = new PopupReveal();
     /** Last dropdown drawn, kept across a close so the fade-out has geometry and rows. */
@@ -73,6 +76,7 @@ final class MapTargetSelectors {
             || (!dropdown.contains(mouseX, mouseY) && !isOverTargetSelector(mouseX, mouseY))) {
             return false;
         }
+        keyboardRow = -1;
         targetDropdownScrollOffset = DropdownScroll.afterWheel(
             targetDropdownScrollOffset,
             amount,
@@ -89,6 +93,9 @@ final class MapTargetSelectors {
     void closeDropdown() {
         openTargetSelector = null;
         targetDropdownScrollOffset = 0;
+        keyboardRow = -1;
+        lastDropdownMouseX = Integer.MIN_VALUE;
+        lastDropdownMouseY = Integer.MIN_VALUE;
         reveal.setOpen(false);
     }
 
@@ -170,7 +177,10 @@ final class MapTargetSelectors {
 
     private void toggleTargetSelector(final TargetSelector selector) {
         openTargetSelector = openTargetSelector == selector ? null : selector;
+        keyboardRow = -1;
         targetDropdownScrollOffset = 0;
+        lastDropdownMouseX = Integer.MIN_VALUE;
+        lastDropdownMouseY = Integer.MIN_VALUE;
         reveal.setOpen(openTargetSelector != null);
     }
 
@@ -300,9 +310,7 @@ final class MapTargetSelectors {
 
     private void selectTargetOption(final Object option) {
         if (isTargetOptionSelected(option)) {
-            openTargetSelector = null;
-            targetDropdownScrollOffset = 0;
-            reveal.setOpen(false);
+            closeDropdown();
             return;
         }
         final SessionGuard.Session viewed = screen.viewSession();
@@ -324,9 +332,34 @@ final class MapTargetSelectors {
                 viewed.world(), (DimensionId) option
             ));
         }
-        openTargetSelector = null;
-        targetDropdownScrollOffset = 0;
-        reveal.setOpen(false);
+        closeDropdown();
+    }
+
+    void cycleDimension() {
+        if (screen.displayMode() != cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode.TERRAIN) return;
+        refreshTargetOptions();
+        final List<DimensionId> options = dimensionOptions();
+        if (options.isEmpty()) return;
+        final int current = options.indexOf(screen.viewSession().dimension());
+        selectTargetOption(options.get((current + 1) % options.size()));
+    }
+
+    /** Dropdown rows are painted directly, so vanilla's focus traversal cannot see them. */
+    boolean navigate(final boolean confirm, final boolean reverse) {
+        final TargetDropdown dropdown = targetDropdown();
+        if (dropdown == null) return false;
+        if (confirm) {
+            if (keyboardRow >= 0 && keyboardRow < dropdown.optionCount()) {
+                selectTargetOption(targetOptions().get(keyboardRow));
+            } else {
+                closeDropdown();
+            }
+        } else {
+            keyboardRow = MapKeyboard.nextIndex(keyboardRow, dropdown.optionCount(), reverse);
+            targetDropdownScrollOffset = Math.max(keyboardRow - dropdown.visibleRows() + 1,
+                Math.min(keyboardRow, targetDropdownScrollOffset));
+        }
+        return true;
     }
 
     void renderTargetDropdown(
@@ -377,6 +410,13 @@ final class MapTargetSelectors {
         final List<?> options,
         final int offset
     ) {
+        if (mouseX != lastDropdownMouseX || mouseY != lastDropdownMouseY) {
+            if (lastDropdownMouseX != Integer.MIN_VALUE) {
+                keyboardRow = -1;
+            }
+            lastDropdownMouseX = mouseX;
+            lastDropdownMouseY = mouseY;
+        }
         draw.fillPopup(
             dropdown.x() - 1,
             dropdown.y() - 1,
@@ -391,9 +431,11 @@ final class MapTargetSelectors {
             }
             final Object option = options.get(optionIndex);
             final int rowY = dropdown.y() + visibleIndex * TARGET_DROPDOWN_ROW_HEIGHT;
-            final boolean hovered = mouseX >= dropdown.x()
-                && mouseX < dropdown.x() + dropdown.width()
-                && mouseY >= rowY && mouseY < rowY + TARGET_DROPDOWN_ROW_HEIGHT;
+            final boolean hovered = keyboardRow >= 0
+                ? optionIndex == keyboardRow
+                : mouseX >= dropdown.x()
+                    && mouseX < dropdown.x() + dropdown.width()
+                    && mouseY >= rowY && mouseY < rowY + TARGET_DROPDOWN_ROW_HEIGHT;
             final boolean selected = isTargetOptionSelected(option);
             draw.fillPopup(
                 dropdown.x(), rowY,

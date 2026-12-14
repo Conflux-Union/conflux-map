@@ -288,6 +288,7 @@ public final class UiResourceTheme {
         mapNativeIcon(icons, "annotation_redo.png");
         mapNativeIcon(icons, "annotation_select.png");
         mapNativeIcon(icons, "annotation_undo.png");
+        mapNativeIcon(icons, "chunk_timings.png");
         mapNativeIcon(icons, "chunk_load_state.png");
         mapNativeIcon(icons, "chunk_load_state_off.png");
         mapNativeIcon(icons, "group_actions.png");
@@ -296,6 +297,7 @@ public final class UiResourceTheme {
         mapNativeIcon(icons, "map_biome_off.png");
         mapNativeIcon(icons, "map_terrain.png");
         mapNativeIcon(icons, "map_import.png");
+        mapNativeIcon(icons, "map_timeline.png");
         mapNativeIcon(icons, "measure.png");
         mapNativeIcon(icons, "end_gateway_visibility.png");
         mapNativeIcon(icons, "map_coordinate_jump.png");

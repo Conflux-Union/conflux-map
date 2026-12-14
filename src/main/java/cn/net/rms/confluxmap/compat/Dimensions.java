@@ -43,6 +43,20 @@ public final class Dimensions {
         return -1;
     }
 
+    /** Resolves a wire dimension index without touching chunk storage. */
+    public static ServerWorld worldAt(final MinecraftServer server, final int targetIndex) {
+        if (targetIndex < 0) {
+            return null;
+        }
+        int index = 0;
+        for (final ServerWorld world : server.getWorlds()) {
+            if (index++ == targetIndex) {
+                return world;
+            }
+        }
+        return null;
+    }
+
     /** Position of {@code world} in {@code server.getWorlds()} iteration order; -1 when absent. */
     public static int indexOf(final MinecraftServer server, final ServerWorld world) {
         int index = 0;

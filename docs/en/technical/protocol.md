@@ -298,6 +298,7 @@ by the client after the session activates:
 | 9 | QUADRA_LAYOUT | 2 | `0x15`; v2 adds `topMaterialId` per flat quadrant |
 | 10 | DATAPACK_BIOME_LANGS | 1 | `0x16`, `0x17` |
 | 11 | FULL_SYNC | 1 | `0x18` |
+| 12 | CHUNK_TIMINGS | 1 | `0x1A`, `0x1B` (Fabric server companion, OP permission level ≥ 2) |
 
 Important: a server that replies **without any selection frame** leaves the client on the
 legacy capability set, which excludes `SERVER_VIEW_DISTANCE`, `SERVER_INSTANCE`,
@@ -355,6 +356,8 @@ Index — direction `C2S` = client→server, `S2C` = server→client:
 | 0x17 | BIOME_LANG | S2C | 10 | datapack biome display names |
 | 0x18 | MAP_FULL_SYNC_MANIFEST | S2C | 11 | full-sync manifest page |
 | 0x19 | FEATURE_RESTRICTIONS | S2C | — | client feature restrictions |
+| 0x1A | TIMING_SUBSCRIBE | C2S | 12 | subscribe/cancel bounded 64×64 chunk tick timing viewport |
+| 0x1B | TIMING_SNAPSHOT | S2C | 12 | 20-tick average per-chunk tick time (ns/tick); `subscriptionId = 0` revokes permission |
 
 ### ERROR (0x06, S2C)
 

@@ -20,7 +20,8 @@ public enum MapSyncCapability {
     /** Datapack biome display names served from the world's packs (0x16/0x17). */
     DATAPACK_BIOME_LANGS(10, 1),
     /** Server-initiated full map sync manifest pages (0x18). */
-    FULL_SYNC(11, 1);
+    FULL_SYNC(11, 1),
+    CHUNK_TIMINGS(12, 1);
 
     private final int id;
     private final int version;

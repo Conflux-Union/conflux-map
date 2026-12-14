@@ -646,8 +646,8 @@ public abstract class ConfluxScreen extends Screen {
     public void setFocused(final Element element) {
         final Element previous = getFocused();
         super.setFocused(element);
-        if (previous != element && previous instanceof TextFieldWidget field) {
-            Widgets.unfocus(field);
+        if (previous != element && previous instanceof ClickableWidget widget) {
+            Widgets.unfocus(widget);
         }
     }
     //#endif

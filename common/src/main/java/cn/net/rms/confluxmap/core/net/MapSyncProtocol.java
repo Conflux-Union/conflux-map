@@ -60,18 +60,29 @@ public final class MapSyncProtocol {
         final String serverModVersion,
         final String serverPredictorVersion
     ) {
+        return acceptClient(hello, serverModVersion, serverPredictorVersion, false);
+    }
+
+    public static ServerHandshake acceptClient(
+        final HelloC2S hello,
+        final String serverModVersion,
+        final String serverPredictorVersion,
+        final boolean allowChunkTimings
+    ) {
         if (hello == null || serverPredictorVersion == null) {
             return disabledServerHandshake();
         }
         final Offer offer = parseOffer(hello.predictorVersion());
         if (offer.caps2()) {
+            final Map<MapSyncCapability, Integer> selected = commonCapabilities(offer.capabilities());
+            if (!allowChunkTimings) selected.remove(MapSyncCapability.CHUNK_TIMINGS);
             final CorrectionProfile profile = highestCommon(offer.correctionProfiles());
             if (profile == null) {
                 final NegotiatedMapSync session = NegotiatedMapSync.server(
                     CorrectionProfile.SOURCE_LIGHT_V2,
                     NegotiatedMapSync.CorrectionMode.DISABLED,
                     "",
-                    commonCapabilities(offer.capabilities())
+                    selected
                 );
                 return new ServerHandshake(
                     session,
@@ -85,7 +96,7 @@ public final class MapSyncProtocol {
                     ? NegotiatedMapSync.CorrectionMode.RESIDUAL
                     : NegotiatedMapSync.CorrectionMode.ABSOLUTE,
                 sameBaseline ? serverPredictorVersion : "",
-                commonCapabilities(offer.capabilities())
+                selected
             );
             return new ServerHandshake(
                 session,
@@ -204,6 +215,7 @@ public final class MapSyncProtocol {
             || typeId == Proto.MSG_ERROR_S2C
             || typeId == Proto.MSG_FLAT_BASELINE_S2C
             || typeId == Proto.MSG_FEATURE_RESTRICTIONS_S2C
+            || typeId == Proto.MSG_TIMING_SNAPSHOT_S2C
             || typeId == Proto.MSG_LOAD_STATE_DELTA_S2C
             || typeId == Proto.MSG_MAP_INVALIDATE_S2C
             || typeId == Proto.MSG_MAP_REGION_PATCH_S2C
@@ -349,6 +361,12 @@ public final class MapSyncProtocol {
             sync && wire && patchLegacy && regionLegacy,
             sync && serverViewDistance
         );
+    }
+
+    private static Map<MapSyncCapability, Integer> withoutTimings() {
+        final Map<MapSyncCapability, Integer> capabilities = MapSyncCapability.all();
+        capabilities.remove(MapSyncCapability.CHUNK_TIMINGS);
+        return capabilities;
     }
 
     private static Map<MapSyncCapability, Integer> legacyCapabilities(
