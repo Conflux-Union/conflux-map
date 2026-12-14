@@ -31,6 +31,25 @@ final class WebMapFeaturesTest {
     @TempDir Path directory;
 
     @Test
+    void webPolicyAndManifestReflectTheReliefSwitch() {
+        WebMapConfig config = new WebMapConfig();
+        try (var features = new WebMapFeatures(config, directory, id -> true, () -> true,
+                Runnable::run, message -> {})) {
+            assertFalse(JsonParser.parseString(WebMapManifest.Presentation.DEFAULT.toJson())
+                .getAsJsonObject().get("allowRelief").getAsBoolean());
+            for (boolean allowed : new boolean[] {false, true, false}) {
+                config.allowRelief = allowed;
+                var policy = JsonParser.parseString(features.policyJson(WebMapManifest.Limits.DEFAULT)).getAsJsonObject();
+                assertEquals(allowed, policy.get("allowRelief").getAsBoolean());
+                var presentation = new WebMapManifest.Presentation("id", "name", config.defaultMode,
+                    false, true, config.allowRelief);
+                assertEquals(allowed, JsonParser.parseString(presentation.toJson())
+                    .getAsJsonObject().get("allowRelief").getAsBoolean());
+            }
+        }
+    }
+
+    @Test
     void revokedOperatorsCannotWriteAndFailedSavesRollBack() {
         final WebMapConfig config = new WebMapConfig();
         config.allowOperatorClientConfig = true;

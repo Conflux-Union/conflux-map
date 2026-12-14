@@ -5,6 +5,39 @@ import {fileURLToPath} from 'node:url';
 import {pathToFileURL} from 'node:url';
 
 const core = await import(pathToFileURL(process.argv[2]));
+const relief = await import(new URL('./relief.js', pathToFileURL(process.argv[2])));
+
+// Non-integral camera zoom must still address an integer source tile.
+assert.equal(core.tileZoomForLeafletZoom(-1.0002712011755754), -1);
+const high = {heights: new Int16Array(256).fill(120), colors: new Uint32Array(256).fill(0xff709040)};
+const flat = {heights: new Int16Array(65536).fill(63), colors: new Uint32Array(65536).fill(0xff307030)};
+for (let lod = 0; lod <= 4; lod++) {
+  const {pixels, picks, top} = relief.raster(flat, lod, high);
+  // A cliff crosses the zero coordinate, the join is not a transparent row.
+  assert.equal(pixels[(top - 1) * 256] >>> 24, 255);
+  assert.equal(picks[(top - 1) * 256], -1);
+  assert.equal(pixels[top * 256], flat.colors[0]);
+  const tile = (x, z) => x === -1 && z === 0 ? {picks, top} : null;
+  assert.equal(relief.pickZ(tile, -1, -(1 << lod), lod), -(1 << lod));
+  assert.equal(relief.pickZ(tile, 10, 0, lod), 0);
+  assert.equal(relief.projectZ(256 << lod, 63), relief.STRIDE << lod);
+}
+const prediction = {
+  heights: new Int32Array(258 * 258).fill(78),
+  canopies: new Int32Array(258 * 258).fill(6),
+  surfaces: new Int32Array(258 * 258)
+};
+prediction.surfaces[259] = 1;
+const colors = flat.colors.slice();
+colors[3] = 0;
+const surface = relief.makeSurface(prediction, {indexes:[2], kinds:[1], heights:[101]}, colors, false);
+assert.equal(relief.surfaceHeight(surface, 0, 0), 62);
+assert.equal(relief.surfaceHeight(surface, 1, 0), 84);
+assert.equal(relief.surfaceHeight(surface, 2, 0), 101);
+assert.equal(relief.surfaceHeight(surface, 3, 0), undefined);
+assert.equal(relief.flatHeight({predicted: prediction}, -255, 0, false), 84);
+assert.equal(relief.flatHeight({authority: {indexes: [0], kinds: [1], heights: [103]}}, 0, 0, false), 103);
+assert.ok(relief.projectZ(0, 101) < relief.projectZ(0, 62));
 
 assert.deepEqual(core.patchAction(core.PATCH_MODE_PARTIAL, 'all'), {
   applyBody: false,
@@ -92,7 +125,7 @@ const english = JSON.parse(await readFile(join(localeDirectory, 'en.json'), 'utf
 const chinese = JSON.parse(await readFile(join(localeDirectory, 'zh-CN.json'), 'utf8'));
 assert.deepEqual(Object.keys(chinese).sort(), Object.keys(english).sort());
 for (const key of [
-  'worldMap', 'mapControls', 'dimension', 'mode', 'modeAll', 'modeGenerated',
+  'worldMap', 'mapControls', 'dimension', 'mode', 'modeAll', 'modeGenerated', 'relief',
   'language', 'connecting', 'connected', 'loadError', 'zoomIn', 'zoomOut',
   'scale', 'entityPanel', 'players', 'noOnlinePlayers', 'goToPlayer'
 ]) {

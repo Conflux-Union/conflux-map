@@ -8,6 +8,8 @@ The server companion serves a built-in browser map at `127.0.0.1:8123` by defaul
 
 ## Browsing
 
+The 26.3 web map opens in flat view. When the server allows it, check **2.5D view** in the toolbar to show terrain relief. The browser uses a fixed north-facing, low-quality view of the surface heights it already receives for your current dimension and region mode.
+
 - **Dimensions & Modes**: Switch dimension and choose which regions are served — all regions or generated regions only (the server can set the default for new visitors).
 - **Center Coordinates**: The lower-left corner shows the current viewport center `X`/`Z`.
 - **Player & Waypoint Search**: Jump the view to an online player or a public waypoint; the server can disable either search.

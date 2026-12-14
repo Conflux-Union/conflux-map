@@ -66,7 +66,8 @@ public final class WebMapFeatures implements AutoCloseable {
             boolean showWaypointImages,
             boolean sharePlayers,
             boolean allowPlayerSearch,
-            boolean allowWaypointSearch) {}
+            boolean allowWaypointSearch,
+            boolean allowRelief) {}
 
     private record ChatRenderKey(long revision, boolean enableChat, boolean showGameChat) {}
 
@@ -267,7 +268,8 @@ public final class WebMapFeatures implements AutoCloseable {
                 cfg.showWaypointImages,
                 cfg.sharePlayers,
                 cfg.allowPlayerSearch,
-                cfg.allowWaypointSearch);
+                cfg.allowWaypointSearch,
+                cfg.allowRelief);
         if (cachedPolicyJson != null && key.equals(cachedPolicyKey)) {
             return cachedPolicyJson;
         }
@@ -278,6 +280,7 @@ public final class WebMapFeatures implements AutoCloseable {
         requestLimits.addProperty("minRequestIntervalMs", limits.minRequestIntervalMs());
         o.add("limits", requestLimits);
         o.addProperty("defaultMode", cfg.defaultMode.name());
+        o.addProperty("allowRelief", cfg.allowRelief);
         o.addProperty("enableChat", cfg.enableChat);
         o.addProperty("allowWebChat", cfg.enableChat && cfg.allowWebChat);
         o.addProperty("showWaypointImages", cfg.showWaypointImages);

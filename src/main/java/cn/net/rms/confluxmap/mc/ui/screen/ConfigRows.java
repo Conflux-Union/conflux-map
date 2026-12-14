@@ -11,7 +11,7 @@ import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.portal.PortalKind;
 import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.mc.net.WebMapClient;
-import cn.net.rms.confluxmap.server.web.ServerConfigControl;
+import cn.net.rms.confluxmap.server.web.ServerSetting;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.nativepredict.GpuBackend;
@@ -1001,10 +1001,24 @@ final class ConfigRows {
                 break;
             case SERVER:
                 if (WebMapClient.adminAllowed()) {
-                    y = addSectionRow(y, "confluxmap.webmap.server_map");
-                    for (String key : ServerConfigControl.SERVER_SETTINGS) y = addServerSettingRow(y, key);
-                    y = addSectionRow(y, "confluxmap.webmap.server_web");
-                    for (String key : ServerConfigControl.WEB_SETTINGS) y = addServerSettingRow(y, key);
+                    for (var group : ServerSetting.GROUPS) {
+                        boolean heading = false;
+                        for (var setting : group.settings()) {
+                            if (!WebMapClient.hasSetting(setting.key())) continue;
+                            if (!heading) y = addSectionRow(y, "confluxmap.webmap." + group.label());
+                            heading = true;
+                            y = addServerSettingRow(y, setting);
+                        }
+                    }
+                    y = addSectionRow(y, "confluxmap.webmap.server_file");
+                    for (String key : List.of("enabled", "fullSyncEnabled", "shareSeed")) {
+                        y = addFileSettingRow(y, key, key);
+                    }
+                    y = addSectionRow(y, "confluxmap.webmap.server_web_file");
+                    for (String key : List.of("bindAddress", "port", "allowInsecureRemote",
+                        "sharedGateway", "allowOperatorClientConfig", "favicon")) {
+                        y = addFileSettingRow(y, key, "webMap." + key);
+                    }
                 } else {
                     y = addSectionRow(y, WebMapClient.serverConfigNoticeKey());
                 }
@@ -1151,39 +1165,53 @@ final class ConfigRows {
         });
     }
 
-    private int addServerSettingRow(final int y, final String key) {
+    private int addFileSettingRow(final int y, final String key, final String path) {
+        final String label = "confluxmap.webmap." + key;
+        if (!search.matches(label, null, rowCategory.labelKey())) return y;
+        if (!measuring && screen.rowVisible(y)) {
+            final Text caption = Texts.literal(Texts.translatable(label).getString() + " · " + path);
+            final RowButton button = screen.addRowWidget(new RowButton(
+                screen.rowX(), y, screen.rowWidth, ConfigScreen.ROW_HEIGHT - 2, caption, clicked -> {}
+            ));
+            button.active = false;
+            screen.setDynamicHoverTooltip(button, () -> Texts.literal("config/confluxmap/server.json → " + path));
+            rowSlots.add(new RowSlot(y, button, List.of(button)));
+        }
+        return y + ConfigScreen.ROW_HEIGHT;
+    }
+
+    private int addServerSettingRow(final int y, final ServerSetting setting) {
+        final String key = setting.key();
         final String label = "confluxmap.webmap." + key;
         if (!search.matches(label, null, rowCategory.labelKey())) return y;
         if (!measuring && screen.rowVisible(y)) {
             final String value = WebMapClient.setting(key);
-            final List<String> choices = switch (key) {
-                case "waypointImageMode" -> List.of("APPROVAL", "OP_ONLY", "EVERYONE", "DISABLED");
-                case "defaultMode" -> List.of("AUTO", "ALL", "GENERATED");
-                default -> List.of();
-            };
-            final boolean number = switch (key) {
-                case "maxTilesPerRequest", "minRequestIntervalMs", "maxSharedWaypointsPerPlayer" -> true;
-                default -> false;
-            };
-            final String current = number ? value
-                : !choices.isEmpty() ? ServerSettingScreen.optionLabel(value).getString()
-                : Texts.translatable(Boolean.parseBoolean(value)
+            final String current = switch (setting.kind()) {
+                case BOOLEAN -> Texts.translatable(Boolean.parseBoolean(value)
                     ? "confluxmap.value.on" : "confluxmap.value.off").getString();
+                case CHOICE -> ServerSettingScreen.optionLabel(value).getString();
+                default -> value.isEmpty() ? Texts.translatable("confluxmap.webmap.empty").getString() : value;
+            };
             final Text caption = Texts.literal(Texts.translatable(label).getString() + " · " + current);
             final RowButton button = screen.addRowWidget(new RowButton(
                 screen.rowX(), y, screen.rowWidth, ConfigScreen.ROW_HEIGHT - 2, caption,
                 clicked -> {
                     if (!WebMapClient.canEditSettings()) return;
-                    if (number || !choices.isEmpty()) {
+                    if (setting.kind() != ServerSetting.Kind.BOOLEAN) {
                         MinecraftAccess.setScreen(MinecraftClient.getInstance(),
-                            new ServerSettingScreen(screen, key, choices));
+                            new ServerSettingScreen(screen, setting));
                     } else {
                         WebMapClient.setServerSetting(key,
                             Boolean.toString(!Boolean.parseBoolean(WebMapClient.setting(key))));
                     }
                 }
             ));
-            button.active = WebMapClient.canEditSettings() && !value.isEmpty();
+            button.active = WebMapClient.canEditSettings();
+            if (key.equals("allowRelief")) {
+                screen.setHoverTooltip(button, "confluxmap.webmap.allowRelief.tooltip");
+            } else if (setting.kind() == ServerSetting.Kind.TEXT) {
+                screen.setDynamicHoverTooltip(button, () -> caption);
+            }
             rowSlots.add(new RowSlot(y, button, List.of(button)));
         }
         return y + ConfigScreen.ROW_HEIGHT;

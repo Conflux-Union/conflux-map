@@ -210,6 +210,11 @@ public final class WebMapClient {
         return "confluxmap.webmap.server_unavailable";
     }
 
+    public static boolean hasSetting(String key) {
+        // Older servers sent the world limit only as a bound for the per-player field.
+        return admin.has(key) && (!key.equals("maxSharedWaypointsPerWorld") || admin.has("allowRelief"));
+    }
+
     public static String setting(String key) {
         return admin.has(key) ? admin.get(key).getAsString() : value(key);
     }

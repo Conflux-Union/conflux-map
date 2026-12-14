@@ -8,6 +8,8 @@ public final class WebMapConfig {
     public String bindAddress = "127.0.0.1";
     public int port = 8123;
     public boolean allowInsecureRemote = false;
+    /** Browser-only, fixed north. Does not change which terrain the server shares. */
+    public volatile boolean allowRelief = false;
     public volatile boolean sharePlayers = false;
     public boolean sharedGateway = true;
     transient String gatewayToken;

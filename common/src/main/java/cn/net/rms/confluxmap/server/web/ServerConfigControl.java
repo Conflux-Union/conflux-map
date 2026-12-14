@@ -13,16 +13,13 @@ import java.util.function.Consumer;
 /** Game-channel settings which remain available when the HTTP map is disabled. */
 public final class ServerConfigControl {
     private static final Gson JSON = new Gson();
-    public static final List<String> WEB_SETTINGS = List.of(
-        "sharePlayers", "allowPlayerSearch", "allowWaypointSearch", "showWaypointImages",
-        "waypointImageMode", "enableChat", "showGameChat", "allowWebChat", "defaultMode"
-    );
+    public static final List<String> WEB_SETTINGS = keys(true);
+    public static final List<String> SERVER_SETTINGS = keys(false);
 
-    public static final List<String> SERVER_SETTINGS = List.of(
-        "shareChunkLoadState", "allowBiomeMap", "allowStructureSearch", "allowEntityRadar",
-        "allowNonOperatorSharedWaypointManagement", "maxTilesPerRequest", "minRequestIntervalMs",
-        "maxSharedWaypointsPerPlayer"
-    );
+    private static List<String> keys(boolean web) {
+        return ServerSetting.GROUPS.stream().filter(group -> group.web() == web)
+            .flatMap(group -> group.settings().stream()).map(ServerSetting::key).toList();
+    }
 
     private ServerConfigControl() {}
 
@@ -84,9 +81,13 @@ public final class ServerConfigControl {
         status.addProperty("type", "admin-status");
         status.addProperty("allowed", allowed);
         if (allowed) {
-            for (String key : WEB_SETTINGS) status.addProperty(key, value(config.webMap, key));
-            for (String key : SERVER_SETTINGS) status.addProperty(key, value(config, key));
-            status.addProperty("maxSharedWaypointsPerWorld", config.maxSharedWaypointsPerWorld);
+            // File-only options are absent from the wire schema in both directions.
+            for (var group : ServerSetting.GROUPS) {
+                for (var setting : group.settings()) {
+                    String value = setting.value(config);
+                    status.addProperty(setting.key(), value.length() > 256 ? value.substring(0, 256) : value);
+                }
+            }
         } else {
             status.addProperty("reason", denial);
         }
@@ -96,59 +97,27 @@ public final class ServerConfigControl {
 
     private static JsonElement field(JsonObject request, String name) {
         final JsonElement element = request.get(name);
-        if (element == null) throw new IllegalArgumentException("Missing field " + name);
+        if (element == null || !element.isJsonPrimitive()) throw new IllegalArgumentException(name);
         return element;
     }
 
     private static String update(ServerConfig config, String key, String next,
                                  BooleanSupplier save, Runnable settingsChanged) {
-        final String previous = value(config, key);
-        if (previous == null) return "Unknown setting";
+        final ServerSetting setting = ServerSetting.find(key);
+        if (setting == null) return "Unknown setting";
+        if (setting.kind() == ServerSetting.Kind.TEXT) {
+            next = next.strip();
+            if (!setting.validText(next)) return "Invalid setting";
+        }
+        final String previous = setting.value(config);
         if (previous.equals(next)) return "Saved";
-        set(config, key, next);
+        setting.write().accept(config, next);
         if (!save.getAsBoolean()) {
-            set(config, key, previous);
+            setting.write().accept(config, previous);
             return "Save failed";
         }
         settingsChanged.run();
         return "Saved";
-    }
-
-    private static String value(final ServerConfig config, final String key) {
-        return switch (key) {
-            case "shareChunkLoadState" -> Boolean.toString(config.shareChunkLoadState);
-            case "allowBiomeMap" -> Boolean.toString(config.allowBiomeMap);
-            case "allowStructureSearch" -> Boolean.toString(config.allowStructureSearch);
-            case "allowEntityRadar" -> Boolean.toString(config.allowEntityRadar);
-            case "allowNonOperatorSharedWaypointManagement" ->
-                Boolean.toString(config.allowNonOperatorSharedWaypointManagement);
-            case "maxTilesPerRequest" -> Integer.toString(config.maxTilesPerRequest);
-            case "minRequestIntervalMs" -> Integer.toString(config.minRequestIntervalMs);
-            case "maxSharedWaypointsPerPlayer" -> Integer.toString(config.maxSharedWaypointsPerPlayer);
-            default -> value(config.webMap, key);
-        };
-    }
-
-    private static void set(final ServerConfig config, final String key, final String value) {
-        switch (key) {
-            case "shareChunkLoadState" -> config.shareChunkLoadState = booleanValue(value);
-            case "allowBiomeMap" -> config.allowBiomeMap = booleanValue(value);
-            case "allowStructureSearch" -> config.allowStructureSearch = booleanValue(value);
-            case "allowEntityRadar" -> config.allowEntityRadar = booleanValue(value);
-            case "allowNonOperatorSharedWaypointManagement" ->
-                config.allowNonOperatorSharedWaypointManagement = booleanValue(value);
-            case "maxTilesPerRequest" -> config.maxTilesPerRequest = boundedInt(value, 1, 255);
-            case "minRequestIntervalMs" -> config.minRequestIntervalMs = boundedInt(value, 0, 60_000);
-            case "maxSharedWaypointsPerPlayer" -> config.maxSharedWaypointsPerPlayer =
-                boundedInt(value, 1, config.maxSharedWaypointsPerWorld);
-            default -> set(config.webMap, key, value);
-        }
-    }
-
-    private static int boundedInt(final String value, final int min, final int max) {
-        final int number = Integer.parseInt(value);
-        if (number < min || number > max) throw new IllegalArgumentException();
-        return number;
     }
 
     private static boolean booleanValue(final String value) {

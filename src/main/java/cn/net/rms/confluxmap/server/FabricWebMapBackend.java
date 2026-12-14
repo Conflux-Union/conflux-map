@@ -100,7 +100,8 @@ final class FabricWebMapBackend extends AbstractWebMapBackend {
                     ? serverName(server.getServerMotd(), server.getSavePath(net.minecraft.util.WorldSavePath.ROOT).toAbsolutePath().normalize().getFileName().toString()) : companion.config().webMap.serverDisplayName,
                 companion.config().webMap.defaultMode,
                 companion.config().webMap.sharePlayers && companion.config().webMap.allowPlayerSearch,
-                companion.config().webMap.allowWaypointSearch
+                companion.config().webMap.allowWaypointSearch,
+                companion.config().webMap.allowRelief
             )
         );
     }

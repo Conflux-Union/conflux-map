@@ -475,6 +475,7 @@ public final class ServerNetworking {
 
     void broadcastSettings(final MinecraftServer server) {
         final ServerConfig config = companion.config();
+        final FeatureRestrictionsS2C restrictions = CompanionPolicy.configuredRestrictions(config);
         CompanionPolicy.forEachNegotiatedPolicyUpdate(
             server.getPlayerManager().getPlayerList(),
             ServerPlayerEntity::getUuid,
@@ -483,6 +484,8 @@ public final class ServerNetworking {
             CompanionPolicy.budgets(config),
             (player, session, update) -> {
                 if (PlayNetworking.canSendServer(player, CHANNEL)) {
+                    // A live update must also clear the last restriction without a reconnect.
+                    send(player, restrictions.isEmpty() ? FeatureRestrictionsS2C.none() : restrictions);
                     sendNegotiated(player, session, update);
                 }
             }
