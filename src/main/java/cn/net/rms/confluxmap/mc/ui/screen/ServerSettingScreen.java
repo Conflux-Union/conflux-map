@@ -18,6 +18,7 @@ final class ServerSettingScreen extends ConfluxScreen {
     private final ConfigScreen parent;
     private final String key;
     private final ServerSetting setting;
+    private final boolean enable;
     private final List<String> choices;
     private TextFieldWidget field;
     private ButtonWidget apply;
@@ -30,6 +31,7 @@ final class ServerSettingScreen extends ConfluxScreen {
         this.parent = parent;
         this.setting = setting;
         this.key = setting.key();
+        this.enable = !Boolean.parseBoolean(WebMapClient.setting(key));
         this.choices = setting.choices();
     }
 
@@ -42,7 +44,16 @@ final class ServerSettingScreen extends ConfluxScreen {
         final int w = Math.min(width - 24, 230);
         final int x = (width - w) / 2;
         top = Math.max(8, height / 2 - (choices.isEmpty() ? 46 : 16 + choices.size() * 12));
-        if (choices.isEmpty()) {
+        if (setting.requiresConfirmation()) {
+            final Text action = Texts.translatable(enable ? "confluxmap.webmap.confirm_on" : "confluxmap.webmap.confirm_off");
+            apply = addDrawableChild(Widgets.button(x, top + 46, w, 20, action, ignored -> {
+                if (WebMapClient.canEditSettings() && WebMapClient.hasSetting(key)) {
+                    WebMapClient.confirmServerSetting(key, enable);
+                    onClose();
+                }
+            }));
+            addDrawableChild(Widgets.button(x, top + 70, w, 20, Texts.translatable("gui.cancel"), ignored -> onClose()));
+        } else if (choices.isEmpty()) {
             min = setting.min();
             if (key.equals("maxSharedWaypointsPerWorld")) {
                 min = parseLimit(WebMapClient.setting("maxSharedWaypointsPerPlayer"), min);
@@ -104,7 +115,9 @@ final class ServerSettingScreen extends ConfluxScreen {
     @Override
     protected void renderContents(final GuiDraw draw, final int mouseX, final int mouseY, final float delta) {
         drawCentered(draw, getTitle(), top);
-        if (setting.kind() == ServerSetting.Kind.TEXT) {
+        if (setting.requiresConfirmation()) {
+            drawCentered(draw, Texts.translatable("confluxmap.webmap." + key + ".tooltip"), top + 21);
+        } else if (setting.kind() == ServerSetting.Kind.TEXT) {
             final String hint = key.equals("restrictionMessage") ? "byte_limit"
                 : key.equals("title") ? "title_limit" : "char_limit";
             drawCentered(draw, Texts.translatable("confluxmap.webmap." + hint, max), top + 17);

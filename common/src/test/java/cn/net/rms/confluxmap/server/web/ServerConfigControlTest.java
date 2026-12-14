@@ -33,8 +33,8 @@ final class ServerConfigControlTest {
 
     private List<JsonObject> request(ServerConfig config, Actor actor, String payload) {
         List<JsonObject> replies = new ArrayList<>();
-        assertTrue(ServerConfigControl.handle(payload.getBytes(StandardCharsets.UTF_8), config, actor,
-            () -> io().saveAtomically(config), () -> applied++,
+        assertTrue(ServerConfigControl.handleLive(payload.getBytes(StandardCharsets.UTF_8), config, actor,
+            key -> io().saveAtomically(config), key -> applied++,
             bytes -> replies.add(JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject())));
         return replies;
     }
@@ -101,11 +101,11 @@ final class ServerConfigControlTest {
         config.webMap.bindAddress = "private-host";
         var status = request(config, host, STATUS).get(0);
         assertFalse(status.toString().contains("private-host"));
-        for (String key : List.of("enabled", "shareSeed", "fullSyncEnabled", "bindAddress", "port",
+        for (String key : List.of("bindAddress", "port",
                 "allowOperatorClientConfig", "sharedGateway", "allowInsecureRemote", "favicon", "gatewayToken")) {
             assertFalse(status.has(key), key);
             for (String path : List.of(key, "webMap." + key)) {
-                if (path.equals("webMap.enabled")) continue;
+                assertFalse(status.has(path), path);
                 assertNull(ServerSetting.find(path), path);
                 assertEquals("Unknown setting", change(config, host, path, "true"));
             }
@@ -118,6 +118,7 @@ final class ServerConfigControlTest {
         data.addProperty("type", "admin-set");
         data.addProperty("key", key);
         data.addProperty("value", value);
+        data.addProperty("confirmed", true);
         return request(config, actor, data.toString()).get(0).get("message").getAsString();
     }
 
@@ -173,8 +174,8 @@ final class ServerConfigControlTest {
                 assertEquals(next, request(config, host, STATUS).get(0).get(key).getAsString(), key);
             }
         }
-        assertEquals(38, visited.size());
-        assertEquals(38, applied);
+        assertEquals(41, visited.size());
+        assertEquals(41, applied);
     }
 
     @Test
@@ -187,11 +188,43 @@ final class ServerConfigControlTest {
         assertEquals("operator_disabled", request(reloaded, op, SET_WEB).get(1).get("reason").getAsString());
         reloaded.enabled = false;
         reloaded.webMap.allowOperatorClientConfig = true;
-        assertEquals("disabled", request(reloaded, op, SET_WEB).get(1).get("reason").getAsString());
+        var disabled = request(reloaded, op, SET_WEB);
+        assertEquals("Forbidden", disabled.get(0).get("message").getAsString());
+        assertFalse(disabled.get(1).get("enabled").getAsBoolean());
+        assertFalse(disabled.get(1).has("shareSeed"));
         assertFalse(reloaded.webMap.sharePlayers);
         assertEquals(0, applied);
         assertEquals("Saved", request(reloaded, Actor.of(owner, owner, false), SET_WEB)
             .get(0).get("message").getAsString());
         assertFalse(io().load().enabled);
+        assertEquals("Saved", change(reloaded, op, "enabled", "true"));
+        assertTrue(io().load(true).enabled);
+    }
+
+    @Test
+    void importantSwitchesRequireApprovalAndExplicitConfirmation() {
+        ServerConfig config = io().load(true);
+        for (String key : List.of("enabled", "fullSyncEnabled", "shareSeed")) {
+            String next = key.equals("enabled") ? "false" : "true";
+            String raw = "{\"type\":\"admin-set\",\"key\":\"" + key + "\",\"value\":" + next;
+            for (String suffix : List.of("}", ",\"confirmed\":false}", ",\"confirmed\":\"true\"}")) {
+                assertEquals("Confirmation required", request(config, Actor.OPERATOR, raw + suffix)
+                    .get(0).get("message").getAsString());
+            }
+            assertEquals("Forbidden", change(config, Actor.PLAYER, key, next));
+            byte[] request = (raw + ",\"confirmed\":true}").getBytes(StandardCharsets.UTF_8);
+            List<String> responses = new ArrayList<>();
+            assertTrue(ServerConfigControl.handle(request, config, true, () -> true, () -> fail(),
+                bytes -> responses.add(new String(bytes, StandardCharsets.UTF_8))));
+            assertTrue(responses.get(0).contains("Unknown setting"));
+            assertFalse(JsonParser.parseString(responses.get(1)).getAsJsonObject().has(key));
+            assertTrue(ServerConfigControl.handleLive(request, config, Actor.OPERATOR, k -> false,
+                k -> fail(), bytes -> responses.add(new String(bytes, StandardCharsets.UTF_8))));
+            assertTrue(responses.get(2).contains("Save failed"));
+        }
+        assertTrue(config.enabled);
+        assertFalse(config.shareSeed);
+        assertFalse(config.fullSyncEnabled);
+        assertEquals(0, applied);
     }
 }

@@ -173,7 +173,7 @@ public final class WebMapClient {
             case "Saving" -> "saving";
             case "Save failed" -> "save_failed";
             case "Forbidden" -> "forbidden";
-            case "Invalid setting", "Unknown setting" -> "invalid";
+            case "Invalid setting", "Unknown setting", "Confirmation required" -> "invalid";
             case "Request timed out" -> "timeout";
             default -> null;
         };
@@ -224,11 +224,20 @@ public final class WebMapClient {
     }
 
     public static void setServerSetting(String key, String value) {
+        sendServerSetting(key, value, false);
+    }
+
+    public static void confirmServerSetting(String key, boolean enable) {
+        sendServerSetting(key, Boolean.toString(enable), true);
+    }
+
+    private static void sendServerSetting(String key, String value, boolean confirmed) {
         if (!canEditSettings()) return;
         configRequestDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
         configResult = "Saving";
         ++configRevision;
         JsonObject request = packet("admin-set");
+        if (confirmed) request.addProperty("confirmed", true);
         request.addProperty("key", key);
         request.addProperty("value", value);
         send(request);

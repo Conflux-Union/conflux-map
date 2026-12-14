@@ -38,6 +38,25 @@ public final class WebMapServer implements AutoCloseable {
     private WebMapGateway gateway;
     private URI publicUri;
 
+    /** A reduced limit blocks new admissions until enough existing sockets leave. */
+    static final class ConnectionLimit extends Semaphore {
+        private int limit;
+        ConnectionLimit(int limit) {
+            super(limit);
+            this.limit = limit;
+        }
+        synchronized void resize(int next) {
+            if (next > limit) release(next - limit);
+            if (next < limit) reducePermits(limit - next);
+            limit = next;
+        }
+    }
+
+    public void applySettings(WebMapConfig settings) {
+        transport.applySettings(settings);
+        if (gateway != null) gateway.updateLimit(settings.maxConnections);
+    }
+
     private WebMapServer(final Transport transport) {
         this.transport = transport;
     }
@@ -120,8 +139,8 @@ public final class WebMapServer implements AutoCloseable {
     private static final class Transport extends NanoWSD {
         private final WebMapBackend backend;
         private final WebMapConfig config;
-        private final Semaphore mapConnections;
-        private final String title;
+        private final ConnectionLimit mapConnections;
+        private volatile String title;
         private final WebMapBranding.Icon favicon;
         private final ConcurrentHashMap<UUID, MapSocket> sockets = new ConcurrentHashMap<>();
         private final ConcurrentHashMap<String, AddressBudget> addressBudgets = new ConcurrentHashMap<>();
@@ -134,7 +153,7 @@ public final class WebMapServer implements AutoCloseable {
             this.config = config;
             title = config.title;
             favicon = WebMapBranding.loadIcon(config.favicon, configDirectory);
-            mapConnections = new Semaphore(config.maxConnections);
+            mapConnections = new ConnectionLimit(config.maxConnections);
             eventWorker = Executors.newSingleThreadScheduledExecutor(runnable -> {
                 final Thread thread = new Thread(runnable, "ConfluxMap-web-events");
                 thread.setDaemon(true);
@@ -319,7 +338,9 @@ public final class WebMapServer implements AutoCloseable {
             final boolean gzip = path.endsWith(".wasm")
                 && acceptsGzip(session);
             final String assetKey = gzip ? path + "|gzip" : path;
-            StaticAsset asset = assets.get(assetKey);
+            // Render the small HTML shell with the current title. Cache scripts and WASM as before.
+            final boolean cache = !path.equals("/index.html");
+            StaticAsset asset = cache ? assets.get(assetKey) : null;
             if (asset == null) {
                 try {
                     asset = loadAsset(path, gzip);
@@ -333,7 +354,7 @@ public final class WebMapServer implements AutoCloseable {
                 if (asset == null) {
                     return secure(text(Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "not found"));
                 }
-                final StaticAsset existing = assets.putIfAbsent(assetKey, asset);
+                final StaticAsset existing = cache ? assets.putIfAbsent(assetKey, asset) : null;
                 if (existing != null) asset = existing;
             }
             if (asset.etag().equals(header(session, "if-none-match"))) {
@@ -418,6 +439,20 @@ public final class WebMapServer implements AutoCloseable {
             );
         }
 
+        private synchronized void applySettings(WebMapConfig next) {
+            // A shared gateway uses a separate loopback config. Never copy bind or credential fields.
+            title = next.title;
+            config.maxConnections = next.maxConnections;
+            config.maxBytesPerSecondPerAddress = next.maxBytesPerSecondPerAddress;
+            config.minRequestIntervalMs = next.minRequestIntervalMs;
+            mapConnections.resize(next.maxConnections);
+            var active = new java.util.HashSet<>(addressBudgets.values());
+            for (MapSocket socket : sockets.values()) active.add(socket.budget);
+            for (AddressBudget address : active) {
+                address.budget.applySettings(next.maxBytesPerSecondPerAddress, next.minRequestIntervalMs);
+            }
+        }
+
         private void publishPlayers() {
             final WebMapSnapshot snapshot = backend.snapshot();
             final WebMapFeatures features = backend.features();
@@ -431,7 +466,7 @@ public final class WebMapServer implements AutoCloseable {
             }
         }
 
-        private AddressBudget addressBudget(final String address) {
+        private synchronized AddressBudget addressBudget(final String address) {
             evictAddressIfFull(address);
             final long now = System.nanoTime();
             final AddressBudget result = addressBudgets.computeIfAbsent(

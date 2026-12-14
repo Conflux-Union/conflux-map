@@ -18,6 +18,11 @@ public record ServerSetting(String key, Kind kind, int min, int max, List<String
     public record Group(String label, boolean web, List<ServerSetting> settings) {}
 
     public static final List<Group> GROUPS = List.of(
+        new Group("server_controls", false, List.of(
+            toggle("enabled", c -> c.enabled, (c, v) -> c.enabled = v),
+            toggle("fullSyncEnabled", c -> c.fullSyncEnabled, (c, v) -> c.fullSyncEnabled = v),
+            toggle("shareSeed", c -> c.shareSeed, (c, v) -> c.shareSeed = v)
+        )),
         new Group("server_map", false, List.of(
             toggle("allowMinimap", c -> c.allowMinimap, (c, v) -> c.allowMinimap = v),
             toggle("allowWorldMap", c -> c.allowWorldMap, (c, v) -> c.allowWorldMap = v),
@@ -83,6 +88,10 @@ public record ServerSetting(String key, Kind kind, int min, int max, List<String
                 c -> c.webMap.minRequestIntervalMs, (c, v) -> c.webMap.minRequestIntervalMs = v)
         ))
     );
+
+    public boolean requiresConfirmation() {
+        return key.equals("enabled") || key.equals("fullSyncEnabled") || key.equals("shareSeed");
+    }
 
     public static ServerSetting find(String key) {
         for (Group group : GROUPS) {

@@ -560,6 +560,17 @@ public final class RegionSummaryService {
         }
     }
 
+    void refreshCaptureState() {
+        liveChunks.refreshCaptureState();
+    }
+
+    void refreshLimits() {
+        for (PlayerChannel channel : channels.values()) {
+            channel.budget.applySettings(config.maxBytesPerSecondPerPlayer, config.minRequestIntervalMs);
+            channel.tiles.setMaxPending(config.maxPendingTilesPerPlayer);
+        }
+    }
+
     public void remove(final UUID player) {
         invalidations.remove(player);
         regionInvalidations.remove(player);

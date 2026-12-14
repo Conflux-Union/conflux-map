@@ -99,14 +99,18 @@ public final class ConfluxMapCompanion {
                 //#if MC==260300
                 //$$ final var owner = server.isDedicatedServer() ? null : server.getSingleplayerProfile();
                 //$$ final UUID ownerId = owner == null ? null : owner.id();
+                //$$ if (ServerConfigControl.handleLive(
+                //$$     payload, config, ServerConfigControl.Actor.of(ownerId, player.getUUID(), operator.getAsBoolean()),
+                //$$     key -> saveRuntimeSetting(server, key), key -> applyRuntimeSetting(server, key), reply
+                //$$ )) return;
                 //#else
                 final UUID ownerId = null;
-                //#endif
                 if (ServerConfigControl.handle(
                     payload, config, ServerConfigControl.Actor.of(ownerId, player.getUuid(), operator.getAsBoolean()),
                     this::saveWebMapConfig,
                     () -> applyServerSettings(server), reply
                 )) return;
+                //#endif
                 if (backend != null && backend == current) backend.features().handle(
                     player.getUuid(), cn.net.rms.confluxmap.compat.MinecraftAccess.playerName(player),
                     operator, () -> webMapBackend == backend && server.getPlayerManager().getPlayer(player.getUuid()) == player,
@@ -135,7 +139,7 @@ public final class ConfluxMapCompanion {
         ServerChunkEvents.CHUNK_LOAD.register((world, chunk) -> {
         //#endif
             final RegionSummaryService current = summaries;
-            if (current != null && isEnabled()) {
+            if (current != null) {
                 current.onChunkLoad(world, chunk);
             }
             final ChunkLoadStateService loadStates = chunkLoadStates;
@@ -145,7 +149,7 @@ public final class ConfluxMapCompanion {
         });
         ServerChunkEvents.CHUNK_UNLOAD.register((world, chunk) -> {
             final RegionSummaryService current = summaries;
-            if (current != null && isEnabled()) {
+            if (current != null) {
                 current.onChunkUnload(world, chunk);
             }
             final ChunkLoadStateService loadStates = chunkLoadStates;
@@ -163,7 +167,7 @@ public final class ConfluxMapCompanion {
             current.tick(server);
         }
         final ChunkLoadStateService loadStates = chunkLoadStates;
-        if (loadStates != null && (!server.isDedicated() || config.shareChunkLoadState)) {
+        if (loadStates != null && (!server.isDedicated() || chunkLoadStatesEnabled())) {
             loadStates.tick(server);
         }
         if (playerPositionBroadcast.tick(isEnabled() && config.allowEntityRadar)) {
@@ -191,9 +195,10 @@ public final class ConfluxMapCompanion {
         summaries = null;
         quadraLayouts = Map.of();
         // Capture spawn chunks before the companion activates on SERVER_STARTED or LAN publish.
+        // A paused dedicated server tracks positions only so a live enable can sample spawn chunks.
         chunkLoadStates = !server.isDedicated() || config.enabled
             ? new ChunkLoadStateService(!server.isDedicated() || config.shareChunkLoadState)
-            : null;
+            : new ChunkLoadStateService(false);
         sharedWaypoints = null;
         webMap = null;
         webMapBackend = null;
@@ -210,12 +215,7 @@ public final class ConfluxMapCompanion {
         }
         // Console-only notice, dedicated servers only: on an integrated server the client
         // entrypoint already runs its own check and notifies in-game.
-        if (server.isDedicated() && config.checkForUpdates) {
-            updateCheck.checkAsync(info -> ConfluxMapMod.LOGGER.warn(
-                "Conflux Map {} is available (installed {}). Download: {}",
-                info.latestVersion(), info.currentVersion(), info.releaseUrl()
-            ));
-        }
+        checkForUpdates(server);
         if (!config.enabled) {
             ConfluxMapMod.LOGGER.info("[ConfluxMap] companion disabled by server.json (enabled=false); no HELLO replies");
             return;
@@ -228,14 +228,29 @@ public final class ConfluxMapCompanion {
         }
     }
 
-    private void onServerStopping(final MinecraftServer server) {
+    private void checkForUpdates(final MinecraftServer server) {
+        if (server.isDedicated() && config.checkForUpdates) {
+            updateCheck.checkAsync(info -> {
+                if (config.checkForUpdates) ConfluxMapMod.LOGGER.warn(
+                    "Conflux Map {} is available (installed {}). Download: {}",
+                    info.latestVersion(), info.currentVersion(), info.releaseUrl()
+                );
+            });
+        }
+    }
+
+    private void stopWebMap() {
         final WebMapServer currentWebMap = webMap;
         webMap = null;
         webMapBackend = null;
-        webMapPrivacy = null;
         if (currentWebMap != null) {
             currentWebMap.close();
         }
+    }
+
+    private void onServerStopping(final MinecraftServer server) {
+        stopWebMap();
+        webMapPrivacy = null;
         sharedWaypointNetworking.onServerStopping();
         if (!runtime.isActive()) {
             return;
@@ -321,10 +336,72 @@ public final class ConfluxMapCompanion {
         }
     }
 
+    private boolean startWebMap(final MinecraftServer server) {
+        final FabricWebMapBackend backend = new FabricWebMapBackend(server, this);
+        try {
+            webMap = WebMapServer.startShared(config.webMap, backend, configIo.directory());
+            webMapBackend = backend;
+            ConfluxMapMod.LOGGER.info("[ConfluxMap] web map listening on {}:{}", config.webMap.bindAddress, config.webMap.port);
+            return true;
+        } catch (final IOException e) {
+            backend.features().close();
+            ConfluxMapMod.LOGGER.error("[ConfluxMap] web map failed to start", e);
+            return false;
+        }
+    }
+
+    /** Stage services that can fail before acknowledging the new switch. */
+    private boolean saveRuntimeSetting(final MinecraftServer server, final String key) {
+        final boolean resume = key.equals("enabled") && config.enabled;
+        final boolean active = isEnabled() || (resume && CompanionActivationPolicy.shouldActivate(
+            config.enabled, server.isDedicated(), server.getServerPort()));
+        SharedWaypointService candidate = sharedWaypoints;
+        if (active && (resume || key.equals("shareWaypoints")) && config.shareWaypoints && candidate == null) {
+            candidate = loadSharedWaypoints(server);
+            if (candidate == null) return false;
+        }
+        final boolean open = active && (resume || key.equals("webMap.enabled"))
+            && config.webMap.enabled && webMap == null;
+        if (open && !startWebMap(server)) return false;
+        if (!configIo.saveAtomically(config)) {
+            if (open) stopWebMap();
+            return false;
+        }
+        sharedWaypoints = candidate;
+        return true;
+    }
+
+    private void applyRuntimeSetting(final MinecraftServer server, final String key) {
+        final boolean master = key.equals("enabled");
+        if (master && config.enabled) activateIfNeeded(server);
+        if (master) {
+            ServerChunkDirtyHandler.bind(isEnabled() ? summaries : null);
+            if (summaries != null) summaries.refreshCaptureState();
+        }
+        if (master || key.equals("webMap.enabled")) {
+            if (!isEnabled() || !config.webMap.enabled) stopWebMap();
+        }
+        if (key.equals("predictionBackend") && server.isDedicated()) GpuBackend.configure(config.predictionBackend);
+        if (key.equals("checkForUpdates")) checkForUpdates(server);
+        if (summaries != null && (key.equals("maxPendingTilesPerPlayer") ||
+            key.equals("maxBytesPerSecondPerPlayer") || key.equals("minRequestIntervalMs"))) {
+            summaries.refreshLimits();
+        }
+        if (webMap != null && (key.equals("title") || key.equals("maxConnections")
+                || key.equals("maxBytesPerSecondPerAddress") || key.equals("webMap.minRequestIntervalMs"))) {
+            webMap.applySettings(config.webMap);
+        }
+        if (master || key.equals("shareCorrections") || key.equals("fullSyncEnabled") || key.equals("shareSeed")) {
+            networking.refreshSessions(server, key);
+        }
+        applyServerSettings(server);
+        if (webMapBackend != null) webMapBackend.updatePlayers();
+    }
+
     private void applyServerSettings(final MinecraftServer server) {
         if (chunkLoadStates != null) {
             if (server.isDedicated()) {
-                chunkLoadStates.setSamplingEnabled(config.shareChunkLoadState);
+                chunkLoadStates.setSamplingEnabled(config.enabled && config.shareChunkLoadState);
             } else if (!config.shareChunkLoadState) {
                 for (final var player : server.getPlayerManager().getPlayerList()) {
                     chunkLoadStates.remove(player.getUuid());
@@ -332,7 +409,9 @@ public final class ConfluxMapCompanion {
             }
         }
         if (sharedWaypoints != null) {
-            sharedWaypoints.applySettings(config.maxSharedWaypointsPerPlayer, config.sharedWaypointAccessPolicy());
+            sharedWaypoints.applySettings(new SharedWaypointService.Limits(
+                config.maxSharedWaypointsPerWorld, config.maxSharedWaypointsPerPlayer,
+                config.sharedWaypointMutationsPerMinute), config.sharedWaypointAccessPolicy());
             sharedWaypointNetworking.onFeatureStateChanged(server);
         }
         if (webMapBackend != null) {
@@ -571,22 +650,10 @@ public final class ConfluxMapCompanion {
         } catch (final IOException e) {
             ConfluxMapMod.LOGGER.error("[ConfluxMap] could not load web-map privacy preferences", e);
         }
-        if (config.shareWaypoints) {
+        if (config.shareWaypoints && sharedWaypoints == null) {
             sharedWaypoints = loadSharedWaypoints(server);
         }
-        if (config.webMap.enabled) {
-            try {
-                webMapBackend = new FabricWebMapBackend(server, this);
-                webMap = WebMapServer.startShared(config.webMap, webMapBackend, configIo.directory());
-                ConfluxMapMod.LOGGER.info(
-                    "[ConfluxMap] web map listening on {}:{}",
-                    config.webMap.bindAddress, config.webMap.port
-                );
-            } catch (final IOException e) {
-                webMapBackend = null;
-                ConfluxMapMod.LOGGER.error("[ConfluxMap] web map failed to start", e);
-            }
-        }
+        if (config.webMap.enabled && webMap == null) startWebMap(server);
         ConfluxMapMod.LOGGER.info(
             "[ConfluxMap] companion ready (shareSeed={} allowBiomeMap={} allowStructureSearch={} shareCorrections={} shareChunkLoadState={} allowEntityRadar={} shareWaypoints={} maxTilesPerRequest={})",
             config.shareSeed, config.allowBiomeMap, config.allowStructureSearch,

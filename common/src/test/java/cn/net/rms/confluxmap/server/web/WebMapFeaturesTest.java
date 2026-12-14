@@ -213,6 +213,30 @@ final class WebMapFeaturesTest {
     }
 
     @Test
+    void titleAndPredictionChangesInvalidateCachedPolicyWithoutPublishingSeed() {
+        WebMapConfig config = new WebMapConfig();
+        var limits = WebMapManifest.Limits.DEFAULT;
+        try (var features = new WebMapFeatures(config, directory, id -> false, () -> true, Runnable::run, text -> {})) {
+            features.setPresentation(new WebMapManifest("world", "26.3", null, -1, List.of()));
+            var old = features.featureSnapshot(limits);
+            config.title = "Live map";
+            var rename = features.featureSnapshot(limits);
+            assertTrue(rename.policyRevision() > old.policyRevision());
+            assertTrue(rename.policyJson().contains("Live map"));
+            var presentation = new WebMapManifest.Presentation("id", "New name",
+                WebMapConfig.DefaultMode.AUTO, false, true);
+            features.setPresentation(new WebMapManifest("world", "26.3", 123456789L, 35, List.of(),
+                limits, presentation));
+            var changed = features.featureSnapshot(limits);
+            assertTrue(changed.policyRevision() > rename.policyRevision());
+            assertTrue(changed.policyJson().contains("New name"));
+            assertTrue(changed.policyJson().contains("\"predictionAvailable\":true"));
+            assertFalse(changed.policyJson().contains("123456789"));
+            assertEquals(changed.policyRevision(), features.featureSnapshot(limits).policyRevision());
+        }
+    }
+
+    @Test
     void configurationWorksWithoutAWebBackendAndLeavesStateUntouchedWhenDenied() {
         final var config = new cn.net.rms.confluxmap.server.ServerConfig();
         config.webMap.enabled = false;

@@ -1005,14 +1005,21 @@ final class ConfigRows {
                         boolean heading = false;
                         for (var setting : group.settings()) {
                             if (!WebMapClient.hasSetting(setting.key())) continue;
-                            if (!heading) y = addSectionRow(y, "confluxmap.webmap." + group.label());
+                            String section = group.label();
+                            if (WebMapClient.hasSetting("liveSettings")) {
+                                if (section.equals("server_restart")) section = "server_runtime";
+                                if (section.equals("server_web_restart")) section = "server_web_runtime";
+                            }
+                            if (!heading) y = addSectionRow(y, "confluxmap.webmap." + section);
                             heading = true;
                             y = addServerSettingRow(y, setting);
                         }
                     }
-                    y = addSectionRow(y, "confluxmap.webmap.server_file");
-                    for (String key : List.of("enabled", "fullSyncEnabled", "shareSeed")) {
-                        y = addFileSettingRow(y, key, key);
+                    if (!WebMapClient.hasSetting("liveSettings")) {
+                        y = addSectionRow(y, "confluxmap.webmap.server_file");
+                        for (String key : List.of("enabled", "fullSyncEnabled", "shareSeed")) {
+                            y = addFileSettingRow(y, key, key);
+                        }
                     }
                     y = addSectionRow(y, "confluxmap.webmap.server_web_file");
                     for (String key : List.of("bindAddress", "port", "allowInsecureRemote",
@@ -1197,7 +1204,7 @@ final class ConfigRows {
                 screen.rowX(), y, screen.rowWidth, ConfigScreen.ROW_HEIGHT - 2, caption,
                 clicked -> {
                     if (!WebMapClient.canEditSettings()) return;
-                    if (setting.kind() != ServerSetting.Kind.BOOLEAN) {
+                    if (setting.kind() != ServerSetting.Kind.BOOLEAN || setting.requiresConfirmation()) {
                         MinecraftAccess.setScreen(MinecraftClient.getInstance(),
                             new ServerSettingScreen(screen, setting));
                     } else {
@@ -1209,6 +1216,9 @@ final class ConfigRows {
             button.active = WebMapClient.canEditSettings();
             if (key.equals("allowRelief")) {
                 screen.setHoverTooltip(button, "confluxmap.webmap.allowRelief.tooltip");
+            } else if (setting.requiresConfirmation() || key.equals("predictionBackend")
+                    || key.equals("checkForUpdates") || key.equals("webMap.enabled")) {
+                screen.setHoverTooltip(button, label + ".tooltip");
             } else if (setting.kind() == ServerSetting.Kind.TEXT) {
                 screen.setDynamicHoverTooltip(button, () -> caption);
             }
