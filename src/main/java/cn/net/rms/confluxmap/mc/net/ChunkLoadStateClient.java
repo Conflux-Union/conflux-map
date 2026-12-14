@@ -270,10 +270,14 @@ public final class ChunkLoadStateClient {
         if (server == null) return sender.send(request);
         final var local = ConfluxMapMod.companion();
         if (local == null || !local.hasLocalLoadStates(server)) return -1;
-        server.execute(() -> local.subscribeLocalLoadStates(server, localViewer, request,
-            delta -> clientThread.execute(() -> {
-                if (localServer.get() == server) onDelta(delta);
-            })));
+        try {
+            server.execute(() -> local.subscribeLocalLoadStates(server, localViewer, request,
+                delta -> clientThread.execute(() -> {
+                    if (localServer.get() == server) onDelta(delta);
+                })));
+        } catch (final RuntimeException closing) {
+            return -1;
+        }
         return 0;
     }
 

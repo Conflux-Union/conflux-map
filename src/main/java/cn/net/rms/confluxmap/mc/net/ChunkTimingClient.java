@@ -52,17 +52,21 @@ public final class ChunkTimingClient {
             if (companion == null || !companion.hasLocalLoadStates(server)) {
                 return false;
             }
-            server.execute(() -> companion.chunkTimings().subscribe(
-                server,
-                localViewer,
-                viewport,
-                () -> companion.hasLocalLoadStates(server),
-                result -> MinecraftClient.getInstance().execute(() -> {
-                    if (localServer() == server) {
-                        accept(result);
-                    }
-                })
-            ));
+            try {
+                server.execute(() -> companion.chunkTimings().subscribe(
+                    server,
+                    localViewer,
+                    viewport,
+                    () -> companion.hasLocalLoadStates(server),
+                    result -> MinecraftClient.getInstance().execute(() -> {
+                        if (localServer() == server) {
+                            accept(result);
+                        }
+                    })
+                ));
+            } catch (final RuntimeException closing) {
+                return false;
+            }
             return true;
         };
     }
@@ -114,8 +118,10 @@ public final class ChunkTimingClient {
 
     void accept(final TimingSnapshotS2C result) {
         if (result.subscriptionId() == ChunkTimingService.REVOKED_SUBSCRIPTION_ID) {
-            revoked = true;
-            reset();
+            if (current != null) {
+                revoked = true;
+                reset();
+            }
             return;
         }
         if (current != null && result.subscriptionId() == current.subscriptionId()) {
@@ -142,5 +148,11 @@ public final class ChunkTimingClient {
     void resetOnDisconnect() {
         revoked = false;
         reset();
+    }
+
+    /** Session rotation/handshake: cancel the old subscription and allow fresh permission grants. */
+    public void onSessionChanged() {
+        deactivate();
+        revoked = false;
     }
 }

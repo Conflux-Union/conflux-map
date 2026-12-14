@@ -537,8 +537,8 @@ public final class ConfluxMapClient implements ClientModInitializer {
         sessionTracker.addListener(correctionStore::onSessionChanged);
         sessionTracker.addListener(session -> mapSyncClient.reset());
         sessionTracker.addListener(datapackBiomeNames::onSessionChanged);
-        sessionTracker.addListener(session -> chunkLoadStateClient.reset());
-        sessionTracker.addListener(session -> chunkTimingClient.reset());
+        sessionTracker.addListener(session -> chunkLoadStateClient.deactivate());
+        sessionTracker.addListener(session -> chunkTimingClient.onSessionChanged());
         sessionTracker.addListener(predictionBootstrap::onSessionChanged);
         sessionTracker.addListener(predictionPaletteBuilder::onSessionChanged);
         sessionTracker.addListener(predictionTileService::onSessionChanged);

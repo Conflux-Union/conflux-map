@@ -75,6 +75,10 @@ public final class ChunkLoadStateService {
             remove(playerId);
             return true;
         }
+        if (!samplingEnabled) {
+            remove(playerId);
+            return false;
+        }
         if (Dimensions.worldAt(server, request.dimIndex()) == null) {
             return false;
         }

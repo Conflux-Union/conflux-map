@@ -151,9 +151,16 @@ public final class ServerNetworking {
                     server.execute(() -> {
                         if (peerSessions.get(id) != session) return;
                         companion.chunkTimings().subscribe(server, id, req.viewport(),
-                            () -> companion.isEnabled() && peerSessions.get(id) == session
-                                && server.getPlayerManager().getPlayer(id) == player
-                                && MinecraftAccess.hasPermission(player, 2),
+                            () -> {
+                                if (!companion.isEnabled()
+                                    || peerSessions.get(id) != session
+                                    || server.getPlayerManager().getPlayer(id) != player) {
+                                    return ChunkTimingService.AccessState.GONE;
+                                }
+                                return MinecraftAccess.hasPermission(player, 2)
+                                    ? ChunkTimingService.AccessState.ALLOWED
+                                    : ChunkTimingService.AccessState.REVOKED;
+                            },
                             snapshot -> sendNegotiated(player, session, snapshot));
                     });
                 }

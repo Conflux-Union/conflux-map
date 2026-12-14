@@ -26,8 +26,11 @@ public final class ChunkTimingService {
     private static final LoadStateSubscribeC2S[] EMPTY_REGIONS = new LoadStateSubscribeC2S[0];
     private static ChunkTimingService active;
 
+    public enum AccessState { ALLOWED, REVOKED, GONE }
+
     private record Viewer(ServerWorld world, LoadStateSubscribeC2S viewport,
-                          BooleanSupplier allowed, Consumer<TimingSnapshotS2C> sender) {
+                          java.util.function.Supplier<AccessState> access,
+                          Consumer<TimingSnapshotS2C> sender) {
     }
 
     private final Map<UUID, Viewer> viewers = new HashMap<>();
@@ -39,15 +42,28 @@ public final class ChunkTimingService {
 
     public void subscribe(final MinecraftServer server, final UUID id, final LoadStateSubscribeC2S viewport,
                           final BooleanSupplier allowed, final Consumer<TimingSnapshotS2C> sender) {
+        subscribe(server, id, viewport,
+            () -> allowed.getAsBoolean() ? AccessState.ALLOWED : AccessState.GONE, sender);
+    }
+
+    public void subscribe(final MinecraftServer server, final UUID id,
+                          final LoadStateSubscribeC2S viewport,
+                          final java.util.function.Supplier<AccessState> access,
+                          final Consumer<TimingSnapshotS2C> sender) {
         final ServerWorld world = Dimensions.worldAt(server, viewport.dimIndex());
-        if (!viewport.active() || world == null || !allowed.getAsBoolean()) {
-            if (viewport.active() && world != null && !allowed.getAsBoolean()) {
+        if (!viewport.active() || world == null) {
+            remove(id);
+            return;
+        }
+        final AccessState state = access.get();
+        if (state != AccessState.ALLOWED) {
+            if (state == AccessState.REVOKED) {
                 sender.accept(REVOKED_NOTICE);
             }
             remove(id);
             return;
         }
-        viewers.put(id, new Viewer(world, viewport, allowed, sender));
+        viewers.put(id, new Viewer(world, viewport, access, sender));
         worlds.computeIfAbsent(world, ignored -> new Samples());
         prune();
     }
@@ -107,8 +123,11 @@ public final class ChunkTimingService {
         final var iterator = viewers.values().iterator();
         while (iterator.hasNext()) {
             final Viewer viewer = iterator.next();
-            if (!viewer.allowed().getAsBoolean()) {
-                viewer.sender().accept(REVOKED_NOTICE);
+            final AccessState state = viewer.access().get();
+            if (state != AccessState.ALLOWED) {
+                if (state == AccessState.REVOKED) {
+                    viewer.sender().accept(REVOKED_NOTICE);
+                }
                 iterator.remove();
                 removed = true;
             }

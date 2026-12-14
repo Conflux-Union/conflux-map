@@ -49,4 +49,52 @@ final class ChunkTimingClientTest {
         client.resetOnDisconnect();
         assertTrue(client.available());
     }
+
+    @Test
+    void sessionResetCancelsTheOldSubscriptionAndClearsRevocation() {
+        final List<LoadStateSubscribeC2S> sent = new ArrayList<>();
+        final ChunkTimingClient client = new ChunkTimingClient(
+            () -> true,
+            dim -> DimensionId.OVERWORLD.equals(dim) ? 0 : -1,
+            req -> {
+                sent.add(req);
+                return true;
+            }
+        );
+        client.update(DimensionId.OVERWORLD, 10, 20);
+        final int firstId = sent.get(0).subscriptionId();
+
+        client.onSessionChanged();
+
+        assertEquals(2, sent.size());
+        assertFalse(sent.get(1).active());
+        assertEquals(firstId, sent.get(1).subscriptionId());
+
+        client.update(DimensionId.OVERWORLD, 10, 20);
+        final int secondId = sent.get(2).subscriptionId();
+        client.accept(new TimingSnapshotS2C(ChunkTimingService.REVOKED_SUBSCRIPTION_ID, List.of()));
+        assertFalse(client.available());
+        client.onSessionChanged();
+        assertTrue(client.available());
+        assertEquals(3, sent.size(), "revocation already removed the server subscription");
+        client.update(DimensionId.OVERWORLD, 10, 20);
+        assertEquals(4, sent.size());
+        assertTrue(sent.get(3).active());
+        assertNotEquals(secondId, sent.get(3).subscriptionId());
+    }
+
+    @Test
+    void lateRevocationWithoutActiveSubscriptionIsIgnored() {
+        final List<LoadStateSubscribeC2S> sent = new ArrayList<>();
+        final ChunkTimingClient client = new ChunkTimingClient(
+            () -> true,
+            dim -> 0,
+            req -> {
+                sent.add(req);
+                return true;
+            }
+        );
+        client.accept(new TimingSnapshotS2C(ChunkTimingService.REVOKED_SUBSCRIPTION_ID, List.of()));
+        assertTrue(client.available());
+    }
 }
