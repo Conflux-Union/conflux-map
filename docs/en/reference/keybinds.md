@@ -4,7 +4,7 @@ title: Keybinds
 
 # Keybinds
 
-All bindings can be customized in Minecraft's controls screen under **Options → Controls → Key Binds → Conflux Map**.
+Mod bindings can be customized in Minecraft's controls screen under **Options → Controls → Key Binds → Conflux Map**.
 
 !!! info "MaliLib Hotkey Support"
     With optional [MaliLib](https://modrinth.com/mod/malilib) installed, bindings move to its hotkey screen and support **multi-key combinations**. On Minecraft `1.21.1` and newer, Conflux Map also appears in MaliLib's `A+C` settings switcher.
@@ -16,6 +16,11 @@ All bindings can be customized in Minecraft's controls screen under **Options �
 | `H` | Minimap | Toggle the HUD minimap |
 | `]` | Minimap | Cycle minimap zoom |
 | `M` | World map | Open the fullscreen world map |
+| `W` / `S` / `A` / `D` | World map | Pan up, down, left or right, including diagonally *(uses Minecraft movement binds unless MaliLib is installed)* |
+| `Space` / `Shift` | World map | Zoom out or in around the center *(uses Jump / Sneak binds unless MaliLib is installed)* |
+| `R` | World map | Cycle dimensions |
+| `Tab` / `Shift + Tab` | World map | Focus the next or previous button or dropdown option *(fixed)* |
+| `Enter` | World map | Activate the focused item *(fixed)* |
 | `Y` | Layers | Cycle automatic, surface/roof, current-height, and fixed-height layers |
 | `U` | Waypoints | Open the waypoint list |
 | `B` | Waypoints | Create a new waypoint at your current position |

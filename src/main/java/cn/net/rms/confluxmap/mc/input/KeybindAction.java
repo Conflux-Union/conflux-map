@@ -14,7 +14,21 @@ public enum KeybindAction {
     TOGGLE_LOCAL_WAYPOINTS("toggle_local_waypoints", "toggleLocalWaypoints", Keys.J, "J"),
     OPEN_CONFIG("open_config", "openConfig", Keys.COMMA, "COMMA"),
     CYCLE_PREDICTION("cycle_prediction", "cyclePrediction", Keys.P, "P"),
-    RELOAD_PREDICTION("reload_prediction", "reloadPrediction", Keys.F9, "F9");
+    RELOAD_PREDICTION("reload_prediction", "reloadPrediction", Keys.F9, "F9"),
+    MAP_UP("map_up", "mapUp", Keys.W, "W"),
+    MAP_DOWN("map_down", "mapDown", Keys.S, "S"),
+    MAP_LEFT("map_left", "mapLeft", Keys.A, "A"),
+    MAP_RIGHT("map_right", "mapRight", Keys.D, "D"),
+    MAP_ZOOM_OUT("map_zoom_out", "mapZoomOut", Keys.SPACE, "SPACE"),
+    MAP_ZOOM_IN("map_zoom_in", "mapZoomIn", Keys.LEFT_SHIFT, "LEFT_SHIFT"),
+    MAP_DIMENSION("map_dimension", "mapDimension", Keys.R, "R");
+
+    public boolean mapOnly() {
+        return switch (this) {
+            case MAP_UP, MAP_DOWN, MAP_LEFT, MAP_RIGHT, MAP_ZOOM_OUT, MAP_ZOOM_IN, MAP_DIMENSION -> true;
+            default -> false;
+        };
+    }
 
     private final String translationSuffix;
     private final String configName;
