@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 final class KeybindActionTest {
     @Test
     void sharedRegistryContainsEveryExistingActionWithUniqueBackendKeys() {
-        assertEquals(11, KeybindAction.values().length);
+        assertEquals(18, KeybindAction.values().length);
         assertEquals(
             Set.of(
                 "toggle_minimap",
@@ -37,6 +37,13 @@ final class KeybindActionTest {
                 "toggle_local_waypoints",
                 "open_config",
                 "cycle_prediction",
+                "map_up",
+                "map_down",
+                "map_left",
+                "map_right",
+                "map_zoom_out",
+                "map_zoom_in",
+                "map_dimension",
                 "reload_prediction"
             ),
             Arrays.stream(KeybindAction.values())
@@ -104,7 +111,7 @@ final class KeybindActionTest {
             assertTrue(settings.getAllowExtraKeys(), action.configName());
             assertSame(KeyAction.PRESS, settings.getActivateOn(), action.configName());
             assertSame(
-                action == KeybindAction.OPEN_MAP
+                action.mapOnly() ? KeybindSettings.Context.GUI : action == KeybindAction.OPEN_MAP
                     ? KeybindSettings.Context.ANY
                     : KeybindSettings.Context.INGAME,
                 settings.getContext(),
@@ -133,6 +140,25 @@ final class KeybindActionTest {
         assertTrue(MaliLibKeybindBackend.shouldDeferToVanillaDebugShortcut(true, false));
         assertFalse(MaliLibKeybindBackend.shouldDeferToVanillaDebugShortcut(true, true));
         assertFalse(MaliLibKeybindBackend.shouldDeferToVanillaDebugShortcut(false, false));
+    }
+
+    @Test
+    void vanillaMapActionsRespectRemappedModifiersAndDebugKey() {
+        // Default bindings: Ctrl+W / Alt+W / F3+W yield to modifier shortcuts.
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, true, false, false, Keys.F3, false, false));
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, false, true, false, Keys.F3, false, false));
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, false, false, true, Keys.F3, false, false));
+
+        // Sneak rebound to Left Control: pressing Left Control or panning while holding Left Control works.
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.LEFT_CONTROL, true, false, false, Keys.F3, true, false));
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.W, true, false, false, Keys.F3, true, false));
+
+        // Action bound directly to Alt or the debug modifier key still fires when pressed itself.
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.LEFT_ALT, false, true, false, Keys.F3, false, true));
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.F3, false, false, true, Keys.F3, false, false));
+        // Custom debug modifier key (1.21.11+) blocks non-matching keys while held.
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, false, false, true, Keys.F8, false, false));
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.F8, false, false, true, Keys.F8, false, false));
     }
 
     @Test
