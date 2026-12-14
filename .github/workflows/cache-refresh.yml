@@ -60,19 +60,12 @@ jobs:
           allprojects {
               tasks.register('resolveWarmupArtifacts') {
                   doLast {
-                      [
-                          'compileClasspath',
-                          'runtimeClasspath',
-                          'testCompileClasspath',
-                          'testRuntimeClasspath',
-                          'gametestCompileClasspath',
-                          'gametestRuntimeClasspath',
-                          'webMapAssets'
-                      ].each { cfgName ->
-                          def cfg = configurations.findByName(cfgName)
-                          if (cfg != null && cfg.canBeResolved) {
-                              cfg.resolve()
-                          }
+                      configurations.findAll {
+                          it.canBeResolved &&
+                          !it.name.endsWith('DecompilerClasspath') &&
+                          !it.name.startsWith('preprocess-incoming-')
+                      }.each { cfg ->
+                          cfg.resolve()
                       }
                   }
               }
