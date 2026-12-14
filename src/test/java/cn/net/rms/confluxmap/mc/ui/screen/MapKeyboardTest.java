@@ -45,6 +45,25 @@ final class MapKeyboardTest {
     }
 
     @Test
+    void plainTabOrModifierWithoutShiftDoesNotSuppressNextShiftZoom() {
+        final var input = new MapKeyboard();
+        // Plain Tab / Enter / Ctrl without Shift held must not suppress a subsequent Shift zoom.
+        input.cancelShift(false);
+        assertTrue(input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 0));
+        final var motion = input.advance(300_000_000);
+        assertNotNull(motion);
+        assertTrue(motion.zoomSteps() < 0);
+
+        // Shift+Tab where Shift was held before keyPressed still suppresses OS Shift repeats until release.
+        input.reset();
+        input.cancelShift(true);
+        assertFalse(input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 50_000_000));
+        input.release(Keys.LEFT_SHIFT, action -> false);
+        assertTrue(input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 100_000_000));
+        assertTrue(input.advance(350_000_000).zoomSteps() < 0);
+    }
+
+    @Test
     void dimensionHoldDoesNotSpinMotionOrCorruptLastFrame() {
         final var input = new MapKeyboard();
         assertTrue(input.press(MAP_DIMENSION, Keys.R, 0));

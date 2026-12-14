@@ -1335,10 +1335,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final boolean controlDown = (modifiers & (cn.net.rms.confluxmap.compat.Keys.MOD_CONTROL | cn.net.rms.confluxmap.compat.Keys.MOD_SUPER)) != 0;
         final boolean altDown = (modifiers & cn.net.rms.confluxmap.compat.Keys.MOD_ALT) != 0;
         final boolean shiftDown = (modifiers & cn.net.rms.confluxmap.compat.Keys.MOD_SHIFT) != 0;
-        if (controlDown || altDown) keyboard.cancelShift();
+        final boolean shiftActive = shiftDown || keyCode == Keys.LEFT_SHIFT || keyCode == Keys.RIGHT_SHIFT;
+        if (controlDown || altDown) keyboard.cancelShift(shiftActive);
         final boolean enter = keyCode == Keys.ENTER || keyCode == Keys.KP_ENTER;
         if ((keyCode == Keys.TAB || enter) && !controlDown && !altDown && !isPointerInteracting()) {
-            keyboard.cancelShift();
+            keyboard.cancelShift(shiftActive);
             if (selectors.navigate(enter, shiftDown)) return true;
             if (!enter) {
                 focusNextButton(shiftDown);

@@ -40,10 +40,17 @@ final class MapKeyboard {
     }
 
     void cancelShift() {
-        shiftSuppressed = true;
+        cancelShift(false);
+    }
+
+    void cancelShift(final boolean shiftHeld) {
         final Integer zoomKey = held.get(MAP_ZOOM_IN);
-        if (zoomKey != null && isShift(zoomKey)) {
+        final boolean zoomUsesShift = zoomKey != null && isShift(zoomKey);
+        if (zoomUsesShift) {
             held.remove(MAP_ZOOM_IN);
+        }
+        if (shiftHeld || zoomUsesShift) {
+            shiftSuppressed = true;
         }
     }
 
