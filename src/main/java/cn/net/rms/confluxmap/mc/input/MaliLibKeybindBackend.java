@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.mc.input;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
+import cn.net.rms.confluxmap.compat.Keys;
 import cn.net.rms.confluxmap.compat.Texts;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -23,6 +24,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Objects;
 import net.fabricmc.loader.api.FabricLoader;
@@ -38,6 +40,7 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
     private final IKeybind configScreenKeybind;
     private final IKeybind openMapKeybind;
     private final List<ConfigHotkey> hotkeys;
+    private final EnumMap<KeybindAction, IKeybind> mapKeys = new EnumMap<>(KeybindAction.class);
     private boolean configScreenRegistered;
     private String configScreenStorageKey = "";
 
@@ -65,13 +68,17 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         IKeybind detectedOpenMapKeybind = null;
         for (final KeybindAction action : KeybindAction.values()) {
             final ConfigHotkey hotkey = MaliLibHotkeyFactory.create(action);
+            orderedHotkeys.add(hotkey);
+            if (action.mapOnly()) {
+                mapKeys.put(action, hotkey.getKeybind());
+                continue;
+            }
             hotkey.getKeybind().setCallback((keyAction, keybind) -> {
                 if (shouldDeferToVanillaDebugShortcut(keybind)) {
                     return false;
                 }
                 return actionHandler.trigger(action);
             });
-            orderedHotkeys.add(hotkey);
             if (action == KeybindAction.OPEN_MAP) {
                 detectedOpenMapKeybind = hotkey.getKeybind();
             }
@@ -80,10 +87,74 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         hotkeys = Collections.unmodifiableList(orderedHotkeys);
     }
 
+    boolean matchesMapKey(
+        final KeybindAction action,
+        final int key,
+        final boolean controlDown,
+        final boolean altDown
+    ) {
+        final IKeybind keybind = mapKeys.get(action);
+        if (keybind == null || shouldDeferToVanillaDebugShortcut(keybind)) {
+            return false;
+        }
+        final List<Integer> keys = keybind.getKeys();
+        if (!keys.contains(key) || !keybind.isKeybindHeld()) {
+            return false;
+        }
+        if (controlDown && !containsAny(
+            keys,
+            Keys.LEFT_CONTROL,
+            Keys.RIGHT_CONTROL,
+            Keys.LEFT_SUPER,
+            Keys.RIGHT_SUPER
+        )) {
+            return false;
+        }
+        if (altDown && !containsAny(keys, Keys.LEFT_ALT, Keys.RIGHT_ALT)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean containsAny(final List<Integer> keys, final int... candidates) {
+        for (final int candidate : candidates) {
+            if (keys.contains(candidate)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    boolean mapChordContains(final KeybindAction action, final int key) {
+        final IKeybind keybind = mapKeys.get(action);
+        return keybind != null && keybind.getKeys().contains(key);
+    }
+
+    boolean mapChordSubsumes(final KeybindAction wider, final KeybindAction narrower) {
+        if (wider == narrower) {
+            return false;
+        }
+        final IKeybind widerBind = mapKeys.get(wider);
+        final IKeybind narrowerBind = mapKeys.get(narrower);
+        if (widerBind == null || narrowerBind == null) {
+            return false;
+        }
+        final List<Integer> widerKeys = widerBind.getKeys();
+        final List<Integer> narrowerKeys = narrowerBind.getKeys();
+        return !narrowerKeys.isEmpty()
+            && widerKeys.size() > narrowerKeys.size()
+            && widerKeys.containsAll(narrowerKeys);
+    }
+
+    int mapChordSize(final KeybindAction action) {
+        final IKeybind keybind = mapKeys.get(action);
+        return keybind == null ? 0 : keybind.getKeys().size();
+    }
+
     private static boolean shouldDeferToVanillaDebugShortcut(final IKeybind keybind) {
         final MinecraftClient client = MinecraftClient.getInstance();
-        final int debugModifierKey = debugModifierKey(client);
-        return shouldDeferToVanillaDebugShortcut(
+        final int debugModifierKey = Keybinds.debugModifierKey(client);
+        return debugModifierKey != Keys.UNKNOWN && shouldDeferToVanillaDebugShortcut(
             KeybindMulti.isKeyDown(debugModifierKey),
             keybind.getKeys().contains(debugModifierKey)
         );
@@ -94,14 +165,6 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         final boolean keybindOwnsDebugModifier
     ) {
         return debugModifierHeld && !keybindOwnsDebugModifier;
-    }
-
-    private static int debugModifierKey(final MinecraftClient client) {
-        //#if MC>=12111
-        //$$ return KeybindMulti.getKeyCode(client.options.debugModifierKey);
-        //#else
-        return cn.net.rms.confluxmap.compat.Keys.F3;
-        //#endif
     }
 
     void openHotkeyScreen() {

@@ -8,6 +8,8 @@ Press `M` to open the fullscreen world map for browsing explored terrain, predic
 
 ## Navigation & Interaction
 
+- **Keyboard navigation** — Hold `WASD` to pan, `Space` to zoom out or `Shift` to zoom in. Press `R` to cycle dimensions. Move between buttons and dropdown options with `Tab` or `Shift + Tab` and press `Enter` to confirm. Closing the map restores gameplay controls.
+- **Rebinding** — Use the MaliLib hotkey screen when installed. Otherwise panning and zooming use Minecraft’s movement, jump and sneak bindings. Rebind dimension cycling in the Conflux Map category. See [Keybinds](../reference/keybinds.md).
 - **Zoom & Pan**: Continuous zoom centered on the cursor, smooth panning, and an adjustable zoom range — the minimum zoom limit can be set between 80% and 200% of its 0.015625x default, and the maximum zoom limit between 20% and 200% of its 8x default (hover either slider to see the original limit).
 - **Seamless Zooming**: While the tiles for the new zoom level are being prepared, the map shows the data it already holds for that area — the coarser picture when zooming in, the finer tiles already drawn pieced together when zooming out — and sharpens as the exact tiles arrive.
 - **Coordinate Jump**: Enter `X`/`Z` coordinates (within ±30,000,000) and jump there while the background map stays visible.
@@ -40,7 +42,13 @@ In **Load Levels**, use **Display** to show both overlays (default), render dist
 
 Enable **Chunk performance** in **View** and zoom in to read average milliseconds per game tick directly on each chunk. The map updates every 20 ticks. Green changes to yellow at 0.1 ms, orange at 0.5 ms and red at 1 ms. Numbers disappear when they no longer fit. Transparent chunks have no samples. Pan to center the area of interest.
 
-Singleplayer works locally. Multiplayer requires a compatible Fabric companion and permission level 2 or higher. Turning the overlay off, selecting Load Levels or leaving the map ends the subscription.
+Singleplayer works locally. Multiplayer requires a compatible Fabric companion and permission level 2 or higher. Turning the overlay off, selecting Load Levels, opening Map Timeline, or leaving the map ends the subscription.
+
+## Map timeline
+
+Open **Actions → Map Timeline** and choose **Save Snapshot** to capture explored terrain across all dimensions of the selected world. Each manual save adds a full copy under `confluxmap/snapshots`, so disk usage grows with the number of saved snapshots. Reads and writes run in the background. Only persistent on-disk `.cfr` terrain is captured; predictions, server sync prediction caches, dynamic height slices, and markers are excluded.
+
+Left-click a node to view it. Switching dimensions keeps the selected time. Hover at either end (or scroll the mouse wheel over the timeline bar) to scroll a long timeline. **Play** (available once at least two snapshots are saved) advances one snapshot per second in chronological order up to the latest saved snapshot; press it again to pause. Select the rightmost live node to save again, or click **Back** / press `Esc` to leave the timeline. Right-click a historical node and confirm to permanently delete just that snapshot.
 
 ---
 
