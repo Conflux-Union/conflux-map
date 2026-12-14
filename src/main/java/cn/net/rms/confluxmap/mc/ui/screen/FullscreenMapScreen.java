@@ -1296,7 +1296,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         mapPhotoMarkers.clear();
         chunkLoadStates.deactivate();
         ConfluxMapClient.get().mapSyncClient().clearViewport();
-        mapBrowser.clear();
         embeddedBlur.close();
         if (openAnnounced) {
             openAnnounced = false;

@@ -526,28 +526,17 @@ public final class RegionDiskCache {
         }
     }
 
-    /** Runs in the same IO task as the copy, after any already queued cache loads. */
-    void flushForSnapshot() throws IOException {
-        final MapWorld active = mapWorlds.ifCurrent(token);
-        if (active == null) {
-            // Session already rotated: flushAllOnSessionEnd was queued ahead of this task.
+    /**
+     * Runs in the same IO task as the snapshot copy, using the {@link MapWorld} captured
+     * when the save was requested so a subsequent session rotation queued behind this task
+     * cannot skip flushing the dirty regions.
+     */
+    void flushForSnapshot(final MapWorld world) throws IOException {
+        if (world == null) {
             return;
         }
         for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
-            for (final RegionColumns region : active.store(new MapLayer(type, 0)).allRegions()) {
-                final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
-                final Integer last = flushedVersion.get(slot);
-                if (last != null && region.version() <= last) {
-                    continue;
-                }
-                final CompletableFuture<Void> load = regionLoadCompletions.get(slot);
-                if (load == null || !load.isDone()) {
-                    loadRegion(type, region.regionX, region.regionZ);
-                    regionLoadTouched.add(slot);
-                    regionLoadCompletions.computeIfAbsent(
-                        slot, ignored -> CompletableFuture.completedFuture(null)
-                    );
-                }
+            for (final RegionColumns region : world.store(new MapLayer(type, 0)).allRegions()) {
                 if (flushIfDirty(region, type).diskVersion() < 0) {
                     throw new IOException("Could not persist region for snapshot");
                 }
@@ -625,15 +614,87 @@ public final class RegionDiskCache {
             chunkSourceRevision
         );
 
+        final Path file = regionFile(type, region.regionX, region.regionZ);
+        final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
+        final CompletableFuture<Void> load = regionLoadCompletions.get(slot);
+        if (load == null || !load.isDone()) {
+            mergeMissingChunksFromDisk(
+                file, region.regionX, region.regionZ, type,
+                chunkSource, chunkUpdateSeconds, chunkSourceRevision,
+                surfaceY, fluidDepth, kind, biomeId,
+                baseArgb, xaeroBaseArgb, tintArgb, overlayArgb, xaeroOverlayArgb, light
+            );
+        }
+
         final RegionFileCodec.RegionData data = new RegionFileCodec.RegionData(
             region.regionX, region.regionZ, System.currentTimeMillis(),
             chunkSource, chunkUpdateSeconds, chunkSourceRevision,
             surfaceY, fluidDepth, kind, biomeId,
             baseArgb, xaeroBaseArgb, tintArgb, overlayArgb, xaeroOverlayArgb, light
         );
-        return RegionFileWriter.writeAtomic(
-            regionFile(type, region.regionX, region.regionZ), data, type.ordinal(), logger
-        ) ? copiedVersion : -1;
+        return RegionFileWriter.writeAtomic(file, data, type.ordinal(), logger) ? copiedVersion : -1;
+    }
+
+    private void mergeMissingChunksFromDisk(
+        final Path file,
+        final int regionX,
+        final int regionZ,
+        final MapLayer.Type type,
+        final byte[] chunkSource,
+        final int[] chunkUpdateSeconds,
+        final long[] chunkSourceRevision,
+        final short[] surfaceY,
+        final byte[] fluidDepth,
+        final byte[] kind,
+        final String[] biomeId,
+        final int[] baseArgb,
+        final int[] xaeroBaseArgb,
+        final int[] tintArgb,
+        final int[] overlayArgb,
+        final int[] xaeroOverlayArgb,
+        final byte[] light
+    ) {
+        if (!Files.isRegularFile(file)) {
+            return;
+        }
+        try (InputStream in = new BufferedInputStream(Files.newInputStream(file))) {
+            final RegionFileCodec.RegionData disk = RegionFileCodec.decode(in, regionX, regionZ, type.ordinal());
+            final int size = RegionColumns.SIZE;
+            for (int chunkLocalZ = 0; chunkLocalZ < RegionColumns.CHUNKS; chunkLocalZ++) {
+                for (int chunkLocalX = 0; chunkLocalX < RegionColumns.CHUNKS; chunkLocalX++) {
+                    final int chunkIndex = chunkLocalZ * RegionColumns.CHUNKS + chunkLocalX;
+                    if (SampleSource.byOrdinal(chunkSource[chunkIndex]).isExplored()) {
+                        continue;
+                    }
+                    if (!SampleSource.byOrdinal(disk.chunkSourceOrdinal()[chunkIndex]).isExplored()) {
+                        continue;
+                    }
+                    chunkSource[chunkIndex] = disk.chunkSourceOrdinal()[chunkIndex];
+                    chunkUpdateSeconds[chunkIndex] = disk.chunkUpdateEpochSeconds()[chunkIndex];
+                    chunkSourceRevision[chunkIndex] = disk.chunkSourceRevision()[chunkIndex];
+                    final int baseX = chunkLocalX * 16;
+                    final int baseZ = chunkLocalZ * 16;
+                    for (int z = 0; z < 16; z++) {
+                        final int row = (baseZ + z) * size + baseX;
+                        System.arraycopy(disk.surfaceY(), row, surfaceY, row, 16);
+                        System.arraycopy(disk.biomeId(), row, biomeId, row, 16);
+                        System.arraycopy(disk.fluidDepth(), row, fluidDepth, row, 16);
+                        System.arraycopy(disk.kind(), row, kind, row, 16);
+                        System.arraycopy(disk.baseArgb(), row, baseArgb, row, 16);
+                        System.arraycopy(disk.xaeroBaseArgb(), row, xaeroBaseArgb, row, 16);
+                        System.arraycopy(disk.biomeTint(), row, tintArgb, row, 16);
+                        System.arraycopy(disk.overlayArgb(), row, overlayArgb, row, 16);
+                        System.arraycopy(disk.xaeroOverlayArgb(), row, xaeroOverlayArgb, row, 16);
+                        System.arraycopy(disk.light(), row, light, row, 16);
+                    }
+                }
+            }
+        } catch (final IOException | RegionFileCodec.RegionFileException e) {
+            logger.warn(
+                "cache: existing region file {} unreadable during flush merge ({}), writing live chunks only",
+                file, e.toString()
+            );
+        }
     }
 
     private void quarantine(final Path file) {

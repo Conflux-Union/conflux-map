@@ -23,6 +23,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -189,13 +191,91 @@ class RegionDiskCacheFlushTest {
         assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(1, 0));
     }
 
+    @Test
+    void snapshotFlushPreservesNewerLiveChunkOverOlderDiskChunk() throws Exception {
+        final Path root = tempDir.resolve("cache-live-wins");
+        final var logger = LogManager.getLogger("snapshot-live-wins-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+
+        // Previous session persisted (0,0) and (2,0) at y=64.
+        putChunk(0, 0, session.token(), (short) 64);
+        putChunk(2, 0, session.token(), (short) 64);
+        cache.saveSnapshot(session.world()).join();
+
+        // New session captures updated terrain at (0,0) with y=95 before disk load finishes.
+        final var nextSession = new SessionGuard.Session(TOKEN + 1, session.world(), session.dimension());
+        cache.onSessionChanged(nextSession);
+        executors.io().submit(() -> {}).get();
+        putChunk(0, 0, nextSession.token(), (short) 95);
+
+        final List<Long> saved = cache.saveSnapshot(session.world()).join();
+        assertEquals(2, saved.size());
+
+        // Live memory must keep y=95 (not overwritten back to disk y=64).
+        assertEquals(
+            (short) 95,
+            mapWorlds.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0),
+            "saving a snapshot must not overwrite newer live memory with older disk data"
+        );
+
+        // Saved snapshot must contain y=95 for (0,0) AND preserve untouched disk chunk (2,0) at y=64.
+        final var archive = new MapWorldService();
+        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
+        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        browser.browseSnapshot(nextSession, saved.get(1));
+        browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertEquals((short) 95, archive.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0));
+        assertEquals((short) 64, archive.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(32, 0));
+    }
+
+    @Test
+    void snapshotFlushPersistsDirtyRegionEvenIfSessionRotatesWhileIoBlocked() throws Exception {
+        final Path root = tempDir.resolve("cache-rotate-race");
+        final var logger = LogManager.getLogger("snapshot-rotate-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+        putChunk(0, 0, session.token(), (short) 80);
+
+        final CountDownLatch ioStarted = new CountDownLatch(1);
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        executors.io().execute(() -> {
+            ioStarted.countDown();
+            try {
+                releaseIo.await(5, TimeUnit.SECONDS);
+            } catch (final InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(ioStarted.await(5, TimeUnit.SECONDS));
+
+        // Queue snapshot save while IO is blocked, then rotate to Nether before IO runs.
+        final var future = cache.saveSnapshot(session.world());
+        cache.onSessionChanged(new SessionGuard.Session(TOKEN + 1, session.world(), DimensionId.NETHER));
+        releaseIo.countDown();
+
+        final List<Long> saved = future.join();
+        assertEquals(1, saved.size());
+        final Path savedRegion = new MapSnapshots(root, session.world()).at(saved.get(0))
+            .resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId())
+            .resolve("r.0.0.cfr");
+        assertTrue(Files.isRegularFile(savedRegion), "snapshot must contain the dirty region even after session rotation");
+    }
+
     private void putChunk(final int chunkX, final int chunkZ) {
-        putChunk(chunkX, chunkZ, TOKEN);
+        putChunk(chunkX, chunkZ, TOKEN, (short) 64);
     }
 
     private void putChunk(final int chunkX, final int chunkZ, final long sessionToken) {
+        putChunk(chunkX, chunkZ, sessionToken, (short) 64);
+    }
+
+    private void putChunk(final int chunkX, final int chunkZ, final long sessionToken, final short height) {
         final short[] surfaceY = new short[ChunkSnapshot.COLUMNS];
-        Arrays.fill(surfaceY, (short) 64);
+        Arrays.fill(surfaceY, height);
         final String[] biomeId = new String[ChunkSnapshot.COLUMNS];
         Arrays.fill(biomeId, "minecraft:plains");
         final int[] color = new int[ChunkSnapshot.COLUMNS];

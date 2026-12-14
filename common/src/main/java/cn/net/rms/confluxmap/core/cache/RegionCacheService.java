@@ -108,7 +108,7 @@ public final class RegionCacheService {
         final MapWorld live = mapWorlds.current();
         return updateSnapshots(world, snapshots -> {
             if (cache != null && live != null && live.session().world().equals(world)) {
-                cache.flushForSnapshot();
+                cache.flushForSnapshot(live);
             }
             snapshots.save(System.currentTimeMillis());
         });
