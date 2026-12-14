@@ -477,12 +477,7 @@ final class MapLocationMenuController {
                     ConfluxMapClient.get().navigation().start(waypoint);
                 }
             }
-            case CANCEL_NAVIGATION -> {
-                final var navigation = ConfluxMapClient.get().navigation();
-                if (navigation.navigatingTo(waypoint)) {
-                    navigation.cancel();
-                }
-            }
+            case CANCEL_NAVIGATION -> ConfluxMapClient.get().navigation().cancel();
             case ADD_NODE -> {
                 if (screen.viewingLiveWorld()) {
                     screen.gameBridge.player().ifPresent(player -> MinecraftAccess.setScreen(

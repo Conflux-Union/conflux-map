@@ -29,9 +29,10 @@ public final class NavigationClient {
     private final TravelStore store;
     private final PortalTraversal traversal = new PortalTraversal();
     private SessionGuard.Session session = SessionGuard.Session.NONE;
+    private SessionGuard.Session lastActiveSession = SessionGuard.Session.NONE;
     private UUID target;
     private boolean shared;
-    private long revision;
+    private long revision = Long.MIN_VALUE;
     private Destination destination;
     private TravelNetwork plannedNetwork;
     private Future<RoutePlanner> pending;
@@ -56,18 +57,19 @@ public final class NavigationClient {
     public void onSessionChanged(final SessionGuard.Session next) {
         if (!next.active()) {
             // Preserve navigation/traversal across transient Session.NONE during dimension changes;
-            // only reset if we leave the world cleanly on disconnect or switch to another world.
+            // lastActiveSession retains the prior world/dimension so a world switch or real
+            // disconnect clears stale state while a same-world dimension change still notifies traversal.
             session = next;
             store.onSessionChanged(next);
             return;
         }
-        if (session.active() && !session.world().equals(next.world())) {
+        if (lastActiveSession.active() && !lastActiveSession.world().equals(next.world())) {
             cancel();
             traversal.clear();
         } else if (!TravelNode.supported(next.dimension())) {
             cancel();
             traversal.clear();
-        } else if (session.active() && !session.dimension().equals(next.dimension())) {
+        } else if (lastActiveSession.active() && !lastActiveSession.dimension().equals(next.dimension())) {
             traversal.changedDimension(next.dimension());
             guidance = null;
             activeRoute = List.of();
@@ -75,6 +77,7 @@ public final class NavigationClient {
             cooldown = 0;
         }
         session = next;
+        lastActiveSession = next;
         store.onSessionChanged(next);
     }
 
@@ -107,6 +110,8 @@ public final class NavigationClient {
 
     public void cancel() {
         target = null;
+        shared = false;
+        revision = Long.MIN_VALUE;
         destination = null;
         guidance = null;
         activeRoute = List.of();
@@ -124,12 +129,19 @@ public final class NavigationClient {
     }
 
     public void tick(final MinecraftClient client) {
+        if (!session.active()) {
+            if (client.getNetworkHandler() == null) {
+                cancel();
+                traversal.clear();
+                lastActiveSession = SessionGuard.Session.NONE;
+            }
+            return;
+        }
         if (target == null && !store.network().hasUnpaired()) {
             traversal.clear();
             return;
         }
-        if (!session.active() || client.player == null || client.world == null
-            || !TravelNode.supported(session.dimension())) {
+        if (client.player == null || client.world == null || !TravelNode.supported(session.dimension())) {
             return;
         }
         if (!app.companionSession().waypointsAllowed()) {
