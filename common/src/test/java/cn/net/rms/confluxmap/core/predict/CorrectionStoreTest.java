@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.core.predict;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -103,6 +104,72 @@ class CorrectionStoreTest {
             Proto.PATCH_MODE_ABSOLUTE,
             ""
         ));
+    }
+
+    @Test
+    void regionInvalidationAtOneLodDropsFreshnessAtOtherLoadedLodsWithoutAllocatingNewTiles(
+        @TempDir final Path tempDir
+    ) {
+        final String dimension = "minecraft:overworld";
+        final ChunkRegionSlice cached = new ChunkRegionSlice(0, 0, 0, 0, 13, 0);
+        final byte[] evaluated = new byte[ChunkPatchCodec.maskBytes(14 * 16 * 16)];
+        final ChunkPatchCodec.Patch patch = new ChunkPatchCodec.Patch(
+            14, 1, 16, new byte[ChunkPatchCodec.maskBytes(14)], evaluated, List.of()
+        );
+        final CorrectionStore store = new CorrectionStore(tempDir);
+        store.applyRegionSlice(
+            dimension, 0, cached, patch,
+            Proto.PATCH_MODE_RESIDUAL, "baseline-v1", 10_000L
+        );
+        assertTrue(store.regionSliceFreshAt(
+            dimension, 0, cached, 10_500L, 1_000L,
+            Proto.PATCH_MODE_RESIDUAL, "baseline-v1"
+        ));
+
+        store.invalidateRegionSlice(
+            dimension, 1, new ChunkRegionSlice(0, 0, 0, 0, 15, 15)
+        );
+
+        assertFalse(store.regionSliceFreshAt(
+            dimension, 0, cached, 10_500L, 1_000L,
+            Proto.PATCH_MODE_RESIDUAL, "baseline-v1"
+        ));
+        assertNull(
+            store.loadedCoverage(new WorldIdentity("local", "world"), DimensionId.OVERWORLD, 1, 0, 0),
+            "cross-LOD invalidation must not allocate a correction tile for an uncached LOD"
+        );
+    }
+
+    @Test
+    void readOnlyRegionSliceQueriesAndInvalidationDoNotAllocateEmptyTiles(
+        @TempDir final Path tempDir
+    ) {
+        final String dimension = "minecraft:overworld";
+        final ChunkRegionSlice slice = new ChunkRegionSlice(0, 0, 0, 0, 0, 0);
+        final CorrectionStore store = new CorrectionStore(tempDir);
+
+        assertEquals(
+            slice,
+            store.trimFreshRegionSlice(
+                dimension, 0, slice, 1_000L, 1_000L,
+                Proto.PATCH_MODE_RESIDUAL, "baseline-v1",
+                cn.net.rms.confluxmap.core.net.CorrectionProfile.SOURCE_LIGHT_V2
+            )
+        );
+        assertFalse(store.regionSliceFreshAt(
+            dimension, 0, slice, 1_000L, 1_000L,
+            Proto.PATCH_MODE_RESIDUAL, "baseline-v1"
+        ));
+        assertEquals(
+            Long.MIN_VALUE,
+            store.regionSliceRevision(dimension, 0, slice)
+        );
+        assertFalse(store.invalidateRegionSlice(
+            dimension, 1, new ChunkRegionSlice(0, 0, 0, 0, 15, 15)
+        ));
+        final WorldIdentity world = new WorldIdentity("local", "world");
+        assertNull(store.loadedCoverage(world, DimensionId.OVERWORLD, 0, 0, 0));
+        assertNull(store.loadedCoverage(world, DimensionId.OVERWORLD, 1, 0, 0));
     }
 
     @Test

@@ -222,10 +222,8 @@ final class PaperCorrectionService implements AutoCloseable {
             sender.send(new ErrorS2C(ErrorS2C.ERR_RATE_LIMITED, "map correction request is rate limited"));
             return;
         }
-        invalidations.acknowledge(playerId, request);
-        regionInvalidations.acknowledge(playerId, request);
-        liveDemand.nominate(request, now);
         final int[] itemBytes = RequestBytes.spread(requestBytes, request.tiles().size());
+        final List<MapViewReqC2S.TileReq> acceptedTiles = new ArrayList<>(request.tiles().size());
         int tileIndex = 0;
         int overflow = 0;
         for (final MapViewReqC2S.TileReq tile : request.tiles()) {
@@ -246,6 +244,8 @@ final class PaperCorrectionService implements AutoCloseable {
                     }
                 })) {
                     overflow++;
+                } else {
+                    acceptedTiles.add(tile);
                 }
                 continue;
             }
@@ -261,6 +261,8 @@ final class PaperCorrectionService implements AutoCloseable {
                 }
             })) {
                 overflow++;
+            } else {
+                acceptedTiles.add(tile);
             }
         }
         if (overflow > 0) {
@@ -268,6 +270,12 @@ final class PaperCorrectionService implements AutoCloseable {
                 ErrorS2C.ERR_RATE_LIMITED, "map correction queue is full"
             ));
         }
+        final MapViewReqC2S acceptedRequest = new MapViewReqC2S(
+            request.reqId(), request.dimIndex(), request.lod(), acceptedTiles
+        );
+        invalidations.acknowledge(playerId, acceptedRequest);
+        regionInvalidations.acknowledge(playerId, acceptedRequest);
+        liveDemand.nominate(acceptedRequest, now);
     }
 
     void requestRegions(
@@ -310,9 +318,9 @@ final class PaperCorrectionService implements AutoCloseable {
             ));
             return;
         }
-        regionInvalidations.acknowledge(playerId, request);
-        liveDemand.nominate(request, now);
         final int[] itemBytes = RequestBytes.spread(requestBytes, request.regions().size());
+        final List<MapRegionViewReqC2S.RegionReq> acceptedRegions =
+            new ArrayList<>(request.regions().size());
         int regionIndex = 0;
         int overflow = 0;
         for (final MapRegionViewReqC2S.RegionReq region : request.regions()) {
@@ -334,6 +342,8 @@ final class PaperCorrectionService implements AutoCloseable {
                 }
             })) {
                 overflow++;
+            } else {
+                acceptedRegions.add(region);
             }
         }
         if (overflow > 0) {
@@ -341,6 +351,11 @@ final class PaperCorrectionService implements AutoCloseable {
                 ErrorS2C.ERR_RATE_LIMITED, "map region correction queue is full"
             ));
         }
+        final MapRegionViewReqC2S acceptedRequest = new MapRegionViewReqC2S(
+            request.reqId(), request.dimIndex(), request.lod(), acceptedRegions
+        );
+        regionInvalidations.acknowledge(playerId, acceptedRequest);
+        liveDemand.nominate(acceptedRequest, now);
     }
 
     boolean subscribe(

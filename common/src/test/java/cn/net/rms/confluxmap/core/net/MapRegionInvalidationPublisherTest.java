@@ -80,6 +80,46 @@ class MapRegionInvalidationPublisherTest {
     }
 
     @Test
+    void viewportPanWithinSameRegionKeepsUndeliveredInvalidationDespiteDisjointChunkMasks() {
+        final UUID player = UUID.randomUUID();
+        final MapRegionInvalidationPublisher publisher = new MapRegionInvalidationPublisher();
+        publisher.subscribe(player, new MapRegionSyncSubscribeC2S(
+            0, 0, true, 0, 7, 0, 0
+        ));
+        publisher.invalidateRegion(0, 0, 0);
+
+        publisher.subscribe(player, new MapRegionSyncSubscribeC2S(
+            0, 0, true, 8, 15, 0, 0
+        ));
+
+        final MapRegionInvalidateS2C invalidation = publisher.poll(player);
+        assertNotNull(invalidation, "a pan inside the region must not drop its pending invalidation");
+        assertEquals(List.of(new MapRegionInvalidateS2C.Region(0, 0)), invalidation.regions());
+    }
+
+    @Test
+    void viewportPanDoesNotRestoreAlreadyAcknowledgedChunksWithoutANewChange() {
+        final UUID player = UUID.randomUUID();
+        final MapRegionInvalidationPublisher publisher = new MapRegionInvalidationPublisher();
+        publisher.subscribe(player, new MapRegionSyncSubscribeC2S(
+            0, 0, true, 0, 15, 0, 0
+        ));
+        publisher.invalidateRegion(0, 0, 0);
+        publisher.acknowledge(player, new MapRegionViewReqC2S(
+            1, 0, 0, List.of(new MapRegionViewReqC2S.RegionReq(0, 0, 0, 0, 7, 0, Long.MIN_VALUE))
+        ));
+        final MapRegionInvalidateS2C first = publisher.poll(player);
+        assertNotNull(first);
+        assertEquals(List.of(new MapRegionInvalidateS2C.Region(0, 0)), first.regions());
+
+        // Pan within the region to a range that was already acknowledged and unchanged.
+        publisher.subscribe(player, new MapRegionSyncSubscribeC2S(
+            0, 0, true, 0, 7, 0, 0
+        ));
+        assertNull(publisher.poll(player));
+    }
+
+    @Test
     void partialSliceAcknowledgementRetainsRemainingInvalidatedChunks() {
         final UUID player = UUID.randomUUID();
         final MapRegionInvalidationPublisher publisher = new MapRegionInvalidationPublisher();
