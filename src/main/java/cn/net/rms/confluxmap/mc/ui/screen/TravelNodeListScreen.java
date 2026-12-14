@@ -142,7 +142,7 @@ final class TravelNodeListScreen extends WaypointTabScreen {
         for (int i = scroll; i < Math.min(rows.size(), scroll + visible); i++) {
             addRowActions(rows.get(i).node(), LIST_TOP + (i - scroll) * ROW_HEIGHT + 3);
         }
-        final Text addLabel = Texts.translatable("confluxmap.travel.add_node");
+        final Text addLabel = Texts.translatable("confluxmap.travel.add");
         addButtonWidth = Math.max(96, Math.min(148, this.textRenderer.getWidth(addLabel) + 16));
         final ButtonWidget addButton = addDrawableChild(Widgets.button(chrome.left(), height - 24, addButtonWidth, 20,
             addLabel, button -> openCreateAtPlayer()));
