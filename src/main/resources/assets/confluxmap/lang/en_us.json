@@ -43,6 +43,8 @@
   "confluxmap.map.load_state.distance": "Distance",
   "confluxmap.map.load_state.levels": "Levels",
   "confluxmap.map.timings": "Chunk performance",
+  "confluxmap.map.timings.on": "Chunk performance: On",
+  "confluxmap.map.timings.off": "Chunk performance: Off",
   "confluxmap.map.timings.unit": "Chunk time (ms/tick)",
   "confluxmap.map.timings.wait": "Sampling chunk times…",
   "confluxmap.map.load_state.detail": "Detail: %s",

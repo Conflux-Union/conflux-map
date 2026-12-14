@@ -7,23 +7,75 @@ import cn.net.rms.confluxmap.core.net.LoadStateSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.MapSyncCapability;
 import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
 import cn.net.rms.confluxmap.core.net.TimingSubscribeC2S;
+import cn.net.rms.confluxmap.server.ChunkTimingService;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.server.MinecraftServer;
 
 /** A live map subscribes to one bounded square, with a small pan margin. */
 public final class ChunkTimingClient {
-    private final CompanionSession session;
-    private final ClientNetworking networking;
-    private final UUID localViewer = UUID.randomUUID();
+    private final BooleanSupplier availabilityCheck;
+    private final ToIntFunction<DimensionId> dimensionResolver;
+    private final Predicate<LoadStateSubscribeC2S> sender;
     private int nextId;
     private LoadStateSubscribeC2S current;
     private TimingSnapshotS2C snapshot;
-    private long receivedAt;
+    private boolean revoked;
 
-    ChunkTimingClient(final CompanionSession session, final ClientNetworking networking) {
-        this.session = session;
-        this.networking = networking;
+    public ChunkTimingClient(final CompanionSession session, final ClientNetworking networking) {
+        final UUID localViewer = UUID.randomUUID();
+        this.availabilityCheck = () -> {
+            final MinecraftServer server = localServer();
+            if (server != null) {
+                final var companion = ConfluxMapMod.companion();
+                return companion != null && companion.hasLocalLoadStates(server);
+            }
+            return session.isActive() && session.supportsServer(MapSyncCapability.CHUNK_TIMINGS);
+        };
+        this.dimensionResolver = dimension -> {
+            final MinecraftServer server = localServer();
+            if (server == null) {
+                return session.dimensionIndex(dimension);
+            }
+            final var companion = ConfluxMapMod.companion();
+            return companion == null ? -1 : companion.localLoadStateDimension(server, dimension);
+        };
+        this.sender = viewport -> {
+            final MinecraftServer server = localServer();
+            if (server == null) {
+                return networking.sendMessage(new TimingSubscribeC2S(viewport)) >= 0;
+            }
+            final var companion = ConfluxMapMod.companion();
+            if (companion == null || !companion.hasLocalLoadStates(server)) {
+                return false;
+            }
+            server.execute(() -> companion.chunkTimings().subscribe(
+                server,
+                localViewer,
+                viewport,
+                () -> companion.hasLocalLoadStates(server),
+                result -> MinecraftClient.getInstance().execute(() -> {
+                    if (localServer() == server) {
+                        accept(result);
+                    }
+                })
+            ));
+            return true;
+        };
+    }
+
+    /** Test seam that avoids touching {@link MinecraftClient} or the integrated server. */
+    ChunkTimingClient(
+        final BooleanSupplier availabilityCheck,
+        final ToIntFunction<DimensionId> dimensionResolver,
+        final Predicate<LoadStateSubscribeC2S> sender
+    ) {
+        this.availabilityCheck = availabilityCheck;
+        this.dimensionResolver = dimensionResolver;
+        this.sender = sender;
     }
 
     private static MinecraftServer localServer() {
@@ -31,18 +83,14 @@ public final class ChunkTimingClient {
     }
 
     public boolean available() {
-        final MinecraftServer server = localServer();
-        if (server != null) {
-            return ConfluxMapMod.companion() != null && ConfluxMapMod.companion().hasLocalLoadStates(server);
-        }
-        return session.isActive() && session.supportsServer(MapSyncCapability.CHUNK_TIMINGS);
+        return !revoked && availabilityCheck.getAsBoolean();
     }
 
     public void update(final DimensionId dimension, final int x, final int z) {
-        final MinecraftServer server = localServer();
-        final var companion = server == null ? null : ConfluxMapMod.companion();
-        final int dim = server == null ? remoteIndex(dimension)
-            : companion == null ? -1 : companion.localLoadStateDimension(server, dimension);
+        if (revoked) {
+            return;
+        }
+        final int dim = dimensionResolver.applyAsInt(dimension);
         if (dim < 0) {
             deactivate();
             return;
@@ -50,55 +98,49 @@ public final class ChunkTimingClient {
         final int radius = TimingSubscribeC2S.MAX_SIDE / 2;
         if (current != null && dim == current.dimIndex()
             && Math.abs(x - current.minChunkX() - radius) < 4
-            && Math.abs(z - current.minChunkZ() - radius) < 4) return;
-        final var viewport = new LoadStateSubscribeC2S(++nextId, dim, true,
-            x - radius, z - radius, x + radius - 1, z + radius - 1);
-        if (send(viewport)) {
-            if (current == null || current.dimIndex() != dim) snapshot = null;
+            && Math.abs(z - current.minChunkZ() - radius) < 4) {
+            return;
+        }
+        final var viewport = new LoadStateSubscribeC2S(
+            ++nextId, dim, true, x - radius, z - radius, x + radius - 1, z + radius - 1
+        );
+        if (sender.test(viewport)) {
+            if (current == null || current.dimIndex() != dim) {
+                snapshot = null;
+            }
             current = viewport;
         }
     }
 
-    private int remoteIndex(final DimensionId dimension) {
-        if (session.policy() == null) return -1;
-        final var dims = session.policy().dims();
-        for (int i = 0; i < dims.size(); i++) {
-            if (dims.get(i).dimId().equals(dimension.toString())) return i;
-        }
-        return -1;
-    }
-
-    private boolean send(final LoadStateSubscribeC2S viewport) {
-        final MinecraftServer server = localServer();
-        if (server == null) return networking.sendMessage(new TimingSubscribeC2S(viewport)) >= 0;
-        final var companion = ConfluxMapMod.companion();
-        if (companion == null || !companion.hasLocalLoadStates(server)) return false;
-        server.execute(() -> companion.chunkTimings().subscribe(server, localViewer, viewport,
-            () -> companion.hasLocalLoadStates(server),
-            result -> MinecraftClient.getInstance().execute(() -> {
-                if (localServer() == server) accept(result);
-            })));
-        return true;
-    }
-
     void accept(final TimingSnapshotS2C result) {
+        if (result.subscriptionId() == ChunkTimingService.REVOKED_SUBSCRIPTION_ID) {
+            revoked = true;
+            reset();
+            return;
+        }
         if (current != null && result.subscriptionId() == current.subscriptionId()) {
             snapshot = result;
-            receivedAt = System.nanoTime();
         }
     }
 
     public TimingSnapshotS2C snapshot() {
-        return System.nanoTime() - receivedAt < 5_000_000_000L ? snapshot : null;
+        return snapshot;
     }
 
     public void deactivate() {
-        if (current != null) send(LoadStateSubscribeC2S.cancel(current.subscriptionId()));
+        if (current != null) {
+            sender.test(LoadStateSubscribeC2S.cancel(current.subscriptionId()));
+        }
         reset();
     }
 
-    void reset() {
+    public void reset() {
         current = null;
         snapshot = null;
+    }
+
+    void resetOnDisconnect() {
+        revoked = false;
+        reset();
     }
 }

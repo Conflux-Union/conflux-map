@@ -53,18 +53,13 @@ public final class ClientNetworking {
     public static final Identifier CHANNEL = Ids.of(Proto.CHANNEL_ID);
 
     private final CompanionSession session;
-    private final ChunkTimingClient timings;
-
-    public ChunkTimingClient timings() {
-        return timings;
-    }
     private volatile MapSyncClient mapSync;
     private volatile ChunkLoadStateClient chunkLoadStates;
+    private volatile ChunkTimingClient chunkTimings;
     private volatile ServerPlayerRadarState playerRadar;
 
     public ClientNetworking(final CompanionSession session) {
         this.session = session;
-        timings = new ChunkTimingClient(session, this);
     }
 
     public void register() {
@@ -79,6 +74,10 @@ public final class ClientNetworking {
 
     public void bindChunkLoadStates(final ChunkLoadStateClient chunkLoadStates) {
         this.chunkLoadStates = chunkLoadStates;
+    }
+
+    public void bindChunkTimings(final ChunkTimingClient chunkTimings) {
+        this.chunkTimings = chunkTimings;
     }
 
     public void bindPlayerRadar(final ServerPlayerRadarState playerRadar) {
@@ -142,7 +141,10 @@ public final class ClientNetworking {
                 sync.onRegionInvalidation(invalidation);
             }
         } else if (msg instanceof final TimingSnapshotS2C snapshot) {
-            timings.accept(snapshot);
+            final ChunkTimingClient timings = chunkTimings;
+            if (timings != null) {
+                timings.accept(snapshot);
+            }
         } else if (msg instanceof final LoadStateDeltaS2C delta) {
             final ChunkLoadStateClient loadStates = chunkLoadStates;
             if (loadStates != null) {
@@ -182,7 +184,10 @@ public final class ClientNetworking {
             if (current != null && current != handler) {
                 return;
             }
-            timings.reset();
+            final ChunkTimingClient timings = chunkTimings;
+            if (timings != null) {
+                timings.resetOnDisconnect();
+            }
             session.reset();
             final MapSyncClient sync = mapSync;
             if (sync != null) {

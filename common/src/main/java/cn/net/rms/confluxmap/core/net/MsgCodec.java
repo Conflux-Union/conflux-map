@@ -1033,6 +1033,9 @@ public final class MsgCodec {
     }
 
     private static void validateTimingViewport(final LoadStateSubscribeC2S viewport) throws ProtoException {
+        if (!viewport.active()) {
+            return;
+        }
         if ((long) viewport.maxChunkX() - viewport.minChunkX() >= TimingSubscribeC2S.MAX_SIDE
             || (long) viewport.maxChunkZ() - viewport.minChunkZ() >= TimingSubscribeC2S.MAX_SIDE) {
             throw new ProtoException("timing viewport too large");

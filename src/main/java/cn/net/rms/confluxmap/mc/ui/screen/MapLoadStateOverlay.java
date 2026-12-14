@@ -14,6 +14,8 @@ import cn.net.rms.confluxmap.core.net.LoadStateDeltaS2C;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import net.minecraft.client.MinecraftClient;
 //#if MC>=12000
@@ -125,16 +127,7 @@ final class MapLoadStateOverlay {
         final MinecraftClient client = MinecraftClient.getInstance();
         if (client.player == null) return;
         final BlockPos pos = client.player.getBlockPos();
-        //#if MC>=260100
-        //$$ final int radius = client.options.getEffectiveRenderDistance();
-        //#elseif MC>=12000
-        //$$ final int radius = client.options.getClampedViewDistance();
-        //#elseif MC>=11800
-        //$$ final int radius = client.options.getViewDistance();
-        //#else
-        final int server = screen.companion.serverViewDistance();
-        final int radius = Math.min(MinecraftAccess.viewDistance(client), server > 0 ? server : Integer.MAX_VALUE);
-        //#endif
+        final int radius = MinecraftAccess.effectiveRenderDistance(client, screen.companion.serverViewDistance());
         final ChunkScreenRect center = ChunkScreenRect.forChunk(pos.getX() >> 4, pos.getZ() >> 4,
             screen.centerX, screen.centerZ, screen.width, screen.height, screen.scale);
         final float size = (float) center.size();
@@ -149,18 +142,20 @@ final class MapLoadStateOverlay {
         }
         final float x = (float) center.x();
         final float y = (float) center.y();
+        final List<GuiShapes.ColoredRect> segments = new ArrayList<>();
         // Merge consecutive straight segments, including all four sides on 1.17.
         for (int start = -r; start <= r;) {
             final int extent = outline.extent(start);
             int end = start + 1;
             while (end <= r && outline.extent(end) == extent) end++;
             final float length = (end - start) * size;
-            GuiShapes.fillRect(draw.matrices(), x + start * size - 1, y - extent * size - 1, length + 2, 2, color);
-            GuiShapes.fillRect(draw.matrices(), x + start * size - 1, y + (extent + 1) * size - 1, length + 2, 2, color);
-            GuiShapes.fillRect(draw.matrices(), x - extent * size - 1, y + start * size - 1, 2, length + 2, color);
-            GuiShapes.fillRect(draw.matrices(), x + (extent + 1) * size - 1, y + start * size - 1, 2, length + 2, color);
+            segments.add(new GuiShapes.ColoredRect(x + start * size - 1, y - extent * size - 1, length + 2, 2, color));
+            segments.add(new GuiShapes.ColoredRect(x + start * size - 1, y + (extent + 1) * size - 1, length + 2, 2, color));
+            segments.add(new GuiShapes.ColoredRect(x - extent * size - 1, y + start * size - 1, 2, length + 2, color));
+            segments.add(new GuiShapes.ColoredRect(x + (extent + 1) * size - 1, y + start * size - 1, 2, length + 2, color));
             start = end;
         }
+        GuiShapes.fillRects(draw.matrices(), segments);
     }
 
     private void drawLevels(final GuiDraw draw) {

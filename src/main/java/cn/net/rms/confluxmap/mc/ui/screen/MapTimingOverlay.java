@@ -1,7 +1,7 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
-import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.compat.Texts;
+import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.loadstate.ChunkScreenRect;
 import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
 import cn.net.rms.confluxmap.core.util.TileMath;
@@ -14,7 +14,7 @@ import java.util.List;
 /** Temporary profiling session. Closing the live map always stops collection. */
 final class MapTimingOverlay {
     private final FullscreenMapScreen screen;
-    private final ChunkTimingClient client = ConfluxMapClient.get().clientNetworking().timings();
+    private final ChunkTimingClient client;
     private boolean enabled;
     private TimingSnapshotS2C displayed;
     private final List<GuiShapes.ColoredRect> cells = new ArrayList<>();
@@ -25,8 +25,9 @@ final class MapTimingOverlay {
     private record Label(String text, float x, float y) {
     }
 
-    MapTimingOverlay(final FullscreenMapScreen screen) {
+    MapTimingOverlay(final FullscreenMapScreen screen, final ChunkTimingClient client) {
         this.screen = screen;
+        this.client = client;
     }
 
     boolean available() {
@@ -60,7 +61,7 @@ final class MapTimingOverlay {
             TileMath.blockToChunk((int) Math.floor(screen.centerZ)));
     }
 
-    void draw(final GuiDraw draw) {
+    void drawCells(final GuiDraw draw) {
         final TimingSnapshotS2C snapshot = client.snapshot();
         if (snapshot != null) {
             if (displayed != snapshot || centerX != screen.centerX || centerZ != screen.centerZ
@@ -72,11 +73,20 @@ final class MapTimingOverlay {
                 draw.drawTextWithShadow(screen.font(), label.text(), label.x(), label.y(), FullscreenMapScreen.TEXT_COLOR);
             }
         }
+    }
+
+    /** Drawn after map markers so waypoints never cover the status banner, and below top target selectors. */
+    void drawBanner(final GuiDraw draw) {
+        final TimingSnapshotS2C snapshot = client.snapshot();
         final String title = Texts.translatable(snapshot == null
             ? "confluxmap.map.timings.wait" : "confluxmap.map.timings.unit").getString();
-        final int x = (screen.width - screen.font().getWidth(title)) / 2;
-        draw.fill(x - 4, 6, screen.width - x + 4, 12 + screen.font().fontHeight, 0xD0181822);
-        draw.drawTextWithShadow(screen.font(), title, x, 9, FullscreenMapScreen.TEXT_COLOR);
+        final int titleWidth = screen.font().getWidth(title);
+        final int x = (screen.width - titleWidth) / 2;
+        final int top = screen.displayMode() == FullscreenDisplayMode.TERRAIN
+            ? FullscreenMapScreen.MARGIN + 24
+            : FullscreenMapScreen.MARGIN;
+        draw.fill(x - 4, top, x + titleWidth + 4, top + screen.font().fontHeight + 6, 0xD0181822);
+        draw.drawTextWithShadow(screen.font(), title, x, top + 3, FullscreenMapScreen.TEXT_COLOR);
     }
 
     private void layout(final TimingSnapshotS2C snapshot) {

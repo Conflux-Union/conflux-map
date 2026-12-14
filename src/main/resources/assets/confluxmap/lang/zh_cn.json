@@ -43,6 +43,8 @@
   "confluxmap.map.load_state.distance": "仅视距",
   "confluxmap.map.load_state.levels": "仅加载等级",
   "confluxmap.map.timings": "区块性能",
+  "confluxmap.map.timings.on": "区块性能：开",
+  "confluxmap.map.timings.off": "区块性能：关",
   "confluxmap.map.timings.unit": "区块耗时 (ms/tick)",
   "confluxmap.map.timings.wait": "正在采样区块耗时…",
   "confluxmap.map.load_state.detail": "详细程度：%s",

@@ -355,8 +355,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     AnnotationToolbarBounds annotationColorMenuBounds;
     private FullscreenDisplayMode controlsDisplayMode;
     private boolean controlsLoadStateAvailable;
+    private boolean controlsLoadStateModeAvailable;
     private boolean controlsTimingsAvailable;
-    private final MapTimingOverlay timingOverlay = new MapTimingOverlay(this);
+    private final MapTimingOverlay timingOverlay;
     private boolean controlsBiomeAvailable;
     /** Buttons of the currently expanded tool group with their settle slots, where each rebuild creates them. */
     private final List<FullscreenMapToolPanel.FlyingButton> expansionButtons = new ArrayList<>();
@@ -389,6 +390,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         this.sharedWaypoints = app.sharedWaypoints();
         this.companion = app.companionSession();
         this.chunkLoadStates = app.chunkLoadStateClient();
+        this.timingOverlay = new MapTimingOverlay(this, app.chunkTimingClient());
         this.radarScanner = app.radarScanner();
         this.serverPlayerRadar = app.serverPlayerRadar();
         this.radarIconManager = app.entityIconManager();
@@ -569,6 +571,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         waypointControlsBottom = y + CONTROL_SIZE;
         controlsDisplayMode = displayMode();
         controlsLoadStateAvailable = chunkLoadStates.available();
+        controlsLoadStateModeAvailable = displayModeAvailable(FullscreenDisplayMode.CHUNK_LOAD_STATE);
         controlsTimingsAvailable = timingOverlay.available();
         controlsBiomeAvailable = displayModeAvailable(FullscreenDisplayMode.BIOME);
 
@@ -897,8 +900,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             chunkGridVisible ? "confluxmap.map.chunk_grid.on" : "confluxmap.map.chunk_grid.off",
             this::toggleChunkGrid);
         if (controlsTimingsAvailable) {
-            addViewToggle(x, top, TIMING_ICON, "confluxmap.map.timings", timingOverlay.enabled(),
-                "confluxmap.map.timings", () -> {
+            final boolean timingsEnabled = timingOverlay.enabled();
+            addViewToggle(x, top, TIMING_ICON, "confluxmap.map.timings", timingsEnabled,
+                timingsEnabled ? "confluxmap.map.timings.on" : "confluxmap.map.timings.off", () -> {
                     timingOverlay.toggle();
                     if (loadStateMode()) setDisplayMode(FullscreenDisplayMode.TERRAIN);
                     else rebuildWaypointControls();
@@ -1164,6 +1168,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (controlsDisplayMode != displayMode()
             || controlsTimingsAvailable != timingOverlay.available()
             || controlsLoadStateAvailable != chunkLoadStates.available()
+            || controlsLoadStateModeAvailable != displayModeAvailable(FullscreenDisplayMode.CHUNK_LOAD_STATE)
             || controlsBiomeAvailable != displayModeAvailable(FullscreenDisplayMode.BIOME)) {
             rebuildWaypointControls();
             return;
@@ -1878,7 +1883,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (loadStateMode()) {
             loadStateOverlay.drawChunkLoadStateOverlay(draw);
         } else if (timingOverlay.enabled()) {
-            timingOverlay.draw(draw);
+            timingOverlay.drawCells(draw);
         }
         drawChunkGrid(matrices, mouseX, mouseY);
         drawPlayerTrail(matrices);
@@ -1904,6 +1909,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         infoLabels.drawServerSyncLabel(draw);
         if (loadStateOverlay.showLevels()) {
             loadStateOverlay.drawChunkLoadStateLegend(draw);
+        } else if (timingOverlay.enabled()) {
+            timingOverlay.drawBanner(draw);
         }
         infoLabels.drawScaleLabel(draw);
         infoLabels.drawCursorCoords(draw, mouseX, mouseY);

@@ -19,6 +19,10 @@ import net.minecraft.server.world.ServerWorld;
 public final class ChunkTimingService {
     static final int WINDOW = 20;
     private static final int MAX_CHUNKS = 16_384;
+    /** Sentinel subscription id sent to a viewer whose permission was revoked mid-session. */
+    public static final int REVOKED_SUBSCRIPTION_ID = 0;
+    private static final TimingSnapshotS2C REVOKED_NOTICE =
+        new TimingSnapshotS2C(REVOKED_SUBSCRIPTION_ID, java.util.List.of());
     private static final LoadStateSubscribeC2S[] EMPTY_REGIONS = new LoadStateSubscribeC2S[0];
     private static ChunkTimingService active;
 
@@ -37,6 +41,9 @@ public final class ChunkTimingService {
                           final BooleanSupplier allowed, final Consumer<TimingSnapshotS2C> sender) {
         final ServerWorld world = Dimensions.worldAt(server, viewport.dimIndex());
         if (!viewport.active() || world == null || !allowed.getAsBoolean()) {
+            if (viewport.active() && world != null && !allowed.getAsBoolean()) {
+                sender.accept(REVOKED_NOTICE);
+            }
             remove(id);
             return;
         }
@@ -72,7 +79,7 @@ public final class ChunkTimingService {
     /** Called at START_SERVER_TICK so each world tick executes under one latched region snapshot. */
     void beginTick() {
         if (viewers.isEmpty()) return;
-        if (viewers.values().removeIf(viewer -> !viewer.allowed().getAsBoolean())) prune();
+        removeRevokedViewers();
         for (final Samples samples : worlds.values()) {
             samples.latchTick();
         }
@@ -81,17 +88,33 @@ public final class ChunkTimingService {
     /** Called at END_SERVER_TICK after world ticks finish. */
     void tick() {
         if (viewers.isEmpty()) return;
-        if (viewers.values().removeIf(viewer -> !viewer.allowed().getAsBoolean())) prune();
+        removeRevokedViewers();
         for (final var entry : worlds.entrySet()) {
             final Samples samples = entry.getValue();
             if (samples.finishTick()) {
                 for (final Viewer viewer : viewers.values()) {
-                    if (viewer.world() == entry.getKey()) {
+                    if (viewer.world() == entry.getKey() && samples.readyFor(viewer.viewport())) {
                         viewer.sender().accept(samples.snapshot(viewer.viewport()));
                     }
                 }
                 samples.resetWindow();
             }
+        }
+    }
+
+    private void removeRevokedViewers() {
+        boolean removed = false;
+        final var iterator = viewers.values().iterator();
+        while (iterator.hasNext()) {
+            final Viewer viewer = iterator.next();
+            if (!viewer.allowed().getAsBoolean()) {
+                viewer.sender().accept(REVOKED_NOTICE);
+                iterator.remove();
+                removed = true;
+            }
+        }
+        if (removed) {
+            prune();
         }
     }
 
@@ -103,6 +126,12 @@ public final class ChunkTimingService {
         private boolean tickedThisTick;
         private boolean regionsStable = true;
         private int ticks;
+        private int chunkDepth;
+        private long chunkStart;
+        private int entityDepth;
+        private long entityStart;
+        private int entityX;
+        private int entityZ;
 
         void setPendingRegions(final ArrayList<LoadStateSubscribeC2S> next) {
             final LoadStateSubscribeC2S[] candidate = next.toArray(EMPTY_REGIONS);
@@ -111,8 +140,49 @@ public final class ChunkTimingService {
         }
 
         void latchTick() {
+            // Reset re-entrancy guards every tick so an exception skipping @At("RETURN") self-heals.
+            chunkDepth = 0;
+            chunkStart = 0;
+            entityDepth = 0;
+            entityStart = 0;
             activeRegions = pendingRegions;
             tickedThisTick = activeRegions.length > 0;
+        }
+
+        public void beginChunk(final int x, final int z) {
+            if (chunkDepth++ != 0) return;
+            chunkStart = start(x, z);
+        }
+
+        public void endChunk(final int x, final int z) {
+            if (--chunkDepth > 0) return;
+            chunkDepth = 0;
+            final long started = chunkStart;
+            chunkStart = 0;
+            if (started != 0) {
+                record(x, z, System.nanoTime() - started);
+            }
+        }
+
+        public void beginEntity(final int x, final int z) {
+            if (entityDepth++ != 0) return;
+            entityStart = 0;
+            final long started = start(x, z);
+            if (started != 0) {
+                entityX = x;
+                entityZ = z;
+                entityStart = started;
+            }
+        }
+
+        public void endEntity() {
+            if (--entityDepth > 0) return;
+            entityDepth = 0;
+            final long started = entityStart;
+            entityStart = 0;
+            if (started != 0) {
+                record(entityX, entityZ, System.nanoTime() - started);
+            }
         }
 
         boolean finishTick() {
@@ -138,8 +208,34 @@ public final class ChunkTimingService {
         }
 
         public void record(final int x, final int z, final long elapsed) {
+            if (elapsed <= 0) return;
             final long key = ((long) x << 32) | (z & 0xffffffffL);
             if (totals.size() < MAX_CHUNKS || totals.containsKey(key)) totals.addTo(key, elapsed);
+        }
+
+        /**
+         * Avoid sending an all-empty snapshot to a viewer that joined or jumped outside the
+         * initial window coverage mid-window; keep it on the "Sampling..." state until next window.
+         */
+        boolean readyFor(final LoadStateSubscribeC2S viewport) {
+            if (regionsStable) {
+                return true;
+            }
+            final LoadStateSubscribeC2S[] first = regionHistory[0];
+            if (first == null) {
+                return false;
+            }
+            for (final LoadStateSubscribeC2S region : first) {
+                if (overlaps(region, viewport)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean overlaps(final LoadStateSubscribeC2S a, final LoadStateSubscribeC2S b) {
+            return a.minChunkX() <= b.maxChunkX() && a.maxChunkX() >= b.minChunkX()
+                && a.minChunkZ() <= b.maxChunkZ() && a.maxChunkZ() >= b.minChunkZ();
         }
 
         TimingSnapshotS2C snapshot(final LoadStateSubscribeC2S viewport) {

@@ -65,5 +65,37 @@ final class ChunkTimingServiceTest {
             new TimingSnapshotS2C(2, List.of(new TimingSnapshotS2C.Entry(0, 0, 2_000))),
             samples.snapshot(panned)
         );
+        assertTrue(samples.readyFor(panned));
+
+        // A viewer that jumped to a completely disjoint region mid-window is not ready yet.
+        final var disjoint = new LoadStateSubscribeC2S(3, 0, true, 100, 100, 105, 105);
+        assertFalse(samples.readyFor(disjoint));
+    }
+
+    @Test
+    void exceptionSkippingEndResetsOnNextTickAndIgnoresNonPositiveElapsed() {
+        final var samples = new ChunkTimingService.Samples();
+        final var viewport = new LoadStateSubscribeC2S(1, 0, true, 0, 0, 0, 0);
+        samples.setPendingRegions(new ArrayList<>(List.of(viewport)));
+
+        // Simulate tick 0 throwing inside tickChunk / tickEntity so end* never runs.
+        samples.latchTick();
+        samples.beginChunk(0, 0);
+        samples.beginEntity(0, 0);
+        samples.record(0, 0, -5_000);
+        assertFalse(samples.finishTick());
+
+        // Subsequent ticks must self-heal depth counters and record valid work normally.
+        for (int tick = 1; tick < ChunkTimingService.WINDOW; tick++) {
+            samples.latchTick();
+            samples.beginChunk(0, 0);
+            samples.endChunk(0, 0);
+            samples.record(0, 0, 20_000);
+            assertEquals(tick == ChunkTimingService.WINDOW - 1, samples.finishTick());
+        }
+
+        final TimingSnapshotS2C snap = samples.snapshot(viewport);
+        assertEquals(1, snap.entries().size());
+        assertTrue(snap.entries().get(0).nanosPerTick() >= 19_000);
     }
 }
