@@ -179,7 +179,7 @@ public final class MapSyncProtocol {
                     : selectedMode(legacy.correctionMode(), policy.flags().correctionsEnabled()),
                 validResidual && legacy.correctionMode() == MapCompatibilityS2C.MODE_RESIDUAL
                     ? legacy.serverPredictorVersion() : "",
-                MapSyncCapability.all()
+                legacyCapabilities(true)
             );
         }
         final boolean released = policy.flags().correctionsEnabled()

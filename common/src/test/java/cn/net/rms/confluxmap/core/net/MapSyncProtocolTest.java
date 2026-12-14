@@ -400,6 +400,15 @@ class MapSyncProtocolTest {
         assertEquals(CorrectionProfile.SOURCE_LIGHT_V2, handshake.session().correctionProfile());
         assertEquals(NegotiatedMapSync.CorrectionMode.RESIDUAL, handshake.session().correctionMode());
         assertInstanceOf(MapCompatibilityS2C.class, handshake.selection());
+
+        final NegotiatedMapSync client = MapSyncProtocol.acceptServer(
+            handshake.selection(), policy(true), PREDICTOR
+        );
+        assertEquals(1, handshake.session().capabilityVersion(MapSyncCapability.REGION_INVALIDATION));
+        assertEquals(1, client.capabilityVersion(MapSyncCapability.REGION_INVALIDATION));
+        assertFalse(client.supports(MapSyncCapability.SERVER_INSTANCE));
+        assertFalse(client.supports(MapSyncCapability.PLAYER_POSITIONS));
+        assertFalse(client.supports(MapSyncCapability.QUADRA_LAYOUT));
     }
 
     @Test
