@@ -13,7 +13,7 @@ import {
 } from '/map-core.js';
 import {createMapRenderer} from '/map-renderer.js';
 import {
-  TILE, STRIDE, DEPTH, margins, projectZ, pickZ, makeSurface, drawRelief, surfaceHeight, flatHeight
+  TILE, STRIDE, DEPTH, margins, lightMargins, projectZ, pickZ, makeSurface, refreshRelief, surfaceHeight, flatHeight
 } from '/relief.js';
 import {installEntityControls} from '/entity-controls.js';
 import {apiPath,chooseServer,installWebExtras} from '/web-extras.js';
@@ -127,6 +127,8 @@ const queuedTileRequests = new Map();
 const inFlightTiles = new Map();
 let tileBatchTimer;
 const database = openDatabase();
+const deferredRelief = new Set();
+const changedRelief = new Set();
 
 class RegionLayer extends L.GridLayer {
   // Leaflet's redraw() passes the fractional camera zoom directly to
@@ -142,9 +144,13 @@ class RegionLayer extends L.GridLayer {
   _getTiledPixelBounds(center) {
     const bounds = super._getTiledPixelBounds(center);
     if (relief) {
-      const {top, bottom} = margins(lodForLeafletZoom(this._tileZoom));
-      bounds.min.y -= bottom;
-      bounds.max.y += top;
+      const lod = lodForLeafletZoom(this._tileZoom);
+      const {top, bottom} = margins(lod);
+      const light = lightMargins(lod);
+      bounds.min.x -= light.west;
+      bounds.max.x += light.east;
+      bounds.min.y -= bottom + light.north;
+      bounds.max.y += top + light.south;
     }
     return bounds;
   }
@@ -167,16 +173,24 @@ class RegionLayer extends L.GridLayer {
     canvas.style.zIndex = String(canvas.mapTile.z + Math.ceil(30000000 / TILE));
   }
 
-  reproject() {
+  reproject(center) {
     // The projection changes the grid stride, not the source data. Keep
     // existing tiles, requests and prediction workers through the switch.
     this._resetGrid();
     const size = this.getTileSize();
+    const range = this._pxBoundsToTileRange(this._getTiledPixelBounds(center));
     const tiles = Object.values(this._tiles).sort((a, b) => a.coords.y - b.coords.y);
     for (const {el, coords} of tiles) {
       this._initTile(el);
       L.DomUtil.setPosition(el, coords.scaleBy(size).subtract(this._levels[coords.z].origin));
-      paintTile(el, false);
+      // Leaflet retains several screens of flat tiles after zooming in. Keep
+      // their source data but don't light them until they can affect the view.
+      if (relief && coords.z === this._tileZoom && !range.contains(coords)) {
+        el.style.visibility = 'hidden';
+        deferredRelief.add(el);
+        continue;
+      }
+      paintTile(el);
     }
   }
 
@@ -264,10 +278,21 @@ map.on('moveend zoomend', () => {
   if (relief) scheduleReliefMarkers();
 });
 map.on('zoom', updateScaleLabel);
-map.on('move', updateCenterCoordinates);
+map.on('move', () => {
+  if (relief && deferredRelief.size) {
+    const range = layer._pxBoundsToTileRange(layer._getTiledPixelBounds(map.getCenter()));
+    for (const canvas of deferredRelief) {
+      const {x, z, lod} = canvas.mapTile;
+      if (lod === -layer._tileZoom && range.contains(L.point(x, z))) paintTile(canvas);
+    }
+  }
+  updateCenterCoordinates();
+});
 layer.on('tileunload', event => {
+  deferredRelief.delete(event.tile);
   event.tile.cancelPrediction?.();
   event.tile.disposed = true;
+  if (relief && event.tile.surface) invalidateRelief(event.tile);
 });
 const extras = installWebExtras({manifest,message,send: value=>mapSocket.send(value),
   onDark: value=>{mapRenderer.setPredictionDark(value);for(const canvas of layer.getContainer().querySelectorAll('canvas.map-tile'))paintTile(canvas);},
@@ -305,8 +330,9 @@ function setRelief(enabled) {
   const z = centerZ();
   const projected = enabled ? projectZ(z, elevationAt(x, z)) : z;
   relief = enabled;
-  layer.reproject();
-  map.setView([-projected, x], map.getZoom(), {animate: false});
+  const center = L.latLng(-projected, x);
+  layer.reproject(center);
+  map.setView(center, map.getZoom(), {animate: false});
   layer._update();
   clearMapMarkers();
   renderMapState(currentMapState);
@@ -328,10 +354,19 @@ function markerPosition({x, z, y}) {
   return [relief ? -projectZ(z, elevationAt(x, z) ?? y) : -z, x];
 }
 
+function invalidateRelief(canvas) {
+  changedRelief.add(canvas.mapTile);
+  scheduleReliefMarkers();
+}
+
 function scheduleReliefMarkers() {
   if (markerFrame != null) return;
   markerFrame = requestAnimationFrame(() => {
     markerFrame = null;
+    if (relief && changedRelief.size) {
+      refreshRelief(changedRelief, (x, z, lod) => layer.tile(x, z, lod));
+    }
+    changedRelief.clear();
     if (!relief) return;
     updateCenterCoordinates();
     for (const player of currentMapState.players ?? []) {
@@ -359,28 +394,26 @@ function currentCanvas(canvas) {
   return t && canvas.mapMode === mode.value
     && tileStillCurrent(canvas, t.dim, t.lod, t.x, t.z, t.generation);
 }
-function paintTile(canvas, refreshSouth = true) {
+function paintTile(canvas) {
   if (!currentCanvas(canvas)) return false;
+  if (deferredRelief.delete(canvas)) canvas.style.visibility = '';
   const t = canvas.mapTile;
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = false;
   const span = 256 << t.lod;
-  const args = [t.lod, isNetherDimension(t.dim), t.x * span, t.z * span];
+  const nether = isNetherDimension(t.dim);
+  const args = [t.lod, nether, t.x * span, t.z * span];
   const predicted = canvas.mapMode === 'all' ? canvas.predicted : null;
   if (relief) {
     if (!canvas.authority && !predicted && !canvas.authorityUnavailable) return false;
+    const daylight = !nether;
     const colors = canvas.authority
-      ? mapRenderer.renderCorrectedArgb(predicted, canvas.authority, ...args)
-      : predicted ? mapRenderer.renderPredictedArgb(predicted, ...args) : null;
-    canvas.surface = colors ? makeSurface(predicted, canvas.authority, colors, args[1]) : null;
-    if (canvas.surface) {
-      drawRelief(canvas, layer.tile(t.x, t.z - 1, t.lod));
-    } else {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-    }
-    const south = refreshSouth && layer.tile(t.x, t.z + 1, t.lod);
-    if (south?.surface) drawRelief(south, canvas);
-    scheduleReliefMarkers();
+      ? mapRenderer.renderCorrectedArgb(predicted, canvas.authority, ...args, daylight)
+      : predicted ? mapRenderer.renderPredictedArgb(predicted, ...args, daylight) : null;
+    canvas.surface = colors ? makeSurface(predicted, canvas.authority, colors, nether) : null;
+    invalidateRelief(canvas);
+    if (canvas.surface) return true; // markReady after the first lit frame
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
   } else if (canvas.authority) {
     mapRenderer.drawCorrectedTile(ctx, predicted ?? null, canvas.authority, ...args);
   } else if (predicted) {

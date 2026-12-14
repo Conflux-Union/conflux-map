@@ -24,14 +24,14 @@ export function createMapRenderer(manifest) {
   };
   const biomeAt = (predicted, index) =>
     predictionBiomes.get(predicted.biomes[index]) ?? fallbackPredictionBiome;
-  function renderPredictedArgb(predicted, lod, netherRoof, blockX = 0, blockZ = 0) {
+  function renderPredictedArgb(predicted, lod, netherRoof, blockX = 0, blockZ = 0, daylight = false) {
     const output = new Uint32Array(256 * 256);
     const size = 258;
     for (let z = 0; z < 256; z++) for (let x = 0; x < 256; x++) {
       const gridIndex = (z + 1) * size + x + 1;
       const color = predictedColor(
         predicted, gridIndex, lod, netherRoof,
-        blockX + (x << lod), blockZ + (z << lod)
+        blockX + (x << lod), blockZ + (z << lod), daylight
       );
       const argb=color < 0 ? 0 : (0xff000000 | color) >>> 0;
       output[z * 256 + x]=dark ? shadePrediction(argb,tint):argb;
@@ -53,7 +53,7 @@ export function createMapRenderer(manifest) {
     ctx.putImageData(image, 0, 0);
   }
 
-  function predictedColor(predicted, index, lod, netherRoof, worldX, worldZ) {
+  function predictedColor(predicted, index, lod, netherRoof, worldX, worldZ, daylight) {
     if (netherRoof) return applyNetherLight(mapColor(NETHER_ROOF_MAP_COLOR_ID), 0);
     if ((predicted.surfaces[index] & 2) !== 0) return -1;
     const biome = predictionBiomes.get(predicted.biomes[index]) ?? fallbackPredictionBiome;
@@ -68,6 +68,8 @@ export function createMapRenderer(manifest) {
         && kind !== 'ICE' && kind !== 'VOID'
         ? biome.canopyColor
         : kindColor(kind, biome);
+    // The 2.5D pass lights the terrain itself. Keep water depth and bed shading.
+    if (daylight) return color;
     color = applyHeightShade(color, surfaceHeight);
     return applyBrightness(color, reliefMultiplier(predicted, index, lod, false, biomeAt, worldX, worldZ));
   }
@@ -110,9 +112,9 @@ export function createMapRenderer(manifest) {
   }
 
   function renderCorrectedArgb(
-    predicted, patch, lod, netherRoof, blockX = 0, blockZ = 0
+    predicted, patch, lod, netherRoof, blockX = 0, blockZ = 0, daylight = false
   ) {
-    if (!predicted) return renderAuthorityOnlyArgb(patch, lod, netherRoof, blockX, blockZ);
+    if (!predicted) return renderAuthorityOnlyArgb(patch, lod, netherRoof, blockX, blockZ, daylight);
     const cells = 258 * 258;
     const surface = new Int32Array(cells);
     const kinds = new Uint8Array(cells);
@@ -173,10 +175,10 @@ export function createMapRenderer(manifest) {
       } else {
         color = kind === 4 ? biome.canopyColor : kindColor(kindName(kind), biome);
       }
-      if (!netherRoof) color = applyHeightShade(color, surface[grid]);
-      color = applyBrightness(
-        color, planeRelief(surface, kinds, fluids, grid, lod, false)
-      );
+      if (!daylight) {
+        if (!netherRoof) color = applyHeightShade(color, surface[grid]);
+        color = applyBrightness(color, planeRelief(surface, kinds, fluids, grid, lod, false));
+      }
       if (netherRoof) color = applyNetherLight(color, patch.lights?.[pixel] ?? 0);
       const argb=(0xff000000 | color) >>> 0;
       output[pixel]=dark&&!corrected[pixel]&&!authoritativePixel(patch,pixel)?shadePrediction(argb,tint):argb;
@@ -225,14 +227,14 @@ export function createMapRenderer(manifest) {
       ? mapColor(mapColorId) : kindColor(kindName(kind), biome);
   }
 
-  function renderAuthorityOnlyArgb(patch, lod, netherRoof, blockX, blockZ) {
+  function renderAuthorityOnlyArgb(patch, lod, netherRoof, blockX, blockZ, daylight) {
     const output = new Uint32Array(256 * 256);
     const transparentPrediction = {
       biomes: new Int32Array(258 * 258), heights: new Int32Array(258 * 258),
       surfaces: new Int32Array(258 * 258).fill(2), canopies: new Int32Array(258 * 258)
     };
     const composed = renderCorrectedArgb(
-      transparentPrediction, patch, lod, netherRoof, blockX, blockZ
+      transparentPrediction, patch, lod, netherRoof, blockX, blockZ, daylight
     );
     for (const pixel of patch.indexes) output[pixel] = composed[pixel];
     return output;
