@@ -666,6 +666,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         //#endif
         waypointMediaService.close();
         api.shutdown();
+        navigation.shutdown();
         executors.shutdown(5000L);
     }
 

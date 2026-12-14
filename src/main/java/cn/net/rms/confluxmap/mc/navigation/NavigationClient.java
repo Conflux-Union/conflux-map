@@ -122,6 +122,18 @@ public final class NavigationClient {
         }
     }
 
+    /**
+     * Final client-shutdown path, called before the executor pools drain: stops route-planning
+     * work that is no longer needed. Accepted travel-store writes are already queued on the IO
+     * executor and drain with it.
+     */
+    public void shutdown() {
+        cancel();
+        traversal.clear();
+        session = SessionGuard.Session.NONE;
+        lastActiveSession = SessionGuard.Session.NONE;
+    }
+
     public Guidance guidance() {
         return guidance;
     }

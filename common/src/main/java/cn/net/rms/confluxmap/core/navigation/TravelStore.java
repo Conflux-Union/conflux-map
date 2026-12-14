@@ -33,6 +33,10 @@ public final class TravelStore {
     private volatile boolean writeFailed;
     private volatile boolean writeFailureAlertPending;
 
+    /**
+     * @param io executor for snapshot writes; it must run accepted tasks in submission order
+     *           (the production single-thread FIFO {@code MapExecutors.io()} does)
+     */
     public TravelStore(final Path root, final Executor io, final Logger logger) {
         this.root = root;
         this.io = io;
@@ -95,17 +99,34 @@ public final class TravelStore {
         if (!writable() || !world.equals(owner) || network != expected) {
             return false;
         }
-        network = next;
         final Path target = file;
         final String content = GSON.toJson(encode(next));
-        pending = pending.handle((ignored, error) -> null).thenRunAsync(() -> {
-            if (!AtomicFiles.writeStringAtomicChecked(
-                target, content, logger, "Failed to save travel network {}"
-            )) {
-                writeFailed = true;
-                writeFailureAlertPending = true;
-            }
-        }, io);
+        final CompletableFuture<Void> save = new CompletableFuture<>();
+        try {
+            io.execute(() -> {
+                try {
+                    if (!AtomicFiles.writeStringAtomicChecked(
+                        target, content, logger, "Failed to save travel network {}"
+                    )) {
+                        writeFailed = true;
+                        writeFailureAlertPending = true;
+                    }
+                } catch (final RuntimeException fault) {
+                    logger.warn("Failed to save travel network {}", target, fault);
+                    writeFailed = true;
+                    writeFailureAlertPending = true;
+                } finally {
+                    save.complete(null);
+                }
+            });
+        } catch (final RuntimeException rejected) {
+            writeFailed = true;
+            writeFailureAlertPending = true;
+            logger.warn("Failed to queue travel network save {}", target, rejected);
+            return false;
+        }
+        network = next;
+        pending = save;
         return true;
     }
 
