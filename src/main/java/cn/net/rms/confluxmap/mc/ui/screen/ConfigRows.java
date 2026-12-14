@@ -173,11 +173,7 @@ final class ConfigRows {
 
     private <T> void setting(String key, Supplier<T> read, Consumer<T> write, Function<T, String> display) {
         if (!FullscreenMapScreen.supportsRelief()) return;
-        setting(key, read, write, defaultValue(read), display);
-    }
-
-    private <T> void setting(String key, Supplier<T> read, Consumer<T> write, T initial, Function<T, String> display) {
-        if (!FullscreenMapScreen.supportsRelief()) return;
+        final T initial = defaultValue(read);
         String label = display.apply(initial);
         if (label.isBlank()) label = ConfigValueLabels.resolvedText("confluxmap.config.empty_value");
         final String defaultLabel = label;
@@ -203,24 +199,6 @@ final class ConfigRows {
             });
         }
     }
-
-    //#if MC>=260300
-    //$$ private int addHotkeyRow(int y, cn.net.rms.confluxmap.mc.input.KeybindAction action) {
-    //$$     String key = action.translationKey();
-    //$$     if (!search.matches(key, key + ".comment", rowCategory.labelKey())) return y;
-    //$$     if (!measuring && screen.rowVisible(y)) {
-    //$$         var bindings = ConfluxMapClient.get().keybinds().mapHotkeys();
-    //$$         var label = Texts.literal(Texts.translatable(key).getString() + "  [ " + screen.capture.label(action) + " ]");
-    //$$         var button = screen.addRowWidget(new RowButton(screen.rowX(), y, screen.rowWidth,
-    //$$             ConfigScreen.ROW_HEIGHT - 2, label, clicked -> screen.capture.start(action)));
-    //$$         screen.setHoverTooltip(button, key + ".comment");
-    //$$         rowSlots.add(new RowSlot(y, button, List.of(button)));
-    //$$         setting(key, () -> bindings.value(action), v -> bindings.bind(action, v), bindings.defaults(action),
-    //$$             ignored -> bindings.defaultLabel(action));
-    //$$     }
-    //$$     return y + ConfigScreen.ROW_HEIGHT;
-    //$$ }
-    //#endif
 
     /** Drops every per-rebuild input widget; called before the screen clears its children. */
     void clearInputs() {
@@ -1018,13 +996,6 @@ final class ConfigRows {
                     ConfigValueLabels::plainText, underlayReason == null, underlayReason
                 );
                 break;
-            //#if MC>=260300
-            //$$ case HOTKEYS:
-            //$$     for (var action : cn.net.rms.confluxmap.mc.input.KeybindAction.values()) {
-            //$$         y = addHotkeyRow(y, action);
-            //$$     }
-            //$$     break;
-            //#endif
             case SERVER:
                 if (WebMapClient.adminAllowed()) {
                     y = addSectionRow(y, "confluxmap.webmap.server_live");

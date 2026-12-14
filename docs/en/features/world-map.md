@@ -16,7 +16,9 @@ In **Settings → Minimap**, **Follow world map 2.5D mode** is on by default. Th
 
 On the 26.3 world map, **Q / E** turn 90° left or right and **R** cycles the dimensions of the current world. **U** opens waypoints and **comma** opens settings. Return to keep browsing the map. Text entry takes priority over map shortcuts.
 
-In **Settings → Hotkeys**, click a binding and press the new key. Backspace or Delete clears it and Esc cancels. With MaLiLib installed both editors share bindings, including chords. Hover over a setting to see its default. Right-click to reset and right-click again to undo before closing the screen.
+Choose **Hotkey Settings** at the bottom of CM settings to open MaLiLib’s CM hotkeys or, without MaLiLib, Minecraft’s controls. Gameplay and the world map share these bindings. Turning and cycling dimensions only work on the world map, so Q and E still drop items and open the inventory in gameplay. Press M once to open the map, then release and press it again to close.
+
+Hover over a map setting to see its default. Right-click to reset and right-click again to undo before closing the screen.
 
 Choose quality independently in **Settings → Map → 2.5D view → Map quality** and **Settings → Minimap**. New configurations default to **Low**. High stays High, the old Low becomes Medium, and Balanced and Lightweight become Low. Low blends detailed terrain into the surface near the center, up to 12 chunks on the world map and 6 on the minimap, or your configured range if smaller. High and Medium temporarily use Low while right-dragging to rotate the surface and return to your chosen quality on release. Caves and roofed dimensions keep their block renderer.
 

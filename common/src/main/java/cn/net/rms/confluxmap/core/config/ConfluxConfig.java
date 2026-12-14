@@ -312,8 +312,9 @@ public final class ConfluxConfig {
     public int fullscreenMinZoomPercent = DEFAULT_FULLSCREEN_ZOOM_LIMIT_PERCENT;
     public int fullscreenMaxZoomPercent = DEFAULT_FULLSCREEN_ZOOM_LIMIT_PERCENT;
     public boolean fullscreenLoadedRangeVisible = false;
-    /** Fullscreen-only bindings, never registered as gameplay controls. MaliLib owns its own bindings. */
-    public Map<String, String> mapHotkeys = new LinkedHashMap<>();
+    /** Only retained until the vanilla controls have loaded and can import old 26.3 bindings. */
+    @com.google.gson.annotations.SerializedName("mapHotkeys")
+    public Map<String, String> legacyMapHotkeys;
     public boolean reliefDefaultView = false;
     public boolean minimapFollowRelief = true;
     public boolean minimapRelief = false;
@@ -576,7 +577,7 @@ public final class ConfluxConfig {
         c.fullscreenMinZoomPercent = fullscreenMinZoomPercent;
         c.fullscreenMaxZoomPercent = fullscreenMaxZoomPercent;
         c.fullscreenLoadedRangeVisible = fullscreenLoadedRangeVisible;
-        c.mapHotkeys = mapHotkeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(mapHotkeys);
+        c.legacyMapHotkeys = legacyMapHotkeys == null ? null : new LinkedHashMap<>(legacyMapHotkeys);
         c.reliefDefaultView = reliefDefaultView;
         c.minimapFollowRelief = minimapFollowRelief;
         c.minimapRelief = minimapRelief;
@@ -836,8 +837,10 @@ public final class ConfluxConfig {
     public void normalize() {
         if (reliefQuality == null) reliefQuality = ReliefQuality.LOW;
         if (minimapReliefQuality == null) minimapReliefQuality = ReliefQuality.LOW;
-        if (mapHotkeys == null) mapHotkeys = new LinkedHashMap<>();
-        mapHotkeys.values().removeIf(java.util.Objects::isNull);
+        if (legacyMapHotkeys != null) {
+            legacyMapHotkeys.values().removeIf(java.util.Objects::isNull);
+            if (legacyMapHotkeys.isEmpty()) legacyMapHotkeys = null;
+        }
         reliefRadius = Math.max(MIN_RELIEF_RADIUS, Math.min(MAX_RELIEF_RADIUS, reliefRadius));
         fullscreenMinZoomPercent = normalizedFullscreenZoomPercent(
             fullscreenMinZoomPercent,

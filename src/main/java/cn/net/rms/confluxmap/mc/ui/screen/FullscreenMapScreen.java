@@ -1509,7 +1509,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     //#endif
         //#if MC>=260300
         //$$ if (getFocused() instanceof net.minecraft.client.gui.components.EditBox) return super.keyPressed(input);
-        //$$ if (Boolean.TRUE.equals(mapKeysDown.putIfAbsent(keyCode, false))) return true;
+        //$$ if (mapKeysDown.contains(keyCode)) return true;
         //#endif
         regionSelection = null;
         if (regionSelectPress && keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE) {
@@ -1547,8 +1547,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return true;
         }
         //#if MC>=260300
-        //$$ if (canUseMapKeys() && handleMapKey(ConfluxMapClient.get().keybinds().mapHotkeys().keyboard(input, mapKeysDown.keySet()))) {
-        //$$     mapKeysDown.replace(keyCode, true);
+        //$$ if (ConfluxMapClient.get().keybinds().handleVanillaMapInput(binding -> binding.matches(input))) {
+        //$$     mapKeysDown.add(keyCode);
         //$$     return true;
         //$$ }
         //#else
@@ -1586,6 +1586,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
             return true;
         }
+        //#if MC<260300
         //#if MC>=12109
         //$$ if (openMapKey != null && openMapKey.matchesKey(input)) {
         //#else
@@ -1594,6 +1595,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             onClose();
             return true;
         }
+        //#endif
         //#if MC>=12109
         //$$ return super.keyPressed(input);
         //#else
@@ -1602,20 +1604,22 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     //#if MC>=260300
-    //$$ // Track even unbound modifiers. Only consume repeats and releases of handled shortcuts.
-    //$$ private final java.util.Map<Integer, Boolean> mapKeysDown = new java.util.LinkedHashMap<>();
+    //$$ // Vanilla forwards repeats to the screen. MaLiLib handles its own press/release lifecycle.
+    //$$ private final java.util.Set<Integer> mapKeysDown = new java.util.HashSet<>();
     //$$
     //$$ @Override public boolean keyReleased(net.minecraft.client.input.KeyEvent input) {
-    //$$     return Boolean.TRUE.equals(mapKeysDown.remove(input.key())) || super.keyReleased(input);
+    //$$     return mapKeysDown.remove(input.key()) || super.keyReleased(input);
     //$$ }
     //$$
-    //$$ private boolean canUseMapKeys() {
-    //$$     return embeddedLayout == null && !exportControls.selecting() && !locationMenu.isOpen()
+    //$$ public boolean acceptsShortcut(cn.net.rms.confluxmap.mc.input.KeybindAction action) {
+    //$$     if (isClosing() || embeddedLayout != null || getFocused() instanceof net.minecraft.client.gui.components.EditBox)
+    //$$         return false;
+    //$$     if (action == cn.net.rms.confluxmap.mc.input.KeybindAction.OPEN_MAP) return true;
+    //$$     return !exportControls.selecting() && !locationMenu.isOpen()
     //$$         && !selectors.dropdownOpen() && !annotations.isColorMenuOpen() && !regionSelectPress;
     //$$ }
     //$$
-    //$$ private boolean handleMapKey(cn.net.rms.confluxmap.mc.input.KeybindAction action) {
-    //$$     if (action == null) return false;
+    //$$ public boolean handleMapShortcut(cn.net.rms.confluxmap.mc.input.KeybindAction action) {
     //$$     switch (action) {
     //$$         case TURN_LEFT, TURN_RIGHT -> {
     //$$             if (rotationButton == null) return false;
@@ -1624,8 +1628,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     //$$             mapPointerPress = false;
     //$$         }
     //$$         case CYCLE_DIMENSION -> selectors.cycleDimension();
-    //$$         case OPEN_MAP -> onClose();
-    //$$         default -> { return ConfluxMapClient.get().keybinds().triggerOnMap(action, this); }
+    //$$         case OPEN_MAP -> {
+    //$$             if (exportControls.selecting()) exportControls.cancelExportSelection();
+    //$$             else onClose();
+    //$$         }
+    //$$         default -> { return false; }
     //$$     }
     //$$     return true;
     //$$ }
@@ -1650,8 +1657,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return true;
         }
         //#if MC>=260300
-        //$$ if (button != MouseButtons.LEFT && button != MouseButtons.RIGHT && canUseMapKeys()
-        //$$     && handleMapKey(ConfluxMapClient.get().keybinds().mapHotkeys().mouse(button, mapKeysDown.keySet()))) return true;
+        //$$ if (button != MouseButtons.LEFT && button != MouseButtons.RIGHT
+        //$$     && ConfluxMapClient.get().keybinds().handleVanillaMapInput(binding -> binding.matchesMouse(click))) return true;
         //#endif
         if (button == MouseButtons.LEFT && consumesRetiringButtonClick(mouseX, mouseY)) {
             return true;

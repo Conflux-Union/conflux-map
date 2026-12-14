@@ -62,9 +62,6 @@ public final class ConfigScreen extends ConfluxScreen {
         WAYPOINTS("confluxmap.screen.config.category.waypoints"),
         PREDICTION("confluxmap.screen.config.category.prediction"),
         GENERAL("confluxmap.screen.config.category.general"),
-        //#if MC>=260300
-        //$$ HOTKEYS("confluxmap.screen.config.category.hotkeys"),
-        //#endif
         SERVER("confluxmap.screen.config.category.server");
 
         private final String labelKey;
@@ -102,27 +99,12 @@ public final class ConfigScreen extends ConfluxScreen {
     private final UiResourceTheme uiTheme;
     private final ConfigRows rows;
     //#if MC>=260300
-    //$$ final HotkeyCapture capture = new HotkeyCapture(this);
-    //$$
-    //$$ @Override public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
-    //$$     if (capture.active()) return capture.key(event.key());
-    //$$     return super.keyPressed(event);
-    //$$ }
-    //$$
-    //$$ @Override public boolean keyReleased(net.minecraft.client.input.KeyEvent event) {
-    //$$     if (capture.active()) return capture.release(event.key());
-    //$$     return super.keyReleased(event);
-    //$$ }
-    //$$
     //$$ @Override public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent click, boolean twice) {
     //$$     if (isClosing() || tabSwitch.phase() == TabSwitchFlow.Phase.RETIRING) return true;
-    //$$     if (capture.active()) return capture.mouse(click.button());
     //$$     if (rows.clickSetting(click.x(), click.y(), click.button())) return true;
     //$$     return super.mouseClicked(click, twice);
     //$$ }
     //#endif
-
-
     Category category = Category.MINIMAP;
     int rowWidth = MAX_ROW_WIDTH;
     private ConfigTabLayout measuredTabs;

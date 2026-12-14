@@ -42,6 +42,10 @@ public enum KeybindAction {
     //$$ public boolean mapOnly() {
     //$$     return this == TURN_LEFT || this == TURN_RIGHT || this == CYCLE_DIMENSION;
     //$$ }
+    //$$
+    //$$ boolean acceptsShortcut(boolean inGame, boolean activeMap) {
+    //$$     return activeMap || (inGame && !mapOnly());
+    //$$ }
     //#endif
     public String translationKey() {
         return "key.confluxmap." + translationSuffix;

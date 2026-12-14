@@ -110,6 +110,10 @@ final class KeybindActionTest {
 
             assertTrue(settings.getAllowExtraKeys(), action.configName());
             assertSame(KeyAction.PRESS, settings.getActivateOn(), action.configName());
+            //#if MC>=260300
+            //$$ assertSame(action.mapOnly() ? KeybindSettings.Context.GUI : KeybindSettings.Context.ANY,
+            //$$     settings.getContext(), action.configName());
+            //#else
             assertSame(
                 action == KeybindAction.OPEN_MAP
                     ? KeybindSettings.Context.ANY
@@ -117,11 +121,27 @@ final class KeybindActionTest {
                 settings.getContext(),
                 action.configName()
             );
+            //#endif
             assertTrue(settings.isOrderSensitive(), action.configName());
             assertFalse(settings.isExclusive(), action.configName());
             assertFalse(settings.shouldCancel(), action.configName());
         }
     }
+
+    //#if MC>=260300
+    //$$ @Test
+    //$$ void theSameBindingsAreRestrictedToTheGameAndTheActiveMap() {
+    //$$     for (KeybindAction action : KeybindAction.values()) {
+    //$$         boolean onlyMap = switch (action) {
+    //$$             case TURN_LEFT, TURN_RIGHT, CYCLE_DIMENSION -> true;
+    //$$             default -> false;
+    //$$         };
+    //$$         assertEquals(!onlyMap, action.acceptsShortcut(true, false), action.name());
+    //$$         assertTrue(action.acceptsShortcut(false, true), action.name());
+    //$$         assertFalse(action.acceptsShortcut(false, false), action.name());
+    //$$     }
+    //$$ }
+    //#endif
 
     @Test
     void maliLibConfigShortcutAllowsNativeGameKeysToRemainHeld() {

@@ -68,7 +68,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$                 config.reliefQuality = cn.net.rms.confluxmap.core.config.ConfluxConfig.ReliefQuality.HIGH;
 //$$                 config.uiTransitionsEnabled = false;
 //$$             });
-//$$             context.setScreen(() -> new FullscreenMapScreen(null));
+//$$             MapHotkeyTest.openFromGameplay(context);
 //$$             var map = context.computeOnClient(client -> (FullscreenMapScreen) MinecraftAccess.screen(client));
 //$$             context.waitFor(client -> map.capturedGroundAt(0, 0).surfaceY().orElse(-1) == 131, 600);
 //$$             context.runOnClient(client -> {

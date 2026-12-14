@@ -4,16 +4,44 @@ import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.compat.MouseButtons;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.model.DimensionId;
-import cn.net.rms.confluxmap.mc.input.KeybindAction;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.gui.components.AbstractWidget;
 
 final class MapHotkeyTest {
+    // Exercise the actual input pipeline. Installing a screen directly cannot detect a single M
+    // reaching both MaLiLib's callback and the screen that the callback just opened.
+    static void openFromGameplay(ClientGameTestContext ctx) {
+        var input = ctx.getInput();
+        var config = ConfluxMapClient.get().config();
+        ctx.waitFor(mc -> mc.gui.screen() == null && mc.gui.overlay() == null, 100);
+        ctx.runOnClient(mc -> config.uiTransitionsEnabled = true);
+        try {
+            input.holdKey(InputConstants.KEY_M);
+            try {
+                ctx.waitFor(mc -> mc.gui.screen() instanceof FullscreenMapScreen, 80);
+                ctx.waitTicks(20);
+                ctx.runOnClient(mc -> {
+                    if (!(mc.gui.screen() instanceof FullscreenMapScreen))
+                        throw new AssertionError("Opening M closed the map again");
+                });
+            } finally {
+                input.releaseKey(InputConstants.KEY_M);
+            }
+            ctx.waitTicks(5);
+            input.pressKey(InputConstants.KEY_M);
+            ctx.waitFor(mc -> mc.gui.screen() == null, 100);
+        } finally {
+            ctx.runOnClient(mc -> config.uiTransitionsEnabled = false);
+        }
+        input.pressKey(InputConstants.KEY_M);
+        ctx.waitFor(mc -> mc.gui.screen() instanceof FullscreenMapScreen, 80);
+        System.out.println("MAP_TOGGLE M opens once, release and press again closes, M reopens");
+    }
+
     static void verify(ClientGameTestContext ctx, FullscreenMapScreen map) {
         var input = ctx.getInput();
         var app = ConfluxMapClient.get();
-        var bindings = app.keybinds().mapHotkeys();
         boolean enabled = app.config().minimapEnabled;
         try {
             input.pressKey(InputConstants.KEY_Q);
@@ -58,73 +86,18 @@ final class MapHotkeyTest {
             } finally {
                 ctx.runOnClient(mc -> app.config().regionBorderColor = border);
             }
-            ctx.clickScreenButton("confluxmap.screen.config.category.hotkeys");
-            ctx.waitFor(mc -> screen.category == ConfigScreen.Category.HOTKEYS, 100);
-            ctx.waitTicks(18);
-            ctx.takeScreenshot("map-hotkeys");
-            // Rebind a gameplay action, then reset and undo with actual mouse events.
-            var action = KeybindAction.TOGGLE_MINIMAP;
-            String old = ctx.computeOnClient(mc -> bindings.value(action));
-            try {
-                hover(ctx, screen, action.translationKey());
-                ctx.takeScreenshot("map-hotkeys-default");
-                input.pressMouse(MouseButtons.LEFT);
-                ctx.waitFor(mc -> screen.capture.active(), 40);
-                input.pressKey(InputConstants.KEY_K);
-                ctx.waitFor(mc -> !screen.capture.active() && !old.equals(bindings.value(action)), 60);
-                var assigned = ctx.computeOnClient(mc -> bindings.value(action));
-                ctx.runOnClient(mc -> {
-                    var key = new net.minecraft.client.input.KeyEvent(InputConstants.KEY_K, 0, 0);
-                    if (assigned.isBlank() || bindings.keyboard(key) != action)
-                        throw new AssertionError("K did not round-trip through the active backend: " + assigned);
-                    System.out.println("SETTING_ASSIGNED value=" + assigned + " label=" + bindings.label(action)
-                        + " match=" + bindings.keyboard(key) + " enabled=" + app.config().minimapEnabled);
-                });
-                input.pressMouse(MouseButtons.RIGHT);
-                ctx.waitFor(mc -> bindings.defaults(action).equals(bindings.value(action)), 60);
-                ctx.waitTicks(6);
-                ctx.takeScreenshot("map-hotkeys-undo");
-                input.pressMouse(MouseButtons.RIGHT);
-                ctx.waitFor(mc -> assigned.equals(bindings.value(action)), 60);
-                input.pressKey(InputConstants.KEY_ESCAPE);
-                ctx.waitFor(mc -> mc.gui.screen() == map, 100);
-                ctx.waitTicks(10);
-                ctx.runOnClient(mc -> {
-                    var key = new net.minecraft.client.input.KeyEvent(InputConstants.KEY_K, 0, 0);
-                    if (bindings.keyboard(key) != action || !assigned.equals(bindings.value(action)))
-                        throw new AssertionError("K assignment " + assigned + " resolved as " + bindings.keyboard(key)
-                            + " stored " + bindings.value(action));
-                    if (app.config().minimapEnabled != enabled) throw new AssertionError("Key fired while recording");
-                });
-                input.pressKey(InputConstants.KEY_K);
-                ctx.waitFor(mc -> app.config().minimapEnabled != enabled, 60);
-                if (bindings.multi()) {
-                    int shift = InputConstants.KEY_LSHIFT;
-                    ctx.runOnClient(mc -> {
-                        bindings.capture(action, java.util.List.of(shift, InputConstants.KEY_K));
-                        var key = new net.minecraft.client.input.KeyEvent(InputConstants.KEY_K, 0, 0);
-                        if (bindings.keyboard(key, java.util.Set.of(shift)) != action)
-                            throw new AssertionError("Wrong chord stored " + bindings.value(action));
-                    });
-                    input.pressKey(InputConstants.KEY_K);
-                    ctx.waitTicks(2);
-                    if (app.config().minimapEnabled == enabled) throw new AssertionError("Chord fired without Shift");
-                    input.holdKey(shift);
-                    try {
-                        input.pressKey(InputConstants.KEY_K);
-                    } finally {
-                        input.releaseKey(shift);
-                    }
-                    ctx.waitFor(mc -> app.config().minimapEnabled == enabled, 60);
-                    input.pressKey(InputConstants.KEY_K);
-                    ctx.waitTicks(2);
-                    if (app.config().minimapEnabled != enabled) throw new AssertionError("Shift stuck after release");
-                    System.out.println("MAP_CHORD Shift+K only");
-                }
-            } finally {
-                ctx.runOnClient(mc -> bindings.bind(action, old));
-            }
-            System.out.println("MAP_HOTKEYS Q/E/R/U/H, settings, rebind, reset and undo; MaliLib=" + bindings.multi());
+            ctx.runOnClient(mc -> screen.setFocused(null));
+            input.pressKey(InputConstants.KEY_Q);
+            input.pressKey(InputConstants.KEY_H);
+            input.pressKey(InputConstants.KEY_M);
+            ctx.waitTicks(5);
+            ctx.runOnClient(mc -> {
+                if (mc.gui.screen() != screen || map.rotation.enabled() || app.config().minimapEnabled != enabled)
+                    throw new AssertionError("Map bindings leaked into settings");
+            });
+            input.pressKey(InputConstants.KEY_ESCAPE);
+            ctx.waitFor(mc -> mc.gui.screen() == map, 100);
+            System.out.println("MAP_HOTKEYS Q/E/R/U/H, settings isolation, reset and undo");
         } finally {
             ctx.runOnClient(mc -> {
                 app.config().minimapEnabled = enabled;

@@ -37,10 +37,6 @@ public final class Keybinds {
     public static final String CATEGORY = "key.categories.confluxmap";
     //#endif
 
-    //#if MC>=260300
-    //$$ private final MapHotkeys mapHotkeys;
-    //$$ public MapHotkeys mapHotkeys() { return mapHotkeys; }
-    //#endif
     private final Map<KeybindAction, KeyBinding> vanillaBindings = new EnumMap<>(KeybindAction.class);
     private final KeybindActionHandler actionHandler;
     private final MaliLibKeybindBackend maliLibBackend;
@@ -77,9 +73,6 @@ public final class Keybinds {
             ConfluxMapMod.LOGGER.info("MaliLib detected; Conflux Map hotkeys are registered with MaliLib");
         } else {
             for (final KeybindAction action : KeybindAction.values()) {
-                //#if MC>=260300
-                //$$ if (action.mapOnly()) continue;
-                //#endif
                 vanillaBindings.put(action, registerTranslation(action.translationKey(), action.vanillaDefaultKey()));
             }
             actionHandler = new KeybindActionHandler(
@@ -90,12 +83,14 @@ public final class Keybinds {
             );
             maliLibHint = null;
         }
-        //#if MC>=260300
-        //$$ mapHotkeys = new MapHotkeys(config, configIo, vanillaBindings, maliLibBackend);
-        //#endif
         ClientTickEvents.END_CLIENT_TICK.register(client -> poll());
         //#if MC>=260300
-        //$$ ClientLifecycleEvents.CLIENT_STARTED.register(this::repairNegativeKeyMappings);
+        //$$ ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+        //$$     if (maliLibBackend == null && config.legacyMapHotkeys != null) {
+        //$$         migrateMapKeys(client, config, configIo);
+        //$$     }
+        //$$     repairNegativeKeyMappings(client);
+        //$$ });
         //#endif
     }
 
@@ -149,8 +144,34 @@ public final class Keybinds {
     }
 
     //#if MC>=260300
-    //$$ public boolean triggerOnMap(KeybindAction action, cn.net.rms.confluxmap.mc.ui.screen.FullscreenMapScreen map) {
-    //$$     return actionHandler.trigger(action, map);
+    //$$ // Only vanilla needs GUI forwarding. MaLiLib has already processed this event before Screen.keyPressed.
+    //$$ public boolean handleVanillaMapInput(java.util.function.Predicate<KeyMapping> matches) {
+    //$$     if (maliLibBackend != null) return false;
+    //$$     for (var entry : vanillaBindings.entrySet()) {
+    //$$         if (!entry.getValue().isUnbound() && matches.test(entry.getValue())) {
+    //$$             return actionHandler.triggerShortcut(entry.getKey());
+    //$$         }
+    //$$     }
+    //$$     return false;
+    //$$ }
+    //$$
+    //$$ private void migrateMapKeys(Minecraft client, ConfluxConfig config, ConfigIo io) {
+    //$$     for (var entry : vanillaBindings.entrySet()) {
+    //$$         var action = entry.getKey();
+    //$$         var binding = entry.getValue();
+    //$$         if (!action.mapOnly() || !binding.isDefault()) continue;
+    //$$         String old = config.legacyMapHotkeys.get(action.configName());
+    //$$         if (old == null || old.isBlank() || hasNegativeKeyboardBinding(old)) continue;
+    //$$         try {
+    //$$             binding.setKey(InputConstants.getKey(old));
+    //$$         } catch (IllegalArgumentException invalid) {
+    //$$             ConfluxMapMod.LOGGER.warn("Invalid legacy binding for {}: {}", action.configName(), old);
+    //$$         }
+    //$$     }
+    //$$     KeyMapping.resetMapping();
+    //$$     client.options.save();
+    //$$     config.legacyMapHotkeys = null;
+    //$$     io.save(config);
     //$$ }
     //#endif
 
@@ -172,11 +193,15 @@ public final class Keybinds {
         }
         for (final KeybindAction action : KeybindAction.values()) {
             final KeyBinding binding = vanillaBindings.get(action);
-            //#if MC>=260300
-            //$$ if (action.mapOnly()) continue;
-            //#endif
             while (binding.wasPressed()) {
+                //#if MC>=260300
+                //$$ // Drain every click, including Q/E in gameplay. Never replay a queued click in a newly opened screen.
+                //$$ if (MinecraftAccess.screen(Minecraft.getInstance()) == null && !action.mapOnly()) {
+                //$$     actionHandler.triggerShortcut(action);
+                //$$ }
+                //#else
                 actionHandler.trigger(action);
+                //#endif
             }
         }
     }

@@ -37,7 +37,22 @@ class ConfigIoTest {
     }
 
     @Test
-    void oldQualityFlagsMigrateOnceAndBindingsSurviveCopy(@TempDir final Path tmp) throws IOException {
+    void oldMapBindingsAreOnlyKeptUntilTheControlsImportThem(@TempDir final Path tmp) throws IOException {
+        var file = tmp.resolve("config.json");
+        var io = new ConfigIo(file, LOGGER);
+        Files.writeString(file, "{\"mapHotkeys\":{\"turnLeft\":\"key.keyboard.t\"}}");
+        var cfg = io.load().copy();
+        assertEquals("key.keyboard.t", cfg.legacyMapHotkeys.get("turnLeft"));
+        cfg.legacyMapHotkeys = null;
+        io.save(cfg);
+        assertFalse(Files.readString(file).contains("mapHotkeys"));
+        Files.writeString(file, "{\"mapHotkeys\":{}}");
+        io.save(io.load());
+        assertFalse(Files.readString(file).contains("mapHotkeys"));
+    }
+
+    @Test
+    void oldQualityFlagsMigrateOnce(@TempDir final Path tmp) throws IOException {
         var file = tmp.resolve("config.json");
         var io = new ConfigIo(file, LOGGER);
         for (boolean fancy : new boolean[]{true, false}) {
@@ -49,9 +64,6 @@ class ConfigIoTest {
                 assertEquals(fancy ? ConfluxConfig.ReliefQuality.HIGH : ConfluxConfig.ReliefQuality.MEDIUM,
                     cfg.minimapReliefQuality);
                 assertFalse(Files.readString(file).contains(flag));
-                cfg.mapHotkeys.put("turnLeft", "key.keyboard.t");
-                io.save(cfg.copy());
-                assertEquals(cfg.mapHotkeys, io.load().mapHotkeys);
             }
             Files.writeString(file, "{\"reliefFancy\":" + fancy + ",\"minimapLightRotation\":true}");
             var cfg = io.load();

@@ -40,10 +40,27 @@ final class KeybindActionHandler {
         return trigger(action, null);
     }
 
-    boolean trigger(final KeybindAction action, final FullscreenMapScreen map) {
+    //#if MC>=260300
+    //$$ boolean triggerShortcut(final KeybindAction action) {
+    //$$     final var client = Minecraft.getInstance();
+    //$$     if (client.player == null || client.gui.overlay() != null) return false;
+    //$$     final var screen = MinecraftAccess.screen(client);
+    //$$     final var map = screen instanceof FullscreenMapScreen active ? active : null;
+    //$$     if (!action.acceptsShortcut(screen == null, map != null && map.acceptsShortcut(action))) return false;
+    //$$     return trigger(action, map);
+    //$$ }
+    //#endif
+
+    private boolean trigger(final KeybindAction action, final FullscreenMapScreen map) {
         boolean configChanged = false;
         final boolean handled;
         switch (action) {
+            //#if MC>=260300
+            //$$ case TURN_LEFT:
+            //$$ case TURN_RIGHT:
+            //$$ case CYCLE_DIMENSION:
+            //$$     return map != null && map.handleMapShortcut(action);
+            //#endif
             case TOGGLE_MINIMAP:
                 if (!minimapAllowed()) {
                     MinecraftAccess.setScreen(MinecraftClient.getInstance(), new ServerRestrictionScreen(
@@ -64,6 +81,9 @@ final class KeybindActionHandler {
                 handled = true;
                 break;
             case OPEN_MAP:
+                //#if MC>=260300
+                //$$ if (map != null) return map.handleMapShortcut(action);
+                //#endif
                 handled = toggleMapScreen();
                 break;
             case CYCLE_LAYER:
