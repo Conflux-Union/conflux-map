@@ -56,7 +56,7 @@ final class MapExportWorkflowTest {
         final String cancellation = source.substring(cancelStart, cancelEnd);
         assertTrue(cancellation.contains("rebuildWaypointControls();"));
         assertTrue(cancellation.contains("if (form != null && returnsToForm)"));
-        assertTrue(cancellation.contains("MinecraftAccess.setScreen"));
+        assertTrue(cancellation.contains("screen.openChildScreen(form);"));
     }
 
     @Test

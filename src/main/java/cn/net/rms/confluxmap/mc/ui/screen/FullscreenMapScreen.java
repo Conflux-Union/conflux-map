@@ -479,6 +479,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     @Override
     protected void init() {
+        mapViewReleased = false;
         scale = config.clampFullscreenMapScale(scale);
         if (applyServerRestriction()) {
             return;
@@ -1560,6 +1561,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private void updateKeyboard() {
         if (!MinecraftClient.getInstance().isWindowFocused()) {
             keyboard.reset();
+            mapPointerPress = false;
+            regionSelectPress = false;
+            regionSelectDragging = false;
             return;
         }
         if (!canNavigateMap()) {

@@ -157,7 +157,7 @@ final class MapExportSelectionController {
         exportSelection.reset();
         screen.mapPointerPress = false;
         if (form != null && returnsToForm) {
-            MinecraftAccess.setScreen(MinecraftClient.getInstance(), form);
+            screen.openChildScreen(form);
         } else {
             screen.rebuildWaypointControls();
         }
@@ -184,7 +184,7 @@ final class MapExportSelectionController {
         exportSelectionReturnsToForm = false;
         exportSelection.reset();
         form.applySelection(completed.get());
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), form);
+        screen.openChildScreen(form);
     }
     void drawExportSelection(final GuiDraw draw, final int mouseX, final int mouseY) {
         if (exportSelectionScreen == null) {

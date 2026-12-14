@@ -63,7 +63,7 @@ final class MapScreenshotOverlay {
         if (ConfluxMapClient.get().waypointListMemory().options().screenshotMode == MapPhotoMode.OFF) return false;
         for (Marker marker : markers) {
             if (!marker.bounds().contains(x, y)) continue;
-            MinecraftAccess.setScreen(MinecraftClient.getInstance(), new Viewer(map, marker.shots()));
+            map.openChildScreen(new Viewer(map, marker.shots()));
             return true;
         }
         return false;
@@ -105,6 +105,7 @@ final class MapScreenshotOverlay {
         private final Image image = new Image();
         private int selected;
         private boolean saving, saveFailed;
+        private boolean returnedToParent;
 
         Viewer(FullscreenMapScreen parent, List<MapScreenshotIndex.Shot> shots) {
             super(captureTitle(shots.get(0)));
@@ -205,8 +206,17 @@ final class MapScreenshotOverlay {
         }
 
         @Override protected boolean imageReady() { return !saving && image.texture != null && !image.texture.closed(); }
-        @Override public void removed() { image.show(null, false); super.removed(); }
-        @Override public void onClose() { requestClose(parent); }
+        @Override public void removed() {
+            image.show(null, false);
+            if (!returnedToParent) {
+                parent.releaseFromExternalClose();
+            }
+            super.removed();
+        }
+        @Override public void onClose() {
+            returnedToParent = true;
+            requestClose(parent);
+        }
         @Override public boolean isPauseScreen() { return false; }
     }
 }

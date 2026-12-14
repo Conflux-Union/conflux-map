@@ -714,6 +714,39 @@ class TilePyramidTest {
      * taking its own lock in the probe would invert the lock order against the worker path.
      */
     @Test
+    void staleComposeFinishAfterClearAllDoesNotReleaseNewCompositionOnSameKey() throws Exception {
+        final Harness h = new Harness(2);
+        try {
+            final TileKey a = key(0, 0, 0);
+            h.source.serve(a);
+            final CountDownLatch oldHold = new CountDownLatch(1);
+            final CountDownLatch newHold = new CountDownLatch(1);
+            h.source.holdNext(a, oldHold);
+            h.pyramid.requestTile(a);
+            assertTrue(h.source.awaitAdmitted(1, 5000));
+
+            h.pyramid.clearAll();
+            h.source.holdNext(a, newHold);
+            h.pyramid.requestTile(a);
+            assertTrue(h.source.awaitAdmitted(2, 5000));
+
+            oldHold.countDown();
+            assertTrue(h.source.awaitReturned(1, 5000));
+            Thread.sleep(20);
+            assertFalse(
+                h.pyramid.current(a),
+                "an old worker's endCompose must not clear the new session's composing state"
+            );
+
+            newHold.countDown();
+            assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
+            assertTrue(h.pyramid.current(a));
+        } finally {
+            h.shutdown();
+        }
+    }
+
+    @Test
     void theCommitRequeueEvaluatesCheapForOutsideThePyramidMonitor() throws Exception {
         final MapExecutors executors = new MapExecutors(2);
         final FakeTileSource plain = new FakeTileSource(tiered());

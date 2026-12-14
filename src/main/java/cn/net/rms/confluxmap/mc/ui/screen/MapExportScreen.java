@@ -42,6 +42,8 @@ final class MapExportScreen extends ConfluxScreen {
     private ButtonWidget drawingsButton;
     private boolean includeDrawings = true;
     private boolean submitted;
+    private boolean selectionHandoff;
+    private boolean returnedToParent;
     private MapExportStatus.State renderedState;
     private java.nio.file.Path clipboardRequestedOutput;
 
@@ -157,7 +159,7 @@ final class MapExportScreen extends ConfluxScreen {
             Texts.translatable("confluxmap.screen.map_export.new_export"),
             ignored -> {
                 submitted = false;
-                parent.beginExportSelection(this);
+                handOffToSelection();
             }
         ));
         if (status.state() == MapExportStatus.State.COMPLETED && status.output() != null) {
@@ -203,7 +205,24 @@ final class MapExportScreen extends ConfluxScreen {
         if (parsed != null) {
             bounds = parsed;
         }
-        parent.beginExportSelection(this);
+        handOffToSelection();
+    }
+
+    private void handOffToSelection() {
+        selectionHandoff = true;
+        try {
+            parent.beginExportSelection(this);
+        } finally {
+            selectionHandoff = false;
+        }
+    }
+
+    @Override
+    public void removed() {
+        if (!returnedToParent && !selectionHandoff) {
+            parent.releaseFromExternalClose();
+        }
+        super.removed();
     }
 
     void applySelection(final MapExportBounds selected) {
@@ -312,6 +331,7 @@ final class MapExportScreen extends ConfluxScreen {
     }
 
     private void returnToMap() {
+        returnedToParent = true;
         requestClose(parent);
     }
 
