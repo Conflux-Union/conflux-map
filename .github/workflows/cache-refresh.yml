@@ -56,8 +56,31 @@ jobs:
         env:
           VERSIONS: ${{ needs.Get-Versions.outputs.versions }}
         run: |
+          cat <<'EOF' > /tmp/warm-artifacts.gradle
+          allprojects {
+              tasks.register('resolveWarmupArtifacts') {
+                  doLast {
+                      [
+                          'compileClasspath',
+                          'runtimeClasspath',
+                          'testCompileClasspath',
+                          'testRuntimeClasspath',
+                          'gametestCompileClasspath',
+                          'gametestRuntimeClasspath',
+                          'webMapAssets'
+                      ].each { cfgName ->
+                          def cfg = configurations.findByName(cfgName)
+                          if (cfg != null && cfg.canBeResolved) {
+                              cfg.resolve()
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+          ./gradlew -I /tmp/warm-artifacts.gradle :common:resolveWarmupArtifacts :api:resolveWarmupArtifacts
           for version in $(echo "$VERSIONS" | jq -r '.[]'); do
-            ./gradlew ":$version:dependencies" ":$version:downloadAssets"
+            ./gradlew -I /tmp/warm-artifacts.gradle ":$version:resolveWarmupArtifacts" ":$version:downloadAssets"
           done
       - name: Stop Gradle daemon
         if: always()
@@ -94,7 +117,22 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
       - name: Refresh Paper cache
-        run: ./gradlew :paper:dependencies
+        run: |
+          cat <<'EOF' > /tmp/warm-artifacts.gradle
+          allprojects {
+              tasks.register('resolveWarmupArtifacts') {
+                  doLast {
+                      ['compileClasspath', 'runtimeClasspath', 'testCompileClasspath', 'testRuntimeClasspath', 'webMapAssets'].each { cfgName ->
+                          def cfg = configurations.findByName(cfgName)
+                          if (cfg != null && cfg.canBeResolved) {
+                              cfg.resolve()
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+          ./gradlew -I /tmp/warm-artifacts.gradle :paper:resolveWarmupArtifacts :common:resolveWarmupArtifacts :api:resolveWarmupArtifacts
       - name: Stop Gradle daemon
         if: always()
         run: |
