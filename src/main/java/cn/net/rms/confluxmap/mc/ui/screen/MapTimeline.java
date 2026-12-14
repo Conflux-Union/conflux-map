@@ -13,10 +13,9 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.ConfirmScreen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 
 /** Fullscreen-only timeline. A null selection is the live node at the right end. */
@@ -35,7 +34,6 @@ final class MapTimeline {
     private Long selected;
     private ButtonWidget save;
     private ButtonWidget play;
-    private ButtonWidget exit;
     private int trackLeft = 176;
     private boolean playing;
     private boolean failed;
@@ -61,6 +59,27 @@ final class MapTimeline {
         return confirmingDelete;
     }
 
+    void finishConfirmDelete() {
+        confirmingDelete = false;
+    }
+
+    boolean isPointInBar(final double mouseY) {
+        return mouseY >= top() - 4;
+    }
+
+    boolean scrollBy(final double wheelAmount) {
+        if (wheelAmount == 0 || nodes.isEmpty()) {
+            return true;
+        }
+        final int cap = capacity();
+        if (cap <= 0) {
+            return true;
+        }
+        final int delta = wheelAmount > 0 ? -1 : 1;
+        first = clampFirst(first + delta, nodes.size(), cap);
+        return true;
+    }
+
     void onDimensionChanged() {
         playing = false;
         ticks = 0;
@@ -77,7 +96,7 @@ final class MapTimeline {
 
     private int capacity() {
         final int usable = screen.width - trackLeft - SCROLL_GUTTER - 8;
-        return Math.max(1, usable / STEP);
+        return Math.max(0, usable / STEP);
     }
 
     void addControls() {
@@ -108,7 +127,7 @@ final class MapTimeline {
                 refresh();
             }));
         x += playW + 4;
-        exit = screen.addWidget(Widgets.button(x, top(), exitW, 20, exitLabel,
+        screen.addWidget(Widgets.button(x, top(), exitW, 20, exitLabel,
             ignored -> screen.exitTimeline()));
         trackLeft = x + exitW + 4 + SCROLL_GUTTER;
         refresh();
@@ -169,6 +188,9 @@ final class MapTimeline {
     }
 
     private void select(final Long timestamp) {
+        if (Objects.equals(selected, timestamp)) {
+            return;
+        }
         ticks = 0;
         selected = timestamp;
         screen.showTimelineNode(timestamp);
@@ -177,17 +199,23 @@ final class MapTimeline {
     }
 
     private void reveal() {
+        final int cap = capacity();
         final int index = Math.max(0, selectedIndex(nodes, selected));
-        first = clampFirst(index - capacity() / 2, nodes.size(), capacity());
+        first = clampFirst(index - cap / 2, nodes.size(), cap);
     }
 
     /** The live node takes the last slot even when there are no saved snapshots. */
     static int clampFirst(final int first, final int saved, final int capacity) {
+        if (capacity <= 0) {
+            return 0;
+        }
         return Math.max(0, Math.min(first, saved + 1 - capacity));
     }
 
     private int hit(final double x, final double y) {
-        final int right = Math.min(screen.width - 8, trackLeft + capacity() * STEP);
+        final int visible = capacity();
+        if (visible <= 0) return -1;
+        final int right = Math.min(screen.width - SCROLL_GUTTER - 8, trackLeft + visible * STEP);
         if (y < top() || y >= top() + 20 || x < trackLeft || x >= right) return -1;
         final int index = first + (int) (x - trackLeft) / STEP;
         return index <= nodes.size() ? index : -1;
@@ -203,16 +231,18 @@ final class MapTimeline {
             select(index == nodes.size() ? null : nodes.get(index));
         } else if (button == MouseButtons.RIGHT && index < nodes.size()) {
             final Long node = nodes.get(index);
-            final MinecraftClient client = MinecraftClient.getInstance();
             confirmingDelete = true;
-            MinecraftAccess.setScreen(client, new ConfirmScreen(confirmed -> {
-                confirmingDelete = false;
-                if (confirmed && !sessionChanged()) {
-                    if (node.equals(selected)) select(null);
-                    pending = cache.deleteSnapshot(world, node);
+            screen.openChildScreen(new TimelineDeleteConfirmScreen(
+                screen,
+                Texts.translatable(PREFIX + "delete"),
+                Texts.literal(label(node)),
+                () -> {
+                    if (!sessionChanged()) {
+                        if (node.equals(selected)) select(null);
+                        pending = cache.deleteSnapshot(world, node);
+                    }
                 }
-                MinecraftAccess.setScreen(client, screen);
-            }, Texts.translatable(PREFIX + "delete"), Texts.literal(label(node))));
+            ));
         }
         return true;
     }
@@ -225,10 +255,10 @@ final class MapTimeline {
     void draw(final GuiDraw draw, final int mouseX, final int mouseY) {
         final int y = top() + 10;
         final int visible = capacity();
-        final int right = Math.min(screen.width - 8, trackLeft + visible * STEP);
+        final int right = visible <= 0 ? trackLeft : Math.min(screen.width - SCROLL_GUTTER - 8, trackLeft + visible * STEP);
         final int hovered = hit(mouseX, mouseY);
-        final boolean canScrollLeft = first > 0;
-        final boolean canScrollRight = first + visible <= nodes.size();
+        final boolean canScrollLeft = visible > 0 && first > 0;
+        final boolean canScrollRight = visible > 0 && first + visible <= nodes.size();
         scroll = 0;
         if (Math.abs(mouseY - y) <= 10) {
             if (canScrollLeft && mouseX >= trackLeft - SCROLL_GUTTER && mouseX < trackLeft) scroll = -1;

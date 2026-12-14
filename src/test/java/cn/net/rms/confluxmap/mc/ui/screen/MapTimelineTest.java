@@ -12,6 +12,7 @@ final class MapTimelineTest {
         assertEquals(16, MapTimeline.clampFirst(17, 20, 5));
         assertEquals(1, MapTimeline.clampFirst(1, 5, 5));
         assertEquals(0, MapTimeline.clampFirst(3, 0, 5));
+        assertEquals(0, MapTimeline.clampFirst(4, 10, 0));
     }
 
     @Test

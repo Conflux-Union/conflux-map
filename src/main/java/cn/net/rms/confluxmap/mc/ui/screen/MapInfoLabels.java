@@ -51,9 +51,9 @@ final class MapInfoLabels {
         this.screen = screen;
     }
 
-        void drawDimensionLabel(final GuiDraw draw) {
+    void drawDimensionLabel(final GuiDraw draw) {
         final SessionGuard.Session session = screen.viewSession();
-        final String text = screen.mapBrowser.browsing()
+        final String text = !screen.viewingLiveWorld()
             ? shortWorldId(session.world().worldId()) + " · "
                 + dimensionDisplayName(session.dimension())
             : dimensionDisplayName(session.dimension());

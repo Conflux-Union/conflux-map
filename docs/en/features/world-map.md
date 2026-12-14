@@ -36,9 +36,9 @@ The world map provides three layers — **map**, **biome**, and **load level** �
 
 ## Map timeline
 
-Open **Actions → Map Timeline** and choose **Save Snapshot** to capture explored terrain across all dimensions of the selected world. Each manual save adds a full copy under `confluxmap/snapshots`. Reads and writes run in the background. Only persistent terrain is captured. Predictions, dynamic height slices and markers are excluded.
+Open **Actions → Map Timeline** and choose **Save Snapshot** to capture explored terrain across all dimensions of the selected world. Each manual save adds a full copy under `confluxmap/snapshots`, so disk usage grows with the number of saved snapshots. Reads and writes run in the background. Only persistent on-disk `.cfr` terrain is captured; predictions, server sync prediction caches, dynamic height slices, and markers are excluded.
 
-Left-click a node to view it. Switching dimensions keeps the selected time. Hover at either end to scroll a long timeline. **Play** advances one snapshot per second in chronological order. Press it again to pause. Select the rightmost live node to save again, or press `Esc` to leave the timeline. Right-click a historical node and confirm to permanently delete just that snapshot.
+Left-click a node to view it. Switching dimensions keeps the selected time. Hover at either end (or scroll the mouse wheel over the timeline bar) to scroll a long timeline. **Play** (available once at least two snapshots are saved) advances one snapshot per second in chronological order up to the latest saved snapshot; press it again to pause. Select the rightmost live node to save again, or click **Back** / press `Esc` to leave the timeline. Right-click a historical node and confirm to permanently delete just that snapshot.
 
 ---
 
