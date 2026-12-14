@@ -657,6 +657,7 @@ final class ReliefInteractionTest {
         try {
             ctx.runOnClient(mc -> {
                 cfg.reliefQuality = ReliefQuality.LOW;
+                cfg.reliefRotationLighting = true;
                 map.setScaleForTest(1);
             });
             int cx = map.width/2, cy = map.height/2;
@@ -693,6 +694,15 @@ final class ReliefInteractionTest {
             }
             ctx.waitTicks(10);
             ctx.takeScreenshot("balanced-turn");
+            var litPick = ctx.computeOnClient(mc -> map.reliefPoint(cx,cy));
+            ctx.runOnClient(mc -> cfg.reliefRotationLighting = false);
+            ctx.waitTicks(3);
+            ctx.takeScreenshot("balanced-turn-unlit");
+            ctx.runOnClient(mc -> {
+                if (litPick == null || !litPick.equals(map.reliefPoint(cx,cy)))
+                    throw new AssertionError("Lighting changed the terrain pick");
+                cfg.reliefRotationLighting = true;
+            });
             ctx.runOnClient(mc -> {
                 var p = map.reliefPoint(cx,cy);
                 if (!map.rotation.liveProjection() || Math.abs(map.rotation.degrees()-37) > 1 || p == null || !p.hasFaceY())
@@ -712,6 +722,7 @@ final class ReliefInteractionTest {
         } finally {
             ctx.runOnClient(mc -> {
                 cfg.reliefQuality = before.reliefQuality;
+                cfg.reliefRotationLighting = before.reliefRotationLighting;
                 cfg.regionBorderColor = before.regionBorderColor;
                 cfg.regionFillColor = before.regionFillColor;
             });

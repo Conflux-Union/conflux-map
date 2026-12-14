@@ -4,9 +4,13 @@ import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
 import cn.net.rms.confluxmap.core.tile.ReliefMap;
 import cn.net.rms.confluxmap.core.util.Argb;
+import cn.net.rms.confluxmap.relief.MapStyle;
+import cn.net.rms.confluxmap.relief.bake.TileBaker;
+import cn.net.rms.confluxmap.relief.bake.TurningLight;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.concurrent.ForkJoinPool;
 import java.util.stream.IntStream;
 
@@ -32,6 +36,7 @@ public final class TurningSurface {
     private int size, width, height, stride, left, top, across, rows;
     private int[] colors, hitX, hitZ, hitY;
     private Page[] pages = new Page[0];
+    private TurningLight light;
     private int bottom, ceiling;
     private long revision;
 
@@ -41,10 +46,12 @@ public final class TurningSurface {
         // Adjacent screen columns can visit the same sample. Publish the height and colour
         // atomically; duplicate first reads are benign and region versions are checked per frame.
         private static final VarHandle VALUES = MethodHandles.arrayElementVarHandle(long[].class);
+        private static final VarHandle COLORS = MethodHandles.arrayElementVarHandle(int[].class);
         final RegionColumns region;
         int version;
         final int shift;
         final long[] samples;
+        int[] lit;
         Page(RegionColumns region, int stride) {
             this.region = region;
             version = region.version();
@@ -52,14 +59,43 @@ public final class TurningSurface {
             samples = new long[(256 / stride) * (256 / stride)];
         }
 
+        int index(int x, int z) {
+            return ((z & 255) >> shift) * (256 >> shift) + ((x & 255) >> shift);
+        }
+
         long sample(int x, int z, int stride) {
-            int index = ((z & 255) >> shift) * (256 >> shift) + ((x & 255) >> shift);
+            int index = index(x,z);
             long value = (long)VALUES.getOpaque(samples,index);
             if (value == 0) {
                 value = region.reliefSampleAt((x & 255) + stride / 2, (z & 255) + stride / 2);
                 VALUES.setOpaque(samples,index,value == 0 ? UNKNOWN : value);
             }
             return value == UNKNOWN ? 0 : value;
+        }
+
+        int daylight(TurningLight light, int x, int z, int h, int color, float[] rgb) {
+            int index = index(x,z);
+            // Opaque pixels are never zero. As with samples, two strips may compute the same
+            // value on first use. Each worker has its own scratch buffer.
+            int result = (int)COLORS.getOpaque(lit,index);
+            if (result == 0) {
+                result = light.top(x,h,z,color,rgb);
+                COLORS.setOpaque(lit,index,result);
+            }
+            return result;
+        }
+
+        // A change in a neighbour only affects the strip facing that neighbour.
+        void invalidateLight(int dx, int dz) {
+            if (lit == null) {
+                lit = new int[samples.length];
+                return;
+            }
+            int width = RegionColumns.SIZE >> shift;
+            int reach = Math.ceilDiv((int)TileBaker.SHADOW_DISTANCE,1 << shift);
+            int x0 = dx > 0 ? width - reach : 0, x1 = dx < 0 ? reach : width;
+            int z0 = dz > 0 ? width - reach : 0, z1 = dz < 0 ? reach : width;
+            for (int z = z0; z < z1; z++) Arrays.fill(lit,z*width+x0,z*width+x1,0);
         }
     }
 
@@ -74,6 +110,10 @@ public final class TurningSurface {
     public int maxRegionZ() { return top + rows - 1; }
 
     public boolean update(ReliefMap.Camera next, double radians, ColumnStore store, int minY, int maxY) {
+        return update(next, radians, store, minY, maxY, false);
+    }
+
+    public boolean update(ReliefMap.Camera next, double radians, ColumnStore store, int minY, int maxY, boolean lighting) {
         int edge = Math.min(MAX_EDGE, Math.max(next.width(), next.height()));
         if (edge <= 0 || next.width() <= 0 || next.height() <= 0 || store == null) return false;
         ratio = edge / (double)Math.max(next.width(), next.height());
@@ -84,7 +124,11 @@ public final class TurningSurface {
         double far = Math.max(Math.abs(next.worldZ(0,minY) - next.z()),
             Math.abs(next.worldZ(next.height(),maxY + 1.0) - next.z()));
         double radius = Math.hypot(next.width() * next.scale() * .5, far) + 2 * step;
-        boolean changed = refresh(store, next, radius, step);
+        MapStyle style = MapStyle.get();
+        boolean relight = lighting ? light == null || !light.matches(style,step) : light != null;
+        if (relight) light = lighting ? new TurningLight(style,step,this::heightAt) : null;
+        if (lighting) radius += Math.max(step, TileBaker.SHADOW_DISTANCE);
+        boolean changed = refresh(store, next, radius, step, relight);
         if (!changed && next.equals(camera) && angle == radians && bottom == minY && ceiling == maxY) return false;
         camera = next;
         angle = radians;
@@ -118,33 +162,67 @@ public final class TurningSurface {
     }
 
     private void renderColumns(int from, int to, double start, double end, double scale) {
+        float[] rgb = light == null ? null : new float[3];
         for (int i = from; i < to; i++) {
             double u = (i + .5 - camera.width() * ratio * .5) * scale;
-            trace(i, camera.x() + cos * u, camera.z() - sin * u, start, end, scale);
+            trace(i, camera.x() + cos * u, camera.z() - sin * u, start, end, scale, rgb);
         }
     }
 
-    private boolean refresh(ColumnStore store, ReliefMap.Camera next, double radius, int step) {
+    private Page pageAt(int x, int z) {
+        return pages[((z >> 8)-top)*across + (x >> 8)-left];
+    }
+
+    private int heightAt(int x, int z) {
+        Page p = pageAt(x,z);
+        long sample = p == null ? 0 : p.sample(x,z,stride);
+        return sample == 0 ? Integer.MIN_VALUE : (int)(sample >> 32);
+    }
+
+    private boolean refresh(ColumnStore store, ReliefMap.Camera next, double radius, int step, boolean relight) {
         int x0 = (int)Math.floor(next.x() - radius) >> 8;
         int z0 = (int)Math.floor(next.z() - radius) >> 8;
         int w = ((int)Math.floor(next.x() + radius) >> 8) - x0 + 1;
         int h = ((int)Math.floor(next.z() + radius) >> 8) - z0 + 1;
         boolean moved = x0 != left || z0 != top || across != w || rows != h || stride != step;
         Page[] current = moved ? new Page[w * h] : pages;
-        boolean changed = moved;
+        boolean changed = moved || relight;
+        BitSet dirty = null;
         for (int z = z0; z < z0+h; z++) for (int x = x0; x < x0+w; x++) {
             Page p = stride == step && x >= left && x < left + across && z >= top && z < top + rows
                 ? pages[(z-top)*across + x-left] : null;
             RegionColumns region = store.region(x,z);
-            if (p == null ? region != null : p.region != region) {
-                p = region == null ? null : new Page(region, step);
+            if (p == null ? region != null : p.region != region || p.version != region.version()) {
+                if (p != null && p.region == region) {
+                    p.version = region.version();
+                    Arrays.fill(p.samples,0);
+                } else {
+                    p = region == null ? null : new Page(region, step);
+                }
                 changed = true;
-            } else if (p != null && p.version != region.version()) {
-                p.version = region.version();
-                Arrays.fill(p.samples,0);
-                changed = true;
+                if (light != null && !relight) {
+                    if (dirty == null) dirty = new BitSet(current.length);
+                    dirty.set((z-z0)*w + x-x0);
+                }
             }
             current[(z-z0)*w + x-x0] = p;
+        }
+        if (relight) {
+            for (Page p : current) if (p != null) {
+                if (light == null) p.lit = null;
+                else p.invalidateLight(0,0);
+            }
+        } else if (dirty != null) {
+            // Shadow and local sky samples reach at most one region away, even at coarse zoom.
+            for (int i = dirty.nextSetBit(0); i >= 0; i = dirty.nextSetBit(i+1)) {
+                int x = i % w, z = i / w;
+                for (int j = Math.max(0,z-1); j <= Math.min(h-1,z+1); j++) {
+                    for (int k = Math.max(0,x-1); k <= Math.min(w-1,x+1); k++) {
+                        Page p = current[j*w+k];
+                        if (p != null) p.invalidateLight(x-k,z-j);
+                    }
+                }
+            }
         }
         pages = current;
         stride = step;
@@ -157,7 +235,7 @@ public final class TurningSurface {
 
     // Walk the exact X/Z grid crossings of one screen column, far to near. Adjacent
     // intervals share a boundary; their height difference is the exposed vertical face.
-    private void trace(int column, double ox, double oz, double d, double end, double scale) {
+    private void trace(int column, double ox, double oz, double d, double end, double scale, float[] rgb) {
         int x = (int)Math.floor((ox + sin*d) / stride) * stride;
         int z = (int)Math.floor((oz + cos*d) / stride) * stride;
         int sx = sin < 0 ? -stride : stride, sz = cos < 0 ? -stride : stride;
@@ -168,19 +246,28 @@ public final class TurningSurface {
         int prevX = 0, prevZ = 0, prevH = 0, prevColor = 0, prevEnd = 0;
         while (d < end) {
             double next = Math.min(tx,tz);
-            Page p = pages[((z >> 8)-top)*across + (x >> 8)-left];
+            Page p = pageAt(x,z);
             long sample = p == null ? 0 : p.sample(x,z,stride);
             if (sample != 0) {
                 int h = (int)(sample >> 32);
                 double rise = (h + 1 - camera.referenceY()) * RISE;
                 int back = (int)Math.round(middle + (d*TILT - rise) / scale);
                 int front = (int)Math.round(middle + (next*TILT - rise) / scale);
-                if (prevColor != 0 && prevEnd < back) {
-                    int side = Argb.scale(prevColor, x != prevX ? .56f : .72f);
+                if (prevColor != 0 && prevEnd < back && back > 0 && prevEnd < height) {
+                    // A cliff can enter the frame even though its top was culled above it.
+                    if (light != null && prevEnd < 0) {
+                        Page prev = pageAt(prevX,prevZ);
+                        prevColor = prev.daylight(light,prevX,prevZ,prevH,(int)prev.sample(prevX,prevZ,stride),rgb);
+                    }
+                    int side = light == null ? Argb.scale(prevColor, x != prevX ? .56f : .72f)
+                        : light.side(prevColor, x != prevX, sx, sz);
                     span(column,prevEnd,back,prevX,prevZ,prevH,side);
                 }
                 int color = Argb.toAbgr((int)sample);
-                if (prevColor != 0 && prevH != h)
+                if (light != null) {
+                    if (front >= 0 && back < height)
+                        color = p.daylight(light,x,z,h,(int)sample,rgb);
+                } else if (prevColor != 0 && prevH != h)
                     color = Argb.scale(color, prevH < h ? 1.10f : .84f);
                 span(column,back,front,x,z,h,color);
                 prevX = x;

@@ -3450,7 +3450,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private void drawRelief(GuiDraw draw, int mouseX, int mouseY, float tickDelta, Optional<PlayerView> observer) {
         MapWorld world = viewMapWorlds().current();
         if (world == null || this.client.world == null || !reliefAvailable()) return;
-        relief.draw(draw, reliefCamera(), rotation.facing(), rotation.groundTurn(), regionSelectDragging && rotatingGesture, world.store(MapLayer.SURFACE),
+        relief.draw(draw, reliefCamera(), rotation.facing(), rotation.groundTurn(),
+            rotation.enabled(), regionSelectDragging && rotatingGesture, world.store(MapLayer.SURFACE),
             viewTiles(), this.client.world.getBottomY(), this.client.world.getTopY(), config, viewLayer());
         rotation.liveProjection(relief.liveProjection());
         if (exportControls.selectingRelief()) {

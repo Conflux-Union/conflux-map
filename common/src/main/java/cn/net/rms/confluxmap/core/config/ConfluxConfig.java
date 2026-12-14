@@ -321,6 +321,7 @@ public final class ConfluxConfig {
     public enum ReliefQuality { HIGH, MEDIUM, LOW }
     public ReliefQuality minimapReliefQuality = ReliefQuality.LOW;
     public ReliefQuality reliefQuality = ReliefQuality.LOW;
+    public boolean reliefRotationLighting = true;
     public int regionBorderColor = 0xFF66CCFF;
     public int regionFillColor = 0xFF3399FF;
 
@@ -583,6 +584,7 @@ public final class ConfluxConfig {
         c.minimapRelief = minimapRelief;
         c.minimapReliefQuality = minimapReliefQuality;
         c.reliefQuality = reliefQuality;
+        c.reliefRotationLighting = reliefRotationLighting;
         c.regionBorderColor = regionBorderColor;
         c.regionFillColor = regionFillColor;
         c.reliefAutoRange = reliefAutoRange;

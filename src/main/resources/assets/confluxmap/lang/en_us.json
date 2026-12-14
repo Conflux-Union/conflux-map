@@ -45,6 +45,7 @@
   "confluxmap.config.relief.radius": "Manual HD radius in chunks: %s",
   "confluxmap.config.relief.radius.auto": "Turn off automatic range to set a fixed radius.",
   "confluxmap.config.relief.quality": "Map quality: %s",
+  "confluxmap.config.relief.rotation_lighting": "Lighting and shadows during rotation: %s",
   "confluxmap.config.relief.outlines": "Terrain outlines: %s",
   "confluxmap.config.relief.rounded_fog": "Rounded exploration edges: %s",
   "confluxmap.live_terrain.paused": "Live terrain paused — check the log",

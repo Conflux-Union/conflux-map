@@ -501,6 +501,8 @@ final class ConfigRows {
                     y = addEnumRow(y, "confluxmap.config.relief.quality", ConfluxConfig.ReliefQuality.values(),
                         () -> source().reliefQuality, v -> config.reliefQuality = v,
                         ConfigRows::qualityKey, "confluxmap.config.relief.balanced.tooltip");
+                    y = addToggleRow(y, "confluxmap.config.relief.rotation_lighting",
+                        () -> source().reliefRotationLighting, v -> config.reliefRotationLighting = v);
                     y = addToggleRow(y, "confluxmap.config.relief.fill_from_save", () -> source().reliefFillFromSave, v -> config.reliefFillFromSave = v);
                     y = addToggleRow(y, "confluxmap.config.relief.save_north", () -> source().reliefSaveNorth, v -> config.reliefSaveNorth = v);
                     y = addToggleRow(y, "confluxmap.config.relief.save_east", () -> source().reliefSaveEast, v -> config.reliefSaveEast = v);

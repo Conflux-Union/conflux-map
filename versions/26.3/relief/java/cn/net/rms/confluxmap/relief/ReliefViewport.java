@@ -38,7 +38,8 @@ public final class ReliefViewport implements AutoCloseable {
         renderer.turning = null;
     }
 
-    public void draw(GuiGraphicsExtractor gui, ReliefMap.Camera camera, int quarter, float turn, boolean dragging, ColumnStore store, TileService tiles,
+    public void draw(GuiGraphicsExtractor gui, ReliefMap.Camera camera, int quarter, float turn, boolean rotationEnabled,
+                     boolean dragging, ColumnStore store, TileService tiles,
                      int minY, int maxY, ConfluxConfig config, MapLayer layer) {
         MapLevel map = ReliefSession.map();
         Facing facing = Facing.NORTH.next(quarter);
@@ -84,7 +85,7 @@ public final class ReliefViewport implements AutoCloseable {
         if (live) {
             if (surface == null) surface = new TurningSurface();
             int oldSize = surface.size();
-            if (surface.update(camera, turn - quarter * Math.PI / 2, terrain, minY, maxY)) {
+            if (surface.update(camera, turn - quarter * Math.PI / 2, terrain, minY, maxY, config.reliefRotationLighting)) {
                 if (surface.size() != oldSize) {
                     if (surfaceTexture != null) surfaceTexture.close();
                     surfaceTexture = MapTexture.create("Conflux turning terrain", surface.size(), 1);
@@ -101,7 +102,11 @@ public final class ReliefViewport implements AutoCloseable {
             renderer.drawPreview = null;
             return;
         }
-        if (surface != null) releaseSurface();
+        // Returning to baked tiles ends live picking immediately. Reuse the world-space
+        // lighting between drags until the user exits rotation or leaves the surface.
+        renderer.turning = null;
+        if (surface != null && (!rotationEnabled || cut != TileKey.SURFACE || !config.reliefRotationLighting))
+            releaseSurface();
         if (cut == TileKey.SURFACE) {
             int x0 = (int)Math.floor(ground.minU()) >> 8;
             int x1 = (int)Math.floor(ground.minU() + ground.width() / ground.zoom()) >> 8;

@@ -102,6 +102,8 @@ class ConfigIoTest {
         config.reliefAutoRange = false;
         config.reliefFillFromSave = false;
         assertTrue(config.reliefGpuBaking && config.reliefFog);
+        assertTrue(config.reliefRotationLighting);
+        config.reliefRotationLighting = false;
         assertFalse(config.reliefCaves || config.reliefFogOfWar);
         config.reliefCaves = true;
         config.reliefFogOfWar = true;
@@ -125,6 +127,7 @@ class ConfigIoTest {
         assertTrue(saved.reliefSaveEast && saved.reliefSaveWest);
         assertTrue(saved.reliefCaves && saved.reliefFogOfWar);
         assertFalse(saved.reliefGpuBaking || saved.reliefFog);
+        assertFalse(saved.reliefRotationLighting);
         assertEquals(ConfluxConfig.ReliefQuality.MEDIUM, saved.reliefQuality);
         assertFalse(saved.reliefOutlines);
         assertFalse(saved.reliefRoundedFog);

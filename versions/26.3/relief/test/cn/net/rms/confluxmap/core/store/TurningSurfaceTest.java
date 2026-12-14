@@ -52,6 +52,72 @@ class TurningSurfaceTest {
         assertEquals(new ReliefMap.Point(8,8,0),frame.pick(50,48));
     }
 
+    @Test void daylightIsWorldLockedAndInvalidatesAcrossRegionEdgesWithoutChangingPicks() {
+        var store = new ColumnStore();
+        store.put(chunk(0,0,-1),SampleSource.REAL_LIVE);
+        var frame = new TurningSurface();
+        var camera = new ReliefMap.Camera(.5,8.5,1,.125,100,96);
+        int centre = 48*100+50;
+        double initial = -Math.toRadians(37);
+        frame.update(camera,initial,store,-64,319,true);
+        int sun = frame.pixels()[centre];
+        assertNotEquals(0,sun);
+        assertFalse(frame.update(camera,initial,store,-64,319,true));
+        // The sun is in the southwest. (-2, 9) casts a shadow across X=0 onto (0, 8).
+        store.put(chunk(-1,0,9*16+14),SampleSource.REAL_LIVE);
+        assertTrue(frame.update(camera,initial,store,-64,319,true));
+        int shade = frame.pixels()[centre];
+        assertTrue((shade >>> 8 & 255) < (sun >>> 8 & 255));
+        for (int angle : new int[]{17,37,143,270}) {
+            var turned = new TurningSurface();
+            turned.update(camera,-Math.toRadians(angle),store,-64,319,true);
+            assertEquals(new ReliefMap.Point(0,8,0),turned.pick(50,48));
+            assertEquals(shade,turned.pixels()[centre]);
+        }
+        assertTrue(frame.update(camera,initial,store,-64,319,false));
+        assertEquals(new ReliefMap.Point(0,8,0),frame.pick(50,48));
+        int unlit = frame.pixels()[centre];
+        assertNotEquals(shade,unlit);
+        assertTrue(frame.update(camera,initial,store,-64,319,true));
+        assertEquals(shade,frame.pixels()[centre]);
+        store.put(chunk(-1,0,-1),SampleSource.REAL_LIVE);
+        assertTrue(frame.update(camera,initial,store,-64,319,true));
+        assertEquals(sun,frame.pixels()[centre]);
+        store.clear();
+        frame.update(camera,initial,store,-64,319,true);
+        assertFalse(frame.pick(50,48).hasFaceY());
+        assertEquals(0,frame.pixels()[centre]);
+    }
+
+    @Test void aCliffKeepsTheSameLightWhenItsTopLeavesTheScreen() {
+        var store = new ColumnStore();
+        store.put(chunk(0,0,8*16+8),SampleSource.REAL_LIVE);
+        var frame = new TurningSurface();
+        frame.update(CAMERA,0,store,-64,319,true);
+        int wall = frame.pixels()[48*100+50];
+        var cropped = new ReliefMap.Camera(8.5,8.5,1,.125,100,36);
+        frame.update(cropped,0,store,-64,319,true);
+        assertEquals(new ReliefMap.Point(8,8,7),frame.pick(50,18));
+        assertEquals(wall,frame.pixels()[18*100+50]);
+    }
+
+    @Test void lightingDoesNotChangePicksAtDifferentZoomLevelsOrAfterPanning() {
+        var store = new ColumnStore();
+        for (int x=-1; x<=0; x++) for (int z=-1; z<=0; z++)
+            store.put(chunk(x,z,8*16+8),SampleSource.REAL_LIVE);
+        var frame = new TurningSurface();
+        var plain = new TurningSurface();
+        for (double scale : new double[]{.25,1,2,4,.5}) {
+            for (int center : new int[]{0,256,-256,0}) {
+                var camera = new ReliefMap.Camera(center,0,1,scale,161,97);
+                frame.update(camera,-.64,store,-64,319,true);
+                plain.update(camera,-.64,store,-64,319,false);
+                for (int y=0; y<97; y+=5) for (int x=0; x<161; x+=5)
+                    assertEquals(plain.pick(x,y),frame.pick(x,y));
+            }
+        }
+    }
+
     @Test void cacheTracksEditsEvictionsAndReloadAtTheSameBearing() {
         var store = new ColumnStore();
         var frame = new TurningSurface();

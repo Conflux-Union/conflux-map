@@ -45,6 +45,7 @@
   "confluxmap.config.relief.radius": "手动高清半径（区块）：%s",
   "confluxmap.config.relief.radius.auto": "关闭自动范围后，可设置固定区块半径。",
   "confluxmap.config.relief.quality": "地图画质：%s",
+  "confluxmap.config.relief.rotation_lighting": "旋转时渲染光影：%s",
   "confluxmap.config.relief.outlines": "地形轮廓线：%s",
   "confluxmap.config.relief.rounded_fog": "圆滑探索边缘：%s",
   "confluxmap.live_terrain.paused": "实时地形已暂停，请检查日志",
