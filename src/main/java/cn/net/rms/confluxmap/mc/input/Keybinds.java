@@ -152,10 +152,22 @@ public final class Keybinds {
         final int key, final int scanCode, final boolean controlDown, final boolean altDown
     ) {
     //#endif
-        if (maliLibBackend == null && (controlDown || altDown || cn.net.rms.confluxmap.compat.Keys.isKeyDown(
-            cn.net.rms.confluxmap.compat.Keys.F3
-        ))) {
-            return null;
+        if (maliLibBackend == null) {
+            final MinecraftClient client = MinecraftClient.getInstance();
+            final int debugKey = debugModifierKey(client);
+            final boolean debugHeld = debugKey != Keys.UNKNOWN && Keys.isKeyDown(debugKey);
+            final int zoomKey = boundKeyCode(mapBinding(KeybindAction.MAP_ZOOM_IN));
+            if (!allowVanillaMapAction(
+                key,
+                controlDown,
+                altDown,
+                debugHeld,
+                debugKey,
+                isControlOrSuper(zoomKey),
+                isAlt(zoomKey)
+            )) {
+                return null;
+            }
         }
         KeybindAction matched = null;
         int matchedKeys = -1;
@@ -179,6 +191,62 @@ public final class Keybinds {
             //#endif
         }
         return matched;
+    }
+
+    static boolean allowVanillaMapAction(
+        final int key,
+        final boolean controlDown,
+        final boolean altDown,
+        final boolean debugModifierHeld,
+        final int debugModifierKey,
+        final boolean zoomUsesControl,
+        final boolean zoomUsesAlt
+    ) {
+        if (debugModifierHeld && (debugModifierKey == Keys.UNKNOWN || key != debugModifierKey)) {
+            return false;
+        }
+        if (controlDown && !isControlOrSuper(key) && !zoomUsesControl) {
+            return false;
+        }
+        if (altDown && !isAlt(key) && !zoomUsesAlt) {
+            return false;
+        }
+        return true;
+    }
+
+    static boolean isControlOrSuper(final int key) {
+        return key == Keys.LEFT_CONTROL
+            || key == Keys.RIGHT_CONTROL
+            || key == Keys.LEFT_SUPER
+            || key == Keys.RIGHT_SUPER;
+    }
+
+    static boolean isAlt(final int key) {
+        return key == Keys.LEFT_ALT || key == Keys.RIGHT_ALT;
+    }
+
+    static int debugModifierKey(final MinecraftClient client) {
+        //#if MC>=12111
+        //$$ return boundKeyCode(client.options.debugModifierKey);
+        //#else
+        return Keys.F3;
+        //#endif
+    }
+
+    private static int boundKeyCode(final KeyBinding binding) {
+        if (binding == null) {
+            return Keys.UNKNOWN;
+        }
+        //#if MC>=260300
+        //$$ final var bound = KeyMappingHelper.getBoundKeyOf(binding);
+        //$$ return bound.getType() == InputConstants.Type.KEYBOARD ? bound.getValue() : Keys.UNKNOWN;
+        //#elseif MC>=260100
+        //$$ final var bound = KeyMappingHelper.getBoundKeyOf(binding);
+        //$$ return bound.getType() == InputConstants.Type.KEYSYM ? bound.getValue() : Keys.UNKNOWN;
+        //#else
+        final var bound = KeyBindingHelper.getBoundKeyOf(binding);
+        return bound.getCategory() == InputUtil.Type.KEYSYM ? bound.getCode() : Keys.UNKNOWN;
+        //#endif
     }
 
     public boolean mapChordContains(final KeybindAction action, final int key) {

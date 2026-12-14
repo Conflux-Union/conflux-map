@@ -94,6 +94,8 @@ final class MapTargetSelectors {
         openTargetSelector = null;
         targetDropdownScrollOffset = 0;
         keyboardRow = -1;
+        lastDropdownMouseX = Integer.MIN_VALUE;
+        lastDropdownMouseY = Integer.MIN_VALUE;
         reveal.setOpen(false);
     }
 
@@ -177,6 +179,8 @@ final class MapTargetSelectors {
         openTargetSelector = openTargetSelector == selector ? null : selector;
         keyboardRow = -1;
         targetDropdownScrollOffset = 0;
+        lastDropdownMouseX = Integer.MIN_VALUE;
+        lastDropdownMouseY = Integer.MIN_VALUE;
         reveal.setOpen(openTargetSelector != null);
     }
 

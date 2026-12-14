@@ -127,6 +127,9 @@ final class MapAnnotationController {
     }
 
     private final Map<AnnotationTool, ButtonWidget> annotationToolButtons = new EnumMap<>(AnnotationTool.class);
+    private final Set<ButtonWidget> annotationColorMenuButtons = java.util.Collections.newSetFromMap(
+        new java.util.IdentityHashMap<>()
+    );
     private FullscreenMapScreen.MapIconButton annotationPersistenceButton;
     private FullscreenMapScreen.MapIconButton annotationEraserButton;
     private ButtonWidget annotationLabelButton;
@@ -161,6 +164,10 @@ final class MapAnnotationController {
         return annotationColorMenuOpen;
     }
 
+    boolean ownsColorMenuWidget(final net.minecraft.client.gui.widget.ClickableWidget widget) {
+        return annotationColorMenuButtons.contains(widget);
+    }
+
     void closeColorMenu() {
         annotationColorMenuOpen = false;
     }
@@ -172,6 +179,7 @@ final class MapAnnotationController {
     void clearControls() {
         screen.annotationTooltips.clear();
         annotationToolButtons.clear();
+        annotationColorMenuButtons.clear();
         annotationPersistenceButton = null;
         annotationEraserButton = null;
         annotationLabelButton = null;
@@ -373,12 +381,12 @@ final class MapAnnotationController {
         );
         screen.annotationColorMenuBounds = new AnnotationToolbarBounds(left, top, menuWidth, menuHeight);
         for (int index = 0; index < ANNOTATION_COLORS.length; index++) {
-            addColorButton(
+            annotationColorMenuButtons.add(addColorButton(
                 left + index % ANNOTATION_COLOR_MENU_COLUMNS * stride,
                 top + index / ANNOTATION_COLOR_MENU_COLUMNS * stride,
                 ANNOTATION_COLORS[index],
                 false
-            );
+            ));
         }
     }
 

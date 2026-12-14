@@ -16,11 +16,11 @@ Mod bindings can be customized in Minecraft's controls screen under **Options â†
 | `H` | Minimap | Toggle the HUD minimap |
 | `]` | Minimap | Cycle minimap zoom |
 | `M` | World map | Open the fullscreen world map |
-| `W` / `S` / `A` / `D` | World map | Pan up, down, left or right, including diagonally |
-| `Space` / `Shift` | World map | Zoom out or in around the center |
+| `W` / `S` / `A` / `D` | World map | Pan up, down, left or right, including diagonally *(uses Minecraft movement binds unless MaliLib is installed)* |
+| `Space` / `Shift` | World map | Zoom out or in around the center *(uses Jump / Sneak binds unless MaliLib is installed)* |
 | `R` | World map | Cycle dimensions |
-| `Tab` / `Shift + Tab` | World map | Focus the next or previous button or dropdown option |
-| `Enter` | World map | Activate the focused item |
+| `Tab` / `Shift + Tab` | World map | Focus the next or previous button or dropdown option *(fixed)* |
+| `Enter` | World map | Activate the focused item *(fixed)* |
 | `Y` | Layers | Cycle automatic, surface/roof, current-height, and fixed-height layers |
 | `U` | Waypoints | Open the waypoint list |
 | `B` | Waypoints | Create a new waypoint at your current position |

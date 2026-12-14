@@ -143,6 +143,25 @@ final class KeybindActionTest {
     }
 
     @Test
+    void vanillaMapActionsRespectRemappedModifiersAndDebugKey() {
+        // Default bindings: Ctrl+W / Alt+W / F3+W yield to modifier shortcuts.
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, true, false, false, Keys.F3, false, false));
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, false, true, false, Keys.F3, false, false));
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, false, false, true, Keys.F3, false, false));
+
+        // Sneak rebound to Left Control: pressing Left Control or panning while holding Left Control works.
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.LEFT_CONTROL, true, false, false, Keys.F3, true, false));
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.W, true, false, false, Keys.F3, true, false));
+
+        // Action bound directly to Alt or the debug modifier key still fires when pressed itself.
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.LEFT_ALT, false, true, false, Keys.F3, false, true));
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.F3, false, false, true, Keys.F3, false, false));
+        // Custom debug modifier key (1.21.11+) blocks non-matching keys while held.
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, false, false, true, Keys.F8, false, false));
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.F8, false, false, true, Keys.F8, false, false));
+    }
+
+    @Test
     void everyMaliLibHotkeyHasLocalizedDisplayTextAndTooltip() {
         final Map<String, String> english = translations("en_us");
         final Map<String, String> chinese = translations("zh_cn");

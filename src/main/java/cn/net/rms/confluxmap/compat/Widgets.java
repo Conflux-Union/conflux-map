@@ -125,4 +125,16 @@ public final class Widgets {
         field.setTextFieldFocused(false);
         //#endif
     }
+
+    public static void unfocus(final ClickableWidget widget) {
+        //#if MC<11904
+        if (widget instanceof TextFieldWidget field) {
+            field.setTextFieldFocused(false);
+        } else if (widget instanceof ConfluxTextButton button) {
+            button.clearFocusCompat();
+        } else if (widget.isFocused() && widget.active && isVisible(widget)) {
+            widget.changeFocus(false);
+        }
+        //#endif
+    }
 }

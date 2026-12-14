@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.mc.input;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
+import cn.net.rms.confluxmap.compat.Keys;
 import cn.net.rms.confluxmap.compat.Texts;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -102,18 +103,14 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         }
         if (controlDown && !containsAny(
             keys,
-            cn.net.rms.confluxmap.compat.Keys.LEFT_CONTROL,
-            cn.net.rms.confluxmap.compat.Keys.RIGHT_CONTROL,
-            cn.net.rms.confluxmap.compat.Keys.LEFT_SUPER,
-            cn.net.rms.confluxmap.compat.Keys.RIGHT_SUPER
+            Keys.LEFT_CONTROL,
+            Keys.RIGHT_CONTROL,
+            Keys.LEFT_SUPER,
+            Keys.RIGHT_SUPER
         )) {
             return false;
         }
-        if (altDown && !containsAny(
-            keys,
-            cn.net.rms.confluxmap.compat.Keys.LEFT_ALT,
-            cn.net.rms.confluxmap.compat.Keys.RIGHT_ALT
-        )) {
+        if (altDown && !containsAny(keys, Keys.LEFT_ALT, Keys.RIGHT_ALT)) {
             return false;
         }
         return true;
@@ -156,8 +153,8 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
 
     private static boolean shouldDeferToVanillaDebugShortcut(final IKeybind keybind) {
         final MinecraftClient client = MinecraftClient.getInstance();
-        final int debugModifierKey = debugModifierKey(client);
-        return shouldDeferToVanillaDebugShortcut(
+        final int debugModifierKey = Keybinds.debugModifierKey(client);
+        return debugModifierKey != Keys.UNKNOWN && shouldDeferToVanillaDebugShortcut(
             KeybindMulti.isKeyDown(debugModifierKey),
             keybind.getKeys().contains(debugModifierKey)
         );
@@ -168,14 +165,6 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         final boolean keybindOwnsDebugModifier
     ) {
         return debugModifierHeld && !keybindOwnsDebugModifier;
-    }
-
-    private static int debugModifierKey(final MinecraftClient client) {
-        //#if MC>=12111
-        //$$ return KeybindMulti.getKeyCode(client.options.debugModifierKey);
-        //#else
-        return cn.net.rms.confluxmap.compat.Keys.F3;
-        //#endif
     }
 
     void openHotkeyScreen() {

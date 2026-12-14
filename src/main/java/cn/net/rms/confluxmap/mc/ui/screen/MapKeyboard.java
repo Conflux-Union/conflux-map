@@ -13,6 +13,7 @@ final class MapKeyboard {
     private static final double ZOOM_STEPS_PER_SECOND = 6;
     private static final long SHIFT_GRACE_NS = 150_000_000L;
     private final EnumMap<KeybindAction, Integer> held = new EnumMap<>(KeybindAction.class);
+    private boolean dimensionHeld;
     private int dimensionKey = Keys.UNKNOWN;
     private long lastFrame;
     private long shiftStart;
@@ -26,7 +27,8 @@ final class MapKeyboard {
 
     boolean press(final KeybindAction action, final int key, final long now) {
         if (action == MAP_DIMENSION) {
-            if (dimensionKey != Keys.UNKNOWN) return false;
+            if (dimensionHeld) return false;
+            dimensionHeld = true;
             dimensionKey = key;
             return true;
         }
@@ -37,10 +39,6 @@ final class MapKeyboard {
         if (action == MAP_ZOOM_IN && isShift(key)) shiftStart = now;
         if (held.size() == 1) lastFrame = now;
         return true;
-    }
-
-    void cancelShift() {
-        cancelShift(false);
     }
 
     void cancelShift(final boolean shiftHeld) {
@@ -55,6 +53,10 @@ final class MapKeyboard {
     }
 
     void cancelMatching(final Predicate<KeybindAction> matches) {
+        final Integer zoomKey = held.get(MAP_ZOOM_IN);
+        if (zoomKey != null && isShift(zoomKey) && matches.test(MAP_ZOOM_IN)) {
+            shiftSuppressed = true;
+        }
         held.keySet().removeIf(matches);
     }
 
@@ -63,7 +65,8 @@ final class MapKeyboard {
         if (isShift(key)) {
             shiftSuppressed = false;
         }
-        if (dimensionKey != Keys.UNKNOWN && (dimensionKey == key || chordContainsKey.test(MAP_DIMENSION))) {
+        if (dimensionHeld && (dimensionKey == key || chordContainsKey.test(MAP_DIMENSION))) {
+            dimensionHeld = false;
             dimensionKey = Keys.UNKNOWN;
             changed = true;
         }
@@ -73,9 +76,15 @@ final class MapKeyboard {
         return changed;
     }
 
-    void reset() {
+    /** Stops active motion during temporary UI popups while preserving Shift suppression until release. */
+    void clearMotion() {
         held.clear();
+        dimensionHeld = false;
         dimensionKey = Keys.UNKNOWN;
+    }
+
+    void reset() {
+        clearMotion();
         shiftSuppressed = false;
     }
 

@@ -1284,8 +1284,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return false;
         }
         if (locationMenu.isOpen()) return locationMenu.ownsTooltipWidget(widget);
-        return !annotations.isColorMenuOpen() || annotationColorMenuBounds == null
-            || annotationColorMenuBounds.contains(Widgets.x(widget), Widgets.y(widget));
+        return !annotations.isColorMenuOpen() || annotations.ownsColorMenuWidget(widget);
     }
 
     private void focusNextButton(final boolean reverse) {
@@ -1298,15 +1297,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final int nextIndex = MapKeyboard.nextIndex(current, widgets.size(), reverse);
         if (nextIndex < 0) return;
         final ClickableWidget next = widgets.get(nextIndex);
-        //#if MC>=11904
-        //$$ setFocused(next);
-        //#else
-        for (final var child : children()) {
-            if (child instanceof ClickableWidget widget && widget != next && widget.isFocused()) {
-                widget.changeFocus(false);
-            }
-        }
         setFocused(next);
+        //#if MC<11904
         if (!next.isFocused()) {
             next.changeFocus(true);
         }
@@ -1332,11 +1324,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
     //#endif
         regionSelection = null;
-        final boolean controlDown = (modifiers & (cn.net.rms.confluxmap.compat.Keys.MOD_CONTROL | cn.net.rms.confluxmap.compat.Keys.MOD_SUPER)) != 0;
-        final boolean altDown = (modifiers & cn.net.rms.confluxmap.compat.Keys.MOD_ALT) != 0;
-        final boolean shiftDown = (modifiers & cn.net.rms.confluxmap.compat.Keys.MOD_SHIFT) != 0;
+        final boolean controlDown = (modifiers & (Keys.MOD_CONTROL | Keys.MOD_SUPER)) != 0;
+        final boolean altDown = (modifiers & Keys.MOD_ALT) != 0;
+        final boolean shiftDown = (modifiers & Keys.MOD_SHIFT) != 0;
         final boolean shiftActive = shiftDown || keyCode == Keys.LEFT_SHIFT || keyCode == Keys.RIGHT_SHIFT;
-        if (controlDown || altDown) keyboard.cancelShift(shiftActive);
         final boolean enter = keyCode == Keys.ENTER || keyCode == Keys.KP_ENTER;
         if ((keyCode == Keys.TAB || enter) && !controlDown && !altDown && !isPointerInteracting()) {
             keyboard.cancelShift(shiftActive);
@@ -1355,27 +1346,29 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 if (handled) return true;
             }
         }
-        if (regionSelectDragging && keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE) {
+        if (regionSelectDragging && keyCode == Keys.ESCAPE) {
             regionSelectDragging = false;
             regionSelectPress = false;
             return true;
         }
         if (exportControls.selecting()) {
             //#if MC>=12109
-            //$$ if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE || openMapKey != null && openMapKey.matchesKey(input)) {
+            //$$ if (keyCode == Keys.ESCAPE || openMapKey != null && openMapKey.matchesKey(input)) {
             //#else
-            if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE
+            if (keyCode == Keys.ESCAPE
                 || openMapKey != null && openMapKey.matchesKey(keyCode, scanCode)) {
             //#endif
                 exportControls.cancelExportSelection();
                 return true;
             }
         }
-        if (controlDown && keyCode == cn.net.rms.confluxmap.compat.Keys.Z && !shiftDown && annotations.isMeasureMode()) {
+        if (controlDown && keyCode == Keys.Z && !shiftDown && annotations.isMeasureMode()) {
+            keyboard.cancelShift(shiftActive);
             annotations.undoMeasurePoint();
             return true;
         }
-        if (controlDown && keyCode == cn.net.rms.confluxmap.compat.Keys.Z) {
+        if (controlDown && keyCode == Keys.Z) {
+            keyboard.cancelShift(shiftActive);
             if (shiftDown) {
                 annotations.redoAnnotationChange();
             } else {
@@ -1383,28 +1376,29 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
             return true;
         }
-        if (controlDown && keyCode == cn.net.rms.confluxmap.compat.Keys.Y) {
+        if (controlDown && keyCode == Keys.Y) {
+            keyboard.cancelShift(shiftActive);
             annotations.redoAnnotationChange();
             return true;
         }
-        if (keyCode == cn.net.rms.confluxmap.compat.Keys.F9) {
+        if (keyCode == Keys.F9) {
             ConfluxMapClient.get().reloadPredictionTiles();
             return true;
         }
-        if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE && selectors.dropdownOpen()) {
+        if (keyCode == Keys.ESCAPE && selectors.dropdownOpen()) {
             selectors.closeDropdown();
             return true;
         }
-        if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE && annotations.isColorMenuOpen()) {
+        if (keyCode == Keys.ESCAPE && annotations.isColorMenuOpen()) {
             annotations.closeColorMenu();
             rebuildWaypointControls();
             return true;
         }
-        if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE && locationMenu.isOpen()) {
+        if (keyCode == Keys.ESCAPE && locationMenu.isOpen()) {
             locationMenu.dismissLocationMenu();
             return true;
         }
-        if (keyCode == cn.net.rms.confluxmap.compat.Keys.ESCAPE && toolPanel.openGroup() != null) {
+        if (keyCode == Keys.ESCAPE && toolPanel.openGroup() != null) {
             final boolean closingDrawing = toolPanel.isOpen(FullscreenMapToolPanel.Group.DRAWING);
             retireExpandedGroupButtons();
             toolPanel.close();
@@ -1430,10 +1424,24 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final KeybindAction action = keybinds.mapAction(keyCode, scanCode, controlDown, altDown);
         //#endif
         if (action != null && canNavigateMap()) {
+            if (action != KeybindAction.MAP_ZOOM_IN && (controlDown || altDown)) {
+                keyboard.cancelShift(shiftActive);
+            }
             keyboard.cancelMatching(heldAction -> keybinds.mapChordSubsumes(action, heldAction));
             if (keyboard.press(action, keyCode, System.nanoTime()) && action == KeybindAction.MAP_DIMENSION) {
                 selectors.cycleDimension();
             }
+            return true;
+        }
+        if (controlDown || altDown) {
+            keyboard.cancelShift(shiftActive);
+        }
+        // Prevent vanilla Screen focus navigation from bypassing navigable() or toggling an open dropdown with Space.
+        if (selectors.dropdownOpen() && keyCode == Keys.SPACE) {
+            return true;
+        }
+        if (keyCode == Keys.TAB || keyCode == Keys.UP || keyCode == Keys.DOWN
+            || keyCode == Keys.LEFT || keyCode == Keys.RIGHT) {
             return true;
         }
         //#if MC>=12109
@@ -1469,8 +1477,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     private void updateKeyboard() {
-        if (!canNavigateMap() || !MinecraftClient.getInstance().isWindowFocused()) {
+        if (!MinecraftClient.getInstance().isWindowFocused()) {
             keyboard.reset();
+            return;
+        }
+        if (!canNavigateMap()) {
+            keyboard.clearMotion();
             return;
         }
         final MapKeyboard.Motion motion = keyboard.advance(System.nanoTime());

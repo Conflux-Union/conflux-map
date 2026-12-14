@@ -29,7 +29,7 @@ final class MapKeyboardTest {
         final var input = new MapKeyboard();
         input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 0);
         assertNull(input.advance(80_000_000));
-        input.cancelShift();
+        input.cancelShift(true);
         // Repeated Shift key events while Shift stays held for Shift+Tab must not re-arm zoom.
         assertFalse(input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 100_000_000));
         assertNull(input.advance(300_000_000));
@@ -83,7 +83,7 @@ final class MapKeyboardTest {
         final var up = input.advance(120_000_000);
         assertNotNull(up);
         assertTrue(up.z() < 0);
-        input.cancelShift();
+        input.cancelShift(true);
         assertTrue(input.advance(140_000_000).z() < 0);
         // Backwards clock delta clamps to 0.
         assertEquals(0.0, input.advance(100_000_000).z(), 1e-9);
@@ -99,6 +99,27 @@ final class MapKeyboardTest {
         assertNotNull(motion);
         assertEquals(0.0, motion.zoomSteps(), 1e-9);
         assertTrue(motion.z() < 0);
+        // Continued OS Shift repeats while holding Shift after Shift+<key> must stay suppressed until release.
+        assertFalse(input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 250_000_000));
+        input.release(Keys.LEFT_SHIFT, action -> false);
+        assertTrue(input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 300_000_000));
+    }
+
+    @Test
+    void clearMotionPreservesShiftSuppressionAndDimensionHandlesUnknownKeycode() {
+        final var input = new MapKeyboard();
+        input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 0);
+        input.cancelShift(true);
+        input.clearMotion();
+        assertFalse(input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 50_000_000));
+        input.release(Keys.LEFT_SHIFT, action -> false);
+        assertTrue(input.press(MAP_ZOOM_IN, Keys.LEFT_SHIFT, 100_000_000));
+
+        // Scancode-only bindings report Keys.UNKNOWN; repeat suppression must still hold until release.
+        assertTrue(input.press(MAP_DIMENSION, Keys.UNKNOWN, 0));
+        assertFalse(input.press(MAP_DIMENSION, Keys.UNKNOWN, 1));
+        assertTrue(input.release(Keys.UNKNOWN, action -> false));
+        assertTrue(input.press(MAP_DIMENSION, Keys.UNKNOWN, 2));
     }
 
     @Test
