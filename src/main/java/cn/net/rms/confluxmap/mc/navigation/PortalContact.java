@@ -10,8 +10,42 @@ import net.minecraft.util.math.Direction;
 import net.minecraft.state.property.Properties;
 
 /** Inspect only portal blocks touching the player. Independent of the map's portal scanner. */
-final class PortalContact {
+public final class PortalContact {
     private PortalContact() {
+    }
+
+    /**
+     * When the clicked column sits on or directly above a loaded Nether portal, returns the lowest
+     * interior portal block Y so map-created portal nodes align with {@link PortalContact#find}.
+     */
+    public static Integer findPortalBaseY(
+        final ClientWorld world, final int x, final int approxY, final int z
+    ) {
+        if (world == null || !world.isChunkLoaded(x >> 4, z >> 4)) {
+            return null;
+        }
+        final BlockPos.Mutable pos = new BlockPos.Mutable();
+        Integer foundY = null;
+        int bestDist = Integer.MAX_VALUE;
+        for (int y = approxY - 6; y <= approxY + 2; y++) {
+            if (portal(world, pos, x, y, z)) {
+                final int dist = Math.abs(y - approxY);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    foundY = y;
+                }
+            }
+        }
+        if (foundY == null) {
+            return null;
+        }
+        final var state = world.getBlockState(pos.set(x, foundY, z));
+        final Direction.Axis axis = state.get(Properties.HORIZONTAL_AXIS);
+        int bottom = foundY;
+        while (foundY - bottom < 21 && portal(world, pos, x, bottom - 1, z, axis)) {
+            bottom--;
+        }
+        return bottom;
     }
 
     static Interior find(final MinecraftClient client, final DimensionId dimension) {

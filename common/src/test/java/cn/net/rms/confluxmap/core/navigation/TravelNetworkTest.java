@@ -141,4 +141,17 @@ class TravelNetworkTest {
         assertTrue(zPortal.contains(new TravelNode(UUID.randomUUID(), "ZFrame", TravelNode.Kind.PORTAL, OVERWORLD, 10, 64, 4)));
         assertFalse(zPortal.contains(new TravelNode(UUID.randomUUID(), "XFrame", TravelNode.Kind.PORTAL, OVERWORLD, 9, 64, 5)));
     }
+
+    @Test
+    void openSkyMapPortalNodeAtTopFramePlusOneStillMatchesAndPreservesLayerBoundary() {
+        final Interior overworldPortal = new Interior(OVERWORLD, 10, 64, 5, 11, 66, 5, true);
+        // Surface map right-click on top obsidian (y=67) yields placementY = 68 = maxY + 2.
+        assertTrue(overworldPortal.contains(new TravelNode(UUID.randomUUID(), "Sky", TravelNode.Kind.PORTAL, OVERWORLD, 10, 68, 5)));
+        assertFalse(overworldPortal.contains(new TravelNode(UUID.randomUUID(), "TooHigh", TravelNode.Kind.PORTAL, OVERWORLD, 10, 69, 5)));
+
+        // Lower Nether portal just beneath bedrock (maxY=126) must still reject roof Y=128.
+        final Interior lowerNether = new Interior(NETHER, 10, 124, 5, 11, 126, 5, true);
+        assertTrue(lowerNether.contains(new TravelNode(UUID.randomUUID(), "LowerTop", TravelNode.Kind.PORTAL, NETHER, 10, 127, 5)));
+        assertFalse(lowerNether.contains(new TravelNode(UUID.randomUUID(), "Roof", TravelNode.Kind.PORTAL, NETHER, 10, 128, 5)));
+    }
 }

@@ -321,15 +321,26 @@ final class MapLocationMenuController {
     // The generic teleport target uses the roof surface even while viewing a lower floor.
     private int travelNodeY(final FullscreenMapLocationMenu.Target target, final int playerY) {
         final MapLayer layer = screen.viewLayer();
+        final int candidateY;
         if (layer.type().isNetherFloor()) {
             final var world = screen.viewMapWorlds().current();
             final int fallback = layer.type() == MapLayer.Type.NETHER_SLICE ? layer.param() : playerY;
             final int y = world == null ? fallback : world.store(layer)
                 .surfaceAt(target.blockX(), target.blockZ()).surfaceY().orElse(fallback - 1) + 1;
-            return Math.min(RoutePlanner.ROOF_Y - 1, y);
+            candidateY = Math.min(RoutePlanner.ROOF_Y - 1, y);
+        } else {
+            final int y = target.placementY(playerY);
+            candidateY = layer.equals(MapLayer.NETHER_CEILING) ? Math.max(RoutePlanner.ROOF_Y, y) : y;
         }
-        final int y = target.placementY(playerY);
-        return layer.equals(MapLayer.NETHER_CEILING) ? Math.max(RoutePlanner.ROOF_Y, y) : y;
+        if (screen.viewingLiveSession()) {
+            final Integer portalY = cn.net.rms.confluxmap.mc.navigation.PortalContact.findPortalBaseY(
+                MinecraftClient.getInstance().world, target.blockX(), candidateY, target.blockZ()
+            );
+            if (portalY != null) {
+                return portalY;
+            }
+        }
+        return candidateY;
     }
 
     private boolean locationMenuTargetHighlighted(

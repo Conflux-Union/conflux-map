@@ -20,7 +20,8 @@ public final class PortalTraversal {
         boolean contains(final TravelNode node) {
             return node.kind() == TravelNode.Kind.PORTAL && node.dimension().equals(dimension)
                 && RoutePlanner.Layer.at(dimension, minY) == RoutePlanner.Layer.at(dimension, node.y())
-                && node.y() >= minY - 1 && node.y() <= maxY + 1
+                // Include maxY + 2 so open-sky portals added from the world map (obsidian top + 1) still match.
+                && node.y() >= minY - 1 && node.y() <= maxY + 2
                 && (xAxis
                     ? node.z() == minZ && node.x() >= minX - 1 && node.x() <= maxX + 1
                     : node.x() == minX && node.z() >= minZ - 1 && node.z() <= maxZ + 1);

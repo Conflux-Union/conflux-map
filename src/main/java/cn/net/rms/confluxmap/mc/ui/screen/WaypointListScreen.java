@@ -338,6 +338,11 @@ public final class WaypointListScreen extends WaypointTabScreen {
     }
 
     @Override
+    Screen closeTarget() {
+        return parent;
+    }
+
+    @Override
     public void onClose() {
         requestClose(parent);
     }

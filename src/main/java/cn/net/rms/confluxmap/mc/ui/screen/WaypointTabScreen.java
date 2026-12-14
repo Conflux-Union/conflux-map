@@ -41,6 +41,11 @@ abstract class WaypointTabScreen extends ConfluxScreen {
 
     abstract void selectSource(boolean shared);
 
+    /** Screen to restore when dismissing any tab via ESC or Done. */
+    net.minecraft.client.gui.screen.Screen closeTarget() {
+        return null;
+    }
+
     final void addWaypointTabs(final Page selected, final SharedWaypointAvailability availability) {
         final int count = availability.visible() ? 3 : 2;
         final var chrome = WaypointListChrome.create(width, height, selected == Page.PUBLIC);

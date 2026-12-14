@@ -468,6 +468,11 @@ final class CompactWaypointScreen extends WaypointTabScreen {
         memory.put(world, browsingState());
     }
     @Override public void removed() { if (search != null) query = search.getText(); normal.rememberCompactScroll(scroll); saveState(); preview.close(); super.removed(); }
+    @Override
+    Screen closeTarget() {
+        return parent;
+    }
+
     @Override public void onClose() { requestClose(parent); }
     @Override public boolean isPauseScreen() { return false; }
 }

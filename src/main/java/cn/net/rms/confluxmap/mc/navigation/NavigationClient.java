@@ -56,11 +56,9 @@ public final class NavigationClient {
 
     public void onSessionChanged(final SessionGuard.Session next) {
         if (!next.active()) {
-            // Preserve navigation/traversal across transient Session.NONE during dimension changes;
-            // lastActiveSession retains the prior world/dimension so a world switch or real
-            // disconnect clears stale state while a same-world dimension change still notifies traversal.
+            // Preserve navigation, traversal, and in-memory TravelStore across transient
+            // Session.NONE during dimension changes; real disconnects clear everything in tick().
             session = next;
-            store.onSessionChanged(next);
             return;
         }
         if (lastActiveSession.active() && !lastActiveSession.world().equals(next.world())) {
@@ -134,8 +132,12 @@ public final class NavigationClient {
                 cancel();
                 traversal.clear();
                 lastActiveSession = SessionGuard.Session.NONE;
+                store.onSessionChanged(SessionGuard.Session.NONE);
             }
             return;
+        }
+        if (client.player != null && store.consumeWriteFailureAlert()) {
+            sendChat(client, Texts.translatable("confluxmap.travel.write_failed"));
         }
         if (target == null && !store.network().hasUnpaired()) {
             traversal.clear();
@@ -272,7 +274,7 @@ public final class NavigationClient {
             next == null ? destination.x : next.x() + 0.5,
             markerY,
             next == null ? destination.z : next.z() + 0.5,
-            0xFF55FFAA, Waypoint.Type.TEMPORARY, WaypointRenderEntry.Source.LOCAL);
+            0xFF55FFAA, Waypoint.Type.NORMAL, WaypointRenderEntry.Source.LOCAL);
         guidance = new Guidance(target, shared, marker);
     }
 

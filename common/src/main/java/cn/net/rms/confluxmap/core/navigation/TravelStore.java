@@ -31,6 +31,7 @@ public final class TravelStore {
     private TravelNetwork network = TravelNetwork.EMPTY;
     private CompletableFuture<Void> pending = CompletableFuture.completedFuture(null);
     private volatile boolean writeFailed;
+    private volatile boolean writeFailureAlertPending;
 
     public TravelStore(final Path root, final Executor io, final Logger logger) {
         this.root = root;
@@ -52,6 +53,12 @@ public final class TravelStore {
         return true;
     }
 
+    public boolean consumeWriteFailureAlert() {
+        if (!writeFailureAlertPending) return false;
+        writeFailureAlertPending = false;
+        return true;
+    }
+
     public void onSessionChanged(final SessionGuard.Session session) {
         if (world.equals(session.world())) {
             return;
@@ -61,6 +68,7 @@ public final class TravelStore {
         network = TravelNetwork.EMPTY;
         file = null;
         writeFailed = false;
+        writeFailureAlertPending = false;
         if (session.active()) {
             final Path path = WorldStorageMigration.file(root, world, ".json", logger);
             try {
@@ -95,6 +103,7 @@ public final class TravelStore {
                 target, content, logger, "Failed to save travel network {}"
             )) {
                 writeFailed = true;
+                writeFailureAlertPending = true;
             }
         }, io);
         return true;

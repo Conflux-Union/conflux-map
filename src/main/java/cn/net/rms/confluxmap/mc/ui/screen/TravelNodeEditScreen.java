@@ -29,7 +29,7 @@ final class TravelNodeEditScreen extends ConfluxScreen {
     private Kind kind;
     private TravelNode partner;
     private TextFieldWidget name, x, y, z;
-    private ButtonWidget typeButton, dimensionButton, pairButton, save;
+    private ButtonWidget typeButton, dimensionButton, pairButton, deleteButton, save;
     private WaypointEditLayout.TravelRows rows;
     private boolean confirmDelete;
     private boolean writeFailed;
@@ -76,8 +76,9 @@ final class TravelNodeEditScreen extends ConfluxScreen {
         final int gap = editing ? FOOTER_GAP : FOOTER_CREATE_GAP;
         final int footer = footerY(height);
         confirmDelete = false;
+        deleteButton = null;
         if (editing) {
-            addDrawableChild(Widgets.button(left, footer, buttonWidth, FIELD_HEIGHT,
+            deleteButton = addDrawableChild(Widgets.button(left, footer, buttonWidth, FIELD_HEIGHT,
                 Texts.translatable("confluxmap.screen.waypoints.delete"), button -> {
                     if (!confirmDelete) {
                         confirmDelete = true;
@@ -164,6 +165,9 @@ final class TravelNodeEditScreen extends ConfluxScreen {
             errorKey = null;
         }
         save.active = errorKey == null;
+        if (deleteButton != null) {
+            deleteButton.active = store.writable() && snapshot == store.network();
+        }
     }
 
     private void commit() {
