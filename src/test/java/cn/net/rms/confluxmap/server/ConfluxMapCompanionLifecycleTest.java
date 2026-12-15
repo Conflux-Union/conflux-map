@@ -35,6 +35,20 @@ final class ConfluxMapCompanionLifecycleTest {
     }
 
     @Test
+    void stoppingClearsLocalLoadStatesEvenWhenRuntimeIsInactive() throws IOException {
+        final String source = readSource(
+            findProjectRoot().resolve(
+                "src/main/java/cn/net/rms/confluxmap/server/ConfluxMapCompanion.java"
+            )
+        );
+        final String stopping = between(source, "private void onServerStopping(", "private void onServerStopped(");
+        final int clear = stopping.indexOf("loadStates.clear();");
+        final int earlyReturn = stopping.indexOf("if (!runtime.isActive())");
+        assertTrue(clear >= 0 && earlyReturn > clear,
+            "inactive local singleplayer must still clear chunk load-state subscriptions");
+    }
+
+    @Test
     void integratedServerPreservesTheClientPredictionBackend() throws IOException {
         final String source = readSource(findProjectRoot().resolve(
             "src/main/java/cn/net/rms/confluxmap/server/ConfluxMapCompanion.java"

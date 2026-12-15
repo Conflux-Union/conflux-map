@@ -31,6 +31,8 @@ public final class ChunkLoadStateClient {
     private final Sender sender;
     private final Executor clientThread;
     private final Supplier<MinecraftServer> localServer;
+    private final Supplier<Object> playerIdentity;
+    private Object observedPlayer;
     private final UUID localViewer = UUID.randomUUID();
     private final ChunkLoadStateSnapshot snapshot = new ChunkLoadStateSnapshot();
     private int nextSubscriptionId;
@@ -46,7 +48,8 @@ public final class ChunkLoadStateClient {
             companion,
             networking::sendMessage,
             runnable -> MinecraftClient.getInstance().execute(runnable),
-            () -> (MinecraftServer) MinecraftAccess.singleplayerServerRef(MinecraftClient.getInstance())
+            () -> (MinecraftServer) MinecraftAccess.singleplayerServerRef(MinecraftClient.getInstance()),
+            () -> MinecraftClient.getInstance().player
         );
     }
 
@@ -59,15 +62,26 @@ public final class ChunkLoadStateClient {
         final Sender sender,
         final Executor clientThread
     ) {
-        this(companion, sender, clientThread, () -> null);
+        this(companion, sender, clientThread, null, null);
+    }
+
+    ChunkLoadStateClient(
+        final CompanionSession companion,
+        final Sender sender,
+        final Executor clientThread,
+        final Supplier<Object> playerIdentity
+    ) {
+        this(companion, sender, clientThread, null, playerIdentity);
     }
 
     private ChunkLoadStateClient(final CompanionSession companion, final Sender sender,
-        final Executor clientThread, final Supplier<MinecraftServer> localServer) {
+        final Executor clientThread, final Supplier<MinecraftServer> localServer,
+        final Supplier<Object> playerIdentity) {
         this.companion = companion;
         this.sender = sender;
         this.clientThread = clientThread;
-        this.localServer = localServer;
+        this.localServer = localServer == null ? () -> null : localServer;
+        this.playerIdentity = playerIdentity == null ? () -> null : playerIdentity;
     }
 
     public boolean available() {
@@ -90,6 +104,16 @@ public final class ChunkLoadStateClient {
     ) {
         if (exportCompletion != null) {
             return false;
+        }
+        final Object player = playerIdentity.get();
+        if (player != observedPlayer) {
+            observedPlayer = player;
+            if (snapshot.active()) {
+                // A replaced player entity gets a fresh server-side subscriber entry; resend the
+                // current viewport instead of assuming the stale subscription still delivers.
+                snapshot.reset();
+                requestedDimIndex = -1;
+            }
         }
         if (!available()) {
             reset();
@@ -229,6 +253,12 @@ public final class ChunkLoadStateClient {
             completion.completeExceptionally(new CancellationException("Chunk load export cancelled"));
         }
         reset();
+    }
+
+    /** Handshake re-established: server cleared old subscribers; next viewport report resends. */
+    public void onHandshake() {
+        snapshot.reset();
+        requestedDimIndex = -1;
     }
 
     public void reset() {

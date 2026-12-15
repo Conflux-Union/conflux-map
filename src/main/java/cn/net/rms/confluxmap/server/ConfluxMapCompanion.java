@@ -237,6 +237,10 @@ public final class ConfluxMapCompanion {
             currentWebMap.close();
         }
         chunkTimings.clear();
+        final ChunkLoadStateService loadStates = chunkLoadStates;
+        if (loadStates != null) {
+            loadStates.clear();
+        }
         sharedWaypointNetworking.onServerStopping();
         if (!runtime.isActive()) {
             return;
@@ -244,10 +248,6 @@ public final class ConfluxMapCompanion {
         final RegionSummaryService current = summaries;
         if (current != null) {
             current.prepareStop();
-        }
-        final ChunkLoadStateService loadStates = chunkLoadStates;
-        if (loadStates != null) {
-            loadStates.clear();
         }
         sharedWaypoints = null;
         webMapPacketRateLimiter.clear();

@@ -329,8 +329,14 @@ public final class ServerNetworking {
             hello, ConfluxMapMod.getVersion(), PredictorVersion.full(), MinecraftAccess.hasPermission(player, 2)
         );
         final NegotiatedMapSync session = handshake.session();
-        companion.summaries().remove(player.getUuid());
-        peerSessions.put(player.getUuid(), session);
+        final UUID playerId = player.getUuid();
+        companion.summaries().remove(playerId);
+        companion.chunkTimings().remove(playerId);
+        final ChunkLoadStateService loadStates = companion.chunkLoadStates();
+        if (loadStates != null) {
+            loadStates.remove(playerId);
+        }
+        peerSessions.put(playerId, session);
         if (handshake.selection() != null) {
             send(player, handshake.selection());
         }
@@ -425,7 +431,13 @@ public final class ServerNetworking {
         }
         if (!service.subscribe(
             server, player.getUuid(), request,
-            delta -> sendNegotiated(player, peerSession(player), delta)
+            delta -> {
+                if (peerSessions.get(player.getUuid()) == null
+                    || server.getPlayerManager().getPlayer(player.getUuid()) != player) {
+                    return;
+                }
+                sendNegotiated(player, peerSession(player), delta);
+            }
         )) {
             send(player, new ErrorS2C(ErrorS2C.ERR_MALFORMED_REQUEST, "invalid load-state dimension"));
         }

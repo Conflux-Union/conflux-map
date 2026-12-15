@@ -20,6 +20,8 @@ public final class ChunkTimingClient {
     private final BooleanSupplier availabilityCheck;
     private final ToIntFunction<DimensionId> dimensionResolver;
     private final Predicate<LoadStateSubscribeC2S> sender;
+    private final java.util.function.Supplier<Object> playerIdentity;
+    private Object observedPlayer;
     private int nextId;
     private LoadStateSubscribeC2S current;
     private TimingSnapshotS2C snapshot;
@@ -43,6 +45,7 @@ public final class ChunkTimingClient {
             final var companion = ConfluxMapMod.companion();
             return companion == null ? -1 : companion.localLoadStateDimension(server, dimension);
         };
+        this.playerIdentity = () -> MinecraftClient.getInstance().player;
         this.sender = viewport -> {
             final MinecraftServer server = localServer();
             if (server == null) {
@@ -77,9 +80,19 @@ public final class ChunkTimingClient {
         final ToIntFunction<DimensionId> dimensionResolver,
         final Predicate<LoadStateSubscribeC2S> sender
     ) {
+        this(availabilityCheck, dimensionResolver, sender, () -> null);
+    }
+
+    ChunkTimingClient(
+        final BooleanSupplier availabilityCheck,
+        final ToIntFunction<DimensionId> dimensionResolver,
+        final Predicate<LoadStateSubscribeC2S> sender,
+        final java.util.function.Supplier<Object> playerIdentity
+    ) {
         this.availabilityCheck = availabilityCheck;
         this.dimensionResolver = dimensionResolver;
         this.sender = sender;
+        this.playerIdentity = playerIdentity;
     }
 
     private static MinecraftServer localServer() {
@@ -93,6 +106,15 @@ public final class ChunkTimingClient {
     public void update(final DimensionId dimension, final int x, final int z) {
         if (revoked) {
             return;
+        }
+        final Object player = playerIdentity.get();
+        if (player != observedPlayer) {
+            observedPlayer = player;
+            if (current != null) {
+                // A replaced player entity on the same dimension drops the old server viewer
+                // without a permission revocation notice; resubscribe instead of staying frozen.
+                reset();
+            }
         }
         final int dim = dimensionResolver.applyAsInt(dimension);
         if (dim < 0) {
@@ -153,6 +175,12 @@ public final class ChunkTimingClient {
     /** Session rotation/handshake: cancel the old subscription and allow fresh permission grants. */
     public void onSessionChanged() {
         deactivate();
+        revoked = false;
+    }
+
+    /** New HELLO policy: the server cleared old subscriptions in handleHello; resubscribe lazily. */
+    public void onHandshake() {
+        reset();
         revoked = false;
     }
 }

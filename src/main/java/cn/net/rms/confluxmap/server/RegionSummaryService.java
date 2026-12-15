@@ -799,10 +799,22 @@ public final class RegionSummaryService {
             }
             return result;
         } catch (final CompletionException | java.util.concurrent.CancellationException e) {
+            final Throwable cause = e instanceof CompletionException && e.getCause() != null
+                ? e.getCause() : e;
+            ConfluxMapMod.LOGGER.warn(
+                "[ConfluxMap] companion: failed to build region page dim {} region {},{} lod {} ({})",
+                job.dimIndex(), job.request().regionX(), job.request().regionZ(),
+                job.lod(), cause.toString()
+            );
+            // Cache the bounded degraded result so a deterministic failure is not rebuilt on
+            // every poll and cannot starve later region requests in the player's queue.
+            final RegionPageResult degraded = unavailableRegionResult();
             synchronized (regionPageTasks) {
-                regionPageTasks.remove(key, task);
+                regionPageTasks.put(key, new RegionPageTask(
+                    CompletableFuture.completedFuture(degraded), task.lastRequestedAtNanos
+                ));
             }
-            return null;
+            return degraded;
         }
     }
 

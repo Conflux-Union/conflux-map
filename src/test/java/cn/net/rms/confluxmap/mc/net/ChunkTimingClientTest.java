@@ -97,4 +97,48 @@ final class ChunkTimingClientTest {
         client.accept(new TimingSnapshotS2C(ChunkTimingService.REVOKED_SUBSCRIPTION_ID, List.of()));
         assertTrue(client.available());
     }
+
+    @Test
+    void playerEntityReplacementResubscribesWithoutPermissionRevocation() {
+        final List<LoadStateSubscribeC2S> sent = new ArrayList<>();
+        final Object[] player = {new Object()};
+        final ChunkTimingClient client = new ChunkTimingClient(
+            () -> true,
+            dim -> 0,
+            req -> {
+                sent.add(req);
+                return true;
+            },
+            () -> player[0]
+        );
+        client.update(DimensionId.OVERWORLD, 10, 20);
+        assertEquals(1, sent.size());
+        final int firstId = sent.get(0).subscriptionId();
+
+        player[0] = new Object();
+        client.update(DimensionId.OVERWORLD, 10, 20);
+
+        assertEquals(2, sent.size());
+        assertTrue(sent.get(1).active());
+        assertNotEquals(firstId, sent.get(1).subscriptionId());
+        assertTrue(client.available(), "entity replacement must not look like a permission revocation");
+    }
+
+    @Test
+    void handshakeResetDropsStaleSubscriptionAndResubscribes() {
+        final List<LoadStateSubscribeC2S> sent = new ArrayList<>();
+        final ChunkTimingClient client = new ChunkTimingClient(
+            () -> true,
+            dim -> 0,
+            req -> {
+                sent.add(req);
+                return true;
+            }
+        );
+        client.update(DimensionId.OVERWORLD, 10, 20);
+        client.onHandshake();
+        client.update(DimensionId.OVERWORLD, 10, 20);
+        assertEquals(2, sent.size());
+        assertTrue(sent.get(1).active());
+    }
 }
