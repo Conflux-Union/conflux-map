@@ -409,6 +409,73 @@ class WaypointServiceTest {
         }
     }
 
+    @Test
+    void partiallyRecoveredWorldSurvivesLeavingAndReentering(@TempDir final Path tempDir) throws IOException {
+        final String document = "{\n"
+            + "  \"schemaVersion\": 2,\n"
+            + "  \"sets\": [{\"name\": \"Trips\", \"collapsed\": true}],\n"
+            + "  \"waypoints\": [{\n"
+            + "    \"id\": \"00000000-0000-0000-0000-000000000001\",\n"
+            + "    \"name\": \"A\",\n"
+            + "    \"dimensionId\": \"minecraft:overworld\",\n"
+            + "    \"x\": 1.0, \"y\": 60.0, \"z\": 1.0\n"
+            + "  }, null]\n"
+            + "}\n";
+        assertReadOnlyWorldSurvivesWorldSwitch(
+            tempDir, "partial", document, List.of("A"),
+            List.of(WaypointSet.DEFAULT, new WaypointSet("Trips", true))
+        );
+    }
+
+    @Test
+    void futureSchemaWorldStaysReadOnlyAcrossWorldSwitches(@TempDir final Path tempDir) throws IOException {
+        final String document = "{\n"
+            + "  \"schemaVersion\": 999,\n"
+            + "  \"sets\": {\"futureShape\": true},\n"
+            + "  \"waypoints\": \"futureShape\"\n"
+            + "}\n";
+        assertReadOnlyWorldSurvivesWorldSwitch(tempDir, "future", document, List.of(), List.of(WaypointSet.DEFAULT));
+    }
+
+    private static void assertReadOnlyWorldSurvivesWorldSwitch(
+        final Path tempDir,
+        final String worldId,
+        final String document,
+        final List<String> names,
+        final List<WaypointSet> sets
+    ) throws IOException {
+        final WorldIdentity readOnly = new WorldIdentity("server", worldId);
+        final WorldIdentity other = new WorldIdentity("server", "other");
+        final Path file = tempDir.resolve("server").resolve(worldId + ".json");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, document);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final WaypointService service = new WaypointService(tempDir, executors, LOGGER);
+
+            service.onSessionChanged(new SessionGuard.Session(1L, readOnly, DimensionId.OVERWORLD));
+            assertEquals(names, service.list().stream().map(waypoint -> waypoint.name).toList());
+            assertEquals(sets, service.current().sets());
+            assertFalse(service.current().persistenceWritable());
+            assertEquals(
+                WaypointStore.MutationResult.READ_ONLY,
+                service.current().createSet("Denied")
+            );
+
+            service.onSessionChanged(new SessionGuard.Session(2L, other, DimensionId.OVERWORLD));
+            service.onSessionChanged(SessionGuard.Session.NONE);
+            service.onSessionChanged(new SessionGuard.Session(3L, readOnly, DimensionId.OVERWORLD));
+
+            assertEquals(names, service.list().stream().map(waypoint -> waypoint.name).toList());
+            assertEquals(sets, service.current().sets());
+            assertFalse(service.current().persistenceWritable(), "reloading must not make the file writable");
+            assertEquals(document, Files.readString(file), "leaving the world must not rewrite the file");
+            assertTrue(Files.notExists(file.resolveSibling(worldId + ".json.bad")));
+        } finally {
+            executors.shutdown(1000L);
+        }
+    }
+
     private static Path createSave(final Path root) throws IOException {
         Files.createDirectories(root);
         Files.writeString(root.resolve("level.dat"), "test save");
