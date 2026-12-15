@@ -7,9 +7,11 @@ import cn.net.rms.confluxmap.core.util.TileMath;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -17,6 +19,9 @@ import java.util.function.BooleanSupplier;
 
 /** Stitches bounded CPU tile snapshots into a disk-backed row-major ARGB raster. */
 public final class MapExportRasterizer {
+    static final long DEFAULT_TILE_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(30L);
+    private static final long CANCELLATION_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(100L);
+
     @FunctionalInterface
     public interface Progress {
         void update(long completedTiles, long totalTiles);
@@ -31,6 +36,17 @@ public final class MapExportRasterizer {
         final Path spool,
         final Progress progress,
         final BooleanSupplier cancelled
+    ) throws IOException {
+        rasterize(request, source, spool, progress, cancelled, DEFAULT_TILE_TIMEOUT_NANOS);
+    }
+
+    static void rasterize(
+        final MapExportRequest request,
+        final MapExportTileSource source,
+        final Path spool,
+        final Progress progress,
+        final BooleanSupplier cancelled,
+        final long tileTimeoutNanos
     ) throws IOException {
         final int lod = request.resolution().lod();
         final int blocksPerPixel = request.resolution().blocksPerPixel();
@@ -71,7 +87,7 @@ public final class MapExportRasterizer {
                         ? BiomeTileKeys.toBiome(terrainKey)
                         : terrainKey;
                     final MapExportTile tile = awaitTile(
-                        source.snapshot(displayKey), cancelled
+                        source.snapshot(displayKey), displayKey, cancelled, tileTimeoutNanos
                     );
                     writeTile(out, request, tile, width, tileX, tileZ);
                     completed++;
@@ -79,7 +95,11 @@ public final class MapExportRasterizer {
                 }
             }
         } catch (final RuntimeException | IOException e) {
-            java.nio.file.Files.deleteIfExists(spool);
+            try {
+                Files.deleteIfExists(spool);
+            } catch (final IOException cleanupError) {
+                e.addSuppressed(cleanupError);
+            }
             throw e;
         }
     }
@@ -180,21 +200,37 @@ public final class MapExportRasterizer {
     }
 
     private static MapExportTile awaitTile(
-        final java.util.concurrent.CompletableFuture<MapExportTile> future,
-        final BooleanSupplier cancelled
-    ) {
+        final CompletableFuture<MapExportTile> future,
+        final TileKey key,
+        final BooleanSupplier cancelled,
+        final long timeoutNanos
+    ) throws IOException {
+        final long started = System.nanoTime();
         while (true) {
             if (cancelled.getAsBoolean()) {
                 future.cancel(true);
                 throw new CancellationException("Map export cancelled");
             }
             try {
-                return future.get(100L, TimeUnit.MILLISECONDS);
+                final long remaining = timeoutNanos - (System.nanoTime() - started);
+                return future.get(Math.max(0L, Math.min(remaining, CANCELLATION_POLL_NANOS)), TimeUnit.NANOSECONDS);
             } catch (final CancellationException e) {
                 // Newer JDKs wrap cancellation to add the waiting thread's stack trace.
                 throw e.getCause() instanceof final CancellationException cause ? cause : e;
-            } catch (final TimeoutException ignored) {
-                // Keep cancellation responsive while disk/native/network work is pending.
+            } catch (final TimeoutException e) {
+                if (System.nanoTime() - started >= timeoutNanos) {
+                    // Give the user, session, and health guards priority at the deadline.
+                    if (cancelled.getAsBoolean()) {
+                        future.cancel(true);
+                        throw new CancellationException("Map export cancelled");
+                    }
+                    // Unlike cancel(), completeExceptionally() tells us whether this cancellation won.
+                    if (future.completeExceptionally(new CancellationException("Map export tile timed out"))) {
+                        throw tileTimeout(key, e);
+                    }
+                    // We lost the race, so the tile already completed (normally, exceptionally,
+                    // or cancelled); the next get() returns that outcome or reports it.
+                }
             } catch (final InterruptedException e) {
                 future.cancel(true);
                 Thread.currentThread().interrupt();
@@ -203,12 +239,22 @@ public final class MapExportRasterizer {
                 if (e.getCause() instanceof final CancellationException cancellation) {
                     throw cancellation;
                 }
+                if (e.getCause() instanceof final TimeoutException timeout) {
+                    checkCancelled(cancelled);
+                    throw tileTimeout(key, timeout);
+                }
                 if (e.getCause() instanceof final RuntimeException runtime) {
                     throw runtime;
                 }
                 throw new IllegalStateException("Map tile snapshot failed", e.getCause());
             }
         }
+    }
+
+    private static IOException tileTimeout(final TileKey key, final TimeoutException cause) {
+        return new IOException("Timed out waiting for map tile (" + key.tileX() + ", " + key.tileZ()
+            + "), LOD " + key.lod() + " in " + key.dimension() + " [" + key.layerId() + "]. "
+            + "Wait for the map to load, then retry the export.", cause);
     }
 
     private static void checkCancelled(final BooleanSupplier cancelled) {

@@ -7,6 +7,7 @@ import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutorService;
@@ -37,6 +38,7 @@ public final class MapExportService implements AutoCloseable {
     private final SessionGuard sessions;
     private final Function<MapExportRequest, MapExportTileSource> sources;
     private final ExecutorService executor;
+    private final long tileTimeoutNanos;
     private final AtomicReference<StopReason> stopReason = new AtomicReference<>();
 
     private volatile MapExportStatus status = MapExportStatus.idle();
@@ -51,6 +53,19 @@ public final class MapExportService implements AutoCloseable {
         final SessionGuard sessions,
         final Function<MapExportRequest, MapExportTileSource> sources
     ) {
+        this(exportDir, sessions, sources, Duration.ofNanos(MapExportRasterizer.DEFAULT_TILE_TIMEOUT_NANOS));
+    }
+
+    MapExportService(
+        final Path exportDir,
+        final SessionGuard sessions,
+        final Function<MapExportRequest, MapExportTileSource> sources,
+        final Duration tileTimeout
+    ) {
+        this.tileTimeoutNanos = tileTimeout.toNanos();
+        if (tileTimeoutNanos <= 0L) {
+            throw new IllegalArgumentException("Tile timeout must be positive");
+        }
         this.exportDir = Objects.requireNonNull(exportDir, "exportDir");
         this.sessions = Objects.requireNonNull(sessions, "sessions");
         this.sources = Objects.requireNonNull(sources, "sources");
@@ -106,6 +121,7 @@ public final class MapExportService implements AutoCloseable {
     private void runExport(final MapExportRequest request) {
         Path spool = null;
         Path part = null;
+        MapExportStatus terminal;
         try {
             Files.createDirectories(exportDir);
             preflightDisk(request);
@@ -126,7 +142,8 @@ public final class MapExportService implements AutoCloseable {
                     visibleOutput,
                     null
                 ),
-                () -> unhealthy(request)
+                () -> unhealthy(request),
+                tileTimeoutNanos
             );
             checkHealthy(request);
             status = new MapExportStatus(
@@ -149,22 +166,23 @@ public final class MapExportService implements AutoCloseable {
             checkHealthy(request);
             moveComplete(part, output);
             part = null;
-            status = new MapExportStatus(
+            terminal = new MapExportStatus(
                 MapExportStatus.State.COMPLETED, request.pixelHeight(), request.pixelHeight(), output, null
             );
         } catch (final CancellationException e) {
             final StopReason reason = stopReason.get();
-            status = reason != null && reason.userCancelled()
+            terminal = reason != null && reason.userCancelled()
                 ? new MapExportStatus(MapExportStatus.State.CANCELLED, 0L, 0L, null, null)
                 : failedStatus(reason == null ? failureMessage(e) : reason.error());
         } catch (final Exception | OutOfMemoryError e) {
-            status = failedStatus(e);
+            terminal = failedStatus(e);
         } finally {
             deleteQuietly(spool);
             deleteQuietly(part);
             activeSpool = null;
             activePart = null;
         }
+        status = terminal;
     }
 
     private boolean unhealthy(final MapExportRequest request) {
