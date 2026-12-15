@@ -166,11 +166,15 @@ public final class Keys {
         if (name == null || name.isBlank()) {
             return "";
         }
-        //#if MC>=260100
-        //$$ return InputConstants.getKey(name).getDisplayName().getString();
-        //#else
-        return InputUtil.fromTranslationKey(name).getLocalizedText().getString();
-        //#endif
+        try {
+            //#if MC>=260100
+            //$$ return InputConstants.getKey(name).getDisplayName().getString();
+            //#else
+            return InputUtil.fromTranslationKey(name).getLocalizedText().getString();
+            //#endif
+        } catch (final IllegalArgumentException | IndexOutOfBoundsException invalidName) {
+            return name;
+        }
     }
 
     private Keys() {
