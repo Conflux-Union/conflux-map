@@ -23,8 +23,12 @@ import java.nio.file.StandardCopyOption;
 import java.util.Collection;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -34,14 +38,19 @@ public final class CorrectionStore {
     public static final long CORRECTION_REUSE_TTL_MS = 30L * 60L * 1_000L;
     private static final int INVALIDATION_FORMAT_VERSION = 2;
     private static final int MAX_INVALIDATIONS = 65_536;
+    private static final int MAX_MISSING_TILES = 4096;
+    private static final long MISSING_TILE_RETRY_NANOS = TimeUnit.SECONDS.toNanos(5);
 
     public record Key(String dimension, int lod, int tileX, int tileZ) {
     }
 
     private final Path root;
+    private final Predicate<Path> tileFileExists;
+    private final LongSupplier nanoClock;
     private WorldIdentity world = new WorldIdentity("local", "world");
     private Path worldRoot;
     private final Map<Key, CorrectionTile> tiles = new HashMap<>();
+    private final Map<Key, Long> missingTiles = new LinkedHashMap<>();
     private final Map<Key, Boolean> dirty = new HashMap<>();
     private final Map<Key, Long> invalidations = new HashMap<>();
     /** Conservative floor when capacity evicts a still-reusable invalidation entry. */
@@ -50,7 +59,13 @@ public final class CorrectionStore {
     private long lastFlushMillis;
 
     public CorrectionStore(final Path root) {
+        this(root, Files::isRegularFile, System::nanoTime);
+    }
+
+    CorrectionStore(final Path root, final Predicate<Path> tileFileExists, final LongSupplier nanoClock) {
         this.root = root;
+        this.tileFileExists = tileFileExists;
+        this.nanoClock = nanoClock;
         this.worldRoot = root.resolve(world.serverId()).resolve(world.worldId());
         loadInvalidations();
     }
@@ -70,35 +85,78 @@ public final class CorrectionStore {
     }
 
     public synchronized CorrectionTile get(final Key key) {
-        CorrectionTile tile = tiles.get(key);
-        if (tile != null) {
-            return tile;
+        final CorrectionTile resident = tiles.get(key);
+        if (resident != null) {
+            return resident;
         }
-        tile = new CorrectionTile(key.lod());
-        final Path path = pathFor(key);
-        if (Files.isRegularFile(path)) {
-            try {
-                final PredictionTileCodec.FileData data = PredictionTileCodec.read(path);
-                tile.applyPatch(
-                    data.revision(), data.presence(), data.patch(),
-                    data.patchMode(), data.baselineProfile(),
-                    data.hasChunkMetadata() ? data.validatedAtMillis() : 0L,
-                    data.correctionProfile()
-                );
-                if (data.hasChunkMetadata()) {
-                    tile.restoreChunkMetadata(
-                        data.generatedChunks(), data.chunkRevisions(), data.chunkValidatedAtMillis()
-                    );
-                }
-                if (invalidatedAfter(key, tile.newestValidatedAtMillis())) {
-                    tile.invalidateValidation();
-                }
-            } catch (final IOException | ProtoException e) {
-                quarantine(path);
-            }
-        }
+        // A writer must recover any snapshot that appeared since the last read miss.
+        final CorrectionTile persisted = loadPersisted(key);
+        final CorrectionTile tile = persisted == null ? new CorrectionTile(key.lod()) : persisted;
+        missingTiles.remove(key);
         tiles.put(key, tile);
         return tile;
+    }
+
+    /** Loads an existing tile, including progressive state, without creating a tile on a miss. */
+    public synchronized CorrectionTile residentOrPersisted(
+        final DimensionId dimension, final int lod, final int tileX, final int tileZ
+    ) {
+        return residentOrPersisted(new Key(dimension.toString(), lod, tileX, tileZ));
+    }
+
+    private CorrectionTile residentOrPersisted(final Key key) {
+        final CorrectionTile resident = tiles.get(key);
+        if (resident != null) {
+            return resident;
+        }
+        final long now = nanoClock.getAsLong();
+        final Long retryAt = missingTiles.get(key);
+        if (retryAt != null && now - retryAt < 0L) {
+            return null;
+        }
+        missingTiles.remove(key);
+        final CorrectionTile persisted = loadPersisted(key);
+        if (persisted != null) {
+            tiles.put(key, persisted);
+            return persisted;
+        }
+        // Expiry lets files published outside this store become visible without probing each frame.
+        if (missingTiles.size() >= MAX_MISSING_TILES) {
+            final var oldest = missingTiles.keySet().iterator();
+            oldest.next();
+            oldest.remove();
+        }
+        missingTiles.put(key, now + MISSING_TILE_RETRY_NANOS);
+        return null;
+    }
+
+    private CorrectionTile loadPersisted(final Key key) {
+        final Path path = pathFor(key);
+        if (!tileFileExists.test(path)) {
+            return null;
+        }
+        try {
+            final PredictionTileCodec.FileData data = PredictionTileCodec.read(path);
+            final CorrectionTile tile = new CorrectionTile(key.lod());
+            tile.applyPatch(
+                data.revision(), data.presence(), data.patch(),
+                data.patchMode(), data.baselineProfile(),
+                data.hasChunkMetadata() ? data.validatedAtMillis() : 0L,
+                data.correctionProfile()
+            );
+            if (data.hasChunkMetadata()) {
+                tile.restoreChunkMetadata(
+                    data.generatedChunks(), data.chunkRevisions(), data.chunkValidatedAtMillis()
+                );
+            }
+            if (invalidatedAfter(key, tile.newestValidatedAtMillis())) {
+                tile.invalidateValidation();
+            }
+            return tile;
+        } catch (final IOException | ProtoException e) {
+            quarantine(path);
+            return null;
+        }
     }
 
     public synchronized boolean apply(
@@ -513,14 +571,6 @@ public final class CorrectionStore {
         }
     }
 
-    private CorrectionTile residentOrPersisted(final Key key) {
-        final CorrectionTile resident = tiles.get(key);
-        if (resident != null) {
-            return resident;
-        }
-        return Files.isRegularFile(pathFor(key)) ? get(key) : null;
-    }
-
     /** Refreshes an unchanged committed snapshot without treating an empty body as replacement. */
     public synchronized boolean validate(
         final Key key,
@@ -541,8 +591,8 @@ public final class CorrectionStore {
         final long validatedAtMillis,
         final CorrectionProfile correctionProfile
     ) {
-        final CorrectionTile tile = get(key);
-        if (tile.correctionProfile() != correctionProfile) {
+        final CorrectionTile tile = residentOrPersisted(key);
+        if (tile == null || tile.correctionProfile() != correctionProfile) {
             return false;
         }
         final boolean changed = tile.validate(revision, presence, validatedAtMillis);
@@ -632,6 +682,7 @@ public final class CorrectionStore {
 
     public synchronized void clear() {
         tiles.clear();
+        missingTiles.clear();
         dirty.clear();
     }
 
@@ -642,6 +693,7 @@ public final class CorrectionStore {
             clear();
             return;
         }
+        missingTiles.clear();
         setNamespace(session.world());
     }
 

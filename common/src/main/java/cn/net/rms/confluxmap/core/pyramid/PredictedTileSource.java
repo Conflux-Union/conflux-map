@@ -475,12 +475,12 @@ public final class PredictedTileSource implements TileSource {
         }
     }
 
-    /** The persisted correction tile for one position, or null when no store is bound. */
+    /** The resident or persisted correction tile, or null if no correction is available. */
     public CorrectionTile storedCorrections(
         final DimensionId dimension, final int lod, final int tileX, final int tileZ
     ) {
         final CorrectionStore store = state.manualSeed() ? null : correctionStore;
-        return store == null ? null : store.get(dimension, lod, tileX, tileZ);
+        return store == null ? null : store.residentOrPersisted(dimension, lod, tileX, tileZ);
     }
 
     /** Received server terrain only. The seed baseline has no evaluated coverage bits. */
@@ -1026,7 +1026,7 @@ public final class PredictedTileSource implements TileSource {
             ? null : correctionStore;
         final CorrectionTile storedCorrections = store == null
             ? null
-            : store.get(key.dimension(), lod, key.tileX(), key.tileZ());
+            : store.residentOrPersisted(key.dimension(), lod, key.tileX(), key.tileZ());
         final CorrectionTile directCorrections = supportsCorrectionBaseline(
             storedCorrections, PredictorVersion.full()
         ) ? storedCorrections : null;
@@ -1754,10 +1754,10 @@ public final class PredictedTileSource implements TileSource {
                     parent.world(), parent.dimension(), parent.layerId(), parent.lod() - 1,
                     parent.tileX() * 2 + childX, parent.tileZ() * 2 + childZ
                 );
-                final CorrectionTile correction = store.get(
+                final CorrectionTile correction = store.residentOrPersisted(
                     childKey.dimension(), childKey.lod(), childKey.tileX(), childKey.tileZ()
                 );
-                if (!correction.hasCommittedState()
+                if (correction == null || !correction.hasCommittedState()
                     || !correction.isFreshAt(nowMillis, CorrectionStore.CORRECTION_REUSE_TTL_MS)) {
                     if (!hasFreshPersistedChildren(childKey, token, nowMillis)) {
                         return false;
@@ -1784,7 +1784,7 @@ public final class PredictedTileSource implements TileSource {
                     parent.tileX() * 2 + childX, parent.tileZ() * 2 + childZ
                 );
                 final CorrectionStore store = correctionStore;
-                final CorrectionTile correction = store == null ? null : store.get(
+                final CorrectionTile correction = store == null ? null : store.residentOrPersisted(
                     childKey.dimension(), childKey.lod(), childKey.tileX(), childKey.tileZ()
                 );
                 final PredictionMipCache.Tile child;

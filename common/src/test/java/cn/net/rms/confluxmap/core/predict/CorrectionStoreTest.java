@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.core.predict;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -18,6 +19,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -172,6 +176,64 @@ class CorrectionStoreTest {
         final WorldIdentity world = new WorldIdentity("local", "world");
         assertNull(store.loadedCoverage(world, DimensionId.OVERWORLD, 0, 0, 0));
         assertNull(store.loadedCoverage(world, DimensionId.OVERWORLD, 1, 0, 0));
+    }
+
+    @Test
+    void missesAvoidRepeatProbesAndRetryAfterExternalFileAppears(@TempDir final Path tempDir) {
+        final AtomicInteger probes = new AtomicInteger();
+        final AtomicLong nanos = new AtomicLong();
+        final CorrectionStore store = new CorrectionStore(tempDir, path -> {
+            probes.incrementAndGet();
+            return Files.isRegularFile(path);
+        }, nanos::get);
+        final DimensionId dimension = DimensionId.OVERWORLD;
+        for (int pass = 0; pass < 16; pass++) {
+            for (int x = 0; x < 32; x++) {
+                assertNull(store.residentOrPersisted(dimension, 4, x, 0));
+            }
+        }
+        assertEquals(32, probes.get());
+
+        final CorrectionStore writer = new CorrectionStore(tempDir);
+        final CorrectionStore.Key key = new CorrectionStore.Key(dimension.toString(), 4, 0, 0);
+        writer.apply(key, 7L, new byte[Proto.PATCH_PRESENCE_BYTES], new PatchCodec.Patch(List.of()));
+        writer.flush();
+        nanos.addAndGet(TimeUnit.MINUTES.toNanos(1));
+
+        final CorrectionTile restored = store.residentOrPersisted(dimension, 4, 0, 0);
+        assertNotNull(restored);
+        assertTrue(restored.hasCommittedState());
+        assertEquals(7L, restored.storedRevision());
+        assertEquals(33, probes.get());
+    }
+
+    @Test
+    void missesDoNotHidePartialPatchesOrCorrectionsInAnotherWorld(@TempDir final Path tempDir) {
+        final WorldIdentity first = WorldIdentity.singleplayer("read-miss-first");
+        final WorldIdentity second = WorldIdentity.singleplayer("read-miss-second");
+        final DimensionId dimension = DimensionId.OVERWORLD;
+        final CorrectionStore.Key key = new CorrectionStore.Key(dimension.toString(), 4, 0, 0);
+        final CorrectionStore store = new CorrectionStore(tempDir, Files::isRegularFile, () -> 0L);
+        final byte[] presence = new byte[Proto.PATCH_PRESENCE_BYTES];
+        final PatchCodec.Patch patch = new PatchCodec.Patch(List.of());
+        store.setNamespace(first);
+        assertNull(store.residentOrPersisted(dimension, 4, 0, 0));
+
+        final CorrectionStore writer = new CorrectionStore(tempDir);
+        writer.setNamespace(second);
+        writer.apply(key, 8L, presence, patch);
+        writer.flush();
+        store.setNamespace(second);
+        assertEquals(8L, store.residentOrPersisted(dimension, 4, 0, 0).storedRevision());
+
+        store.setNamespace(first);
+        assertNull(store.residentOrPersisted(dimension, 4, 0, 0));
+        assertTrue(store.applyPartial(key, presence, patch));
+        final CorrectionTile partial = store.residentOrPersisted(dimension, 4, 0, 0);
+        assertNotNull(partial);
+        assertFalse(partial.hasCommittedState());
+        store.apply(key, 9L, presence, patch);
+        assertEquals(9L, store.residentOrPersisted(dimension, 4, 0, 0).storedRevision());
     }
 
     @Test
