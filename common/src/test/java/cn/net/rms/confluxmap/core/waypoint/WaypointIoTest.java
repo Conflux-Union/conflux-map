@@ -233,7 +233,8 @@ class WaypointIoTest {
 
         assertEquals(1, loaded.waypoints().size());
         assertEquals("Kept", loaded.waypoints().get(0).name);
-        assertTrue(loaded.persistenceWritable());
+        assertFalse(loaded.persistenceWritable());
+        assertTrue(Files.isRegularFile(file));
     }
 
     @Test

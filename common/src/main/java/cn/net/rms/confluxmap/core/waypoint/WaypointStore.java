@@ -50,7 +50,7 @@ public final class WaypointStore {
             this(sets, waypoints, true);
         }
 
-        /** Read-only states come from future-schema files this build cannot safely write back. */
+        /** Read-only states come from files this build cannot safely write back, including partial loads. */
         public State(
             final List<WaypointSet> sets,
             final List<Waypoint> waypoints,
