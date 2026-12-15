@@ -375,20 +375,27 @@ public final class RegionDiskCache {
 
     private boolean loadRegion(final MapLayer.Type layerType, final int regionX, final int regionZ) {
         final Path file = regionFile(layerType, regionX, regionZ);
-        if (!Files.exists(file)) {
-            return false;
-        }
         final RegionFileCodec.RegionData data;
-        try (InputStream in = new BufferedInputStream(Files.newInputStream(file))) {
-            data = RegionFileCodec.decode(in, regionX, regionZ, layerType.ordinal());
-        } catch (final IOException | RegionFileCodec.RegionFileException e) {
-            if (quarantineCorruptFiles) {
-                logger.warn("cache: region file {} unreadable ({}), quarantining and treating as empty", file, e.toString());
-                quarantine(file);
-            } else {
-                logger.warn("cache: region file {} unreadable ({}), treating as empty", file, e.toString());
+        synchronized (RegionFileWriter.lockFor(file)) {
+            if (!Files.exists(file)) {
+                return false;
             }
-            return false;
+            try (InputStream in = new BufferedInputStream(openRegionInput.open(file))) {
+                data = RegionFileCodec.decode(in, regionX, regionZ, layerType.ordinal());
+            } catch (final RegionFileCodec.RegionFileException e) {
+                if (quarantineCorruptFiles) {
+                    logger.warn("cache: region file {} unreadable ({}), quarantining and treating as empty", file, e.toString());
+                    quarantine(file);
+                } else {
+                    logger.warn("cache: region file {} unreadable ({}), treating as empty", file, e.toString());
+                }
+                return false;
+            } catch (final IOException e) {
+                // Ordinary read failures are not proof of corruption; leave the file in place
+                // so a later load attempt can recover once the environment does.
+                logger.warn("cache: region file {} could not be read ({}), treating as empty", file, e.toString());
+                return false;
+            }
         }
 
         final MapWorld world = mapWorlds.ifCurrent(token);

@@ -109,34 +109,25 @@ final class MapSnapshots {
                 if (isTransientRegionName(name)) {
                     continue;
                 }
-                final BasicFileAttributes attrs;
-                try {
-                    attrs = Files.readAttributes(
-                        entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS
-                    );
-                } catch (final java.nio.file.NoSuchFileException vanished) {
-                    if (isTransientRegionName(name)) {
-                        continue;
-                    }
-                    throw vanished;
-                }
-                if (attrs.isDirectory()) {
-                    copyDirectory(root, entry, staging);
-                } else if (attrs.isRegularFile() && name.endsWith(".cfr")) {
-                    final Path relative = root.relativize(entry);
-                    if (relative.getNameCount() != 3) {
-                        continue;
-                    }
+                final Path relative = root.relativize(entry);
+                if (name.endsWith(".cfr") && relative.getNameCount() == 3) {
                     final Path target = staging.resolve(relative);
                     Files.createDirectories(target.getParent());
-                    try {
-                        Files.copy(entry, target);
-                    } catch (final java.nio.file.NoSuchFileException vanished) {
-                        if (isTransientRegionName(name)) {
-                            continue;
+                    synchronized (RegionFileWriter.lockFor(entry)) {
+                        final BasicFileAttributes attrs = Files.readAttributes(
+                            entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS
+                        );
+                        if (attrs.isRegularFile()) {
+                            Files.copy(entry, target);
                         }
-                        throw vanished;
                     }
+                    continue;
+                }
+                final BasicFileAttributes attrs = Files.readAttributes(
+                    entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS
+                );
+                if (attrs.isDirectory()) {
+                    copyDirectory(root, entry, staging);
                 }
             }
         }

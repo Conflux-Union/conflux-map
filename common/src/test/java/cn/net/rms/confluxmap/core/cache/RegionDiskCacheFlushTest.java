@@ -542,4 +542,42 @@ class RegionDiskCacheFlushTest {
             .resolve(MapLayer.SURFACE.cacheId())
             .resolve("r.0.0.cfr");
     }
+
+    @Test
+    void loadRegionDoesNotQuarantineOnOrdinaryIoFailureButQuarantinesCorruptFile() throws Exception {
+        final var logger = LogManager.getLogger("load-region-io-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final Path worldDir = tempDir.resolve("load-region-io");
+        final Path region = worldDir.resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.0.cfr");
+        Files.createDirectories(region.getParent());
+        final byte[] bytes = "not a region yet".getBytes(StandardCharsets.UTF_8);
+        Files.write(region, bytes);
+        final AtomicBoolean failRead = new AtomicBoolean(true);
+        final RegionDiskCache ioFailCache = new RegionDiskCache(
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            file -> {
+                if (failRead.get()) {
+                    throw new IOException("simulated load IO failure");
+                }
+                return Files.newInputStream(file);
+            }
+        );
+
+        ioFailCache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+
+        assertArrayEquals(bytes, Files.readAllBytes(region));
+        assertFalse(Files.exists(region.resolveSibling("r.0.0.cfr.bad")),
+            "ordinary IO failure must not quarantine and move the region file");
+
+        final Path corrupt = worldDir.resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.1.cfr");
+        Files.write(corrupt, bytes);
+        final RegionDiskCache corruptCache = new RegionDiskCache(
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true
+        );
+        corruptCache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 1).join();
+        assertTrue(Files.exists(corrupt.resolveSibling("r.0.1.cfr.bad")),
+            "a genuinely corrupt region file is quarantined");
+    }
 }
