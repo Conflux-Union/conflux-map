@@ -146,4 +146,30 @@ class MapRegionInvalidationPublisherTest {
         ));
         assertNull(publisher.poll(player));
     }
+
+    @Test
+    void newRegionChangeClearsAcknowledgedSlicesIncludingOffViewportOnes() {
+        final UUID player = UUID.randomUUID();
+        final MapRegionInvalidationPublisher publisher = new MapRegionInvalidationPublisher();
+        publisher.subscribe(player, new MapRegionSyncSubscribeC2S(
+            0, 0, true, 0, 15, 0, 0
+        ));
+        publisher.invalidateRegion(0, 0, 0);
+        publisher.acknowledge(player, new MapRegionViewReqC2S(
+            1, 0, 0, List.of(new MapRegionViewReqC2S.RegionReq(0, 0, 0, 0, 7, 0, Long.MIN_VALUE))
+        ));
+
+        // Pan to the other half; the acknowledged half is now outside the viewport.
+        publisher.subscribe(player, new MapRegionSyncSubscribeC2S(
+            0, 0, true, 8, 15, 0, 0
+        ));
+        publisher.invalidateRegion(0, 0, 0);
+
+        // Panning back must publish again: the new change invalidated the old acknowledged slice.
+        publisher.subscribe(player, new MapRegionSyncSubscribeC2S(
+            0, 0, true, 0, 7, 0, 0
+        ));
+        final MapRegionInvalidateS2C invalidation = publisher.poll(player);
+        assertNotNull(invalidation, "a new region change must clear all previous acknowledgements");
+    }
 }

@@ -190,6 +190,153 @@ class MapSyncRegionRegressionTest {
         }
     }
 
+
+    @Test
+    void crossLodInvalidationSupersedesAnInFlightOrdinaryRegionRequest(@TempDir final Path tempDir) {
+        final long[] now = {1_000L};
+        try (Fixture fixture = fixture(tempDir, 8, now)) {
+            final ChunkViewport viewport = new ChunkViewport(0, 0, 0, 0);
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            now[0] += 150L;
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            final MapRegionViewReqC2S first = onlyRegionRequest(fixture.sent);
+            final MapRegionViewReqC2S.RegionReq region = first.regions().get(0);
+
+            fixture.client.onRegionInvalidation(new MapRegionInvalidateS2C(
+                0, 1, List.of(new MapRegionInvalidateS2C.Region(0, 0))
+            ));
+            sendAbsoluteRegionPatch(fixture, first, region);
+            assertFalse(fixture.corrections.get(new CorrectionStore.Key(
+                DIM.toString(), 0, 0, 0
+            )).hasCommittedState(), "cross-LOD invalidation must supersede the in-flight LOD-0 request");
+
+            fixture.sent.clear();
+            now[0] += 150L;
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            final MapRegionViewReqC2S retry = onlyRegionRequest(fixture.sent);
+            assertNotEquals(first.reqId(), retry.reqId());
+        }
+    }
+
+    @Test
+    void leavingViewportSupersedesLateOrdinaryAndFullSyncResponses(@TempDir final Path tempDir) {
+        final long[] now = {1_000L};
+        try (Fixture fixture = fixture(tempDir, 8, now)) {
+            final ChunkViewport viewport = new ChunkViewport(0, 0, 0, 0);
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            now[0] += 150L;
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            final MapRegionViewReqC2S ordinary = onlyRegionRequest(fixture.sent);
+            final MapRegionViewReqC2S.RegionReq ordinaryRegion = ordinary.regions().get(0);
+
+            fixture.client.clearViewport();
+            sendAbsoluteRegionPatch(fixture, ordinary, ordinaryRegion);
+            assertFalse(fixture.corrections.get(new CorrectionStore.Key(
+                DIM.toString(), 0, 0, 0
+            )).hasCommittedState(), "a late ordinary response after leaving must be dropped");
+
+            fixture.sent.clear();
+            fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
+                2, 0, 0, 0, 1, false,
+                List.of(new MapFullSyncManifestS2C.RegionCoord(0, 0))
+            ));
+            final MapRegionViewReqC2S fullSync = onlyRegionRequest(fixture.sent);
+            fixture.client.clearViewport();
+            sendAbsoluteRegionPatch(fixture, fullSync, fullSync.regions().get(0));
+            assertFalse(fixture.corrections.get(new CorrectionStore.Key(
+                DIM.toString(), 0, 0, 0
+            )).hasCommittedState(), "a late full-sync response after leaving must be dropped");
+        }
+    }
+
+    @Test
+    void cancellingOrRestartingFullSyncIsolatesOldResponsesFromNewGeneration(
+        @TempDir final Path tempDir
+    ) {
+        final long[] now = {1_000L};
+        try (Fixture fixture = fixture(tempDir, 8, now)) {
+            fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
+                10, 0, 0, 0, 1, false,
+                List.of(new MapFullSyncManifestS2C.RegionCoord(0, 0))
+            ));
+            final MapRegionViewReqC2S oldRequest = onlyRegionRequest(fixture.sent);
+            final MapRegionViewReqC2S.RegionReq oldRegion = oldRequest.regions().get(0);
+            fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
+                10, 0, 0, 0, 1, true, List.of()
+            ));
+
+            fixture.sent.clear();
+            fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
+                11, 0, 0, 0, 1, false,
+                List.of(new MapFullSyncManifestS2C.RegionCoord(0, 0))
+            ));
+            final MapRegionViewReqC2S newRequest = onlyRegionRequest(fixture.sent);
+            assertNotEquals(oldRequest.reqId(), newRequest.reqId());
+
+            sendAbsoluteRegionPatch(fixture, oldRequest, oldRegion);
+            assertFalse(fixture.corrections.get(new CorrectionStore.Key(
+                DIM.toString(), 0, 0, 0
+            )).hasCommittedState(), "old full-sync generation response must not commit");
+            assertEquals(0, fullSyncValue(fixture.client, "completed"),
+                "old full-sync generation response must not count toward the new sync");
+            assertTrue(fullSyncRunning(fixture.client), "old generation response must not finish the new sync");
+
+            sendAbsoluteRegionPatch(fixture, newRequest, newRequest.regions().get(0));
+            assertTrue(fixture.corrections.get(new CorrectionStore.Key(
+                DIM.toString(), 0, 0, 0
+            )).hasCommittedState());
+            assertFalse(fullSyncRunning(fixture.client), "new sync completes after its own response");
+        }
+    }
+
+
+    private static Object fullSyncTracker(final MapSyncClient client) {
+        try {
+            final java.lang.reflect.Field field = MapSyncClient.class.getDeclaredField("fullSyncTracker");
+            field.setAccessible(true);
+            return field.get(client);
+        } catch (final ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static int fullSyncValue(final MapSyncClient client, final String name) {
+        try {
+            final java.lang.reflect.Method method = fullSyncTracker(client).getClass().getMethod(name);
+            return (Integer) method.invoke(fullSyncTracker(client));
+        } catch (final ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static boolean fullSyncRunning(final MapSyncClient client) {
+        try {
+            final java.lang.reflect.Method method = fullSyncTracker(client).getClass().getMethod("isRunning");
+            return (Boolean) method.invoke(fullSyncTracker(client));
+        } catch (final ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+    private static void sendAbsoluteRegionPatch(
+        final Fixture fixture,
+        final MapRegionViewReqC2S request,
+        final MapRegionViewReqC2S.RegionReq region
+    ) {
+        final ChunkPatchCodec.Patch patch = patch(
+            region.slice().width(), region.slice().height(), 16 >> request.lod()
+        );
+        final long revision = ChunkPatchCodec.regionRevision(
+            request.lod(), region.slice(), patch,
+            fixture.companion.mapSyncCorrectionProfile()
+        );
+        fixture.client.onRegionPatch(new MapRegionPatchS2C(
+            request.reqId(), request.dimIndex(), request.lod(),
+            region.slice().regionX(), region.slice().regionZ(),
+            region.slice().minLocalChunkX(), region.slice().minLocalChunkZ(),
+            region.slice().maxLocalChunkX(), region.slice().maxLocalChunkZ(),
+            Proto.PATCH_MODE_ABSOLUTE, revision, ChunkPatchCodec.encode(patch)
+        ), 20);
+    }
     private static ChunkPatchCodec.Patch patch(
         final int width, final int height, final int samplesPerChunk
     ) {

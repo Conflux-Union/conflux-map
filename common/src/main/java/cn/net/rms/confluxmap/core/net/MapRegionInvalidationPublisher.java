@@ -55,8 +55,10 @@ public final class MapRegionInvalidationPublisher {
             if (visible != null) {
                 final PendingRegion entry =
                     subscription.pending.computeIfAbsent(region, ignored -> new PendingRegion());
+                // A new region-level change invalidates every previously acknowledged slice,
+                // including slices outside the current viewport.
+                entry.acknowledged.clearAll();
                 entry.dirty.or(visible);
-                entry.acknowledged.andNot(visible);
             }
         }
     }
@@ -259,6 +261,10 @@ public final class MapRegionInvalidationPublisher {
             for (int i = 0; i < words.length; i++) {
                 words[i] &= ~other.words[i];
             }
+        }
+
+        void clearAll() {
+            java.util.Arrays.fill(words, 0L);
         }
 
         RegionMask copy() {
