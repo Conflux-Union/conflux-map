@@ -12,9 +12,13 @@ import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * All client settings, serialized as one JSON document.
@@ -515,142 +519,172 @@ public final class ConfluxConfig {
     /** Permanent local opt-out selected through the survey reminder's chat action. */
     public boolean surveyReminderDismissed;
 
+    // The three deprecated migration inputs are consumed by normalize(), not carried into copies.
+    private static final List<CopyField<?>> COPY_FIELDS = List.of(
+        field(c -> c.schemaVersion, (c, v) -> c.schemaVersion = v),
+        field(c -> c.minimapEnabled, (c, v) -> c.minimapEnabled = v),
+        field(c -> c.mapDimensionKey, (c, v) -> c.mapDimensionKey = v),
+        field(c -> c.minimapCorner, (c, v) -> c.minimapCorner = v),
+        field(c -> c.minimapPositionX, (c, v) -> c.minimapPositionX = v),
+        field(c -> c.minimapPositionY, (c, v) -> c.minimapPositionY = v),
+        field(c -> c.minimapHudAvoidance, (c, v) -> c.minimapHudAvoidance = v),
+        field(c -> c.minimapShape, (c, v) -> c.minimapShape = v),
+        field(c -> c.playerMarkerStyle, (c, v) -> c.playerMarkerStyle = v),
+        field(c -> c.minimapSize, (c, v) -> c.minimapSize = v),
+        field(c -> c.minimapRotate, (c, v) -> c.minimapRotate = v),
+        field(c -> c.minimapBackgroundOpacity, (c, v) -> c.minimapBackgroundOpacity = v),
+        field(c -> c.minimapZoomIndex, (c, v) -> c.minimapZoomIndex = v),
+        field(c -> c.showCoordinates, (c, v) -> c.showCoordinates = v),
+        field(c -> c.showBiome, (c, v) -> c.showBiome = v),
+        field(c -> c.playerTrailEnabled, (c, v) -> c.playerTrailEnabled = v),
+        field(c -> c.playerTrailDurationSeconds, (c, v) -> c.playerTrailDurationSeconds = v),
+        field(c -> c.playerTrailDotSize, (c, v) -> c.playerTrailDotSize = v),
+        field(c -> c.fullmapChunkGrid, (c, v) -> c.fullmapChunkGrid = v),
+        field(c -> c.fullmapChunkGridOpacity, (c, v) -> c.fullmapChunkGridOpacity = v),
+        field(c -> c.annotationsOnHud, (c, v) -> c.annotationsOnHud = v),
+        field(c -> c.annotationEraserSize, (c, v) -> c.annotationEraserSize = v),
+        field(c -> c.fullscreenDisplayMode, (c, v) -> c.fullscreenDisplayMode = v),
+        field(c -> c.chunkLoadDisplay, (c, v) -> c.chunkLoadDisplay = v),
+        field(c -> c.chunkLoadDetailMode, (c, v) -> c.chunkLoadDetailMode = v),
+        field(c -> c.layerOverride, (c, v) -> c.layerOverride = v),
+        field(c -> c.showLayerIndicator, (c, v) -> c.showLayerIndicator = v),
+        field(c -> c.caveSliceY, (c, v) -> c.caveSliceY = v),
+        field(c -> c.netherSliceY, (c, v) -> c.netherSliceY = v),
+        field(c -> c.dynamicLighting, (c, v) -> c.dynamicLighting = v),
+        field(c -> c.showNetherCeilingBedrockThickness, (c, v) -> c.showNetherCeilingBedrockThickness = v),
+        field(c -> c.mapColorStyle, (c, v) -> c.mapColorStyle = v),
+        field(c -> c.voidColumnColor, (c, v) -> c.voidColumnColor = v),
+        field(c -> c.mapQuality, (c, v) -> c.mapQuality = v),
+        field(c -> c.fullscreenMinZoomPercent, (c, v) -> c.fullscreenMinZoomPercent = v),
+        field(c -> c.fullscreenMaxZoomPercent, (c, v) -> c.fullscreenMaxZoomPercent = v),
+        field(c -> c.fullscreenLoadedRangeVisible, (c, v) -> c.fullscreenLoadedRangeVisible = v),
+        field(c -> c.fullscreenLoadedRangeStyle, (c, v) -> c.fullscreenLoadedRangeStyle = v),
+        field(c -> c.fullscreenUnloadedBrightnessPercent, (c, v) -> c.fullscreenUnloadedBrightnessPercent = v),
+        field(c -> c.snapshotBudgetPerTick, (c, v) -> c.snapshotBudgetPerTick = v),
+        field(c -> c.recaptureHoldoffTicks, (c, v) -> c.recaptureHoldoffTicks = v),
+        field(c -> c.gpuTileCacheLimit, (c, v) -> c.gpuTileCacheLimit = v),
+        field(c -> c.workerThreadMode, (c, v) -> c.workerThreadMode = v),
+        field(c -> c.workerThreadCount, (c, v) -> c.workerThreadCount = v),
+        field(c -> c.portalMarkersEnabled, (c, v) -> c.portalMarkersEnabled = v),
+        field(c -> c.fullscreenNetherPortalsVisible, (c, v) -> c.fullscreenNetherPortalsVisible = v),
+        field(c -> c.fullscreenEndGatewaysVisible, (c, v) -> c.fullscreenEndGatewaysVisible = v),
+        field(c -> c.portalIconsEnabled, (c, v) -> c.portalIconsEnabled = v),
+        field(c -> c.portalIconTextureNether, (c, v) -> c.portalIconTextureNether = v),
+        field(c -> c.portalIconTextureEnd, (c, v) -> c.portalIconTextureEnd = v),
+        field(c -> c.portalIconTextureGateway, (c, v) -> c.portalIconTextureGateway = v),
+        field(c -> c.portalIconSize, (c, v) -> c.portalIconSize = v),
+        field(c -> c.portalIconOpacity, (c, v) -> c.portalIconOpacity = v),
+        field(c -> c.portalChunkHighlightEnabled, (c, v) -> c.portalChunkHighlightEnabled = v),
+        field(c -> c.portalHighlightColor, (c, v) -> c.portalHighlightColor = v),
+        field(c -> c.portalIconHideZoom, (c, v) -> c.portalIconHideZoom = v),
+        field(c -> c.radarEnabled, (c, v) -> c.radarEnabled = v),
+        field(c -> c.radarDisplayMode, (c, v) -> c.radarDisplayMode = v),
+        field(c -> c.radarShowPlayers, (c, v) -> c.radarShowPlayers = v),
+        field(c -> c.radarShowHostile, (c, v) -> c.radarShowHostile = v),
+        field(c -> c.radarShowPassive, (c, v) -> c.radarShowPassive = v),
+        field(c -> c.radarShowOther, (c, v) -> c.radarShowOther = v),
+        field(c -> c.radarShowPlayerNames, (c, v) -> c.radarShowPlayerNames = v),
+        field(c -> c.radarAlwaysShowPlayerNames, (c, v) -> c.radarAlwaysShowPlayerNames = v),
+        field(c -> c.radarMaxEntities, (c, v) -> c.radarMaxEntities = v),
+        field(c -> c.radarPlayerIconOutlineEnabled, (c, v) -> c.radarPlayerIconOutlineEnabled = v),
+        field(c -> c.radarIconOutlineThickness, (c, v) -> c.radarIconOutlineThickness = v),
+        field(c -> c.radarIconSize, (c, v) -> c.radarIconSize = v),
+        field(c -> c.radarPlayerHighlightGhostSeconds, (c, v) -> c.radarPlayerHighlightGhostSeconds = v),
+        field(c -> c.waypointRenderDistance, (c, v) -> c.waypointRenderDistance = v),
+        field(c -> c.localWaypointsVisible, (c, v) -> c.localWaypointsVisible = v),
+        field(c -> c.mcaBackfillEnabled, (c, v) -> c.mcaBackfillEnabled = v),
+        field(c -> c.sharedWaypointsVisible, (c, v) -> c.sharedWaypointsVisible = v),
+        field(c -> c.sharedWaypointCrossDimensionVisibleIds, (c, v) -> c.sharedWaypointCrossDimensionVisibleIds = v,
+            ConfluxConfig::copySet),
+        field(c -> c.sharedWaypointCrossDimensionYById, (c, v) -> c.sharedWaypointCrossDimensionYById = v,
+            ConfluxConfig::copyMap),
+        field(c -> c.radarEntityTypeVisibility, (c, v) -> c.radarEntityTypeVisibility = v,
+            ConfluxConfig::copyMap),
+        field(c -> c.hiddenSharedWaypointIds, (c, v) -> c.hiddenSharedWaypointIds = v,
+            ConfluxConfig::copySet),
+        field(c -> c.collapsedSharedWaypointGroupIds, (c, v) -> c.collapsedSharedWaypointGroupIds = v,
+            ConfluxConfig::copySet),
+        field(c -> c.crossWorldWaypointsVisible, (c, v) -> c.crossWorldWaypointsVisible = v),
+        field(c -> c.crossWorldSeedObservations, (c, v) -> c.crossWorldSeedObservations = v,
+            v -> v == null ? new CrossWorldSeedObservations() : v.copy()),
+        field(c -> c.waypointEdgeIndicatorsEnabled, (c, v) -> c.waypointEdgeIndicatorsEnabled = v),
+        field(c -> c.deathPointsKept, (c, v) -> c.deathPointsKept = v),
+        field(c -> c.waypointBeamsEnabled, (c, v) -> c.waypointBeamsEnabled = v),
+        field(c -> c.waypointLabelsEnabled, (c, v) -> c.waypointLabelsEnabled = v),
+        field(c -> c.waypointIconOpacity, (c, v) -> c.waypointIconOpacity = v),
+        field(c -> c.waypointHighlightDimOpacity, (c, v) -> c.waypointHighlightDimOpacity = v),
+        field(c -> c.highlightCrossDimensionVisible, (c, v) -> c.highlightCrossDimensionVisible = v),
+        field(c -> c.teleportCommand, (c, v) -> c.teleportCommand = v),
+        field(c -> c.teleportCloseMap, (c, v) -> c.teleportCloseMap = v),
+        field(c -> c.waypointListDefaultTab, (c, v) -> c.waypointListDefaultTab = v),
+        field(c -> c.waypointListDefaultDimension, (c, v) -> c.waypointListDefaultDimension = v),
+        field(c -> c.waypointLabelScalePercent, (c, v) -> c.waypointLabelScalePercent = v),
+        field(c -> c.waypointMapIconSize, (c, v) -> c.waypointMapIconSize = v),
+        field(c -> c.predictionEnabled, (c, v) -> c.predictionEnabled = v),
+        field(c -> c.predictionBackend, (c, v) -> c.predictionBackend = v),
+        field(c -> c.predictionNetworkSync, (c, v) -> c.predictionNetworkSync = v),
+        field(c -> c.predictionViewMode, (c, v) -> c.predictionViewMode = v),
+        field(c -> c.predictionShowStructures, (c, v) -> c.predictionShowStructures = v),
+        field(c -> c.predictionStructureIconHideZoom, (c, v) -> c.predictionStructureIconHideZoom = v),
+        field(c -> c.predictionStructureIconSize, (c, v) -> c.predictionStructureIconSize = v),
+        field(c -> c.predictionStructureBorderEnabled, (c, v) -> c.predictionStructureBorderEnabled = v),
+        field(c -> c.predictionStructureBorderThickness, (c, v) -> c.predictionStructureBorderThickness = v),
+        field(c -> c.predictionStructureCandidateBorderColor, (c, v) -> c.predictionStructureCandidateBorderColor = v),
+        field(c -> c.predictionStructureVerifiedBorderColor, (c, v) -> c.predictionStructureVerifiedBorderColor = v),
+        field(c -> c.predictionStructureVisibility, (c, v) -> c.predictionStructureVisibility = v,
+            v -> v == null ? new StructureVisibilityConfig() : v.copy()),
+        field(c -> c.predictionManualSeeds, (c, v) -> c.predictionManualSeeds = v,
+            v -> v == null ? new ManualSeedConfig() : v.copy()),
+        field(c -> c.predictionDebounceMs, (c, v) -> c.predictionDebounceMs = v),
+        field(c -> c.updateCheckEnabled, (c, v) -> c.updateCheckEnabled = v),
+        field(c -> c.uiTransitionsEnabled, (c, v) -> c.uiTransitionsEnabled = v),
+        field(c -> c.uiTransitionSpeed, (c, v) -> c.uiTransitionSpeed = v),
+        field(c -> c.controlStyle, (c, v) -> c.controlStyle = v),
+        field(c -> c.unsupportedPlatformWarningDismissed, (c, v) -> c.unsupportedPlatformWarningDismissed = v),
+        field(c -> c.surveyReminderGameOpenMillis, (c, v) -> c.surveyReminderGameOpenMillis = v),
+        field(c -> c.surveyReminderNextPromptAtMillis, (c, v) -> c.surveyReminderNextPromptAtMillis = v),
+        field(c -> c.surveyReminderDismissed, (c, v) -> c.surveyReminderDismissed = v)
+    );
+
+    private record CopyField<T>(
+        Function<ConfluxConfig, T> read,
+        BiConsumer<ConfluxConfig, T> write,
+        UnaryOperator<T> copyValue
+    ) {
+        void copy(final ConfluxConfig source, final ConfluxConfig target) {
+            write.accept(target, copyValue.apply(read.apply(source)));
+        }
+    }
+
+    private static <T> CopyField<T> field(
+        final Function<ConfluxConfig, T> read,
+        final BiConsumer<ConfluxConfig, T> write
+    ) {
+        return field(read, write, UnaryOperator.identity());
+    }
+
+    private static <T> CopyField<T> field(
+        final Function<ConfluxConfig, T> read,
+        final BiConsumer<ConfluxConfig, T> write,
+        final UnaryOperator<T> copyValue
+    ) {
+        return new CopyField<>(read, write, copyValue);
+    }
+
+    private static <K, V> Map<K, V> copyMap(final Map<K, V> value) {
+        return value == null ? new LinkedHashMap<>() : new LinkedHashMap<>(value);
+    }
+
+    private static <T> Set<T> copySet(final Set<T> value) {
+        return value == null ? new LinkedHashSet<>() : new LinkedHashSet<>(value);
+    }
+
     public ConfluxConfig copy() {
-        final ConfluxConfig c = new ConfluxConfig();
-        c.schemaVersion = schemaVersion;
-        c.minimapEnabled = minimapEnabled;
-        c.mapDimensionKey = mapDimensionKey;
-        c.minimapCorner = minimapCorner;
-        c.minimapPositionX = minimapPositionX;
-        c.minimapPositionY = minimapPositionY;
-        c.minimapHudAvoidance = minimapHudAvoidance;
-        c.minimapShape = minimapShape;
-        c.playerMarkerStyle = playerMarkerStyle;
-        c.minimapSize = minimapSize;
-        c.minimapRotate = minimapRotate;
-        c.minimapBackgroundOpacity = minimapBackgroundOpacity;
-        c.minimapZoomIndex = minimapZoomIndex;
-        c.showCoordinates = showCoordinates;
-        c.showBiome = showBiome;
-        c.playerTrailEnabled = playerTrailEnabled;
-        c.playerTrailDurationSeconds = playerTrailDurationSeconds;
-        c.playerTrailDotSize = playerTrailDotSize;
-        c.fullmapChunkGrid = fullmapChunkGrid;
-        c.fullmapChunkGridOpacity = fullmapChunkGridOpacity;
-        c.annotationsOnHud = annotationsOnHud;
-        c.annotationEraserSize = annotationEraserSize;
-        c.fullscreenDisplayMode = fullscreenDisplayMode;
-        c.chunkLoadDisplay = chunkLoadDisplay;
-        c.chunkLoadDetailMode = chunkLoadDetailMode;
-        c.layerOverride = layerOverride;
-        c.showLayerIndicator = showLayerIndicator;
-        c.caveSliceY = caveSliceY;
-        c.netherSliceY = netherSliceY;
-        c.dynamicLighting = dynamicLighting;
-        c.showNetherCeilingBedrockThickness = showNetherCeilingBedrockThickness;
-        c.mapColorStyle = mapColorStyle;
-        c.voidColumnColor = voidColumnColor;
-        c.mapQuality = mapQuality;
-        c.fullscreenMinZoomPercent = fullscreenMinZoomPercent;
-        c.fullscreenMaxZoomPercent = fullscreenMaxZoomPercent;
-        c.fullscreenLoadedRangeVisible = fullscreenLoadedRangeVisible;
-        c.fullscreenLoadedRangeStyle = fullscreenLoadedRangeStyle;
-        c.fullscreenUnloadedBrightnessPercent = fullscreenUnloadedBrightnessPercent;
-        c.snapshotBudgetPerTick = snapshotBudgetPerTick;
-        c.recaptureHoldoffTicks = recaptureHoldoffTicks;
-        c.gpuTileCacheLimit = gpuTileCacheLimit;
-        c.workerThreadMode = workerThreadMode;
-        c.workerThreadCount = workerThreadCount;
-        c.portalMarkersEnabled = portalMarkersEnabled;
-        c.fullscreenNetherPortalsVisible = fullscreenNetherPortalsVisible;
-        c.fullscreenEndGatewaysVisible = fullscreenEndGatewaysVisible;
-        c.portalIconsEnabled = portalIconsEnabled;
-        c.portalIconTextureNether = portalIconTextureNether;
-        c.portalIconTextureEnd = portalIconTextureEnd;
-        c.portalIconTextureGateway = portalIconTextureGateway;
-        c.portalIconSize = portalIconSize;
-        c.portalIconOpacity = portalIconOpacity;
-        c.portalChunkHighlightEnabled = portalChunkHighlightEnabled;
-        c.portalHighlightColor = portalHighlightColor;
-        c.portalIconHideZoom = portalIconHideZoom;
-        c.radarEnabled = radarEnabled;
-        c.radarDisplayMode = radarDisplayMode;
-        c.radarShowPlayers = radarShowPlayers;
-        c.radarShowHostile = radarShowHostile;
-        c.radarShowPassive = radarShowPassive;
-        c.radarShowOther = radarShowOther;
-        c.radarShowPlayerNames = radarShowPlayerNames;
-        c.radarAlwaysShowPlayerNames = radarAlwaysShowPlayerNames;
-        c.radarMaxEntities = radarMaxEntities;
-        c.radarPlayerIconOutlineEnabled = radarPlayerIconOutlineEnabled;
-        c.radarIconOutlineThickness = radarIconOutlineThickness;
-        c.radarIconSize = radarIconSize;
-        c.radarPlayerHighlightGhostSeconds = radarPlayerHighlightGhostSeconds;
-        c.waypointRenderDistance = waypointRenderDistance;
-        c.localWaypointsVisible = localWaypointsVisible;
-        c.mcaBackfillEnabled = mcaBackfillEnabled;
-        c.sharedWaypointsVisible = sharedWaypointsVisible;
-        c.sharedWaypointCrossDimensionVisibleIds =
-            sharedWaypointCrossDimensionVisibleIds == null
-                ? new LinkedHashSet<>()
-                : new LinkedHashSet<>(sharedWaypointCrossDimensionVisibleIds);
-        c.sharedWaypointCrossDimensionYById =
-            sharedWaypointCrossDimensionYById == null
-                ? new LinkedHashMap<>()
-                : new LinkedHashMap<>(sharedWaypointCrossDimensionYById);
-        c.radarEntityTypeVisibility = radarEntityTypeVisibility == null
-            ? new LinkedHashMap<>()
-            : new LinkedHashMap<>(radarEntityTypeVisibility);
-        c.hiddenSharedWaypointIds = hiddenSharedWaypointIds == null
-            ? new LinkedHashSet<>()
-            : new LinkedHashSet<>(hiddenSharedWaypointIds);
-        c.collapsedSharedWaypointGroupIds = collapsedSharedWaypointGroupIds == null
-            ? new LinkedHashSet<>()
-            : new LinkedHashSet<>(collapsedSharedWaypointGroupIds);
-        c.crossWorldWaypointsVisible = crossWorldWaypointsVisible;
-        c.crossWorldSeedObservations = crossWorldSeedObservations == null
-            ? new CrossWorldSeedObservations()
-            : crossWorldSeedObservations.copy();
-        c.waypointEdgeIndicatorsEnabled = waypointEdgeIndicatorsEnabled;
-        c.deathPointsKept = deathPointsKept;
-        c.waypointBeamsEnabled = waypointBeamsEnabled;
-        c.waypointLabelsEnabled = waypointLabelsEnabled;
-        c.waypointIconOpacity = waypointIconOpacity;
-        c.waypointHighlightDimOpacity = waypointHighlightDimOpacity;
-        c.highlightCrossDimensionVisible = highlightCrossDimensionVisible;
-        c.teleportCommand = teleportCommand;
-        c.teleportCloseMap = teleportCloseMap;
-        c.waypointListDefaultTab = waypointListDefaultTab;
-        c.waypointListDefaultDimension = waypointListDefaultDimension;
-        c.waypointLabelScalePercent = waypointLabelScalePercent;
-        c.waypointMapIconSize = waypointMapIconSize;
-        c.predictionEnabled = predictionEnabled;
-        c.predictionBackend = predictionBackend;
-        c.predictionNetworkSync = predictionNetworkSync;
-        c.predictionViewMode = predictionViewMode;
-        c.predictionShowStructures = predictionShowStructures;
-        c.predictionStructureIconHideZoom = predictionStructureIconHideZoom;
-        c.predictionStructureIconSize = predictionStructureIconSize;
-        c.predictionStructureBorderEnabled = predictionStructureBorderEnabled;
-        c.predictionStructureBorderThickness = predictionStructureBorderThickness;
-        c.predictionStructureCandidateBorderColor = predictionStructureCandidateBorderColor;
-        c.predictionStructureVerifiedBorderColor = predictionStructureVerifiedBorderColor;
-        c.predictionStructureVisibility = predictionStructureVisibility == null
-            ? new StructureVisibilityConfig()
-            : predictionStructureVisibility.copy();
-        c.predictionManualSeeds = predictionManualSeeds == null
-            ? new ManualSeedConfig()
-            : predictionManualSeeds.copy();
-        c.predictionDebounceMs = predictionDebounceMs;
-        c.updateCheckEnabled = updateCheckEnabled;
-        c.uiTransitionsEnabled = uiTransitionsEnabled;
-        c.uiTransitionSpeed = uiTransitionSpeed;
-        c.controlStyle = controlStyle;
-        c.unsupportedPlatformWarningDismissed = unsupportedPlatformWarningDismissed;
-        c.surveyReminderGameOpenMillis = surveyReminderGameOpenMillis;
-        c.surveyReminderNextPromptAtMillis = surveyReminderNextPromptAtMillis;
-        c.surveyReminderDismissed = surveyReminderDismissed;
-        return c;
+        final ConfluxConfig target = new ConfluxConfig();
+        for (final CopyField<?> field : COPY_FIELDS) {
+            field.copy(this, target);
+        }
+        return target;
     }
 
     public boolean isSharedWaypointCrossDimensionVisible(final UUID waypointId) {
