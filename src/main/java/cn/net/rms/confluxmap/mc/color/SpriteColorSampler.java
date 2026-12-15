@@ -65,9 +65,6 @@ public final class SpriteColorSampler {
     private final Random xaeroModelRandom = new Random(0L);
     //#endif
     private SampledMaterial[] cache = new SampledMaterial[4096];
-    private int resourceVersion;
-
-    public int resourceVersion() { return resourceVersion; }
     private int[] xaeroCache = new int[4096];
     private boolean[] xaeroCached = new boolean[4096];
 
@@ -77,7 +74,6 @@ public final class SpriteColorSampler {
 
     /** Resource-reload listener hook: the atlas is being restitched, every cached color is stale. */
     public void clearCache() {
-        resourceVersion++;
         cache = new SampledMaterial[4096];
         xaeroCache = new int[4096];
         xaeroCached = new boolean[4096];

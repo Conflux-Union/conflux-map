@@ -48,8 +48,6 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | Map photos | `confluxmap.config.map.photos` | — |
 | Map Quality | `confluxmap.config.map.quality` | — |
 | Show screenshots on map | `confluxmap.config.map.screenshots` | — |
-| Selection border color | `confluxmap.config.map.selection_border` | — |
-| Selection fill color | `confluxmap.config.map.selection_fill` | — |
 | Prediction and Blank Area Brightness | `confluxmap.config.map.unloaded_brightness` | 100% keeps the original brightness. 0% is fully dark. Real terrain stays at its original brightness. |
 | Void Color | `confluxmap.config.map.void_color` | — |
 | Show photos at waypoints | `confluxmap.config.map.waypoint_photos` | — |
@@ -61,11 +59,8 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | Show Minimap Annotations | `confluxmap.config.minimap.annotations` | — |
 | Background Opacity | `confluxmap.config.minimap.background_opacity` | — |
 | Minimap | `confluxmap.config.minimap.enabled` | — |
-| Follow world map 2.5D mode | `confluxmap.config.minimap.follow_relief` | — |
 | Avoid HUD Overlap | `confluxmap.config.minimap.hud_avoidance` | — |
-| 2.5D minimap quality | `confluxmap.config.minimap.light_rotation` | — |
 | Adjust Minimap Position... | `confluxmap.config.minimap.position` | — |
-| Use 2.5D on the minimap | `confluxmap.config.minimap.relief` | — |
 | Rotate With Player | `confluxmap.config.minimap.rotate` | — |
 | Shape | `confluxmap.config.minimap.shape` | Values: Circle, Square. |
 | Show Biome | `confluxmap.config.minimap.show_biome` | — |
@@ -150,27 +145,6 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | Show Friendly Mobs | `confluxmap.config.radar.show_passive` | — |
 | Show Player Names | `confluxmap.config.radar.show_player_names` | — |
 | Show Players | `confluxmap.config.radar.show_players` | — |
-
-## relief
-
-| Option | Key | Description |
-| --- | --- | --- |
-| HD range follows viewport | `confluxmap.config.relief.auto_range` | — |
-| Show caves at player height | `confluxmap.config.relief.caves` | — |
-| Open map in 2.5D | `confluxmap.config.relief.default` | — |
-| Full HD map from generated singleplayer chunks | `confluxmap.config.relief.fill_from_save` | — |
-| Fog over unknown terrain | `confluxmap.config.relief.fog` | — |
-| Only show explored cave passages | `confluxmap.config.relief.fog_of_war` | — |
-| GPU tile baking | `confluxmap.config.relief.gpu` | — |
-| Terrain outlines | `confluxmap.config.relief.outlines` | — |
-| Map quality | `confluxmap.config.relief.quality` | — |
-| Manual HD radius in chunks | `confluxmap.config.relief.radius` | Values: Turn off automatic range to set a fixed radius.. |
-| Lighting and shadows during rotation | `confluxmap.config.relief.rotation_lighting` | — |
-| Rounded exploration edges | `confluxmap.config.relief.rounded_fog` | — |
-| Save east-facing tiles | `confluxmap.config.relief.save_east` | — |
-| Save north-facing tiles | `confluxmap.config.relief.save_north` | — |
-| Save south-facing tiles | `confluxmap.config.relief.save_south` | — |
-| Save west-facing tiles | `confluxmap.config.relief.save_west` | — |
 
 ## waypoints
 

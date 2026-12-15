@@ -157,9 +157,9 @@ public final class SharedWaypointNetworking {
         if (!companion.sharedWaypointsEnabled()) {
             sessions.clearSubscriptions();
         }
-        // A paused live world still needs one final disabled status. Offline
-        // persistence retries have no world identity or connected recipients.
-        if (!companion.isEnabled() && companion.sharedWaypoints() == null) return;
+        if (!companion.isEnabled()) {
+            return;
+        }
         final SharedWaypointSessionHandler.Environment environment = environment(server);
         for (final ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
             if (sessions.isCompatible(player.getUuid())) {

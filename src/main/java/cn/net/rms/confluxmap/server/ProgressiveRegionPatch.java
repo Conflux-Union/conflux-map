@@ -666,9 +666,13 @@ final class ProgressiveRegionPatch implements ProgressiveTask {
                     () -> {
                         final long ioStartedNanos = System.nanoTime();
                         try {
-                            return WebSurfaceCache.scanWithCache(
-                                mcaScanner, disk, dimension, path, key.mcaX(), key.mcaZ(),
-                                key.sourceMcaMtimeMs(), lod, summarizer, null
+                            return mcaScanner.scan(
+                                path,
+                                key.mcaX(),
+                                key.mcaZ(),
+                                key.sourceMcaMtimeMs(),
+                                lod,
+                                summarizer
                             );
                         } finally {
                             recordIoSince(ioStartedNanos);

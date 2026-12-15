@@ -31,7 +31,6 @@ cd conflux-map
 | --- | --- |
 | `common/` | 与 Minecraft 解耦的领域代码：地图存储、瓦片合成、路径点、网络协议。纯 Java 16。 |
 | `src/` | Fabric 客户端与服务端实现，以 Minecraft 1.17.1 为基准编写，经预处理器生成所有其他版本。 |
-| `relief/` | 2.5D 渲染模块。`relief/java` 与 `relief/resources` 由 `common.gradle` 的 `prepareRelief` 任务按版本过滤后注入每个版本工程；`relief/test` 加入每个版本的测试源集，`versions/26.3/relief/gametest` 只在 26.3 编译。 |
 | `api/` | 实验性客户端 API 模块（见 [`docs/en/technical/api.md`](docs/en/technical/api.md)）。 |
 | `paper/` | 独立的 Paper 插件。 |
 | `versions/` | 每个受支持的 Minecraft 版本一个 Gradle 子工程。`versions/mainProject` 指明源版本；其余版本全部由 `src/` 生成。 |
@@ -50,9 +49,6 @@ cd conflux-map
 ./gradlew :1.17.1:check        # 单个版本的完整验证
 ./gradlew :1.17.1:runClient    # 开发客户端
 ./gradlew :1.17.1:runServer    # 开发服务端
-./gradlew :26.3:test           # 26.3 的共享模块、Fabric 与 relief（relief/test）测试
-./gradlew :26.3:compileGametestJava    # 编译仅在 26.3 存在的 relief GameTest
-./gradlew :26.3:runClientGameTest -PreliefSmoke    # 在真实客户端窗口中跑 2.5D 地图冒烟测试
 ```
 
 说明：
@@ -63,7 +59,7 @@ cd conflux-map
 ## 评审规则
 
 1. **`common/` 保持与 Minecraft 解耦。** 不得出现 Minecraft、Fabric、Bukkit、mixin、LWJGL 导入，也不得使用预处理器指令。平台访问属于 `src/main`（Fabric）或 `paper/`。
-2. **预处理器指令只属于 `src/main` 和 `relief/java`，两者机制不同。** `src/main` 走 ReplayMod 预处理器：支持 `//#if` / `//#elseif` / `//#else` / `//#endif` 和基于映射的改名。`relief/java` 走 `prepareRelief` 的逐行过滤：只识别 `//#if MC>=12104 … //#endif`（没有 `else`，不做改名），带 `//$$` 前缀的行在其所在的 `//#if` 块被选中时生效。其余版本工程由它们生成；不要编辑 `versions/*/build/` 下的任何内容。
+2. **预处理器指令只属于 `src/main`。** 其余版本工程由它生成；不要编辑 `versions/*/build/` 下的任何内容。
 3. **一份源码，多个版本。** 对 `src/main` 的改动会同时发布到所有受支持版本。请构建并测试你的改动可能影响的版本，尤其是涉及版本门控代码时。
 4. **`common/` 与 `api/` 按 Java 16 编译**——不要在那里使用更新的语言特性。
 5. **Mixins 在 `src/main/resources/confluxmap.mixins.json` 中统一注册**，构建时按版本展开（只替换 `java_version` 占位符）；没有需要同步的按版本副本。
@@ -78,7 +74,6 @@ cd conflux-map
 
 - 一般改动：`./gradlew :common:test`，加上你触及版本的测试。
 - Paper 改动：`./gradlew :paper:check`。
-- 2.5D（relief）改动：`./gradlew :26.3:test`；交互相关的 2.5D 冒烟测试用 `./gradlew :26.3:runClientGameTest -PreliefSmoke`（会打开真实的游戏窗口）。
 - 地图同步、预测或 native 相关改动：CI 会在 PR 上跑完整版本矩阵；本地尽量测试你能测的部分。
 
 native 集成测试在平台库无法初始化时会自动跳过——在不常见平台上跳过是预期行为，不算失败。行为变更应通过现有的公共入口附带针对性测试。

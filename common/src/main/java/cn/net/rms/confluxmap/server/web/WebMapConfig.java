@@ -8,8 +8,6 @@ public final class WebMapConfig {
     public String bindAddress = "127.0.0.1";
     public int port = 8123;
     public boolean allowInsecureRemote = false;
-    /** Browser-only, fixed north. Does not change which terrain the server shares. */
-    public volatile boolean allowRelief = false;
     public volatile boolean sharePlayers = false;
     public boolean sharedGateway = true;
     transient String gatewayToken;
@@ -22,14 +20,14 @@ public final class WebMapConfig {
     public volatile ImageMode waypointImageMode = ImageMode.APPROVAL;
     public volatile boolean allowPlayerSearch = false;
     public volatile boolean allowWaypointSearch = true;
-    public volatile String serverDisplayName = "";
+    public String serverDisplayName = "";
     public enum DefaultMode { AUTO, ALL, GENERATED }
     public volatile DefaultMode defaultMode = DefaultMode.AUTO;
-    public volatile String title = "Conflux Map";
+    public String title = "Conflux Map";
     public String favicon = "";
-    public volatile int maxConnections = 20;
-    public volatile int maxBytesPerSecondPerAddress = Proto.DEFAULT_MAX_BYTES_PER_SEC;
-    public volatile int minRequestIntervalMs = Proto.DEFAULT_MIN_REQ_INTERVAL_MS;
+    public int maxConnections = 20;
+    public int maxBytesPerSecondPerAddress = Proto.DEFAULT_MAX_BYTES_PER_SEC;
+    public int minRequestIntervalMs = Proto.DEFAULT_MIN_REQ_INTERVAL_MS;
 
     public void normalize() {
         if (bindAddress == null || bindAddress.isBlank()) {

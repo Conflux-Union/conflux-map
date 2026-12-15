@@ -13,30 +13,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Rasterizes immutable drawing snapshots into one bounded export-tile overlay. */
-public final class MapExportAnnotationRasterizer {
+final class MapExportAnnotationRasterizer {
     private static final double STROKE_WIDTH = AnnotationStyle.STROKE_WIDTH_PX;
     private static final double HALF_STROKE = STROKE_WIDTH / 2.0;
 
     private MapExportAnnotationRasterizer() {
     }
 
-    private record Layer(MapExportBounds bounds, double blocksPerPixel, List<Annotation> annotations) {}
-
-    static int[] rasterize(MapExportRequest request, int startX, int startY, int endX, int endY) {
-        return rasterize(new Layer(request.bounds(), request.resolution().blocksPerPixel(), request.annotations()),
-            startX, startY, endX, endY);
-    }
-
-    /** World-space overlay at fractional scale for projecting drawings onto visible 2.5D faces. */
-    public static int[] worldTile(List<Annotation> drawings, MapExportBounds bounds, double blocksPerPixel, int edge) {
-        if (edge <= 0 || !Double.isFinite(blocksPerPixel) || blocksPerPixel <= 0) {
-            throw new IllegalArgumentException("Invalid overlay resolution");
-        }
-        return rasterize(new Layer(bounds, blocksPerPixel, drawings), 0, 0, edge-1, edge-1);
-    }
-
-    private static int[] rasterize(
-        final Layer request,
+    static int[] rasterize(
+        final MapExportRequest request,
         final int startX,
         final int startY,
         final int endX,
@@ -63,13 +48,13 @@ public final class MapExportAnnotationRasterizer {
     }
 
     private static List<Annotation> visibleAnnotations(
-        final Layer request,
+        final MapExportRequest request,
         final int startX,
         final int startY,
         final int endX,
         final int endY
     ) {
-        final double blocksPerPixel = request.blocksPerPixel();
+        final double blocksPerPixel = request.resolution().blocksPerPixel();
         final double margin = STROKE_WIDTH * blocksPerPixel;
         final double worldMinX = request.bounds().minX() + startX * blocksPerPixel;
         final double worldMinZ = request.bounds().minZ() + startY * blocksPerPixel;
@@ -95,7 +80,7 @@ public final class MapExportAnnotationRasterizer {
         final int endY,
         final AnnotationGeometry geometry,
         final int color,
-        final Layer request
+        final MapExportRequest request
     ) {
         if (Argb.alpha(color) == 0) {
             return;
@@ -125,7 +110,7 @@ public final class MapExportAnnotationRasterizer {
         final int endY,
         final RectangleAnnotationGeometry rectangle,
         final int color,
-        final Layer request
+        final MapExportRequest request
     ) {
         final AnnotationPoint min = rectangle.min();
         final AnnotationPoint max = rectangle.max();
@@ -148,10 +133,10 @@ public final class MapExportAnnotationRasterizer {
         final int endY,
         final CircleAnnotationGeometry circle,
         final int color,
-        final Layer request
+        final MapExportRequest request
     ) {
         final PixelPoint center = project(circle.center(), request);
-        final double outerRadius = circle.radius() / request.blocksPerPixel();
+        final double outerRadius = circle.radius() / request.resolution().blocksPerPixel();
         if (outerRadius <= 0.0) {
             return;
         }
@@ -231,9 +216,9 @@ public final class MapExportAnnotationRasterizer {
 
     private static PixelPoint project(
         final AnnotationPoint point,
-        final Layer request
+        final MapExportRequest request
     ) {
-        final double blocksPerPixel = request.blocksPerPixel();
+        final double blocksPerPixel = request.resolution().blocksPerPixel();
         return new PixelPoint(
             (point.x() - request.bounds().minX()) / blocksPerPixel,
             (point.z() - request.bounds().minZ()) / blocksPerPixel

@@ -21,7 +21,7 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 
 /** Coordinate/resolution form and non-pausing progress screen for one PNG export. */
-class MapExportScreen extends ConfluxScreen {
+final class MapExportScreen extends ConfluxScreen {
     private static final Pattern INTEGER = Pattern.compile("-?[0-9]*");
     private static final int FIELD_WIDTH = 92;
     private static final int FIELD_HEIGHT = 20;
@@ -56,6 +56,7 @@ class MapExportScreen extends ConfluxScreen {
         this.resolution = initialResolution;
         this.exports = ConfluxMapClient.get().mapExportService();
         this.renderSnapshot = parent.createExportRequest(initialBounds, initialResolution);
+        this.submitted = exports.status().active();
     }
 
     @Override
@@ -65,32 +66,13 @@ class MapExportScreen extends ConfluxScreen {
 
     @Override
     protected void init() {
-        submitted |= status().active();
         rebuild();
     }
-
-    // The flat service and the 26.3 relief exporter share the form and the entire status flow.
-    MapExportStatus status() { return exports.status(); }
-    void cancelJob() { exports.cancel(); }
-    void startJob(MapExportRequest request) { exports.start(request); }
-    record ImageSize(int width, int height) {}
-    ImageSize imageSize(MapExportBounds selection, MapExportResolution quality) {
-        return new ImageSize(selection.pixelWidth(quality), selection.pixelHeight(quality));
-    }
-    boolean canSubmit() { return true; }
-    boolean angled() { return false; }
-    boolean editing() { return !submitted; }
-    MapExportResolution quality() { return resolution; }
-    MapExportRequest requestFor(MapExportBounds selected) {
-        var request = renderSnapshot.withSelection(selected, resolution);
-        return includeDrawings ? request : request.withAnnotations(List.of());
-    }
-    String invalidSizeKey() { return "confluxmap.screen.map_export.invalid_size"; }
 
     private void rebuild() {
         clearChildren();
         clearEnterAction();
-        final MapExportStatus status = status();
+        final MapExportStatus status = exports.status();
         renderedState = status.state();
         if (submitted || status.active()) {
             addStatusControls();
@@ -136,7 +118,6 @@ class MapExportScreen extends ConfluxScreen {
             ignored -> {
                 includeDrawings = !includeDrawings;
                 drawingsButton.setMessage(drawingsLabel());
-                refreshExportButton();
             }
         ));
         addDrawableChild(Widgets.button(
@@ -159,12 +140,12 @@ class MapExportScreen extends ConfluxScreen {
     }
 
     private void addStatusControls() {
-        final MapExportStatus status = status();
+        final MapExportStatus status = exports.status();
         if (status.active()) {
             addDrawableChild(Widgets.button(
                 width / 2 - 50, height - 32, 100, FIELD_HEIGHT,
                 Texts.translatable("confluxmap.screen.map_export.cancel"),
-                ignored -> cancelJob()
+                ignored -> exports.cancel()
             ));
             return;
         }
@@ -240,15 +221,18 @@ class MapExportScreen extends ConfluxScreen {
             return;
         }
         bounds = parsed;
-        MapExportRequest request = requestFor(bounds);
+        MapExportRequest request = renderSnapshot.withSelection(bounds, resolution);
+        if (!includeDrawings) {
+            request = request.withAnnotations(List.of());
+        }
         clipboardRequestedOutput = null;
         desktopActions.resetForExport();
-        startJob(request);
+        exports.start(request);
         submitted = true;
         rebuild();
     }
 
-    MapExportBounds parsedBounds() {
+    private MapExportBounds parsedBounds() {
         try {
             return MapExportBounds.between(
                 Integer.parseInt(firstXField.getText()),
@@ -271,9 +255,8 @@ class MapExportScreen extends ConfluxScreen {
             return;
         }
         try {
-            final ImageSize size = imageSize(parsed, resolution);
-            Math.multiplyExact((long)size.width() * size.height(), 4L);
-            exportButton.active = canSubmit();
+            Math.multiplyExact(parsed.pixelCount(resolution), 4L);
+            exportButton.active = true;
         } catch (final IllegalArgumentException | ArithmeticException e) {
             exportButton.active = false;
         }
@@ -312,7 +295,7 @@ class MapExportScreen extends ConfluxScreen {
             refreshExportButton();
             return;
         }
-        final MapExportStatus status = status();
+        final MapExportStatus status = exports.status();
         if (status.state() == MapExportStatus.State.COMPLETED
             && status.output() != null
             && !status.output().equals(clipboardRequestedOutput)) {
@@ -326,8 +309,8 @@ class MapExportScreen extends ConfluxScreen {
 
     @Override
     public void onClose() {
-        if (status().active()) {
-            cancelJob();
+        if (exports.status().active()) {
+            exports.cancel();
         }
         returnToMap();
     }
@@ -364,9 +347,8 @@ class MapExportScreen extends ConfluxScreen {
                 );
             } else {
                 try {
-                    final ImageSize dimensions = imageSize(parsed, resolution);
-                    final int pixelWidth = dimensions.width();
-                    final int pixelHeight = dimensions.height();
+                    final int pixelWidth = parsed.pixelWidth(resolution);
+                    final int pixelHeight = parsed.pixelHeight(resolution);
                     final String size = String.format(
                         Locale.ROOT,
                         "%d × %d px",
@@ -388,12 +370,12 @@ class MapExportScreen extends ConfluxScreen {
                         0xFFB8B8B8
                     );
                 } catch (final IllegalArgumentException | ArithmeticException ignored) {
-                    drawCentered(draw, Texts.translatable(invalidSizeKey()).getString(), 184, 0xFFFF7777);
+                    drawCentered(draw, Texts.translatable("confluxmap.screen.map_export.invalid_size").getString(), 184, 0xFFFF7777);
                 }
             }
             return;
         }
-        drawStatus(draw, status());
+        drawStatus(draw, exports.status());
     }
 
     private void drawStatus(final GuiDraw draw, final MapExportStatus status) {
@@ -468,7 +450,7 @@ class MapExportScreen extends ConfluxScreen {
         //#endif
     }
 
-    final void drawCentered(final GuiDraw draw, final String text, final int y, final int color) {
+    private void drawCentered(final GuiDraw draw, final String text, final int y, final int color) {
         draw.drawTextWithShadow(
             this.textRenderer,
             text,

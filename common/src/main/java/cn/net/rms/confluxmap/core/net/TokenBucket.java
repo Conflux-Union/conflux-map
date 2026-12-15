@@ -2,8 +2,8 @@ package cn.net.rms.confluxmap.core.net;
 
 /** Monotonic-time token bucket used for per-player bandwidth budgets. */
 public final class TokenBucket {
-    private long capacity;
-    private double refillPerNanosecond;
+    private final long capacity;
+    private final double refillPerNanosecond;
     private long tokens;
     private long lastNanos;
 
@@ -19,16 +19,6 @@ public final class TokenBucket {
         this.refillPerNanosecond = (double) refillPerSecond / 1_000_000_000d;
         this.tokens = capacity;
         this.lastNanos = nowNanos;
-    }
-
-    /** Keep existing credit, without granting another burst on each configuration change. */
-    public synchronized void resize(final long capacity, final long rate, final long nowNanos) {
-        if (capacity <= 0 || rate <= 0) throw new IllegalArgumentException("token bucket rates must be positive");
-        refill(nowNanos);
-        this.capacity = capacity;
-        refillPerNanosecond = (double) rate / 1_000_000_000d;
-        tokens = Math.min(capacity, tokens);
-        lastNanos = Math.max(lastNanos, nowNanos);
     }
 
     public synchronized boolean tryConsume(final long amount) {

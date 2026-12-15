@@ -260,27 +260,6 @@ final class MapExportRasterizerTest {
         assertEquals(0xFFF1C40F, argbAt(spool, 4, 2, 1));
     }
 
-    @Test
-    void reliefDrawingStraddlesNegativeTileSeamAtEveryExportQuality() {
-        var session = new SessionGuard.Session(7L, new WorldIdentity("server", "world"), DimensionId.OVERWORLD);
-        final int color = 0xffea35bc;
-        var line = annotation(session, 1L, new LineAnnotationGeometry(
-            new AnnotationPoint(0, 0), new AnnotationPoint(0, 128)), color);
-        for (var quality : MapExportResolution.values()) {
-            double scale = quality.blocksPerPixel() / 4.0;
-            int edge = 512 / quality.blocksPerPixel();
-            var left = MapExportAnnotationRasterizer.worldTile(
-                List.of(line), new MapExportBounds(-128, 0, -1, 127), scale, edge);
-            var right = MapExportAnnotationRasterizer.worldTile(
-                List.of(line), new MapExportBounds(0, 0, 127, 127), scale, edge);
-            int row = (edge / 2) * edge;
-            assertEquals(color, left[row + edge - 1]);
-            assertEquals(color, right[row]);
-            assertEquals(0, left[row + edge - 2]);
-            assertEquals(0, right[row + 1]);
-        }
-    }
-
     private static Annotation annotation(
         final SessionGuard.Session session,
         final long id,

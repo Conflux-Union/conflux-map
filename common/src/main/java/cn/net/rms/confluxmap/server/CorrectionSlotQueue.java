@@ -36,12 +36,7 @@ public final class CorrectionSlotQueue<K> {
         Supplier<EncodedResponse> immediateJob;
     }
 
-    private volatile int maxPending;
-
-    /** Lower limits throttle new work while existing results drain normally. */
-    public void setMaxPending(int limit) {
-        maxPending = Math.max(1, limit);
-    }
+    private final int maxPending;
     private final Executor workers;
     private final Map<K, JobSlot> queue = new LinkedHashMap<>();
 

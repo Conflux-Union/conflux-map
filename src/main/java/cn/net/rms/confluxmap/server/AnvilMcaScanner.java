@@ -62,7 +62,7 @@ public final class AnvilMcaScanner {
         final int lod,
         final ChunkSummarizer summarizer
     ) {
-        return scan(path, mcaX, mcaZ, sourceMcaMtimeMs, lod, null, summarizer, null, null);
+        return scan(path, mcaX, mcaZ, sourceMcaMtimeMs, lod, null, summarizer);
     }
 
     /** Parses only the requested crop while still reading the MCA location table once. */
@@ -79,25 +79,18 @@ public final class AnvilMcaScanner {
             || Math.floorDiv(slice.regionZ(), 2) != mcaZ) {
             throw new IllegalArgumentException("region slice does not belong to MCA");
         }
-        final Scan scan = scan(path, mcaX, mcaZ, sourceMcaMtimeMs, lod, slice, summarizer, null, null);
+        final Scan scan = scan(path, mcaX, mcaZ, sourceMcaMtimeMs, lod, slice, summarizer);
         return scan == null ? null : scan.region(slice.regionX(), slice.regionZ());
     }
 
-    @FunctionalInterface
-    interface ChunkFilter {
-        boolean include(int chunkX, int chunkZ);
-    }
-
-    Scan scan(
+    private Scan scan(
         final Path path,
         final int mcaX,
         final int mcaZ,
         final long sourceMcaMtimeMs,
         final int lod,
         final ChunkRegionSlice slice,
-        final ChunkSummarizer summarizer,
-        final ChunkFilter selected,
-        final SummaryCodec.SampledRegion[] cached
+        final ChunkSummarizer summarizer
     ) {
         final int sampleStride = 1 << lod;
         final SummaryCodec.SampledChunk[][] chunks = new SummaryCodec.SampledChunk[4][SummaryCodec.CHUNKS];
@@ -121,18 +114,6 @@ public final class AnvilMcaScanner {
                 if (slice != null && !contains(slice, mcaX, mcaZ, localX, localZ)) {
                     continue;
                 }
-                if (selected != null && !selected.include(mcaX * CHUNKS_PER_SIDE + localX, mcaZ * CHUNKS_PER_SIDE + localZ)) {
-                    continue;
-                }
-                final int regionIndex = (localZ >>> 4) * SUMMARY_REGIONS_PER_SIDE + (localX >>> 4);
-                final int regionChunkIndex = (localZ & 15) * 16 + (localX & 15);
-                if (cached != null && cached[regionIndex] != null) {
-                    var previous = cached[regionIndex].chunks()[regionChunkIndex];
-                    if (previous.generated()) {
-                        chunks[regionIndex][regionChunkIndex] = previous;
-                        continue;
-                    }
-                }
                 final SummaryCodec.SampledChunk summary = scanChunk(
                     file, fileSize, path.getParent(), mcaX, mcaZ, mcaChunkIndex,
                     location, lod, summarizer
@@ -140,6 +121,8 @@ public final class AnvilMcaScanner {
                 if (summary == null) {
                     continue;
                 }
+                final int regionIndex = (localZ >>> 4) * SUMMARY_REGIONS_PER_SIDE + (localX >>> 4);
+                final int regionChunkIndex = (localZ & 15) * 16 + (localX & 15);
                 chunks[regionIndex][regionChunkIndex] = summary;
             }
         } catch (final IOException e) {

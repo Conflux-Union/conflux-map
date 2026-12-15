@@ -63,25 +63,6 @@ class CompanionSessionTest {
     }
 
     @Test
-    void liveServerEditsCanAddAndRemoveRestrictionsWithoutRejoining() throws ProtoException {
-        final CompanionSession session = new CompanionSession();
-        session.onHelloSent();
-        session.onPolicy(policyWithCorrections(false));
-        session.onFeatureRestrictions((FeatureRestrictionsS2C) session.decodeInbound(MsgCodec.encode(
-            new FeatureRestrictionsS2C(true, false, true, false, "Local rules")
-        )));
-        assertFalse(session.minimapAllowed());
-        assertTrue(session.worldMapAllowed());
-        assertFalse(session.waypointsAllowed());
-        assertEquals("Local rules", session.restrictionMessage());
-        session.onFeatureRestrictions((FeatureRestrictionsS2C) session.decodeInbound(
-            MsgCodec.encode(FeatureRestrictionsS2C.none())));
-        assertTrue(session.minimapAllowed());
-        assertTrue(session.waypointsAllowed());
-        assertEquals("", session.restrictionMessage());
-    }
-
-    @Test
     void absentFeatureRestrictionsKeepEverythingAllowed() {
         final CompanionSession session = new CompanionSession();
         session.onHelloSent();

@@ -608,9 +608,6 @@ public final class ConfluxMapClient implements ClientModInitializer {
         clientMultiworldService.bindOpenMapKeyDisplayName(keybinds::openMapKeyDisplayName);
 
         ClientTickEvents.END_CLIENT_TICK.register(ignored -> customMarkerService.tick());
-        cn.net.rms.confluxmap.relief.ReliefSession.initialize();
-        ClientTickEvents.END_CLIENT_TICK.register(cn.net.rms.confluxmap.relief.ReliefSession::tick);
-        ClientLifecycleEvents.CLIENT_STOPPING.register(ignored -> cn.net.rms.confluxmap.relief.ReliefSession.close());
         api = new ConfluxMapApiImpl(
             ConfluxMapMod.getVersion(),
             gameBridge,
@@ -681,10 +678,6 @@ public final class ConfluxMapClient implements ClientModInitializer {
         api.shutdown();
         navigation.shutdown();
         executors.shutdown(5000L);
-    }
-
-    public SpriteColorSampler spriteColorSampler() {
-        return spriteColorSampler;
     }
 
     public ConfluxConfig config() {

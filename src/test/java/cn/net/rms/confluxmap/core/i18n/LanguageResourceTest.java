@@ -42,24 +42,6 @@ class LanguageResourceTest {
     private static final Pattern INACTIVE_BRANCH = Pattern.compile("(?m)^([ \\t]*)//\\$\\$ ?");
 
     @Test
-    void reliefCreditKeepsTheShortcutAndUnavailableReason() {
-        for (String locale : List.of("en_us", "zh_cn")) {
-            var lang = translations(locale);
-            String section = lang.get("confluxmap.screen.config.section.relief");
-            String template = lang.get("confluxmap.map.relief.tooltip");
-            for (String status : List.of("confluxmap.map.relief.title", "confluxmap.map.relief.unavailable")) {
-                String label = lang.get(status);
-                String tooltip = template.formatted(label);
-                assertTrue(tooltip.startsWith(label + "\n"), locale);
-                for (String name : List.of("Diorama", "Dara Adedeji")) {
-                    assertTrue(section.contains(name), locale);
-                    assertTrue(tooltip.contains(name), locale);
-                }
-            }
-        }
-    }
-
-    @Test
     void localesHaveMatchingKeysAndPlaceholders() {
         final Map<String, String> english = translations("en_us");
         final Map<String, String> chinese = translations("zh_cn");
@@ -355,10 +337,7 @@ class LanguageResourceTest {
             // Every version subproject declares an empty src/main/java, so the marker class is what
             // distinguishes the repository root from a version directory on the way up.
             if (Files.exists(candidate.resolve("cn/net/rms/confluxmap/ConfluxMapClient.java"))) {
-                // Include the renderer's in-game notifications as well as the relief screens.
-                return List.of(candidate, current.resolve("common/src/main/java"),
-                    current.resolve("relief/java/cn/net/rms/confluxmap/mc/ui"),
-                    current.resolve("relief/java/cn/net/rms/confluxmap/relief/render/gpu/GpuBakeCheck.java"));
+                return List.of(candidate, current.resolve("common/src/main/java"));
             }
             current = current.getParent();
         }

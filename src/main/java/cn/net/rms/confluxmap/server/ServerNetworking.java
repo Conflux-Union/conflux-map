@@ -67,8 +67,6 @@ public final class ServerNetworking {
     private final ConfluxMapCompanion companion;
     private final ConcurrentMap<UUID, Integer> malformedStrikes = new ConcurrentHashMap<>();
     private final Set<UUID> mutedPlayers = ConcurrentHashMap.newKeySet();
-    private final ConcurrentMap<UUID, HelloC2S> waitingForEnable = new ConcurrentHashMap<>();
-    private int fullSyncGeneration;
     private final ConcurrentMap<UUID, NegotiatedMapSync> peerSessions =
         new ConcurrentHashMap<>();
     /** Last BIOME_LANG answer time per player; one disk scan per interval is plenty. */
@@ -98,7 +96,6 @@ public final class ServerNetworking {
             malformedStrikes.remove(uuid);
             mutedPlayers.remove(uuid);
             peerSessions.remove(uuid);
-            waitingForEnable.remove(uuid);
             companion.chunkTimings().remove(uuid);
             biomeLangRequests.remove(uuid);
             final RegionSummaryService summaries = companion.summaries();
@@ -114,8 +111,6 @@ public final class ServerNetworking {
 
     /** Stops the full-sync scan worker; safe to call from server stop on any thread. */
     public void shutdown() {
-        waitingForEnable.clear();
-        peerSessions.clear();
         fullSyncWorker.shutdownNow();
     }
 
@@ -124,8 +119,8 @@ public final class ServerNetworking {
         final ServerPlayerEntity player,
         final byte[] payload
     ) {
-        if (!companion.isEnabled() && !server.isDedicated() && server.getServerPort() < 0) {
-            return; // Private integrated worlds do not use the remote companion channel.
+        if (!companion.isEnabled()) {
+            return;
         }
         if (mutedPlayers.contains(player.getUuid())) {
             return;
@@ -146,11 +141,6 @@ public final class ServerNetworking {
             final Message msg = session == null
                 ? MapSyncProtocol.decodeServerbound(payload)
                 : session.decodeInbound(payload);
-            if (!companion.isEnabled()) {
-                // Remember only the handshake, never map requests, for clients joining while paused.
-                if (msg instanceof final HelloC2S hello) waitingForEnable.put(player.getUuid(), hello);
-                return;
-            }
             if (msg instanceof final HelloC2S hello) {
                 handleHello(server, player, hello);
             } else if (msg instanceof final MapViewReqC2S req) {
@@ -280,7 +270,6 @@ public final class ServerNetworking {
             server.getSavePath(net.minecraft.util.WorldSavePath.ROOT), dimId
         );
         final int syncId = fullSyncSyncIds.incrementAndGet() & 0xFFFF;
-        final int generation = fullSyncGeneration;
         fullSyncWorker.execute(() -> {
             final RegionManifestScanner.ScanResult result;
             try {
@@ -301,9 +290,7 @@ public final class ServerNetworking {
                 RegionManifestScanner.paginate(result.regions());
             final int pageCount = Math.max(1, pages.size());
             server.execute(() -> {
-                if (player.isDisconnected() || generation != fullSyncGeneration
-                    || !companion.isEnabled() || !companion.config().fullSyncEnabled
-                    || !companion.config().shareCorrections || peerSessions.get(player.getUuid()) != session) {
+                if (player.isDisconnected()) {
                     return;
                 }
                 for (int i = 0; i < pageCount; i++) {
@@ -343,7 +330,6 @@ public final class ServerNetworking {
         );
         final NegotiatedMapSync session = handshake.session();
         final UUID playerId = player.getUuid();
-        waitingForEnable.remove(playerId);
         companion.summaries().remove(playerId);
         companion.chunkTimings().remove(playerId);
         final ChunkLoadStateService loadStates = companion.chunkLoadStates();
@@ -520,32 +506,8 @@ public final class ServerNetworking {
         }
     }
 
-    void refreshSessions(final MinecraftServer server, final String key) {
-        final ServerConfig config = companion.config();
-        final boolean stopSync = !companion.isEnabled() || !config.shareCorrections;
-        final boolean cancel = stopSync || (key.equals("fullSyncEnabled") && !config.fullSyncEnabled);
-        if (cancel) fullSyncGeneration++;
-        for (final var player : server.getPlayerManager().getPlayerList()) {
-            final UUID id = player.getUuid();
-            if (!PlayNetworking.canSendServer(player, CHANNEL)) continue;
-            final HelloC2S waiting = companion.isEnabled() ? waitingForEnable.remove(id) : null;
-            if (waiting != null) {
-                handleHello(server, player, waiting);
-                continue;
-            }
-            final NegotiatedMapSync session = peerSessions.get(id);
-            if (session == null) continue;
-            if (cancel) cancelFullSync(player);
-            if (stopSync && companion.summaries() != null) companion.summaries().remove(id);
-            // POLICY_UPDATE lacks dimension seed data. Re-send the negotiated policy,
-            // including zeroed descriptors on revocation, without reconnecting the player.
-            if (!key.equals("fullSyncEnabled")) send(player, buildPolicy(server, session));
-        }
-    }
-
     void broadcastSettings(final MinecraftServer server) {
         final ServerConfig config = companion.config();
-        final FeatureRestrictionsS2C restrictions = CompanionPolicy.configuredRestrictions(config);
         CompanionPolicy.forEachNegotiatedPolicyUpdate(
             server.getPlayerManager().getPlayerList(),
             ServerPlayerEntity::getUuid,
@@ -554,8 +516,6 @@ public final class ServerNetworking {
             CompanionPolicy.budgets(config),
             (player, session, update) -> {
                 if (PlayNetworking.canSendServer(player, CHANNEL)) {
-                    // A live update must also clear the last restriction without a reconnect.
-                    send(player, restrictions.isEmpty() ? FeatureRestrictionsS2C.none() : restrictions);
                     sendNegotiated(player, session, update);
                 }
             }

@@ -55,7 +55,6 @@ final class ConfluxMapCommands {
         CommandRegistrationCallback.EVENT.register((dispatcher, dedicated) -> dispatcher.register(
         //#endif
             literal("confluxmap")
-                .then(WebSurfaceCommands.node(companion).requires(requireOperator()))
                 .then(literal("waypoints")
                     .then(literal("list")
                         .executes(context -> list(companion, context.getSource(), 1))

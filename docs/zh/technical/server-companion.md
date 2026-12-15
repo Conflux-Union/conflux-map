@@ -73,7 +73,6 @@ title: 服务端组件(Fabric)
 | 选项 | 默认 | 说明 |
 |---|---|---|
 | `enableChat` | 关闭 | 显示网页聊天面板 |
-| `allowRelief` | 关闭 | 允许 Fabric 服务器的访客在网页上切换 2.5D 视图。关闭后，在线网页恢复平面视图 |
 | `showGameChat` | 开启 | 将游戏聊天转发到网页面板 |
 | `allowWebChat` | 关闭 | 允许浏览器向游戏发送消息 |
 | `allowPlayerSearch` | 关闭 | 网页中的玩家搜索 |
@@ -84,9 +83,7 @@ title: 服务端组件(Fabric)
 
 ### 游戏内服务端配置
 
-在 Fabric 的「设置 → 服务端配置」中，单人存档主人无需开启作弊即可编辑。多人服务器需要 OP 权限，且服务器须开启 `webMap.allowOperatorClientConfig`。在「网页地图」组开启「允许网页 2.5D 视图」即可向访客提供切换入口。网页地图服务本身有独立的开关。
-
-需要重启的设置单独分组。仅限文件修改的项目会列出 `config/confluxmap/server.json` 中的字段路径，服务端不会把这些值发给设置页。游戏端的 `minRequestIntervalMs` 和网页端的 `webMap.minRequestIntervalMs` 分别保存，网页请求采用两者中较长的间隔。
+管理员可在游戏内「设置 → 服务端配置」分类中编辑这些选项——开关、枚举与数值输入均显示当前实际值，同屏还可调整 `allowBiomeMap`、`shareChunkLoadState` 等地图同步选项。可在线生效的修改立即应用；其余选项会注明需要重启服务端，保存失败时自动恢复原值。
 
 ### 自定义网页标题与图标
 

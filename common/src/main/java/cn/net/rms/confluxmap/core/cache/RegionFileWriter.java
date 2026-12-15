@@ -12,8 +12,8 @@ import org.apache.logging.log4j.Logger;
 /**
  * Atomic region-file writer shared by the live session flush and the terrain
  * import: tmp file, encode, fsync, atomic move with a non-atomic fallback.
- * Writers encode and sync separate temporary files concurrently. Serialize just
- * the final rename because Windows can reject overlapping replacements of one target.
+ * The tmp name is unique per write, so two writers targeting the same file
+ * can never truncate each other's tmp or lose the move race.
  */
 public final class RegionFileWriter {
     private static final AtomicLong WRITE_SEQ = new AtomicLong();
@@ -64,7 +64,7 @@ public final class RegionFileWriter {
         }
     }
 
-    private static synchronized void move(final Path tmp, final Path file) throws IOException {
+    private static void move(final Path tmp, final Path file) throws IOException {
         try {
             Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (final AtomicMoveNotSupportedException e) {

@@ -35,7 +35,7 @@ final class MapLoadedRangeOverlay {
     }
 
     private ChunkLoadCoverage.Window window() {
-        return ChunkLoadCoverage.Window.covering(map.centerX, map.centerZ, map.groundWidth(), map.groundHeight(), map.scale);
+        return ChunkLoadCoverage.Window.covering(map.centerX, map.centerZ, map.width, map.height, map.scale);
     }
 
     private void refresh(final ChunkLoadCoverage.Window window) {
@@ -49,7 +49,7 @@ final class MapLoadedRangeOverlay {
         }
         if (map.predictionActive(layer, session, false)) {
             final int lod = map.currentLod();
-            final TileViewport tiles = TileViewport.covering(map.centerX, map.centerZ, map.groundWidth(), map.groundHeight(), map.scale, lod);
+            final TileViewport tiles = TileViewport.covering(map.centerX, map.centerZ, map.width, map.height, map.scale, lod);
             for (int z = tiles.minTileZ(); z <= tiles.maxTileZ(); z++) {
                 for (int x = tiles.minTileX(); x <= tiles.maxTileX(); x++) {
                     final var key = new TileKey(session.world(), session.dimension(), layer.cacheId(), lod, x, z);
@@ -89,9 +89,9 @@ final class MapLoadedRangeOverlay {
         final var window = window();
         if (coverage == null || !window.equals(coverage.window())) refresh(window);
         final Projection view = new Projection(
-            map.groundWidth() / 2.0 - map.centerX / map.scale,
-            map.groundHeight() / 2.0 - map.centerZ / map.scale,
-            16.0 * window.stride() / map.scale, map.groundWidth(), map.groundHeight()
+            map.width / 2.0 - map.centerX / map.scale,
+            map.height / 2.0 - map.centerZ / map.scale,
+            16.0 * window.stride() / map.scale, map.width, map.height
         );
         final List<ColoredRect> rects = new ArrayList<>();
         final int alpha = Math.round(255.0f * (100 - map.config.fullscreenUnloadedBrightnessPercent) / 100);
@@ -100,10 +100,7 @@ final class MapLoadedRangeOverlay {
             if (edges == null) edges = coverage.outline();
             appendOutlines(rects, view, window);
         }
-        matrices.push();
-        matrices.translate((map.width - view.width()) * .5f, (map.height - view.height()) * .5f, 0);
         GuiShapes.fillRects(matrices, rects);
-        matrices.pop();
     }
 
     private void appendDimmed(final List<ColoredRect> rects, final Projection view, final int color) {

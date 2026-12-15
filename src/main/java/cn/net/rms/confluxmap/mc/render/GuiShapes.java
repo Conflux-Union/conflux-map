@@ -589,13 +589,6 @@ public final class GuiShapes {
         final float radius,
         final int argbTint
     ) {
-        drawTexturedDisk(matrices, centerX, centerY, radius, argbTint, true);
-    }
-
-    /** Framebuffers start at the bottom. Uploaded map textures start at the top. */
-    static void drawTexturedDisk(MatrixStack matrices, float centerX, float centerY, float radius,
-                                 int argbTint, boolean framebuffer) {
-        float vRadius = framebuffer ? -.5f : .5f;
         final int revealedTint = reveal(argbTint);
         final boolean opaque = revealedTint == 0xFFFFFFFF;
         final float a = Argb.alpha(revealedTint) / 255f;
@@ -619,22 +612,22 @@ public final class GuiShapes {
         //$$         mesh.tintedVertex(model, centerX, centerY, 0, 0.5f, 0.5f, 1f, 1f, 1f, 1f);
         //$$         mesh.tintedVertex(
         //$$             model, centerX + cos1 * radius, centerY + sin1 * radius, 0,
-        //$$             0.5f + 0.5f * cos1, 0.5f + vRadius * sin1, 1f, 1f, 1f, 1f
+        //$$             0.5f + 0.5f * cos1, 0.5f - 0.5f * sin1, 1f, 1f, 1f, 1f
         //$$         );
         //$$         mesh.tintedVertex(
         //$$             model, centerX + cos0 * radius, centerY + sin0 * radius, 0,
-        //$$             0.5f + 0.5f * cos0, 0.5f + vRadius * sin0, 1f, 1f, 1f, 1f
+        //$$             0.5f + 0.5f * cos0, 0.5f - 0.5f * sin0, 1f, 1f, 1f, 1f
         //$$         );
         //$$         mesh.tintedVertex(model, centerX, centerY, 0, 0.5f, 0.5f, 1f, 1f, 1f, 1f);
         //$$     } else {
         //$$         mesh.tintedVertex(model, centerX, centerY, 0, 0.5f, 0.5f, r, g, b, a);
         //$$         mesh.tintedVertex(
         //$$             model, centerX + cos1 * radius, centerY + sin1 * radius, 0,
-        //$$             0.5f + 0.5f * cos1, 0.5f + vRadius * sin1, r, g, b, a
+        //$$             0.5f + 0.5f * cos1, 0.5f - 0.5f * sin1, r, g, b, a
         //$$         );
         //$$         mesh.tintedVertex(
         //$$             model, centerX + cos0 * radius, centerY + sin0 * radius, 0,
-        //$$             0.5f + 0.5f * cos0, 0.5f + vRadius * sin0, r, g, b, a
+        //$$             0.5f + 0.5f * cos0, 0.5f - 0.5f * sin0, r, g, b, a
         //$$         );
         //$$         mesh.tintedVertex(model, centerX, centerY, 0, 0.5f, 0.5f, r, g, b, a);
         //$$     }
@@ -651,7 +644,7 @@ public final class GuiShapes {
                 final float cos = (float) Math.cos(angle);
                 final float sin = (float) Math.sin(angle);
                 mesh.vertex(model, centerX + cos * radius, centerY + sin * radius, 0)
-                    .texture(0.5f + 0.5f * cos, 0.5f + vRadius * sin).next();
+                    .texture(0.5f + 0.5f * cos, 0.5f - 0.5f * sin).next();
             }
             mesh.draw();
         } else {
@@ -667,7 +660,7 @@ public final class GuiShapes {
                 final float sin = (float) Math.sin(angle);
                 mesh.tintedVertex(
                     model, centerX + cos * radius, centerY + sin * radius, 0,
-                    0.5f + 0.5f * cos, 0.5f + vRadius * sin, r, g, b, a
+                    0.5f + 0.5f * cos, 0.5f - 0.5f * sin, r, g, b, a
                 );
             }
             mesh.draw();

@@ -28,15 +28,7 @@ public final class WebMapGateway implements AutoCloseable {
             Executors.newSingleThreadScheduledExecutor(r -> daemon(r, "webmap-election"));
     private final ExecutorService workers =
             Executors.newCachedThreadPool(r -> daemon(r, "webmap-relay"));
-    private final WebMapServer.ConnectionLimit slots;
-
-    private static int slotCount(int connections) {
-        return Math.max(32, connections * 4);
-    }
-
-    void updateLimit(int connections) {
-        slots.resize(slotCount(connections));
-    }
+    private final Semaphore slots;
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean();
     private FileChannel lockChannel, agentLockChannel;
@@ -55,7 +47,7 @@ public final class WebMapGateway implements AutoCloseable {
         this.gameMode = gameMode;
         this.host = cfg.bindAddress;
         this.token = token;
-        slots = new WebMapServer.ConnectionLimit(slotCount(cfg.maxConnections));
+        slots = new Semaphore(Math.max(32, cfg.maxConnections * 4));
         String key =
                 Base64.getUrlEncoder()
                         .withoutPadding()
