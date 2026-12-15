@@ -890,47 +890,11 @@ public final class GpuMesher {
 			}
 			if (y == helper.rockLimit && y > limitY) {
 				// Rays still in the rock this far below the cut stop on the cut face, as the tracer's do.
-				for (int z = hi; z >= lo; z--) {
-					int i = z - zBase;
-					if (!hereRock[i]) {
-						continue;
-					}
-					if (hereOpen[i] && hereRockN[i] == RockRays.ALL) {
-						mesh.traceInstead = true;
-					} else if (hereOpen[i]) {
-						int n = RockRays.pieces(pieces, 0, true, FLOOR_LO, FLOOR_HI, hereRockU[i], hereRockN[i], y, z, cot, true);
-						for (int b = 0; b < n; b += 2) {
-							mesh.opaque.add(x, y, z, FLOOR, 0, 0, 0, fog ? UNKNOWN : CUT, pieces[b], pieces[b + 1]);
-						}
-					} else {
-						mesh.opaque.add(x, y, z, FLOOR, 0, 0, 0, fog ? UNKNOWN : CUT);
-					}
-					hereRock[i] = false;
-					hereRockN[i] = 0;
-				}
+				rockLimitFloor(x, y, lo, hi, hereOpen, hereRock, hereRockU, hereRockN);
 			}
 			if (y == limitY) {
 				// Rays still going: they end at the view's limit, on the cut face or the void.
-				for (int z = hi; z >= lo; z--) {
-					int i = z - zBase;
-					if (hereRock[i] || hereOpen[i]) {
-						int open = fog && hereFirstWater[i] != SEEN_WATER ? UNKNOWN : VOID;
-						if (hereRock[i] && hereOpen[i] && hereRockN[i] != RockRays.ALL) {
-							// Out of a smaller block both reach: the cut face for rays still in the rock, the void
-							// for the others.
-							int n = RockRays.pieces(pieces, 0, true, FLOOR_LO, FLOOR_HI, hereRockU[i], hereRockN[i], y, z, cot, true);
-							for (int b = 0; b < n; b += 2) {
-								mesh.opaque.add(x, y, z, FLOOR, 0, 0, 0, fog ? UNKNOWN : CUT, pieces[b], pieces[b + 1]);
-							}
-							n = RockRays.pieces(pieces, 0, true, FLOOR_LO, FLOOR_HI, hereRockU[i], hereRockN[i], y, z, cot, false);
-							for (int b = 0; b < n; b += 2) {
-								mesh.opaque.add(x, y, z, FLOOR, 0, 0, 0, open, pieces[b], pieces[b + 1]);
-							}
-						} else {
-							mesh.opaque.add(x, y, z, FLOOR, 0, 0, 0, hereRock[i] ? (fog ? UNKNOWN : CUT) : open);
-						}
-					}
-				}
+				limitFloor(x, y, lo, hi, hereOpen, hereRock, hereFirstWater, hereRockU, hereRockN);
 			}
 			boolean[] t = aboveOpen;
 			aboveOpen = hereOpen;
@@ -962,6 +926,71 @@ public final class GpuMesher {
 			this.fy1 = fy1;
 			this.fz0 = fz0;
 			this.fz1 = fz1;
+		}
+
+		/**
+		 * The floors of the row at {@link TileBaker#rockLimit}: rays still in the rock this far below
+		 * the cut stop on the cut face, as the tracer's do. Each cell that held rock is left without
+		 * it, for the row below.
+		 */
+		private void rockLimitFloor(int x, int y, int lo, int hi, boolean[] hereOpen, boolean[] hereRock, double[][] hereRockU, int[] hereRockN) {
+			Mesh mesh = this.mesh;
+			int zBase = this.zBase;
+			boolean fog = this.fog;
+			double cot = this.cot;
+			int[] pieces = this.pieces;
+			for (int z = hi; z >= lo; z--) {
+				int i = z - zBase;
+				if (!hereRock[i]) {
+					continue;
+				}
+				if (hereOpen[i] && hereRockN[i] == RockRays.ALL) {
+					mesh.traceInstead = true;
+				} else if (hereOpen[i]) {
+					int n = RockRays.pieces(pieces, 0, true, FLOOR_LO, FLOOR_HI, hereRockU[i], hereRockN[i], y, z, cot, true);
+					for (int b = 0; b < n; b += 2) {
+						mesh.opaque.add(x, y, z, FLOOR, 0, 0, 0, fog ? UNKNOWN : CUT, pieces[b], pieces[b + 1]);
+					}
+				} else {
+					mesh.opaque.add(x, y, z, FLOOR, 0, 0, 0, fog ? UNKNOWN : CUT);
+				}
+				hereRock[i] = false;
+				hereRockN[i] = 0;
+			}
+		}
+
+		/**
+		 * The floors of the row at the view's limit ({@link #limitY}): rays still going end there, on
+		 * the cut face where they are still in the rock and on the void where they aren't.
+		 */
+		private void limitFloor(
+			int x, int y, int lo, int hi, boolean[] hereOpen, boolean[] hereRock, byte[] hereFirstWater, double[][] hereRockU, int[] hereRockN
+		) {
+			Mesh mesh = this.mesh;
+			int zBase = this.zBase;
+			boolean fog = this.fog;
+			double cot = this.cot;
+			int[] pieces = this.pieces;
+			for (int z = hi; z >= lo; z--) {
+				int i = z - zBase;
+				if (hereRock[i] || hereOpen[i]) {
+					int open = fog && hereFirstWater[i] != SEEN_WATER ? UNKNOWN : VOID;
+					if (hereRock[i] && hereOpen[i] && hereRockN[i] != RockRays.ALL) {
+						// Out of a smaller block both reach: the cut face for rays still in the rock, the void
+						// for the others.
+						int n = RockRays.pieces(pieces, 0, true, FLOOR_LO, FLOOR_HI, hereRockU[i], hereRockN[i], y, z, cot, true);
+						for (int b = 0; b < n; b += 2) {
+							mesh.opaque.add(x, y, z, FLOOR, 0, 0, 0, fog ? UNKNOWN : CUT, pieces[b], pieces[b + 1]);
+						}
+						n = RockRays.pieces(pieces, 0, true, FLOOR_LO, FLOOR_HI, hereRockU[i], hereRockN[i], y, z, cot, false);
+						for (int b = 0; b < n; b += 2) {
+							mesh.opaque.add(x, y, z, FLOOR, 0, 0, 0, open, pieces[b], pieces[b + 1]);
+						}
+					} else {
+						mesh.opaque.add(x, y, z, FLOOR, 0, 0, 0, hereRock[i] ? (fog ? UNKNOWN : CUT) : open);
+					}
+				}
+			}
 		}
 
 		/**
