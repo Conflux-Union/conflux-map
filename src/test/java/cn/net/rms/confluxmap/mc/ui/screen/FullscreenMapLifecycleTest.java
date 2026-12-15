@@ -26,6 +26,19 @@ final class FullscreenMapLifecycleTest {
         final String viewer = source("src/main/java/cn/net/rms/confluxmap/mc/ui/screen/MapScreenshotOverlay.java");
         assertTrue(viewer.contains("map.openChildScreen(new Viewer(map, marker.shots()))"));
         assertTrue(viewer.contains("parent.releaseFromExternalClose();"));
+
+        assertTrue(map.contains("MapChildLifecycle.mapShown(this);"));
+        assertTrue(map.contains("MapChildLifecycle.prepareChild(this, child);"));
+        assertTrue(map.contains("MapChildLifecycle.mapClosed(this);"));
+        final String lifecycle = source(
+            "src/main/java/cn/net/rms/confluxmap/mc/ui/screen/MapChildLifecycle.java"
+        );
+        assertTrue(lifecycle.contains("MinecraftAccess.setScreenObserver"));
+        assertTrue(lifecycle.contains("releaseFromExternalClose()"));
+        final String access = source(
+            "src/main/java/cn/net/rms/confluxmap/compat/MinecraftAccess.java"
+        );
+        assertTrue(access.contains("screenObserver.accept(screen)"));
     }
 
     private static Path projectRoot() {

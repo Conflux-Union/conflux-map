@@ -484,6 +484,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (applyServerRestriction()) {
             return;
         }
+        MapChildLifecycle.mapShown(this);
         locationMenu.reset();
         // init() reruns on resize; announce the open event exactly once per screen life.
         if (!openAnnounced) {
@@ -1267,6 +1268,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     /** Opens a child screen that will return to this map without tearing down archived browser state. */
     void openChildScreen(final Screen child) {
         openingChildScreen = true;
+        MapChildLifecycle.prepareChild(this, child);
         MinecraftAccess.setScreen(MinecraftClient.getInstance(), child);
     }
 
@@ -1276,8 +1278,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
     }
 
-    /** Called if a child confirmation dialog is externally replaced without returning to this map. */
+    /** Called when the map or any descendant screen is externally replaced without returning. */
     void releaseFromExternalClose() {
+        coordinateJump = null;
         if (timeline != null) {
             timeline.finishConfirmDelete();
         }
@@ -1335,6 +1338,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     private void detachMapScreen() {
+        MapChildLifecycle.mapClosed(this);
         screenshotOverlay.clear();
         waypointPhotoOverlay.clear();
         waypointHover.clear();
