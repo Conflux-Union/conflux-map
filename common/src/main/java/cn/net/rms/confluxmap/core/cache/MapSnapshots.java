@@ -49,11 +49,15 @@ final class MapSnapshots {
     List<Long> list() throws IOException {
         if (Files.notExists(directory)) return List.of();
         cleanupOrphans();
+        return timestampDirectories();
+    }
+
+    private List<Long> timestampDirectories() throws IOException {
         try (Stream<Path> paths = Files.list(directory)) {
             return paths.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
-                .map(path -> path.getFileName().toString())
-                .filter(name -> name.matches("[1-9][0-9]{0,17}"))
-                .map(Long::valueOf).sorted().toList();
+                .map(path -> parseTimestamp(path.getFileName().toString()))
+                .filter(java.util.Objects::nonNull)
+                .sorted().toList();
         }
     }
 
@@ -66,14 +70,7 @@ final class MapSnapshots {
             if (Files.exists(source)) {
                 copyRegionTree(source, staging);
             }
-            long timestamp = Math.max(1L, requestedTimestamp);
-            final long newest = newestSnapshotTimestamp();
-            if (newest >= timestamp) {
-                timestamp = newest + 1L;
-            }
-            while (Files.exists(at(timestamp))) {
-                timestamp++;
-            }
+            final long timestamp = nextSnapshotTimestamp(requestedTimestamp);
             AtomicFiles.moveAtomicOrPlain(staging, at(timestamp));
             return timestamp;
         } catch (final Throwable failure) {
@@ -137,27 +134,42 @@ final class MapSnapshots {
         return name.contains(".cfr.tmp") || name.endsWith(".tmp");
     }
 
-    private long newestSnapshotTimestamp() throws IOException {
-        long newest = Long.MIN_VALUE;
-        if (Files.isDirectory(directory)) {
-            try (Stream<Path> paths = Files.list(directory)) {
-                for (final Path path : (Iterable<Path>) paths::iterator) {
-                    if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
-                        continue;
-                    }
-                    final String name = path.getFileName().toString();
-                    if (!name.matches("[1-9][0-9]{0,17}")) {
-                        continue;
-                    }
-                    try {
-                        newest = Math.max(newest, Long.parseLong(name));
-                    } catch (final NumberFormatException ignored) {
-                        // Matches extreme numeric names that cannot be a timestamp; skip them.
-                    }
+    private long nextSnapshotTimestamp(final long requestedTimestamp) throws IOException {
+        final List<Long> existing = timestampDirectories();
+        long timestamp = Math.max(1L, requestedTimestamp);
+        if (!existing.isEmpty()) {
+            final long newest = existing.get(existing.size() - 1);
+            if (newest >= timestamp) {
+                if (newest == Long.MAX_VALUE) {
+                    throw new IOException("snapshot timestamp space exhausted");
                 }
+                timestamp = newest + 1L;
             }
         }
-        return newest;
+        while (Files.exists(at(timestamp))) {
+            if (timestamp == Long.MAX_VALUE) {
+                throw new IOException("snapshot timestamp space exhausted");
+            }
+            timestamp++;
+        }
+        return timestamp;
+    }
+
+    /** A canonical positive long directory name; non-canonical or out-of-range names are ignored. */
+    private static Long parseTimestamp(final String name) {
+        if (name == null || name.isEmpty() || name.charAt(0) == '0') {
+            return null;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            if (name.charAt(i) < '0' || name.charAt(i) > '9') {
+                return null;
+            }
+        }
+        try {
+            return Long.parseLong(name);
+        } catch (final NumberFormatException outOfRange) {
+            return null;
+        }
     }
 
     void delete(final long timestamp) throws IOException {
