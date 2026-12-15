@@ -15,6 +15,9 @@ import com.google.gson.JsonObject;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.zip.ZipFile;
@@ -32,6 +35,28 @@ class MapCacheBackupTest {
 
     private static Waypoint point(String name, DimensionId dimension, Waypoint.Type type) {
         return new Waypoint(UUID.randomUUID(),name,dimension,1,2,3,0,name,true,false,type,123);
+    }
+
+    @Test void exportsInTheSameMillisecondKeepEveryArchive(@TempDir Path temp) throws Exception {
+        var clock = Clock.fixed(Instant.parse("2026-01-02T03:04:05.006Z"), ZoneOffset.UTC);
+        var backup = new MapCacheBackup(temp.resolve("cache"), clock);
+        var catalog = backup.scan(SKY, null, new ConfluxConfig(), () -> false);
+        var settings = new MapCacheBackup.Selection(Set.of(), false, false, false, false, false, false, true);
+        var first = backup.write(temp, catalog, settings, () -> false, (n, t) -> {});
+        byte[] original = Files.readAllBytes(first.path());
+        var second = backup.write(temp, catalog, settings, () -> false, (n, t) -> {});
+        var third = backup.write(temp, catalog, settings, () -> false, (n, t) -> {});
+        assertEquals(3, Set.of(first.path(), second.path(), third.path()).size());
+        assertArrayEquals(original, Files.readAllBytes(first.path()));
+        for (var result : List.of(first, second, third)) {
+            try (var zip = new ZipFile(result.path().toFile())) {
+                assertNotNull(zip.getEntry("manifest.json"));
+                assertNotNull(zip.getEntry(SETTINGS));
+            }
+        }
+        try (var paths = Files.list(temp)) {
+            assertTrue(paths.noneMatch(path -> path.toString().endsWith(".part")));
+        }
     }
 
     @Test void exactSelectionAndZipContents(@TempDir Path temp) throws Exception {

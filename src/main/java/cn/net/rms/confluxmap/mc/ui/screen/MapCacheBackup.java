@@ -11,8 +11,10 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -31,8 +33,14 @@ final class MapCacheBackup {
     private static final List<String> LAYERS = Arrays.stream(MapLayer.Type.values())
         .filter(MapLayer.Type::persistent).map(type -> new MapLayer(type, 0).cacheId()).toList();
     private final Path root;
+    private final Clock clock;
 
-    MapCacheBackup(Path root) { this.root = root; }
+    MapCacheBackup(Path root) { this(root, Clock.systemDefaultZone()); }
+
+    MapCacheBackup(Path root, Clock clock) {
+        this.root = root;
+        this.clock = clock;
+    }
 
     enum Kind { FLAT, FLAT_CAVE, RENDER, CAVE, EXPLORATION, PROGRESS, WAYPOINTS, SETTINGS }
 
@@ -248,11 +256,23 @@ final class MapCacheBackup {
                 }
             }
             if (cancelled.getAsBoolean()) throw new CancellationException();
-            String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"));
+            String stamp = LocalDateTime.now(clock).format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"));
             long bytes = Files.size(temp);
-            return new Result(Files.move(temp, output.resolve("map-cache-" + stamp + ".zip")), bytes);
+            return new Result(publish(temp, "map-cache-" + stamp), bytes);
         } finally {
             Files.deleteIfExists(temp);
+        }
+    }
+
+    // Serialize only the final rename. A timestamp can be shared by multiple completed exports.
+    private static synchronized Path publish(Path temp, String name) throws IOException {
+        Path target = temp.resolveSibling(name + ".zip");
+        for (long suffix = 1; ; suffix++) {
+            try {
+                return Files.move(temp, target);
+            } catch (FileAlreadyExistsException collision) {
+                target = temp.resolveSibling(name + "-" + suffix + ".zip");
+            }
         }
     }
 
