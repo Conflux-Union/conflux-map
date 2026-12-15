@@ -50,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -136,7 +137,7 @@ public final class RegionSummaryService {
     ) {
     }
 
-    private record RegionPageKey(
+    record RegionPageKey(
         ServerWorld world,
         int lod,
         ChunkRegionSlice slice,
@@ -153,7 +154,7 @@ public final class RegionSummaryService {
     private record PixelWindow(int minX, int minZ, int maxX, int maxZ) {
     }
 
-    private record RegionPageResult(
+    record RegionPageResult(
         int mode,
         long revision,
         byte[] body,
@@ -192,7 +193,10 @@ public final class RegionSummaryService {
         }
     }
 
-    private static final class RegionPageTask {
+    private static final class RegionSourceChangedException extends RuntimeException {
+    }
+
+    static final class RegionPageTask {
         final CompletableFuture<RegionPageResult> future;
         long lastRequestedAtNanos;
 
@@ -803,15 +807,27 @@ public final class RegionSummaryService {
             }
             task = existing;
         }
+        return pollRegionPage(
+            regionPageTasks, key, task, job.dimIndex(),
+            result -> regionPageCurrent(world, key.slice(), result)
+        );
+    }
+
+    static RegionPageResult pollRegionPage(
+        final Map<RegionPageKey, RegionPageTask> tasks,
+        final RegionPageKey key,
+        final RegionPageTask task,
+        final int dimIndex,
+        final Predicate<RegionPageResult> current
+    ) {
         if (!task.future.isDone()) {
             return null;
         }
         try {
             final RegionPageResult result = task.future.join();
-            if (result.mode() != Proto.PATCH_MODE_UNAVAILABLE
-                && !regionPageCurrent(world, key.slice(), result)) {
-                synchronized (regionPageTasks) {
-                    regionPageTasks.remove(key, task);
+            if (result.mode() != Proto.PATCH_MODE_UNAVAILABLE && !current.test(result)) {
+                synchronized (tasks) {
+                    tasks.remove(key, task);
                 }
                 return null;
             }
@@ -819,16 +835,22 @@ public final class RegionSummaryService {
         } catch (final CompletionException | java.util.concurrent.CancellationException e) {
             final Throwable cause = e instanceof CompletionException && e.getCause() != null
                 ? e.getCause() : e;
+            if (cause instanceof RegionSourceChangedException) {
+                // Keep the queued request pending so the next poll can build from the new source.
+                synchronized (tasks) {
+                    tasks.remove(key, task);
+                }
+                return null;
+            }
             ConfluxMapMod.LOGGER.warn(
                 "[ConfluxMap] companion: failed to build region page dim {} region {},{} lod {} ({})",
-                job.dimIndex(), job.request().regionX(), job.request().regionZ(),
-                job.lod(), cause.toString()
+                dimIndex, key.slice().regionX(), key.slice().regionZ(), key.lod(), cause.toString()
             );
             // Cache the bounded degraded result so a deterministic failure is not rebuilt on
             // every poll and cannot starve later region requests in the player's queue.
             final RegionPageResult degraded = unavailableRegionResult();
-            synchronized (regionPageTasks) {
-                regionPageTasks.put(key, new RegionPageTask(
+            synchronized (tasks) {
+                tasks.put(key, new RegionPageTask(
                     CompletableFuture.completedFuture(degraded), task.lastRequestedAtNanos
                 ));
             }
@@ -921,13 +943,20 @@ public final class RegionSummaryService {
         final long liveEpochAfter = liveChunks.regionEpoch(
             dimension, slice.regionX(), slice.regionZ()
         );
-        if (mtimeBefore != mtimeAfter || liveEpochBefore != liveEpochAfter) {
-            throw new IllegalStateException("region source changed during page build");
-        }
+        requireUnchangedRegionSource(mtimeBefore, mtimeAfter, liveEpochBefore, liveEpochAfter);
         return new RegionPageResult(
             built.mode(), built.revision(), built.body(), mtimeAfter, liveEpochAfter,
             work.snapshot(), baselineTask.workSnapshot()
         );
+    }
+
+    static void requireUnchangedRegionSource(
+        final long mtimeBefore, final long mtimeAfter,
+        final long liveEpochBefore, final long liveEpochAfter
+    ) {
+        if (mtimeBefore != mtimeAfter || liveEpochBefore != liveEpochAfter) {
+            throw new RegionSourceChangedException();
+        }
     }
 
     private boolean regionPageCurrent(
