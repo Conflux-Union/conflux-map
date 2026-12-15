@@ -324,11 +324,28 @@ public final class ConfluxMapClient implements ClientModInitializer {
             new NamespaceAdoption.Store(travelRoot, ".json"),
             new NamespaceAdoption.Store(portalRoot, ".json")
         );
-        sessionTracker.bindNamespaceAdopter(identity -> {
+        sessionTracker.bindAsyncNamespaceAdopter(identity -> {
             final String legacyWorldId = companionSession.companionWorldId();
-            NamespaceAdoption.adopt(adoptableStores, identity, legacyWorldId, ConfluxMapMod.LOGGER);
-            waypointMediaService.adoptNamespace(identity, legacyWorldId, ConfluxMapMod.LOGGER);
-            mapScreenshotIndex.adoptNamespace(identity, legacyWorldId);
+            if (legacyWorldId == null || legacyWorldId.equals(identity.worldId())) {
+                return java.util.concurrent.CompletableFuture.completedFuture(null);
+            }
+            final RegionCacheService cache = regionCache;
+            final java.util.concurrent.CompletableFuture<Void> cacheMove = cache != null
+                ? cache.adoptNamespace(identity, legacyWorldId, adoptableStores, ConfluxMapMod.LOGGER)
+                : java.util.concurrent.CompletableFuture.completedFuture(null);
+            final java.util.concurrent.CompletableFuture<Void> mediaMove =
+                waypointMediaService.adoptNamespaceAsync(identity, legacyWorldId, ConfluxMapMod.LOGGER);
+            final java.util.concurrent.CompletableFuture<Void> screenshotMove =
+                mapScreenshotIndex.adoptNamespaceAsync(identity, legacyWorldId);
+            return java.util.concurrent.CompletableFuture.allOf(cacheMove, mediaMove, screenshotMove)
+                .handle((ignored, error) -> {
+                    if (error != null) {
+                        ConfluxMapMod.LOGGER.warn(
+                            "Could not complete namespace adoption for {}; starting session anyway", identity, error
+                        );
+                    }
+                    return null;
+                });
         });
         mapWorlds = new MapWorldService();
         daylightModel = new DaylightModel();

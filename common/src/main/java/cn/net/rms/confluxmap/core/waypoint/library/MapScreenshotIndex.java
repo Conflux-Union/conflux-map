@@ -102,25 +102,40 @@ public final class MapScreenshotIndex {
 
     /** Moves the old world scope once, preserving a destination that already has its own history. */
     public void adoptNamespace(WorldIdentity world, String legacyWorldId) {
-        if (legacyWorldId == null || legacyWorldId.equals(world.worldId())) return;
+        adoptNamespaceAsync(world, legacyWorldId);
+    }
+
+    /** Completion-visible variant so a new session is not bound before the move finishes. */
+    public CompletableFuture<Void> adoptNamespaceAsync(WorldIdentity world, String legacyWorldId) {
+        if (legacyWorldId == null || legacyWorldId.equals(world.worldId())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        final CompletableFuture<Void> done = new CompletableFuture<>();
         io.execute(() -> {
-            if (!writable || all.stream().anyMatch(shot -> matchesWorld(shot, world.serverId(), world.worldId()))) return;
-            final List<Shot> next = new ArrayList<>(all.size());
-            boolean moved = false;
-            for (Shot shot : all) {
-                if (matchesWorld(shot, world.serverId(), legacyWorldId)) {
-                    final Location old = shot.location();
-                    final Scope scope = new Scope(world.serverId(), world.worldId(), old.scope().dimension());
-                    next.add(new Shot(new Location(scope, old.x(), old.y(), old.z()), shot.file(), shot.capturedAt(), shot.rotation()));
-                    moved = true;
-                } else {
-                    next.add(shot);
+            try {
+                if (writable && all.stream().noneMatch(shot -> matchesWorld(shot, world.serverId(), world.worldId()))) {
+                    final List<Shot> next = new ArrayList<>(all.size());
+                    boolean moved = false;
+                    for (Shot shot : all) {
+                        if (matchesWorld(shot, world.serverId(), legacyWorldId)) {
+                            final Location old = shot.location();
+                            final Scope scope = new Scope(world.serverId(), world.worldId(), old.scope().dimension());
+                            next.add(new Shot(new Location(scope, old.x(), old.y(), old.z()), shot.file(), shot.capturedAt(), shot.rotation()));
+                            moved = true;
+                        } else {
+                            next.add(shot);
+                        }
+                    }
+                    if (moved) {
+                        try { write(next); }
+                        catch (IOException error) { logger.warn("Could not adopt screenshot locations for {}", world, error); }
+                    }
                 }
+            } finally {
+                done.complete(null);
             }
-            if (!moved) return;
-            try { write(next); }
-            catch (IOException error) { logger.warn("Could not adopt screenshot locations for {}", world, error); }
         });
+        return done;
     }
 
     private static boolean matchesWorld(Shot shot, String server, String world) {

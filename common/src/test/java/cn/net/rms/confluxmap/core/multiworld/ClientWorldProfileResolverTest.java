@@ -323,4 +323,20 @@ class ClientWorldProfileResolverTest {
             Map.of("brand", brand, "commands", commands, "dimensions", dimensions)
         );
     }
+
+    @Test
+    void selectVelocityServerPreservesACustomDisplayName() {
+        final ClientWorldProfileResolver resolver = resolver();
+        final ClientWorldObservation observation = observation(11L, "survival");
+        final ClientWorldProfile profile = resolver.resolve(SERVER, observation).profile();
+        resolver.rename(SERVER, profile.id(), "Custom Home");
+
+        final ClientWorldResolution selected = resolver.selectVelocityServer(
+            SERVER, profile.id(), "survival", observation
+        );
+
+        assertEquals(profile.id(), selected.profile().id());
+        assertEquals("Custom Home", selected.profile().displayName());
+        assertEquals("survival", selected.profile().velocityServerName().orElseThrow());
+    }
 }

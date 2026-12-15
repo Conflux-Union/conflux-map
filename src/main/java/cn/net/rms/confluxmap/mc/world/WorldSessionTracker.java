@@ -12,7 +12,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ServerInfo;
@@ -41,7 +43,11 @@ public final class WorldSessionTracker {
     private String observedCompanionWorldId;
     private String observedCompanionInstanceId;
     private String canonicalAddress;
-    private Consumer<WorldIdentity> namespaceAdopter = identity -> { };
+    private Function<WorldIdentity, CompletableFuture<Void>> namespaceAdopter =
+        identity -> CompletableFuture.completedFuture(null);
+    private WorldIdentity pendingAdoptionWorld;
+    private DimensionId pendingAdoptionDimension;
+    private CompletableFuture<Void> pendingAdoption;
 
     public WorldSessionTracker(final SessionGuard guard, final CompanionSession companion) {
         this(guard, companion, null, null);
@@ -86,6 +92,15 @@ public final class WorldSessionTracker {
      * its directory the moment the session begins.
      */
     public void bindNamespaceAdopter(final Consumer<WorldIdentity> adopter) {
+        Objects.requireNonNull(adopter, "adopter");
+        this.namespaceAdopter = identity -> {
+            adopter.accept(identity);
+            return CompletableFuture.completedFuture(null);
+        };
+    }
+
+    /** Async variant: the new session starts only after the returned future completes. */
+    public void bindAsyncNamespaceAdopter(final Function<WorldIdentity, CompletableFuture<Void>> adopter) {
         this.namespaceAdopter = Objects.requireNonNull(adopter, "adopter");
     }
 
@@ -121,6 +136,9 @@ public final class WorldSessionTracker {
     void updateSession(final Optional<WorldIdentity> resolved, final DimensionId dimension) {
         final SessionGuard.Session current = guard.current();
         if (resolved.isEmpty()) {
+            pendingAdoption = null;
+            pendingAdoptionWorld = null;
+            pendingAdoptionDimension = null;
             if (current.active()) {
                 endSession();
                 ConfluxMapMod.LOGGER.info(
@@ -131,29 +149,89 @@ public final class WorldSessionTracker {
             return;
         }
         final WorldIdentity fresh = resolved.get();
+        if (pendingAdoption != null) {
+            if (!fresh.equals(pendingAdoptionWorld)) {
+                pendingAdoption = null;
+                pendingAdoptionWorld = null;
+                pendingAdoptionDimension = null;
+            } else if (!pendingAdoption.isDone()) {
+                pendingAdoptionDimension = dimension;
+                return;
+            } else {
+                final CompletableFuture<Void> completed = pendingAdoption;
+                pendingAdoption = null;
+                pendingAdoptionWorld = null;
+                pendingAdoptionDimension = null;
+                completed.exceptionally(error -> {
+                    ConfluxMapMod.LOGGER.warn("Namespace adoption failed; starting session anyway", error);
+                    return null;
+                });
+                beginNotifiedSession(fresh, dimension, false);
+                return;
+            }
+        }
         if (!current.active()) {
-            namespaceAdopter.accept(fresh);
-            final SessionGuard.Session session = guard.begin(fresh, dimension);
+            beginAfterAdoption(fresh, dimension, false);
+        } else if (!current.dimension().equals(dimension) || !current.world().equals(fresh)) {
+            if (!current.world().equals(fresh)) {
+                // Flush and detach the outgoing session under the old namespace before moving it;
+                // the new session waits for the async move instead of blocking the main thread.
+                endSession();
+                beginAfterAdoption(fresh, dimension, true);
+            } else {
+                final SessionGuard.Session session = guard.begin(fresh, dimension);
+                ConfluxMapMod.LOGGER.info("Map session dimension change: {} (token {})", dimension, session.token());
+                notifyListeners(session);
+            }
+        }
+    }
+
+    private void beginAfterAdoption(
+        final WorldIdentity fresh,
+        final DimensionId dimension,
+        final boolean identityChange
+    ) {
+        final CompletableFuture<Void> adoption;
+        try {
+            adoption = namespaceAdopter.apply(fresh);
+        } catch (final RuntimeException failure) {
+            ConfluxMapMod.LOGGER.warn("Namespace adoption failed; starting session anyway", failure);
+            beginNotifiedSession(fresh, dimension, identityChange);
+            return;
+        }
+        if (adoption == null || adoption.isDone()) {
+            if (adoption != null) {
+                adoption.exceptionally(error -> {
+                    ConfluxMapMod.LOGGER.warn("Namespace adoption failed; starting session anyway", error);
+                    return null;
+                });
+            }
+            beginNotifiedSession(fresh, dimension, identityChange);
+            return;
+        }
+        pendingAdoption = adoption;
+        pendingAdoptionWorld = fresh;
+        pendingAdoptionDimension = dimension;
+    }
+
+    private void beginNotifiedSession(
+        final WorldIdentity fresh,
+        final DimensionId dimension,
+        final boolean identityChange
+    ) {
+        final SessionGuard.Session session = guard.begin(fresh, dimension);
+        if (identityChange) {
+            ConfluxMapMod.LOGGER.info(
+                "Map session identity change: {}/{} in {} (token {})",
+                session.world().serverId(), session.world().worldId(), dimension, session.token()
+            );
+        } else {
             ConfluxMapMod.LOGGER.info(
                 "Map session started: {}/{} in {} (token {})",
                 session.world().serverId(), session.world().worldId(), dimension, session.token()
             );
-            notifyListeners(session);
-        } else if (!current.dimension().equals(dimension) || !current.world().equals(fresh)) {
-            if (!current.world().equals(fresh)) {
-                namespaceAdopter.accept(fresh);
-            }
-            final SessionGuard.Session session = guard.begin(fresh, dimension);
-            if (!current.dimension().equals(dimension) && current.world().equals(fresh)) {
-                ConfluxMapMod.LOGGER.info("Map session dimension change: {} (token {})", dimension, session.token());
-            } else {
-                ConfluxMapMod.LOGGER.info(
-                    "Map session identity change: {}/{} in {} (token {})",
-                    session.world().serverId(), session.world().worldId(), dimension, session.token()
-                );
-            }
-            notifyListeners(session);
         }
+        notifyListeners(session);
     }
 
     private void notifyListeners(final SessionGuard.Session session) {

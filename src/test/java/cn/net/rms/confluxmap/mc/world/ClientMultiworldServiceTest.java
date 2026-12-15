@@ -412,4 +412,80 @@ class ClientMultiworldServiceTest {
         final AtomicLong value = new AtomicLong(1L);
         return () -> new UUID(0L, value.getAndIncrement());
     }
+
+    @Test
+    void repeatedResolveDoesNotBypassPendingVelocityAndSelectionKeepsCustomDisplayName() throws Exception {
+        final ClientWorldProfileResolver resolver = new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), ids()
+        );
+        final String serverId = WorldIdentity.multiplayer(ADDRESS).serverId();
+        final ClientWorldProfile first = resolver.createAndSelect(
+            serverId, "My Custom Base",
+            new ClientWorldObservation(OptionalLong.empty(), Map.of("brand", "a"))
+        ).profile();
+        resolver.createAndSelect(
+            serverId, "Second Base",
+            new ClientWorldObservation(OptionalLong.empty(), Map.of("brand", "b"))
+        );
+        final ClientMultiworldService service = service(resolver);
+
+        service.onGameJoin(OptionalLong.empty());
+        assertTrue(service.resolve(ADDRESS).isEmpty());
+        armPendingVelocity(service, true);
+        assertTrue(service.onVelocityServerMessage(Optional.of("survival"), false));
+
+        assertTrue(service.resolve(ADDRESS).isEmpty(), "repeated resolve must not bypass pending Velocity ambiguity");
+        assertEquals(ClientWorldResolution.State.AMBIGUOUS, service.resolveProfile(ADDRESS).state());
+
+        service.select(first.id());
+        final ClientWorldProfile selected = service.currentProfile().orElseThrow();
+        assertEquals(first.id(), selected.id());
+        assertEquals("My Custom Base", selected.displayName(), "selection must preserve a custom display name");
+        assertEquals("survival", selected.velocityServerName().orElseThrow());
+    }
+
+    @Test
+    void secondSeedlessRespawnBeforeSignalSamplePreservesFirstRespawnBaseline() {
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), ids()
+        ));
+        final Map<String, String> overworld = Map.of(
+            "brand", "vanilla", "commands", "c", "dimension", "overworld",
+            "dimension_type", "overworld", "biomes", "biomes-a"
+        );
+        service.onGameJoin(OptionalLong.empty());
+        service.observeSignals(overworld);
+        service.resolve(ADDRESS).orElseThrow();
+
+        service.onRespawn(OptionalLong.empty());
+        service.onRespawn(OptionalLong.empty());
+        service.observeSignals(Map.of(
+            "brand", "vanilla", "commands", "c", "dimension", "overworld",
+            "dimension_type", "overworld", "biomes", "biomes-b"
+        ));
+
+        assertEquals(
+            ClientWorldResolution.State.AMBIGUOUS,
+            service.resolveProfile(ADDRESS).state(),
+            "the first respawn's signal sample must survive a consecutive seedless respawn"
+        );
+    }
+
+    private static void armPendingVelocity(final ClientMultiworldService service, final boolean mayAdopt)
+        throws Exception {
+        final java.lang.reflect.Field queryField = ClientMultiworldService.class.getDeclaredField("velocityQuery");
+        queryField.setAccessible(true);
+        final Object query = queryField.get(service);
+        final Class<?> queryType = query.getClass();
+        final java.lang.reflect.Field state = queryType.getDeclaredField("state");
+        state.setAccessible(true);
+        state.set(query, Enum.valueOf((Class) state.getType(), "PENDING"));
+        final java.lang.reflect.Field adopt = queryType.getDeclaredField("mayAdoptLegacyProfile");
+        adopt.setAccessible(true);
+        adopt.setBoolean(query, mayAdopt);
+        final java.lang.reflect.Field deadline = queryType.getDeclaredField("deadlineTick");
+        deadline.setAccessible(true);
+        deadline.setLong(query, 1_000L);
+    }
+
 }

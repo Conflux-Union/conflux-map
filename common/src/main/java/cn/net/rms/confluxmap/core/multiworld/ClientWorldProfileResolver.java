@@ -176,7 +176,6 @@ public final class ClientWorldProfileResolver {
     ) {
         final ClientWorldResolution selected = select(serverId, profileId, observation);
         final String normalized = VelocityServerListParser.normalizeServerName(serverName);
-        selected.profile().rename(normalized);
         selected.profile().bindVelocityServer(normalized);
         onChange.run();
         return selected;

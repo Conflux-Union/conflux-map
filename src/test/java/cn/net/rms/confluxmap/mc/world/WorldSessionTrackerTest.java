@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -157,5 +158,35 @@ class WorldSessionTrackerTest {
 
         assertFalse(guard.current().active());
         assertEquals(List.of(SessionGuard.Session.NONE), events);
+    }
+
+    @Test
+    void asyncNamespaceAdoptionEndsOldSessionFirstAndDefersNewSessionUntilComplete() {
+        final SessionGuard guard = new SessionGuard();
+        final WorldIdentity oldWorld = WorldIdentity.multiplayer("example.net", "survival-old");
+        final WorldIdentity newWorld = WorldIdentity.multiplayer("example.net", "survival-new");
+        guard.begin(oldWorld, DimensionId.OVERWORLD);
+        final WorldSessionTracker tracker = new WorldSessionTracker(guard, new CompanionSession());
+        final List<String> order = new ArrayList<>();
+        final CompletableFuture<Void> adoption = new CompletableFuture<>();
+        tracker.bindAsyncNamespaceAdopter(identity -> {
+            order.add("adopt:" + identity.worldId());
+            return adoption;
+        });
+        tracker.addListener(session -> order.add(session.active()
+            ? "session:" + session.world().worldId() : "session:ended"));
+
+        tracker.updateSession(Optional.of(newWorld), DimensionId.OVERWORLD);
+
+        assertFalse(guard.current().active());
+        assertEquals(List.of("session:ended", "adopt:survival-new"), order);
+        tracker.updateSession(Optional.of(newWorld), DimensionId.OVERWORLD);
+        assertFalse(guard.current().active(), "new session must wait for namespace adoption");
+
+        adoption.complete(null);
+        tracker.updateSession(Optional.of(newWorld), DimensionId.OVERWORLD);
+        assertTrue(guard.current().active());
+        assertEquals(newWorld, guard.current().world());
+        assertEquals(List.of("session:ended", "adopt:survival-new", "session:survival-new"), order);
     }
 }

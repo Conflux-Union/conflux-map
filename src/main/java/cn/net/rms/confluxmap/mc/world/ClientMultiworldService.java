@@ -168,12 +168,16 @@ public final class ClientMultiworldService {
             clearProfileLock();
             resolution = ClientWorldResolution.collecting();
             awaitingRespawnSignals = false;
+            pendingVelocityServerName = null;
         } else if (observedSeedHash.isEmpty() && !companionWorldIdentityAuthoritative()) {
             // Without a seed hash, a respawn can be a death/dimension respawn in the same
             // world or a proxy switch to another upstream world. Suspend session resolution
             // until signals settle so new-world chunks cannot reach the old profile cache.
-            signalsBeforeRespawn = signals;
-            awaitingRespawnSignals = !signalsBeforeRespawn.isEmpty();
+            // A second respawn before the first signal sample must not discard that sample.
+            if (!(awaitingRespawnSignals && signals.isEmpty())) {
+                signalsBeforeRespawn = signals;
+                awaitingRespawnSignals = !signalsBeforeRespawn.isEmpty();
+            }
             if (awaitingRespawnSignals) {
                 resolution = ClientWorldResolution.collecting();
             }
@@ -561,6 +565,9 @@ public final class ClientMultiworldService {
         if (awaitingRespawnSignals) {
             return resolution;
         }
+        if (pendingVelocityServerName != null) {
+            return resolution;
+        }
         if (velocityQuery.blocksFallback() && supportsVelocityServerQuery()) {
             return resolution = ClientWorldResolution.collecting();
         }
@@ -681,7 +688,11 @@ public final class ClientMultiworldService {
                     || resolution.state() != ClientWorldResolution.State.AMBIGUOUS) {
                     return;
                 }
-                resolution = resolver.select(serverId, profileId, observation());
+                final String velocityName = pendingVelocityServerName;
+                resolution = velocityName == null
+                    ? resolver.select(serverId, profileId, observation())
+                    : resolver.selectVelocityServer(serverId, profileId, velocityName, observation());
+                pendingVelocityServerName = null;
                 lockProfile(resolution.profile());
                 observationGeneration++;
                 ConfluxMapMod.LOGGER.info(
@@ -845,7 +856,6 @@ public final class ClientMultiworldService {
         lockedProfileId = profile.id();
         lockedSeedHash = seedHash;
         proxyWorldJoin = false;
-        pendingVelocityServerName = null;
     }
 
     private void clearProfileLock() {

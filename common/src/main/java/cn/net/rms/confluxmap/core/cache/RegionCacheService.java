@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.core.cache;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
+import cn.net.rms.confluxmap.core.store.NamespaceAdoption;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -151,6 +152,28 @@ public final class RegionCacheService {
                     throw new CompletionException(e);
                 }
             }
+        )));
+    }
+
+    /**
+     * Moves legacy-namespace data only after all prior session IO and snapshot work has drained,
+     * and keeps later IO/snapshot work behind the move. Runs asynchronously so the caller never
+     * blocks the main thread on a large snapshot copy.
+     */
+    public CompletableFuture<Void> adoptNamespace(
+        final WorldIdentity identity,
+        final String legacyWorldId,
+        final List<NamespaceAdoption.Store> stores,
+        final Logger adoptionLogger
+    ) {
+        if (readOnly || legacyWorldId == null || legacyWorldId.equals(identity.worldId())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        // Barrier queued on the FIFO IO executor: covers the ending session flush and every
+        // queued store save that used the old namespace.
+        final CompletableFuture<Void> ioBarrier = runOn(executors.io(), () -> { });
+        return enqueueSnapshot(() -> ioBarrier.thenCompose(ignored -> runOn(executors.io(), () ->
+            NamespaceAdoption.adopt(stores, identity, legacyWorldId, adoptionLogger)
         )));
     }
 
