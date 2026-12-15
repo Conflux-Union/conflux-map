@@ -27,9 +27,8 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * and has no upload queued. I4 - {@link #commit} snapshots the input epochs, settles
  * staleness and enqueues the upload in one critical section; an input that went stale
  * during the compose uploads the result anyway, keeps the node stale, and requeues
- * immediately - before the upload queues, so the refresh is not blocked by its own
- * {@code uploadQueued} flag. I5 - a tile's data completeness is carried by its texture
- * entry's coverage mask ({@code RegionCoverageMask}); the planner draws a tile without a
+ * while demand remains, even with an upload queued. I5 - a tile's data completeness is carried
+ * by its texture entry's coverage mask ({@code RegionCoverageMask}); the planner draws a tile without a
  * stand-in only when that mask is complete. I6 belongs to the reduce path, whose
  * lower-LOD aggregate only writes the derived plane and never enqueues an upload.
  * I7 - events never create nodes, and a node whose demand ended while it is idle and
@@ -50,11 +49,7 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * callback, which re-enters the other plane's pyramid, runs after its section). The attached
  * source is wrapped so a finished compose hands its result to {@link #commit} while the worker
  * still runs; commit then owns the I4 enqueue and the scheduler's own submit cannot double-fire.
- * Because that I4 requeue can dispatch a node's next compose before the previous one's scheduler
- * finish runs (the finish then writes {@code work = IDLE} over the fresh RUNNING), in-flight-ness
- * is tracked in the pyramid's own {@code composing} count rather than read off {@code work}; the
- * requeued node stays held by its {@code uploadQueued} flag, so the crossed-over state cannot
- * double-dispatch.
+ * The scheduler owns the work state and serializes successive compositions of the same node.
  *
  * <p>Stand-in lifetime. The FramePlanner clears its sticky stand-in table whenever the
  * viewport LOD changes; entries for slots no consumer draws anymore are therefore not
@@ -87,15 +82,6 @@ public final class TilePyramid {
     private final Map<TileKey, Integer> slotDemands = new HashMap<>();
     /** Guarded by {@code this}: the live node table; node identity is checked on commit. */
     private final Map<TileKey, TileNode> nodes = new HashMap<>();
-    /**
-     * Guarded by {@code this}: compositions in flight, counted per key, from
-     * {@code beginCompose} to the commit (or the wrapper's finally). An I4 requeue can start the
-     * node's next composition before the previous one's {@code endCompose} or scheduler finish
-     * runs, and that finish then writes {@code work = IDLE} over the fresh RUNNING - so
-     * in-flight-ness is tracked here, not read off {@code work}, and counted: the earlier exit
-     * must leave the later flight marked.
-     */
-    private final Map<TileNode, Integer> composing = new java.util.IdentityHashMap<>();
     private volatile UploadMailbox uploads;
 
     private static final InputEpochs.Input[] INPUTS = InputEpochs.Input.values();
@@ -135,13 +121,9 @@ public final class TilePyramid {
             @Override
             public TileUpdate compose(final TileNode node) {
                 beginCompose(node);
-                try {
-                    final TileUpdate result = attached.compose(node);
-                    commit(node, result, node.pendingWork != null);
-                    return null;
-                } finally {
-                    endCompose(node);
-                }
+                final TileUpdate result = attached.compose(node);
+                commit(node, result, node.pendingWork != null);
+                return null;
             }
 
             @Override
@@ -184,7 +166,7 @@ public final class TilePyramid {
 
     /**
      * Full session teardown: cancels every queued tile, drops every tracked node, and clears
-     * stale {@code uploadQueued} / {@code composing} flags even when the next session shares the
+     * stale {@code uploadQueued} flags even when the next session shares the
      * same {@link WorldIdentity} (for example switching timeline snapshots or dimensions).
      */
     public void clearAll() {
@@ -195,7 +177,6 @@ public final class TilePyramid {
                 scheduler.cancelIfQueued(node);
             }
             nodes.clear();
-            composing.clear();
             slotDemands.clear();
         }
     }
@@ -220,7 +201,6 @@ public final class TilePyramid {
                 scheduler.cancelIfQueued(node);
                 return true;
             });
-            composing.keySet().removeIf(node -> !node.key.world().equals(current));
             slotDemands.keySet().removeIf(key -> !key.world().equals(current));
         }
     }
@@ -266,7 +246,7 @@ public final class TilePyramid {
                 slotDemands.merge(key, DemandRegistry.URGENT, (have, given) -> have | given);
                 final TileNode node = ensureNodeLocked(key, requested);
                 node.demand = demandLevelLocked(node.key);
-                if (node.work == TileNode.Work.IDLE && !composing.containsKey(node)) {
+                if (node.work == TileNode.Work.IDLE) {
                     node.stale = true;
                     node.uploadQueued = false;
                     if (!requested.contains(node)) {
@@ -293,7 +273,7 @@ public final class TilePyramid {
             slotDemands.merge(key, DemandRegistry.VIEWPORT, (have, given) -> have | given);
             final TileNode node = ensureNodeLocked(key, requested);
             node.demand = demandLevelLocked(node.key);
-            if (node.work == TileNode.Work.IDLE && !composing.containsKey(node)) {
+            if (node.work == TileNode.Work.IDLE) {
                 node.stale = true;
                 node.uploadQueued = false;   // the rework supersedes the in-queue pixels
                 if (!requested.contains(node)) {
@@ -350,8 +330,7 @@ public final class TilePyramid {
                 return;
             }
             node.stale = true;
-            if (node.demand != 0 && node.work == TileNode.Work.IDLE && !node.uploadQueued
-                    && !composing.containsKey(node)) {
+            if (node.demand != 0 && node.work == TileNode.Work.IDLE && !node.uploadQueued) {
                 requested.add(node);
             }
         }
@@ -364,14 +343,12 @@ public final class TilePyramid {
     }
 
     /**
-     * I4 commit: input snapshot, staleness settled, work idle, mailbox enqueue - one critical
+     * I4 commit: input snapshot, staleness settled, mailbox enqueue - one critical
      * section, with the capacity evictions and the refresh requeue handed on right after it:
      * the scheduler's {@code cheapFor} probe must not run under this monitor, and the shared
      * mailbox hands an evicted key back to the other plane's pyramid. Called by the compose
-     * wrapper on the worker; order matters inside: the refresh's staleness fold runs before the
-     * enqueue, because a queued upload would otherwise hide the refresh from I3. The requeue
-     * still lands after {@code uploadQueued} was set - the scheduler's held-back gate reads a
-     * queued upload as blocking only while the node is not stale.
+     * wrapper on the worker. The scheduler retains the running slot until the worker exits,
+     * including while the refresh is being queued.
      */
     public void commit(final TileNode node, final TileUpdate result, final boolean incremental) {
         final boolean requeue;
@@ -380,7 +357,6 @@ public final class TilePyramid {
             if (nodes.get(node.key) != node) {
                 return;   // forgotten or re-created while composing: the result is dropped
             }
-            node.work = TileNode.Work.IDLE;
             if (result == null) {
                 return;   // abandoned compose: the slot release is the scheduler's half
             }
@@ -408,7 +384,7 @@ public final class TilePyramid {
         }
         uploads.notifyEvicted(evicted);   // outside the pyramid's monitor
         if (requeue) {
-            scheduler.request(node);   // outside the pyramid's monitor
+            scheduler.queueRefresh(node);   // outside the pyramid's monitor
         }
     }
 
@@ -423,7 +399,7 @@ public final class TilePyramid {
         synchronized (this) {
             final TileNode node = nodes.get(key);
             return node != null
-                && !composing.containsKey(node)
+                && node.work != TileNode.Work.RUNNING
                 && !node.stale
                 && inputsMatchLocked(node.composedInputs);
         }
@@ -478,9 +454,6 @@ public final class TilePyramid {
     /** Returns true when any tile has queued, composing, or pending-upload work. */
     public boolean hasPendingWork() {
         synchronized (this) {
-            if (!composing.isEmpty()) {
-                return true;
-            }
             for (final TileNode node : nodes.values()) {
                 if (node.work != TileNode.Work.IDLE || node.uploadQueued) {
                     return true;
@@ -501,8 +474,7 @@ public final class TilePyramid {
         synchronized (this) {
             for (final TileNode node : nodes.values()) {
                 if (node.key.dimension().equals(dimension) && rect.contains(node.key)
-                    && (node.work != TileNode.Work.IDLE || node.uploadQueued
-                        || composing.containsKey(node))) {
+                    && (node.work != TileNode.Work.IDLE || node.uploadQueued)) {
                     return true;
                 }
             }
@@ -518,8 +490,7 @@ public final class TilePyramid {
         synchronized (this) {
             final Set<TileKey> keys = new HashSet<>();
             for (final TileNode node : nodes.values()) {
-                if (node.work != TileNode.Work.IDLE || node.uploadQueued
-                        || composing.containsKey(node)) {
+                if (node.work != TileNode.Work.IDLE || node.uploadQueued) {
                     keys.add(node.key);
                 }
             }
@@ -537,16 +508,9 @@ public final class TilePyramid {
         }
     }
 
-    /**
-     * Test seam: quiescent including composes still in flight. The scheduler's own idle
-     * check can read true while an I4-requeued composition is still running - the previous
-     * compose's finish already emptied the scheduler's tables - so the pyramid adds its
-     * own in-flight set.
-     */
+    /** Test seam: every queued and running composition has settled. */
     public boolean isIdleForTest() {
-        synchronized (this) {
-            return composing.isEmpty() && scheduler.isQuiescent();
-        }
+        return scheduler.isQuiescent();
     }
 
     /**
@@ -586,8 +550,9 @@ public final class TilePyramid {
             final TileNode node = it.next();
             node.demand = demandLevelLocked(node.key);
             if (node.demand == 0) {
-                if (node.work == TileNode.Work.QUEUED) {
-                    scheduler.cancelIfQueued(node);   // I2: QUEUED implies demand
+                if (node.work != TileNode.Work.IDLE) {
+                    // A running commit can be publishing a refresh under the scheduler lock.
+                    scheduler.cancelIfQueued(node);
                 }
                 if (node.work == TileNode.Work.IDLE && !node.gpu && !node.uploadQueued) {
                     it.remove();   // I7: demand gone, nothing in flight, nothing resident
@@ -628,8 +593,7 @@ public final class TilePyramid {
      */
     private boolean needsWorkLocked(final TileNode node) {
         if ((node.demand & (DemandRegistry.URGENT | DemandRegistry.VIEWPORT)) == 0
-                || node.work != TileNode.Work.IDLE || node.uploadQueued
-                || composing.containsKey(node)) {
+                || node.work != TileNode.Work.IDLE || node.uploadQueued) {
             return false;
         }
         return !node.gpu || node.stale || !inputsMatchLocked(node.composedInputs);
@@ -658,17 +622,8 @@ public final class TilePyramid {
             if (nodes.get(node.key) != node) {
                 return;   // forgotten while queued: compose runs, commit drops the result
             }
-            composing.merge(node, 1, Integer::sum);
             node.stale = false;
             node.composedInputs = snapshotLocked();
-        }
-    }
-
-    /** Worker thread, always runs: in-flight ends even when compose threw. */
-    private void endCompose(final TileNode node) {
-        synchronized (this) {
-            composing.computeIfPresent(node,
-                (key, flights) -> flights == 1 ? null : flights - 1);
         }
     }
 

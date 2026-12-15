@@ -210,10 +210,11 @@ class TilePyramidTest {
     @Test
     void invalidateDuringRunRequeuesExactlyOnce() throws Exception {
         final Harness h = new Harness(2);
+        final CountDownLatch hold = new CountDownLatch(1);
+        final CountDownLatch rerun = new CountDownLatch(1);
         try {
             final TileKey a = key(0, 0, 0);
             h.source.serve(a);
-            final CountDownLatch hold = new CountDownLatch(1);
             h.source.hold(a, hold);
             h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(1, 5000));
@@ -222,11 +223,14 @@ class TilePyramidTest {
             // stays stale (current() reads false), and I3 requeues it - exactly once. The
             // rerun is held mid-compose so the intermediate state is observable.
             h.pyramid.markStale(a);
-            final CountDownLatch rerun = new CountDownLatch(1);
             h.source.hold(a, rerun);
             hold.countDown();
             assertTrue(h.source.awaitAdmitted(2, 5000));
 
+            // Only the original worker can run this barrier while the refresh is held.
+            h.executors.tiles().submit(() -> { }).get(5, TimeUnit.SECONDS);
+            assertEquals(TileNode.Work.RUNNING, h.pyramid.node(a).work);
+            assertFalse(h.scheduler.isQuiescent());
             assertFalse(h.pyramid.current(a));
             assertTrue(h.pyramid.node(a).uploadQueued);
             assertEquals(1, h.uploads.pending());
@@ -244,6 +248,68 @@ class TilePyramidTest {
             assertTrue(h.pyramid.current(a));
             assertEquals(2, h.source.admittedCount());
         } finally {
+            hold.countDown();
+            rerun.countDown();
+            h.shutdown();
+        }
+    }
+
+    @Test
+    void aRefreshBlockedByTheLastUploadCanStillBeCancelled() throws Exception {
+        final Harness h = new Harness(1);
+        final CountDownLatch hold = new CountDownLatch(1);
+        try {
+            for (int i = 1; i < UploadMailbox.CAPACITY; i++) {
+                h.uploads.submit(TileUpdate.fullTile(key(0, i, 0), new int[0]));
+            }
+            final TileKey a = key(0, 0, 0);
+            h.source.hold(a, hold);
+            h.pyramid.requestTile(a);
+            assertTrue(h.source.awaitAdmitted(1, 5000));
+            h.pyramid.markStale(a);
+            hold.countDown();
+            // The single worker has finished the original compose and filled the mailbox.
+            h.executors.tiles().submit(() -> { }).get(5, TimeUnit.SECONDS);
+            assertEquals(UploadMailbox.CAPACITY, h.uploads.pending());
+            assertEquals(TileNode.Work.QUEUED, h.pyramid.node(a).work);
+
+            h.pyramid.clearDemand("c");
+            assertTrue(h.scheduler.isQuiescent());
+            h.uploads.drain(1);
+            h.scheduler.onUploadDrained();
+            assertTrue(h.scheduler.isQuiescent());
+            assertEquals(1, h.source.admittedCount());
+        } finally {
+            hold.countDown();
+            h.shutdown();
+        }
+    }
+
+    @Test
+    void leavingDuringAStaleComposeDefersTheRefreshUntilReentry() throws Exception {
+        final Harness h = new Harness(1);
+        final CountDownLatch hold = new CountDownLatch(1);
+        try {
+            final TileKey a = key(0, 0, 0);
+            h.source.hold(a, hold);
+            h.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            h.pyramid.requestTile(a);
+            assertTrue(h.source.awaitAdmitted(1, 5000));
+            h.pyramid.markStale(a);
+            h.pyramid.clearDemand("c");
+            hold.countDown();
+            assertTrue(awaitTrue(h.scheduler::isQuiescent, 5000));
+            assertEquals(1, h.source.admittedCount());
+            assertEquals(1, h.uploads.drain(1).size());
+            h.pyramid.uploadLanded(a);
+            assertFalse(h.pyramid.current(a));
+
+            h.pyramid.setDemand("c", rect(0, 0, 0, 0, 0));
+            assertTrue(awaitTrue(h.scheduler::isQuiescent, 5000));
+            assertEquals(2, h.source.admittedCount());
+            assertTrue(h.pyramid.current(a));
+        } finally {
+            hold.countDown();
             h.shutdown();
         }
     }
@@ -735,7 +801,7 @@ class TilePyramidTest {
             Thread.sleep(20);
             assertFalse(
                 h.pyramid.current(a),
-                "an old worker's endCompose must not clear the new session's composing state"
+                "an old worker's finish must not clear the new session's composing state"
             );
 
             newHold.countDown();
