@@ -201,4 +201,18 @@ final class KeybindActionTest {
             new TypeToken<Map<String, String>>() { }.getType()
         );
     }
+
+    @Test
+    void mapDimensionDefaultRStateDistinguishesUnboundResetAndExplicitUnbind() {
+        // Default registration is unbound globally with R as its Reset default.
+        assertTrue(Keybinds.mapDimensionUsesDefaultR(true, false));
+        // Explicit unbind disables the implicit map-only R until the binding changes again.
+        assertFalse(Keybinds.mapDimensionUsesDefaultR(true, true));
+        // Custom keyboard, mouse or scancode bindings and Reset (default R) are not unbound.
+        assertFalse(Keybinds.mapDimensionUsesDefaultR(false, false));
+        assertFalse(Keybinds.mapDimensionUsesDefaultR(false, true));
+        // Setter callbacks persist explicit unbind only for a resulting unbound binding.
+        assertTrue(Keybinds.explicitUnboundAfterBindingChange(true));
+        assertFalse(Keybinds.explicitUnboundAfterBindingChange(false));
+    }
 }
