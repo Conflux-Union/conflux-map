@@ -270,6 +270,9 @@ class WaypointServiceTest {
             final WaypointService service = new WaypointService(tempDir, executors, LOGGER);
             service.onSessionChanged(session);
             service.current().add(Waypoint.create(
+                "Old", DimensionId.OVERWORLD, 0.0, 64.0, 0.0, 0xFFFF0000, "", Waypoint.Type.NORMAL
+            ));
+            service.current().add(Waypoint.create(
                 "Latest", DimensionId.OVERWORLD, 1.0, 64.0, 2.0, 0xFFFFFFFF, "", Waypoint.Type.NORMAL
             ));
             final CountDownLatch saved = new CountDownLatch(1);
@@ -290,14 +293,14 @@ class WaypointServiceTest {
                 throw new AssertionError(failure[0]);
             }
             assertEquals(
-                List.of("Latest"),
+                List.of("Old", "Latest"),
                 WaypointIo.load(tempDir.resolve("local").resolve(world.worldId() + ".json"), LOGGER)
                     .stream().map(waypoint -> waypoint.name).toList()
             );
             releaseIo.countDown();
             executors.io().submit(() -> { }).get();
             assertEquals(
-                List.of("Latest"),
+                List.of("Old", "Latest"),
                 WaypointIo.load(tempDir.resolve("local").resolve(world.worldId() + ".json"), LOGGER)
                     .stream().map(waypoint -> waypoint.name).toList(),
                 "a superseded queued save must not overwrite the newer outgoing snapshot"

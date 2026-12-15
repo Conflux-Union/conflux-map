@@ -64,19 +64,7 @@ final class MapSnapshots {
         Throwable primary = null;
         try {
             if (Files.exists(source)) {
-                Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
-                    @Override
-                    public FileVisitResult visitFile(final Path file, final BasicFileAttributes attrs) throws IOException {
-                        final Path relative = source.relativize(file);
-                        if (attrs.isRegularFile() && relative.getNameCount() == 3
-                            && file.getFileName().toString().endsWith(".cfr")) {
-                            final Path target = staging.resolve(relative);
-                            Files.createDirectories(target.getParent());
-                            Files.copy(file, target);
-                        }
-                        return FileVisitResult.CONTINUE;
-                    }
-                });
+                copyRegionTree(source, staging);
             }
             long timestamp = Math.max(1L, requestedTimestamp);
             final long newest = newestSnapshotTimestamp();
@@ -102,6 +90,60 @@ final class MapSnapshots {
                 }
             }
         }
+    }
+
+
+    private void copyRegionTree(final Path source, final Path staging) throws IOException {
+        copyDirectory(source, source, staging);
+    }
+
+    private void copyDirectory(
+        final Path root, final Path directory, final Path staging
+    ) throws IOException {
+        try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
+            for (final Path entry : entries) {
+                final String name = entry.getFileName().toString();
+                // RegionFileWriter publishes through unique sibling temp files. The directory
+                // stream can observe one just before it is atomically moved away; skip those
+                // known transient names without hiding missing real region files.
+                if (isTransientRegionName(name)) {
+                    continue;
+                }
+                final BasicFileAttributes attrs;
+                try {
+                    attrs = Files.readAttributes(
+                        entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS
+                    );
+                } catch (final java.nio.file.NoSuchFileException vanished) {
+                    if (isTransientRegionName(name)) {
+                        continue;
+                    }
+                    throw vanished;
+                }
+                if (attrs.isDirectory()) {
+                    copyDirectory(root, entry, staging);
+                } else if (attrs.isRegularFile() && name.endsWith(".cfr")) {
+                    final Path relative = root.relativize(entry);
+                    if (relative.getNameCount() != 3) {
+                        continue;
+                    }
+                    final Path target = staging.resolve(relative);
+                    Files.createDirectories(target.getParent());
+                    try {
+                        Files.copy(entry, target);
+                    } catch (final java.nio.file.NoSuchFileException vanished) {
+                        if (isTransientRegionName(name)) {
+                            continue;
+                        }
+                        throw vanished;
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isTransientRegionName(final String name) {
+        return name.contains(".cfr.tmp") || name.endsWith(".tmp");
     }
 
     private long newestSnapshotTimestamp() throws IOException {
