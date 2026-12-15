@@ -13,8 +13,10 @@ final class WorkflowCacheKeyTest {
     void saveConditionRequiresCurrentHashPrefixNotJustAnyRestoredFallbackKey() throws IOException {
         for (final String workflow : new String[] {"check.yml", "release.yml"}) {
             final String source = read(".github/workflows/" + workflow);
-            assertTrue(source.contains("!startsWith(steps.gradle-cache.outputs.cache-matched-key, format('{0}-gradle-unified-v2-{1}', runner.os, hashFiles("),
+            assertTrue(source.contains("!startsWith(steps.gradle-cache.outputs.cache-matched-key, format('{0}-gradle-unified-v2-{1}', runner.os, needs.Get-Versions.outputs.gradle-hash))"),
                 workflow + " must distinguish current-hash cache from old restore-key fallback");
+            assertTrue(source.contains("gradle-hash: ${{ steps.cache-hash.outputs.hash }}"),
+                workflow + " must compute the shared cache hash once");
             assertFalse(source.contains("steps.gradle-cache.outputs.cache-matched-key == ''\n        uses: actions/cache/save"),
                 workflow + " must still save when only an old fallback key matched");
         }

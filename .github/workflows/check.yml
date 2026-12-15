@@ -31,11 +31,15 @@ jobs:
   Get-Versions:
     runs-on: ubuntu-24.04
     outputs:
+      gradle-hash: ${{ steps.cache-hash.outputs.hash }}
       shards: ${{ steps.Get_Versions.outputs.shards }}
       latest: ${{ steps.Get_Versions.outputs.latest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+      - name: Compute Gradle cache hash
+        id: cache-hash
+        run: echo "hash=${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}" >> "$GITHUB_OUTPUT"
       - name: Get Minecraft versions
         id: Get_Versions
         run: |
@@ -80,9 +84,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}
+          key: ${{ runner.os }}-gradle-unified-v2-${{ needs.Get-Versions.outputs.gradle-hash }}
           restore-keys: |
-            ${{ runner.os }}-gradle-unified-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}-
+            ${{ runner.os }}-gradle-unified-v2-${{ needs.Get-Versions.outputs.gradle-hash }}-
             ${{ runner.os }}-gradle-unified-
             ${{ runner.os }}-gradle-
       - name: Clean stale Gradle and Loom lock files
@@ -308,13 +312,13 @@ jobs:
           ./gradlew --stop
           find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Save unified Gradle cache
-        if: success() && contains(matrix.shard, needs.Get-Versions.outputs.latest) && (steps.gradle-cache.outputs.cache-matched-key == '' || !startsWith(steps.gradle-cache.outputs.cache-matched-key, format('{0}-gradle-unified-v2-{1}', runner.os, hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**'))))
+        if: success() && contains(matrix.shard, needs.Get-Versions.outputs.latest) && (steps.gradle-cache.outputs.cache-matched-key == '' || !startsWith(steps.gradle-cache.outputs.cache-matched-key, format('{0}-gradle-unified-v2-{1}', runner.os, needs.Get-Versions.outputs.gradle-hash)))
         uses: actions/cache/save@v5
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}-build-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ runner.os }}-gradle-unified-v2-${{ needs.Get-Versions.outputs.gradle-hash }}-build-${{ github.run_id }}-${{ github.run_attempt }}
   GameTest-Matrix:
     runs-on: ubuntu-24.04
     needs: Get-Versions
@@ -345,9 +349,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}
+          key: ${{ runner.os }}-gradle-unified-v2-${{ needs.Get-Versions.outputs.gradle-hash }}
           restore-keys: |
-            ${{ runner.os }}-gradle-unified-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}-
+            ${{ runner.os }}-gradle-unified-v2-${{ needs.Get-Versions.outputs.gradle-hash }}-
             ${{ runner.os }}-gradle-unified-
             ${{ runner.os }}-gradle-
       - name: Clean stale Gradle and Loom lock files
@@ -499,6 +503,9 @@ jobs:
         with:
           fetch-depth: 0
           submodules: true
+      - name: Compute Gradle cache hash
+        id: cache-hash
+        run: echo "hash=${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}" >> "$GITHUB_OUTPUT"
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v5
       - name: Setup JDK
@@ -512,9 +519,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-paper-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}
+          key: ${{ runner.os }}-gradle-paper-v2-${{ steps.cache-hash.outputs.hash }}
           restore-keys: |
-            ${{ runner.os }}-gradle-paper-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}-
+            ${{ runner.os }}-gradle-paper-v2-${{ steps.cache-hash.outputs.hash }}-
             ${{ runner.os }}-gradle-paper-
             ${{ runner.os }}-gradle-
       - name: Clean stale Gradle and Loom lock files
@@ -540,6 +547,9 @@ jobs:
         with:
           fetch-depth: 0
           submodules: true
+      - name: Compute Gradle cache hash
+        id: cache-hash
+        run: echo "hash=${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}" >> "$GITHUB_OUTPUT"
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v5
       - name: Setup JDK
@@ -553,9 +563,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}
+          key: ${{ runner.os }}-gradle-unified-v2-${{ steps.cache-hash.outputs.hash }}
           restore-keys: |
-            ${{ runner.os }}-gradle-unified-v2-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}-
+            ${{ runner.os }}-gradle-unified-v2-${{ steps.cache-hash.outputs.hash }}-
             ${{ runner.os }}-gradle-unified-
             ${{ runner.os }}-gradle-api-
             ${{ runner.os }}-gradle-
