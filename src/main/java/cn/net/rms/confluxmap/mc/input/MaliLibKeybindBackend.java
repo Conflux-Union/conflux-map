@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.mc.input;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.compat.Keys;
+import cn.net.rms.confluxmap.compat.MinecraftAccess;
 import cn.net.rms.confluxmap.compat.Texts;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -11,7 +12,6 @@ import fi.dy.masa.malilib.config.ConfigUtils;
 import fi.dy.masa.malilib.config.IConfigHandler;
 import fi.dy.masa.malilib.config.options.ConfigHotkey;
 import fi.dy.masa.malilib.event.InputEventHandler;
-import fi.dy.masa.malilib.gui.GuiBase;
 import fi.dy.masa.malilib.hotkeys.IKeybind;
 import fi.dy.masa.malilib.hotkeys.IKeybindManager;
 import fi.dy.masa.malilib.hotkeys.IKeybindProvider;
@@ -168,7 +168,7 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
     }
 
     void openHotkeyScreen() {
-        GuiBase.openGui(createHotkeyScreen());
+        MinecraftAccess.setScreen(MinecraftClient.getInstance(), createHotkeyScreen());
     }
 
     private MaliLibHotkeyScreen createHotkeyScreen() {

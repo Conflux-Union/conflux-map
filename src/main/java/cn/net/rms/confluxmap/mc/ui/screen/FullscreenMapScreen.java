@@ -484,7 +484,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (applyServerRestriction()) {
             return;
         }
-        MapChildLifecycle.mapShown(this);
+        MapChildLifecycle.mapShown(this, this::releaseFromExternalClose);
         locationMenu.reset();
         // init() reruns on resize; announce the open event exactly once per screen life.
         if (!openAnnounced) {
@@ -1288,23 +1288,17 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         detachMapScreen();
     }
 
-    /** Detaches the live map pipeline and persists view state; runs at most once per close. */
+    /** Final map release: persists view state and releases archive resources exactly once. */
     private void releaseMapView() {
         if (mapViewReleased) {
             return;
         }
         mapViewReleased = true;
+        MapChildLifecycle.mapClosed(this);
         viewState.rememberScale(viewSession().dimension(), scale);
-        screenshotOverlay.clear();
-        waypointPhotoOverlay.clear();
-        waypointHover.clear();
-        mapPhotoMarkers.clear();
-        timingOverlay.close();
-        chunkLoadStates.deactivate();
         tiles.clearViewport();
         mapBrowser.tiles().clearViewport();
         predictionTiles.clearViewport();
-        ConfluxMapClient.get().mapSyncClient().clearViewport();
         ConfluxMapClient.get().mcaBackfillService().clearViewport();
         structureMarkers.flush();
         mapBrowser.clear();
@@ -1337,8 +1331,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         super.removed();
     }
 
+    /** Temporary screen detach: inputs, overlays, HUD subscriptions and API notification. */
     private void detachMapScreen() {
-        MapChildLifecycle.mapClosed(this);
         screenshotOverlay.clear();
         waypointPhotoOverlay.clear();
         waypointHover.clear();

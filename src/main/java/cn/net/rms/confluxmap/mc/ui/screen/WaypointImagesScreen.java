@@ -25,7 +25,7 @@ final class WaypointImagesScreen extends PhotoViewerScreen {
     private List<WaypointMediaService.Photo> photos = List.of();
     private TextFieldWidget caption;
     private WaypointPhotoTexture texture;
-    private boolean busy, removed, confirmRemove, returnedToParent;
+    private boolean busy, removed, confirmRemove;
     private int index, generation;
     private String status = "";
     private UUID captionPhoto;
@@ -322,13 +322,9 @@ final class WaypointImagesScreen extends PhotoViewerScreen {
         removed = true;
         generation++;
         release();
-        if (!returnedToParent && parent instanceof FullscreenMapScreen map) {
-            map.releaseFromExternalClose();
-        }
         super.removed();
     }
     @Override public void onClose() {
-        returnedToParent = true;
         requestClose(parent);
     }
     @Override public boolean isPauseScreen() { return false; }

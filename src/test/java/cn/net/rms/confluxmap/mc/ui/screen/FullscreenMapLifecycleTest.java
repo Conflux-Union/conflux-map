@@ -1,59 +1,95 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicInteger;
+import cn.net.rms.confluxmap.compat.Texts;
+import net.minecraft.client.gui.screen.Screen;
+import java.lang.reflect.Field;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 final class FullscreenMapLifecycleTest {
+    private sun.misc.Unsafe unsafe;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        final Field field = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        unsafe = (sun.misc.Unsafe) field.get(null);
+    }
+
+    @AfterEach
+    void tearDown() {
+        MapChildLifecycle.validateScreen(null);
+    }
+
     @Test
-    void childNavigationPreservesMapReleaseStateAndHandlesExternalReplacement() throws IOException {
-        final String map = source("src/main/java/cn/net/rms/confluxmap/mc/ui/screen/FullscreenMapScreen.java");
-        assertTrue(map.contains("protected void init() {\n        mapViewReleased = false;"));
+    void nestedChildAndVanillaKeybindRoundTripsKeepMapOwned() throws Exception {
+        final Screen map = screen();
+        final Screen settings = screen();
+        final Screen keybinds = screen();
+        final AtomicInteger released = new AtomicInteger();
+        MapChildLifecycle.mapShown(map, released::incrementAndGet);
 
-        final String photos = source("src/main/java/cn/net/rms/confluxmap/mc/ui/screen/WaypointMapPhotoOverlay.java");
-        assertTrue(photos.contains("screen.openChildScreen(new WaypointImagesScreen("));
+        MapChildLifecycle.prepareChild(map, settings);
+        MapChildLifecycle.screenChanged(settings);
+        MapChildLifecycle.validateScreen(settings);
+        MapChildLifecycle.screenChanged(keybinds);
+        MapChildLifecycle.validateScreen(keybinds);
+        MapChildLifecycle.screenChanged(settings);
+        MapChildLifecycle.validateScreen(settings);
+        MapChildLifecycle.screenChanged(map);
+        MapChildLifecycle.mapShown(map, released::incrementAndGet);
+        MapChildLifecycle.validateScreen(map);
 
-        final String export = source("src/main/java/cn/net/rms/confluxmap/mc/ui/screen/MapExportSelectionController.java");
-        assertTrue(export.contains("screen.openChildScreen(form);"));
-
-        final String gallery = source("src/main/java/cn/net/rms/confluxmap/mc/ui/screen/WaypointImagesScreen.java");
-        assertTrue(gallery.contains("map.releaseFromExternalClose();"));
-        final String exportScreen = source("src/main/java/cn/net/rms/confluxmap/mc/ui/screen/MapExportScreen.java");
-        assertTrue(exportScreen.contains("parent.releaseFromExternalClose();"));
-        final String viewer = source("src/main/java/cn/net/rms/confluxmap/mc/ui/screen/MapScreenshotOverlay.java");
-        assertTrue(viewer.contains("map.openChildScreen(new Viewer(map, marker.shots()))"));
-        assertTrue(viewer.contains("parent.releaseFromExternalClose();"));
-
-        assertTrue(map.contains("MapChildLifecycle.mapShown(this);"));
-        assertTrue(map.contains("MapChildLifecycle.prepareChild(this, child);"));
-        assertTrue(map.contains("MapChildLifecycle.mapClosed(this);"));
-        final String lifecycle = source(
-            "src/main/java/cn/net/rms/confluxmap/mc/ui/screen/MapChildLifecycle.java"
-        );
-        assertTrue(lifecycle.contains("MinecraftAccess.setScreenObserver"));
-        assertTrue(lifecycle.contains("releaseFromExternalClose()"));
-        final String access = source(
-            "src/main/java/cn/net/rms/confluxmap/compat/MinecraftAccess.java"
-        );
-        assertTrue(access.contains("screenObserver.accept(screen)"));
+        assertEquals(0, released.get(), "normal nested returns must not release archive state");
     }
 
-    private static Path projectRoot() {
-        Path current = Path.of("").toAbsolutePath().normalize();
-        while (current != null) {
-            if (Files.isRegularFile(current.resolve("common.gradle"))
-                && Files.isDirectory(current.resolve("src/main/java"))) {
-                return current;
-            }
-            current = current.getParent();
+    @Test
+    void externalReplacementAtAnyDepthReleasesExactlyOnce() throws Exception {
+        final Screen map = screen();
+        final Screen child = screen();
+        final Screen grandchild = screen();
+        final Screen external = screen();
+        final AtomicInteger released = new AtomicInteger();
+        MapChildLifecycle.mapShown(map, released::incrementAndGet);
+        MapChildLifecycle.prepareChild(map, child);
+        MapChildLifecycle.screenChanged(child);
+        MapChildLifecycle.prepareChild(map, grandchild);
+        MapChildLifecycle.screenChanged(grandchild);
+
+        MapChildLifecycle.validateScreen(external);
+        MapChildLifecycle.validateScreen(external);
+        MapChildLifecycle.screenChanged(null);
+
+        assertEquals(1, released.get());
+    }
+
+    @Test
+    void directCloseAndSessionDisconnectDoNotDoubleRelease() throws Exception {
+        final Screen map = screen();
+        final AtomicInteger released = new AtomicInteger();
+        MapChildLifecycle.mapShown(map, released::incrementAndGet);
+        MapChildLifecycle.mapClosed(map);
+        MapChildLifecycle.validateScreen(null);
+        MapChildLifecycle.screenChanged(null);
+        assertEquals(0, released.get(), "normal map close owns its own final release");
+
+        MapChildLifecycle.mapShown(map, released::incrementAndGet);
+        MapChildLifecycle.validateScreen(null);
+        MapChildLifecycle.validateScreen(null);
+        assertEquals(1, released.get(), "disconnect releases the map once");
+    }
+
+    private Screen screen() throws Exception {
+        return (Screen) unsafe.allocateInstance(TestScreen.class);
+    }
+
+    private static final class TestScreen extends Screen {
+        TestScreen(final net.minecraft.text.Text title) {
+            super(title);
         }
-        throw new IllegalStateException("Could not locate the Conflux Map project root");
-    }
-
-    private static String source(final String relativePath) throws IOException {
-        return Files.readString(projectRoot().resolve(relativePath)).replace("\r\n", "\n");
     }
 }

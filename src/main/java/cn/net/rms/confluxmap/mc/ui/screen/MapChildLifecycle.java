@@ -1,11 +1,7 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.compat.MinecraftAccess;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.IdentityHashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -13,15 +9,14 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 
 /**
- * One lifecycle owner for every screen opened from or below a fullscreen map. The map stays
- * attached while a tracked child (or a nested child) is open, and is released exactly once if
- * an external screen switch or disconnect replaces the whole subtree without returning to it.
+ * Owns the single active fullscreen-map navigation chain. Child screens remain owned until the
+ * map finally releases; an external screen switch releases the map exactly once.
  */
 final class MapChildLifecycle {
-    private static final Object LOCK = new Object();
-    private static final Set<FullscreenMapScreen> ACTIVE =
+    private static final Set<Screen> OWNED_SCREENS =
         Collections.newSetFromMap(new WeakHashMap<>());
-    private static final Map<Screen, FullscreenMapScreen> OWNERS = new WeakHashMap<>();
+    private static Screen activeMap;
+    private static Runnable releaseMap;
     private static Screen lastScreen;
     private static boolean installed;
 
@@ -33,111 +28,95 @@ final class MapChildLifecycle {
             return;
         }
         installed = true;
-        MinecraftAccess.setScreenObserver(MapChildLifecycle::onScreenSet);
+        MinecraftAccess.setScreenObserver(MapChildLifecycle::screenChanged);
         ClientTickEvents.END_CLIENT_TICK.register(MapChildLifecycle::watch);
     }
 
-    /** The map became visible (first open, resize, or return from a child). */
-    static void mapShown(final FullscreenMapScreen map) {
+    /** The map became visible. A different map releases the previous one first. */
+    static void mapShown(final Screen map, final Runnable release) {
         install();
-        synchronized (LOCK) {
-            ACTIVE.add(map);
-            OWNERS.remove(map);
-            lastScreen = map;
+        final Runnable previous = activeMap != null && activeMap != map ? clearActive() : null;
+        activeMap = map;
+        releaseMap = release;
+        OWNED_SCREENS.clear();
+        lastScreen = map;
+        if (previous != null) {
+            previous.run();
         }
     }
 
-    /** A child was opened directly through {@link FullscreenMapScreen#openChildScreen}. */
-    static void prepareChild(final FullscreenMapScreen map, final Screen child) {
+    /** Registers a child before the screen switch observer sees it. */
+    static void prepareChild(final Screen map, final Screen child) {
         install();
-        synchronized (LOCK) {
-            ACTIVE.add(map);
-            OWNERS.put(child, map);
+        if (activeMap == map) {
+            OWNED_SCREENS.add(child);
+            lastScreen = child;
         }
     }
 
-    /** Normal close or external cleanup: stop watching this map. */
-    static void mapClosed(final FullscreenMapScreen map) {
-        synchronized (LOCK) {
-            ACTIVE.remove(map);
-            OWNERS.entrySet().removeIf(entry -> entry.getValue() == map);
-            if (lastScreen == map || OWNERS.get(lastScreen) == map) {
-                lastScreen = null;
-            }
+    /** Normal close or final external cleanup; clears ownership once the map is really gone. */
+    static void mapClosed(final Screen map) {
+        if (activeMap != map) {
+            return;
         }
+        activeMap = null;
+        releaseMap = null;
+        OWNED_SCREENS.clear();
+        lastScreen = null;
     }
 
-    private static void onScreenSet(final Screen target) {
-        FullscreenMapScreen release = null;
-        synchronized (LOCK) {
-            final Screen previous = lastScreen;
-            final FullscreenMapScreen owner = previous instanceof FullscreenMapScreen map
-                ? map
-                : previous == null ? null : OWNERS.get(previous);
-            if (target instanceof FullscreenMapScreen next) {
-                if (owner != null && owner != next && ACTIVE.remove(owner)) {
-                    OWNERS.entrySet().removeIf(entry -> entry.getValue() == owner);
-                    release = owner;
-                }
-                OWNERS.remove(next);
-            } else if (owner != null && ACTIVE.contains(owner)) {
-                if (target != null && isMapDescendant(target)) {
-                    OWNERS.put(target, owner);
-                } else if (target != null || previous != null) {
-                    // A non-Conflux screen (other mod / vanilla) or closing to the world replaces
-                    // the whole map subtree without returning to the map.
-                    ACTIVE.remove(owner);
-                    OWNERS.entrySet().removeIf(entry -> entry.getValue() == owner);
-                    release = owner;
-                }
-            }
+    static void screenChanged(final Screen target) {
+        final Runnable release;
+        if (activeMap == null) {
             lastScreen = target;
+            return;
+        }
+        if (target == activeMap) {
+            lastScreen = target;
+            return;
+        }
+        if (target == null) {
+            release = clearActive();
+            lastScreen = null;
+        } else if (target instanceof FullscreenMapScreen && target != activeMap) {
+            release = clearActive();
+            lastScreen = target;
+        } else {
+            OWNED_SCREENS.add(target);
+            lastScreen = target;
+            return;
         }
         if (release != null) {
-            release.releaseFromExternalClose();
+            release.run();
         }
-    }
-
-    private static boolean isMapDescendant(final Screen screen) {
-        return screen instanceof ConfluxScreen;
     }
 
     private static void watch(final MinecraftClient client) {
-        if (!installed) {
+        validateScreen(MinecraftAccess.screen(client));
+    }
+
+    /** Tick/direct-screen fallback: any unowned current screen releases the map. */
+    static void validateScreen(final Screen current) {
+        if (activeMap == null) {
+            lastScreen = current;
             return;
         }
-        final Screen current = MinecraftAccess.screen(client);
-        final List<FullscreenMapScreen> release = new ArrayList<>();
-        synchronized (LOCK) {
-            if (ACTIVE.isEmpty()) {
-                lastScreen = current;
-                return;
-            }
-            for (final FullscreenMapScreen map : new ArrayList<>(ACTIVE)) {
-                if (current == map) {
-                    lastScreen = map;
-                    continue;
-                }
-                if (current != null && OWNERS.get(current) == map) {
-                    lastScreen = current;
-                    continue;
-                }
-                ACTIVE.remove(map);
-                OWNERS.entrySet().removeIf(entry -> entry.getValue() == map);
-                release.add(map);
-            }
-            if (!release.isEmpty()) {
-                lastScreen = current;
-            } else if (current != null && (lastScreen == mapOwnerOf(current) || OWNERS.containsKey(current))) {
-                lastScreen = current;
-            }
+        if (current == activeMap || current != null && OWNED_SCREENS.contains(current)) {
+            lastScreen = current;
+            return;
         }
-        for (final FullscreenMapScreen map : release) {
-            map.releaseFromExternalClose();
+        final Runnable release = clearActive();
+        lastScreen = current;
+        if (release != null) {
+            release.run();
         }
     }
 
-    private static FullscreenMapScreen mapOwnerOf(final Screen screen) {
-        return screen == null ? null : OWNERS.get(screen);
+    private static Runnable clearActive() {
+        final Runnable release = releaseMap;
+        activeMap = null;
+        releaseMap = null;
+        OWNED_SCREENS.clear();
+        return release;
     }
 }
