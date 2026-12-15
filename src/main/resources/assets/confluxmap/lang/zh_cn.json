@@ -509,7 +509,6 @@
   "confluxmap.config.map.dimension_key": "切换维度按键：%s",
   "confluxmap.config.map.dimension_key.tooltip": "点击后按下按键，即可在世界地图中循环切换维度。按 Esc 解绑。",
   "confluxmap.config.map.dimension_key_reset": "恢复默认切换维度按键",
-  "confluxmap.screen.config.map.dimension_key.malilib_disabled": "地图专属热键请在 MaliLib 热键界面中配置。",
   "confluxmap.config.map.min_zoom": "最小缩放倍率：%s",
   "confluxmap.config.map.max_zoom": "最大缩放倍率：%s",
   "confluxmap.config.map.zoom_limit.tooltip": "原极限（100%%）：%s\n当前极限：%s",

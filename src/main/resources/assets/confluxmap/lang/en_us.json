@@ -509,7 +509,6 @@
   "confluxmap.config.map.dimension_key": "Cycle Dimension Key: %s",
   "confluxmap.config.map.dimension_key.tooltip": "Click, then press a key to cycle dimensions while the world map is open. Press Esc to unbind.",
   "confluxmap.config.map.dimension_key_reset": "Reset Cycle Dimension Key",
-  "confluxmap.screen.config.map.dimension_key.malilib_disabled": "Map-specific hotkeys are configured in MaliLib's hotkey screen.",
   "confluxmap.config.map.min_zoom": "Minimum Zoom: %s",
   "confluxmap.config.map.max_zoom": "Maximum Zoom: %s",
   "confluxmap.config.map.zoom_limit.tooltip": "Original limit (100%%): %s\nCurrent limit: %s",

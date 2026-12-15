@@ -204,21 +204,24 @@ final class KeybindActionTest {
     }
 
     @Test
-    void mapDimensionKeyUsesSavedConfigAndSupportsRebindUnbindReset() {
+    void mapDimensionKeyMatchesFullKeyNamesAndSupportsRebindUnbindReset() {
         final String defaultKey = ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY;
-        assertTrue(Keybinds.mapDimensionMatches(defaultKey, Keys.R, false, false));
-        assertFalse(Keybinds.mapDimensionMatches(defaultKey, Keys.B, false, false));
-        assertFalse(Keybinds.mapDimensionMatches(defaultKey, Keys.R, true, false));
-        assertFalse(Keybinds.mapDimensionMatches(defaultKey, Keys.R, false, true));
+        assertTrue(Keybinds.mapDimensionMatches(defaultKey, "key.keyboard.r", false, false));
+        assertFalse(Keybinds.mapDimensionMatches(defaultKey, "key.keyboard.b", false, false));
+        assertFalse(Keybinds.mapDimensionMatches(defaultKey, "key.keyboard.r", true, false));
+        assertFalse(Keybinds.mapDimensionMatches(defaultKey, "key.keyboard.r", false, true));
 
         final String rebound = "key.keyboard.b";
-        assertTrue(Keybinds.mapDimensionMatches(rebound, Keys.B, false, false));
-        assertFalse(Keybinds.mapDimensionMatches(rebound, Keys.R, false, false));
+        assertTrue(Keybinds.mapDimensionMatches(rebound, rebound, false, false));
+        assertFalse(Keybinds.mapDimensionMatches(rebound, "key.keyboard.r", false, false));
+        assertTrue(Keybinds.mapDimensionMatches("scancode.66", "scancode.66", false, false));
+        assertFalse(Keybinds.mapDimensionMatches("scancode.66", "key.keyboard.b", false, false),
+            "a scancode binding must not match the ordinary B key");
 
-        assertFalse(Keybinds.mapDimensionMatches("", Keys.R, false, false));
+        assertFalse(Keybinds.mapDimensionMatches("", "key.keyboard.r", false, false));
         assertEquals("", Keybinds.mapDimensionKeyAfterCapture(Keys.ESCAPE, "key.keyboard.r"));
         assertEquals(rebound, Keybinds.mapDimensionKeyAfterCapture(Keys.B, rebound));
         assertEquals(defaultKey, ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY);
-        assertTrue(Keybinds.mapDimensionMatches(defaultKey, Keys.R, false, false));
+        assertTrue(Keybinds.mapDimensionMatches(defaultKey, "key.keyboard.r", false, false));
     }
 }

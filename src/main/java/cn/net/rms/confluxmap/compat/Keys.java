@@ -166,48 +166,10 @@ public final class Keys {
         if (name == null || name.isBlank()) {
             return "";
         }
-        try {
-            //#if MC>=260100
-            //$$ return InputConstants.getKey(name).getDisplayName().getString();
-            //#else
-            return InputUtil.fromTranslationKey(name).getLocalizedText().getString();
-            //#endif
-        } catch (final LinkageError | RuntimeException unavailable) {
-            return name;
-        }
-    }
-
-    /** Resolves a saved key translation name to the current version's key code. */
-    public static int keyCodeFromName(final String name) {
-        if (name == null || name.isBlank()) {
-            return UNKNOWN;
-        }
-        try {
-            //#if MC>=260100
-            //$$ return InputConstants.getKey(name).getValue();
-            //#else
-            return InputUtil.fromTranslationKey(name).getCode();
-            //#endif
-        } catch (final LinkageError | RuntimeException unavailable) {
-            return fallbackKeyCode(name);
-        }
-    }
-
-    /** Headless test fallback for the simple letter/digit names the settings UI writes. */
-    private static int fallbackKeyCode(final String name) {
-        final String prefix = "key.keyboard.";
-        if (!name.startsWith(prefix) || name.length() != prefix.length() + 1) {
-            return UNKNOWN;
-        }
-        final char key = Character.toLowerCase(name.charAt(prefix.length()));
-        //#if MC>=260300
-        //$$ if (key >= 'a' && key <= 'z') return 4 + (key - 'a');
-        //$$ if (key >= '1' && key <= '9') return 30 + (key - '1');
-        //$$ return key == '0' ? 39 : UNKNOWN;
+        //#if MC>=260100
+        //$$ return InputConstants.getKey(name).getDisplayName().getString();
         //#else
-        if (key >= 'a' && key <= 'z') return Character.toUpperCase(key);
-        if (key >= '0' && key <= '9') return key;
-        return UNKNOWN;
+        return InputUtil.fromTranslationKey(name).getLocalizedText().getString();
         //#endif
     }
 

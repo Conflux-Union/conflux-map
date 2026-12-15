@@ -45,7 +45,6 @@ public final class Keybinds {
     //#endif
 
     private final ConfluxConfig config;
-    private final ConfigIo configIo;
     private final Map<KeybindAction, KeyBinding> vanillaBindings = new EnumMap<>(KeybindAction.class);
     private final KeybindActionHandler actionHandler;
     private final MaliLibKeybindBackend maliLibBackend;
@@ -56,7 +55,6 @@ public final class Keybinds {
 
     public Keybinds(final ConfluxConfig config, final ConfigIo configIo, final LayerSelector layerSelector) {
         this.config = config;
-        this.configIo = configIo;
         MaliLibKeybindBackend detectedBackend = null;
         KeybindActionHandler detectedHandler = null;
         if (FabricLoader.getInstance().isModLoaded("malilib")) {
@@ -182,9 +180,19 @@ public final class Keybinds {
         for (final KeybindAction action : KeybindAction.values()) {
             if (!action.mapOnly()) continue;
             if (maliLibBackend == null && action == KeybindAction.MAP_DIMENSION) {
-                if (mapDimensionMatches(config.mapDimensionKey, key, controlDown, altDown)) {
+                //#if MC>=12109
+                //$$ if (mapDimensionMatches(
+                //$$     config.mapDimensionKey, Keys.keyName(input), controlDown, altDown
+                //$$ )) {
+                //$$     return action;
+                //$$ }
+                //#else
+                if (mapDimensionMatches(
+                    config.mapDimensionKey, Keys.keyName(key, scanCode), controlDown, altDown
+                )) {
                     return action;
                 }
+                //#endif
                 continue;
             }
             if (maliLibBackend != null) {
@@ -263,18 +271,16 @@ public final class Keybinds {
         //#endif
     }
 
-    /** Map-only dimension cycling uses the saved key name; blank means explicitly unbound. */
+    /** Map-only dimension cycling compares the saved full key name; blank means unbound. */
     static boolean mapDimensionMatches(
         final String configuredKey,
-        final int keyCode,
+        final String currentKeyName,
         final boolean controlDown,
         final boolean altDown
     ) {
-        if (controlDown || altDown || configuredKey == null || configuredKey.isBlank()) {
-            return false;
-        }
-        final int configured = Keys.keyCodeFromName(configuredKey);
-        return configured != Keys.UNKNOWN && configured == keyCode;
+        return !controlDown && !altDown
+            && configuredKey != null && !configuredKey.isBlank()
+            && currentKeyName != null && configuredKey.equals(currentKeyName);
     }
 
     /** Capture result: Esc or an unknown key unbinds, any other key stores its stable name. */
