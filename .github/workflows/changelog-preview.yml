@@ -31,7 +31,8 @@ jobs:
         src/test/**
         common/src/test/**
         src/gametest/**
-        common/src/main/java/cn/net/rms/confluxmap/core/quality/**
+        common/src/quality/**
+        common/src/qualityTest/**
         build.gradle
         common.gradle
         settings.gradle

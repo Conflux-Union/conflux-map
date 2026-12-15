@@ -6,8 +6,22 @@ repositories {
     mavenCentral()
 }
 
+sourceSets {
+    quality {
+        compileClasspath += sourceSets.main.output
+    }
+    test {
+        java.srcDir 'src/qualityTest/java'
+    }
+}
+
 configurations {
     webMapAssets
+}
+
+// Only GameTest consumers request this output; the normal common jar contains main alone.
+configurations.consumable('qualityElements') {
+    outgoing.artifact(sourceSets.quality.java.classesDirectory)
 }
 
 dependencies {
@@ -16,6 +30,7 @@ dependencies {
     compileOnly 'com.google.code.gson:gson:2.13.2'
     compileOnlyApi 'org.apache.logging.log4j:log4j-api:2.25.3'
     implementation 'org.nanohttpd:nanohttpd-websocket:2.3.1'
+    testImplementation sourceSets.quality.output
     testImplementation 'com.google.code.gson:gson:2.13.2'
     testImplementation 'org.apache.logging.log4j:log4j-api:2.25.3'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
@@ -82,7 +97,7 @@ tasks.register('checkPlatformIsolation') {
         final List<String> violations = []
         final def forbidden = ~/^import\s+(static\s+)?(com\.mojang|io\.papermc|net\.fabricmc|net\.minecraft|org\.bukkit|org\.lwjgl|org\.spongepowered)/
         final def preprocessorDirective = ~/^\/\/(#(?:if|elseif|else|endif)|\$\$)/
-        fileTree('src/main/java').matching { include '**/*.java' }.each { final File file ->
+        (sourceSets.main.allJava + sourceSets.quality.allJava).each { final File file ->
             file.readLines().eachWithIndex { final String line, final int index ->
                 final String trimmed = line.trim()
                 if (trimmed =~ forbidden || trimmed =~ preprocessorDirective) {
