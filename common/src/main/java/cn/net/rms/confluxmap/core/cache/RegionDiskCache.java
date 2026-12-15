@@ -653,11 +653,13 @@ public final class RegionDiskCache {
             surfaceY, fluidDepth, kind, biomeId,
             baseArgb, xaeroBaseArgb, tintArgb, overlayArgb, xaeroOverlayArgb, light
         );
-        if (!regionMergedFromDisk.contains(slot)
-            && !mergeMissingChunksFromDisk(file, type, data)) {
-            return -1;
+        synchronized (RegionFileWriter.lockFor(file)) {
+            if (!regionMergedFromDisk.contains(slot)
+                && !mergeMissingChunksFromDisk(file, type, data)) {
+                return -1;
+            }
+            return RegionFileWriter.writeAtomic(file, data, type.ordinal(), logger) ? copiedVersion : -1;
         }
-        return RegionFileWriter.writeAtomic(file, data, type.ordinal(), logger) ? copiedVersion : -1;
     }
 
     /**
