@@ -3,12 +3,10 @@ package cn.net.rms.confluxmap.relief.render;
 import cn.net.rms.confluxmap.relief.bake.TileKey;
 //#if MC>=260102
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.util.Mth;
 //#endif
 //#if MC<=12111
 //$$ import net.minecraft.client.MinecraftClient;
-//$$ import net.minecraft.client.world.ClientWorld;
 //$$ import net.minecraft.util.math.MathHelper;
 //#endif
 
@@ -25,20 +23,7 @@ public final class NightLook {
 	private static final float[] WARM = {1.15F, 0.82F, 0.50F};
 	private static final float GLOW = 1.35F;
 	private static final float GLOW_CURVE = 0.9F;
-	/** A sky this dark ({@code Level.getSkyDarken}, 0 at noon) counts as full night. */
-	private static final int FULL_NIGHT = 11;
-	/** Seconds the drawn darkness takes to catch up with the sky, so dusk doesn't step a level at a time. */
-	private static final float EASE_SECONDS = 1.5F;
-
-	private static float shown = -1;
-	private static long shownAt;
-    //#if MC>=260102
-	private static ClientLevel shownFor;
-    //#endif
-    //#if MC<=12111
-	//$$ private static ClientWorld shownFor;
-    //#endif
-	/** The setting {@link #flip} switched away from and the one it set, while nothing else has changed it since; null when there's none to go back to. */
+	/** The ARGB tint that darkens a tile this far into the night: the opacity in the high byte, then the moon-lit colour. */
 	public static int dim(float night, int alpha) {
         //#if MC>=260102
 		int r = Math.round(Mth.lerp(night, 1, MOON[0]) * 255);

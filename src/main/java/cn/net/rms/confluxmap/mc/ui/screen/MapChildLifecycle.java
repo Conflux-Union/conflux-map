@@ -17,7 +17,6 @@ final class MapChildLifecycle {
         Collections.newSetFromMap(new WeakHashMap<>());
     private static Screen activeMap;
     private static Runnable releaseMap;
-    private static Screen lastScreen;
     private static boolean installed;
 
     private MapChildLifecycle() {
@@ -39,7 +38,6 @@ final class MapChildLifecycle {
         activeMap = map;
         releaseMap = release;
         OWNED_SCREENS.clear();
-        lastScreen = map;
         if (previous != null) {
             previous.run();
         }
@@ -50,7 +48,6 @@ final class MapChildLifecycle {
         install();
         if (activeMap == map) {
             OWNED_SCREENS.add(child);
-            lastScreen = child;
         }
     }
 
@@ -62,28 +59,22 @@ final class MapChildLifecycle {
         activeMap = null;
         releaseMap = null;
         OWNED_SCREENS.clear();
-        lastScreen = null;
     }
 
     static void screenChanged(final Screen target) {
         final Runnable release;
         if (activeMap == null) {
-            lastScreen = target;
             return;
         }
         if (target == activeMap) {
-            lastScreen = target;
             return;
         }
         if (target == null) {
             release = clearActive();
-            lastScreen = null;
         } else if (target instanceof FullscreenMapScreen && target != activeMap) {
             release = clearActive();
-            lastScreen = target;
         } else {
             OWNED_SCREENS.add(target);
-            lastScreen = target;
             return;
         }
         if (release != null) {
@@ -98,15 +89,12 @@ final class MapChildLifecycle {
     /** Tick/direct-screen fallback: any unowned current screen releases the map. */
     static void validateScreen(final Screen current) {
         if (activeMap == null) {
-            lastScreen = current;
             return;
         }
         if (current == activeMap || current != null && OWNED_SCREENS.contains(current)) {
-            lastScreen = current;
             return;
         }
         final Runnable release = clearActive();
-        lastScreen = current;
         if (release != null) {
             release.run();
         }
