@@ -89,13 +89,15 @@ class TravelNetworkTest {
     void leavingTheArrivalAreaOrTouchingAFarPortalCancelsAutoPairing() {
         final PortalTraversal waiting = new PortalTraversal();
         waiting.contact(initial, entrance, "Exit");
-        waiting.changedDimension(NETHER, 120.0, 120.0);
+        waiting.changedDimension(NETHER);
+        waiting.tick(120.0, 120.0);
         waiting.tick(200.0, 200.0);
         assertSame(initial, waiting.contact(initial, arrival, "Exit"));
 
         final PortalTraversal farPortal = new PortalTraversal();
         farPortal.contact(initial, entrance, "Exit");
-        farPortal.changedDimension(NETHER, 0.0, 0.0);
+        farPortal.changedDimension(NETHER);
+        farPortal.tick(0.0, 0.0);
         assertSame(initial, farPortal.contact(initial, new Interior(
             NETHER, 200, 64, 200, 201, 66, 200
         ), "Exit"));
@@ -104,17 +106,17 @@ class TravelNetworkTest {
     @Test
     void staleContactOrChangedRegistrationCannotCreateAnExit() {
         traversal.contact(initial, entrance, "Exit");
-        for (int i = 0; i < 10; i++) traversal.tick();
+        for (int i = 0; i < 10; i++) traversal.tick(12.0, 1.0);
         traversal.changedDimension(NETHER);
         assertSame(initial, traversal.contact(initial, arrival, "Exit"));
         traversal.contact(initial, entrance, "Exit");
         traversal.changedDimension(NETHER);
-        for (int i = 0; i < 201; i++) traversal.tick();
+        for (int i = 0; i < 201; i++) traversal.tick(12.0, 1.0);
         assertSame(initial, traversal.contact(initial, arrival, "Exit"));
         // Slow chunk loading (e.g. 60 ticks) should still succeed within the 200-tick window.
         traversal.contact(initial, entrance, "Exit");
         traversal.changedDimension(NETHER);
-        for (int i = 0; i < 60; i++) traversal.tick();
+        for (int i = 0; i < 60; i++) traversal.tick(12.0, 1.0);
         assertEquals(2, traversal.contact(initial, arrival, "Exit").nodes().size());
         traversal.contact(initial, entrance, "Exit");
         traversal.changedDimension(NETHER);

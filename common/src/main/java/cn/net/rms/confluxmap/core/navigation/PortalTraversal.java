@@ -44,21 +44,6 @@ public final class PortalTraversal {
     }
 
     public void changedDimension(final DimensionId dimension) {
-        changedDimension(dimension, 0.0, 0.0, false);
-    }
-
-    public void changedDimension(
-        final DimensionId dimension, final double arrivalX, final double arrivalZ
-    ) {
-        changedDimension(dimension, arrivalX, arrivalZ, true);
-    }
-
-    private void changedDimension(
-        final DimensionId dimension,
-        final double arrivalX,
-        final double arrivalZ,
-        final boolean hasArrival
-    ) {
         if (entrance == null || awaitingExit || !TravelNode.supported(dimension)
             || entrance.dimension().equals(dimension)) {
             clear();
@@ -66,35 +51,25 @@ public final class PortalTraversal {
         }
         awaitingExit = true;
         remaining = 200; // Allow up to 10s for multiplayer / initial destination chunk loading.
-        this.hasArrival = hasArrival;
-        this.arrivalX = arrivalX;
-        this.arrivalZ = arrivalZ;
+        hasArrival = false;
     }
 
-    public void tick() {
+    /** Records the first valid destination tick, then checks arrival distance and timeout. */
+    public void tick(final double playerX, final double playerZ) {
+        if (awaitingExit) {
+            if (!hasArrival) {
+                hasArrival = true;
+                arrivalX = playerX;
+                arrivalZ = playerZ;
+            } else if (distanceSquared(arrivalX, arrivalZ, playerX, playerZ)
+                > ARRIVAL_RADIUS * ARRIVAL_RADIUS) {
+                clear();
+                return;
+            }
+        }
         if (remaining > 0 && --remaining == 0) {
             clear();
         }
-    }
-
-    /** Records the destination arrival position once the first destination tick is observed. */
-    public void arrivedAt(final double arrivalX, final double arrivalZ) {
-        if (!awaitingExit || hasArrival) {
-            return;
-        }
-        hasArrival = true;
-        this.arrivalX = arrivalX;
-        this.arrivalZ = arrivalZ;
-    }
-
-    /** Cancels the exit wait once the player walks away from the arrival area. */
-    public void tick(final double playerX, final double playerZ) {
-        if (awaitingExit && hasArrival && distanceSquared(arrivalX, arrivalZ, playerX, playerZ)
-            > ARRIVAL_RADIUS * ARRIVAL_RADIUS) {
-            clear();
-            return;
-        }
-        tick();
     }
 
     public TravelNetwork contact(final TravelNetwork network, final Interior portal, final String exitName) {
