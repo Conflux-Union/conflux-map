@@ -138,10 +138,18 @@ public final class WaypointIo {
 
     /** Package seam for multi-file migrations that must observe a failed atomic save. */
     static void saveChecked(final Path file, final WaypointStore.State state) throws IOException {
+        final String json = toJson(state);
+        Files.createDirectories(file.getParent());
+        final Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+        Files.writeString(tmp, json, StandardCharsets.UTF_8);
+        AtomicFiles.moveReplacing(tmp, file);
+    }
+
+    /** Use the same document for portable snapshots and normal saves. */
+    public static String toJson(final WaypointStore.State state) throws IOException {
         if (!state.persistenceWritable()) {
             throw new IOException("waypoint state is read-only");
         }
-        Files.createDirectories(file.getParent());
         final FileShape shape = new FileShape();
         for (final WaypointSet set : state.sets()) {
             // Custom collections always persist (empty ones included, so they survive
@@ -157,9 +165,7 @@ public final class WaypointIo {
         for (final Waypoint waypoint : state.waypoints()) {
             shape.waypoints.add(toEntry(waypoint));
         }
-        final Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.writeString(tmp, GSON.toJson(shape), StandardCharsets.UTF_8);
-        AtomicFiles.moveReplacing(tmp, file);
+        return GSON.toJson(shape);
     }
 
     private static Waypoint toWaypoint(final Entry entry, final Logger logger) {

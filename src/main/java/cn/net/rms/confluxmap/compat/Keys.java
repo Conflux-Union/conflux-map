@@ -25,6 +25,7 @@ public final class Keys {
     //$$ public static final int DIGIT_5 = InputConstants.KEY_5;
     //$$ public static final int DIGIT_6 = InputConstants.KEY_6;
     //$$ public static final int DOWN = InputConstants.KEY_DOWN;
+    //$$ public static final int E = InputConstants.KEY_E;
     //$$ public static final int ENTER = InputConstants.KEY_RETURN;
     //$$ public static final int ESCAPE = InputConstants.KEY_ESCAPE;
     //$$ public static final int F3 = InputConstants.KEY_F3;
@@ -36,6 +37,8 @@ public final class Keys {
     //$$ public static final int LEFT = InputConstants.KEY_LEFT;
     //$$ public static final int M = InputConstants.KEY_M;
     //$$ public static final int P = InputConstants.KEY_P;
+    //$$ public static final int Q = InputConstants.KEY_Q;
+    //$$ public static final int R = InputConstants.KEY_R;
     //$$ public static final int RIGHT = InputConstants.KEY_RIGHT;
     //$$ public static final int RIGHT_BRACKET = InputConstants.KEY_RBRACKET;
     //$$ public static final int U = InputConstants.KEY_U;
@@ -57,6 +60,7 @@ public final class Keys {
     public static final int DIGIT_5 = org.lwjgl.glfw.GLFW.GLFW_KEY_5;
     public static final int DIGIT_6 = org.lwjgl.glfw.GLFW.GLFW_KEY_6;
     public static final int DOWN = org.lwjgl.glfw.GLFW.GLFW_KEY_DOWN;
+    public static final int E = org.lwjgl.glfw.GLFW.GLFW_KEY_E;
     public static final int ENTER = org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER;
     public static final int ESCAPE = org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE;
     public static final int F3 = org.lwjgl.glfw.GLFW.GLFW_KEY_F3;
@@ -68,6 +72,8 @@ public final class Keys {
     public static final int LEFT = org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT;
     public static final int M = org.lwjgl.glfw.GLFW.GLFW_KEY_M;
     public static final int P = org.lwjgl.glfw.GLFW.GLFW_KEY_P;
+    public static final int Q = org.lwjgl.glfw.GLFW.GLFW_KEY_Q;
+    public static final int R = org.lwjgl.glfw.GLFW.GLFW_KEY_R;
     public static final int RIGHT = org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT;
     public static final int RIGHT_BRACKET = org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_BRACKET;
     public static final int U = org.lwjgl.glfw.GLFW.GLFW_KEY_U;

@@ -249,14 +249,16 @@ public final class MinimapHudRenderer {
         // radarViewRange (same rule as the settled-hidden path), so leave its range alone;
         // the disappearing icons draw from the scanner's last snapshot instead.
         boolean angled = false;
-        //#if MC==260300
-        //$$ var views = cn.net.rms.confluxmap.ConfluxMapClient.get().fullscreenMapViewState();
-        //$$ if (views.minimapRelief(gameBridge.session().dimension(), config.minimapFollowRelief,
-        //$$         config.minimapRelief, config.reliefDefaultView)) {
-        //$$     angled = cn.net.rms.confluxmap.relief.ReliefSession.drawHud(draw.context(), viewport.x(), viewport.y(),
-        //$$         contentSize, player.x(), player.y(), player.z(), minimapBlocksPerPixel, circle, mapAngle, fadeAlpha, config);
-        //$$ }
-        //#endif
+        var views = cn.net.rms.confluxmap.ConfluxMapClient.get().fullscreenMapViewState();
+        if (views.minimapRelief(gameBridge.session().dimension(), config.minimapFollowRelief,
+                config.minimapRelief, config.reliefDefaultView)) {
+            //#if MC>=12000
+            //$$ angled = cn.net.rms.confluxmap.relief.ReliefSession.drawHud(draw.context(), viewport.x(), viewport.y(),
+            //#else
+            angled = cn.net.rms.confluxmap.relief.ReliefSession.drawHud(draw, viewport.x(), viewport.y(),
+            //#endif
+                contentSize, player.x(), player.y(), player.z(), minimapBlocksPerPixel, circle, mapAngle, fadeAlpha, config);
+        }
         if (!fullscreenOpen) {
             radarPainter.updateViewRange(contentSize, minimapBlocksPerPixel, circle, angled);
         }

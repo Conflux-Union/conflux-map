@@ -44,6 +44,7 @@ import net.minecraft.text.Text;
  * Every row mutates and saves the shared config immediately.
  */
 final class ConfigRows {
+    private static final String RELIEF_UPSTREAM_URL = "https://github.com/SunkenInTime/diorama";
     private static final int SECTION_TEXT_COLOR = 0xFFA0A0A0;
     private static final int SECTION_LINE_COLOR = 0xFF3A3A3A;
     private static final int ICON_TEXT_COLOR = 0xFFE0E0E0;
@@ -356,13 +357,11 @@ final class ConfigRows {
             );
             final int lineHeight = screen.textRenderer().fontHeight;
             int lineY = textY + lineHeight + 2;
-            //#if MC==260300
-            //$$ if ("confluxmap.screen.config.section.relief".equals(key)) {
-            //$$     draw.drawTextWithShadow(screen.textRenderer(), Texts.literal(cn.net.rms.confluxmap.relief.Diorama.UPSTREAM_URL),
-            //$$         screen.rowX(), lineY - 1, SECTION_TEXT_COLOR);
-            //$$     lineY += lineHeight;
-            //$$ }
-            //#endif
+            if ("confluxmap.screen.config.section.relief".equals(key)) {
+                draw.drawTextWithShadow(screen.textRenderer(), Texts.literal(RELIEF_UPSTREAM_URL),
+                    screen.rowX(), lineY - 1, SECTION_TEXT_COLOR);
+                lineY += lineHeight;
+            }
             draw.fill(
                 screen.rowX(), lineY, screen.rowX() + screen.rowWidth, lineY + 1,
                 SECTION_LINE_COLOR
@@ -482,11 +481,9 @@ final class ConfigRows {
                 y = addToggleRow(y, "confluxmap.config.minimap.show_layer_label", () -> source().showLayerIndicator, v -> config.showLayerIndicator = v);
                 break;
             case MAP:
+                y = addActionRow(y, "confluxmap.cache.export", () -> MapCacheExportScreen.open(screen),
+                    cn.net.rms.confluxmap.ConfluxMapClient.get().mapWorlds().current() != null, "confluxmap.cache.no_world");
                 if (FullscreenMapScreen.supportsRelief()) {
-                    //#if MC==260300
-                    //$$ y = addActionRow(y, "confluxmap.cache.export", () -> MapCacheExportScreen.open(screen),
-                    //$$     cn.net.rms.confluxmap.ConfluxMapClient.get().mapWorlds().current() != null, "confluxmap.cache.no_world");
-                    //#endif
                     y = addActionRow(y, "confluxmap.config.map.selection_border", () -> editSelectionColor(true));
                     y = addActionRow(y, "confluxmap.config.map.selection_fill", () -> editSelectionColor(false));
                     y = addSectionRow(y, "confluxmap.screen.config.section.relief");
@@ -510,10 +507,10 @@ final class ConfigRows {
                     y = addToggleRow(y, "confluxmap.config.relief.save_south", () -> source().reliefSaveSouth, v -> config.reliefSaveSouth = v);
                     y = addToggleRow(y, "confluxmap.config.relief.save_west", () -> source().reliefSaveWest, v -> config.reliefSaveWest = v);
                     y = addToggleRow(y, "confluxmap.config.relief.caves", () -> source().reliefCaves, v -> config.reliefCaves = v);
-            y = addToggleRow(y, "confluxmap.config.relief.gpu", () -> source().reliefGpuBaking, v -> config.reliefGpuBaking = v);
-            y = addToggleRow(y, "confluxmap.config.relief.fog", () -> source().reliefFog, v -> config.reliefFog = v);
-            y = addToggleRow(y, "confluxmap.config.relief.fog_of_war", () -> source().reliefFogOfWar, v -> config.reliefFogOfWar = v);
-            y = addToggleRow(y, "confluxmap.config.relief.outlines", () -> source().reliefOutlines, v -> config.reliefOutlines = v);
+                    y = addToggleRow(y, "confluxmap.config.relief.gpu", () -> source().reliefGpuBaking, v -> config.reliefGpuBaking = v);
+                    y = addToggleRow(y, "confluxmap.config.relief.fog", () -> source().reliefFog, v -> config.reliefFog = v);
+                    y = addToggleRow(y, "confluxmap.config.relief.fog_of_war", () -> source().reliefFogOfWar, v -> config.reliefFogOfWar = v);
+                    y = addToggleRow(y, "confluxmap.config.relief.outlines", () -> source().reliefOutlines, v -> config.reliefOutlines = v);
                     y = addToggleRow(y, "confluxmap.config.relief.rounded_fog", () -> source().reliefRoundedFog, v -> config.reliefRoundedFog = v);
                 }
                 y = addSectionRow(y, "confluxmap.screen.config.section.fullscreen_zoom");

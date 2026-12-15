@@ -94,7 +94,7 @@ class AnvilMcaScannerTest {
         }
     }
 
-    private static void writeRegion(
+    static void writeRegion(
         final Path path,
         final NbtCompound chunk,
         final int... coordinates
@@ -126,7 +126,7 @@ class AnvilMcaScannerTest {
         Files.write(path, file);
     }
 
-    private static NbtCompound generatedStoneChunk() {
+    static NbtCompound generatedStoneChunk() {
         final NbtCompound level = new NbtCompound();
         level.putString("Status", "full");
         level.putLong("LastUpdate", 1L);

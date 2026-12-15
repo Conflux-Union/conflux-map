@@ -4,11 +4,9 @@ import cn.net.rms.confluxmap.compat.Keys;
 
 /** One user action shared by the vanilla and optional MaliLib keybind backends. */
 public enum KeybindAction {
-    //#if MC>=260300
-    //$$ TURN_LEFT("turn_left", "turnLeft", com.mojang.blaze3d.platform.InputConstants.KEY_Q, "Q"),
-    //$$ TURN_RIGHT("turn_right", "turnRight", com.mojang.blaze3d.platform.InputConstants.KEY_E, "E"),
-    //$$ CYCLE_DIMENSION("cycle_dimension", "cycleDimension", com.mojang.blaze3d.platform.InputConstants.KEY_R, "R"),
-    //#endif
+    TURN_LEFT("turn_left", "turnLeft", Keys.Q, "Q"),
+    TURN_RIGHT("turn_right", "turnRight", Keys.E, "E"),
+    CYCLE_DIMENSION("cycle_dimension", "cycleDimension", Keys.R, "R"),
     TOGGLE_MINIMAP("toggle_minimap", "toggleMinimap", Keys.H, "H"),
     CYCLE_ZOOM("zoom_in", "zoomIn", Keys.RIGHT_BRACKET, "RIGHT_BRACKET"),
     OPEN_MAP("open_map", "openMap", Keys.M, "M"),
@@ -38,15 +36,14 @@ public enum KeybindAction {
         this.maliLibDefaultKeys = maliLibDefaultKeys;
     }
 
-    //#if MC>=260300
-    //$$ public boolean mapOnly() {
-    //$$     return this == TURN_LEFT || this == TURN_RIGHT || this == CYCLE_DIMENSION;
-    //$$ }
-    //$$
-    //$$ boolean acceptsShortcut(boolean inGame, boolean activeMap) {
-    //$$     return activeMap || (inGame && !mapOnly());
-    //$$ }
-    //#endif
+    public boolean mapOnly() {
+        return this == TURN_LEFT || this == TURN_RIGHT || this == CYCLE_DIMENSION;
+    }
+
+    boolean acceptsShortcut(boolean inGame, boolean activeMap) {
+        return activeMap || (inGame && !mapOnly());
+    }
+
     public String translationKey() {
         return "key.confluxmap." + translationSuffix;
     }

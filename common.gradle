@@ -4,7 +4,7 @@
 // same fabric-loom artifact (settings.gradle). Derived from the project name rather than the
 // preprocessor's injected mcVersion because the plugin choice has to happen before it applies.
 final int mcVersion = rootProject.mcVersionOf(project.name)
-final boolean reliefSmoke = mcVersion == 260300 && project.hasProperty('reliefSmoke')
+final boolean reliefSmoke = mcVersion >= 12104 && project.hasProperty('reliefSmoke')
 final String reliefBench = mcVersion == 260300 ? findProperty('reliefBench') : null
 final boolean reliefNatural = reliefBench && project.hasProperty('reliefNatural')
 final String clientTestDir = reliefBench ? "build/relief-benchmark-${reliefBench}${reliefNatural ? '-natural' : ''}" : reliefSmoke ? 'build/relief-client-gametest' : 'build/client-gametest'
@@ -50,6 +50,7 @@ configurations {
     gametestRuntimeClasspath.extendsFrom runtimeClasspath
 }
 dependencies {
+    compileOnly 'org.jspecify:jspecify:1.0.0'
     // On an unobfuscated version there is nothing to remap into, so loom's mod* configurations
     // would only add a no-op remap step over dependencies that are already in final names.
     final Closure<?> autoImpl = { final Object... args -> unobfuscated ? implementation(*args) : modImplementation(*args) }
@@ -181,7 +182,7 @@ loom {
                 vmArg "-Xms256m"
                 // The fullscreen UI smoke opens the lowest zoom with prediction active, like the 26.3 test instance.
                 vmArg(reliefBench || reliefSmoke || (mcVersion >= 12104 && project.hasProperty('waypointSmoke')) ? "-Xmx4G" : "-Xmx1G")
-                if (reliefSmoke && project.hasProperty('reliefZoomTest')) programArgs '--width', '1920', '--height', '1080'
+                if (mcVersion == 260300 && reliefSmoke && project.hasProperty('reliefZoomTest')) programArgs '--width', '1920', '--height', '1080'
                 if (reliefBench) {
                     def oracle = rootProject.file(project.property('reliefOracle'))
                     if (!oracle.isFile() || !(reliefBench in ['port', 'upstream'])) throw new GradleException('Specify port or upstream and the path to the Diorama 26.3 reference jar')
@@ -250,14 +251,78 @@ final String fabricApiId = mcVersion >= 260100 ? 'fabric-api' : 'fabric'
 final String minecraftDependency = oldestMinecraftVersion == newestMinecraftVersion
         ? oldestMinecraftVersion
         : ">=$oldestMinecraftVersion <=$newestMinecraftVersion"
-if (mcVersion == 260300) {
-    tasks.named('compileJava') { source file('relief/java') }
-    tasks.named('compileTestJava') { source file('relief/test') }
-    tasks.named('compileGametestJava') { source file('relief/gametest') }
-    tasks.matching { it.name == 'sourcesJar' }.configureEach { from file('relief/java'); from file('relief/resources') }
+// Diorama's adapters already carry the named symbols of each Minecraft API.
+// Select those branches directly, avoiding a second remap through adjacent versions.
+final def reliefRoot = layout.buildDirectory.dir('generated/relief')
+final def reliefSources = tasks.register('prepareRelief', Sync) {
+    inputs.property 'minecraft', mcVersion
+    from(rootProject.file('relief')) {
+        include 'java/**', 'resources/**'
+        if (mcVersion > 12101) exclude 'resources/assets/minecraft/**'
+        if (!(mcVersion in [12103, 12104])) exclude 'resources/assets/confluxmap_relief/shaders/core/*.json'
+        if (mcVersion < 12108) exclude '**/DioramaPipelines.java', '**/QuadElement.java', '**/QuadsElement.java', '**/StateCanvas.java', '**/StateTexture.java'
+        if (mcVersion >= 12108) exclude '**/ImmediateCanvas.java', '**/LegacyShaders.java', '**/LegacyTexture.java'
+        if (mcVersion >= 12105) exclude '**/GlIdTexture.java'
+        if (mcVersion != 12105) exclude '**/BlazeTexture.java'
+        if (mcVersion < 260200) exclude '**/BlazeBakeBackend.java'
+    }
+    into(reliefRoot)
+    filteringCharset = 'UTF-8'
+    eachFile {
+        boolean selected = true
+        filter { String line ->
+            String token = line.trim()
+            if (token.startsWith('//#if ')) {
+                selected = token.substring(6).split(/\s+\|\|\s+/).any { clause ->
+                    clause.split(/\s+&&\s+/).every { term ->
+                        def comparison = term =~ /^MC(==|>=|<=)(\d+)$/
+                        if (!comparison.matches()) throw new GradleException("Invalid renderer version selector " + term)
+                        int bound = comparison.group(2).toInteger()
+                        switch (comparison.group(1)) {
+                            case '==': return mcVersion == bound
+                            case '>=': return mcVersion >= bound
+                            case '<=': return mcVersion <= bound
+                        }
+                    }
+                }
+                return null
+            }
+            if (token == '//#endif') {
+                selected = true
+                return null
+            }
+            return selected ? line.replaceFirst(/\/\/\$\$ ?/, '') : null
+        }
+    }
+}
+tasks.named('compileJava') {
+    dependsOn reliefSources
+    source reliefRoot.map { it.dir('java') }
+}
+tasks.named('compileTestJava') { source rootProject.file('relief/test') }
+if (mcVersion == 260300) tasks.named('compileGametestJava') { source file('relief/gametest') }
+tasks.matching { it.name == 'sourcesJar' }.configureEach {
+    dependsOn reliefSources
+    from reliefRoot.map { it.dir('java') }
+    from reliefRoot.map { it.dir('resources') }
 }
 processResources {
-    if (mcVersion == 260300) from file('relief/resources')
+    // 1.21+ uses vanilla blur. New shader loaders parse the old effect as a core program.
+    if (mcVersion >= 12100) exclude 'assets/confluxmap/shaders/post/split_map_blur.json'
+    dependsOn reliefSources
+    from reliefRoot.map { it.dir('resources') }
+    // Fabric 1.17 has no namespaced shader loader. Its core programs resolve
+    // both stages under minecraft:shaders/core with the same flat prefix.
+    if (mcVersion < 11800) {
+        from(reliefRoot.map { it.dir('resources/assets/confluxmap_relief/shaders/core') }) {
+            include 'fog.vsh', 'fog.fsh', 'tile.fsh', 'tile_night.fsh', 'balanced.fsh'
+            rename { name -> "confluxmap_relief_$name" }
+            into 'assets/minecraft/shaders/core'
+        }
+        filesMatching('assets/minecraft/shaders/core/*.json') {
+            filter { line -> line.replace('confluxmap_relief:', 'confluxmap_relief_') }
+        }
+    }
     inputs.property 'modId', id
     inputs.property 'modVersion', project.version.toString()
     inputs.property 'minecraftDependency', minecraftDependency
@@ -267,9 +332,8 @@ processResources {
     from "${id}.accesswidener"
     filesMatching('fabric.mod.json') {
         expand id: id, version: version, minecraft_dependency: minecraftDependency, loader_version: loader_version, fabric_api_id: fabricApiId
-        if (mcVersion == 260300) filter { line -> line.replace('"confluxmap.mixins.json"', '"confluxmap.mixins.json", {"config":"confluxmap-relief.mixins.json","environment":"client"}') }
     }
-    filesMatching("${id}.mixins.json") { expand java_version: javaCompatibility.getMajorVersion() }
+    filesMatching([id + '.mixins.json', 'confluxmap-relief.mixins.json']) { expand java_version: javaCompatibility.getMajorVersion() }
     // Bundles the committed native/prebuilt/<target>/ binaries into the jar (and dev classpath)
     // as natives/<target>/<libname>, so NativeLib can find them without any extra toolchain.
     from(rootProject.file('native/prebuilt')) { into 'natives' }
@@ -307,9 +371,7 @@ tasks.withType(JavaExec).configureEach {
     }
 }
 jar { from '../../LICENSE' }
-if (mcVersion == 260300) {
-    jar { from(rootProject.file('common/src/main/resources/META-INF/licenses/diorama.txt')) { into 'META-INF/licenses' } }
-}
+jar { from(rootProject.file('common/src/main/resources/META-INF/licenses/diorama.txt')) { into 'META-INF/licenses' } }
 tasks.register('checkCoreIsolation') {
     group = 'verification'
     description = 'Checks the platform-neutral common module.'
@@ -409,10 +471,13 @@ tasks.named('processGametestResources') {
     if (mcVersion >= 12104 && !project.hasProperty('waypointSmoke')) {
         clientTests.add('cn.net.rms.confluxmap.gametest.TileClientGameTest')
     }
-    if (reliefSmoke) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefMapClientGameTest', 'cn.net.rms.confluxmap.mc.ui.screen.ReliefModesTest', 'cn.net.rms.confluxmap.mc.ui.screen.ReliefSavedTerrainTest']
-    if (reliefSmoke && project.hasProperty('reliefZoomTest')) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefZoomContinuityTest']
-    if (reliefBench) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefBenchmark']
-    if ((reliefBench || reliefSmoke) && project.hasProperty('reliefSaveTest')) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefSavedTerrainTest']
+    if (reliefSmoke) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefMapClientGameTest']
+    if (mcVersion == 260300) {
+        if (reliefSmoke) clientTests.addAll(['cn.net.rms.confluxmap.mc.ui.screen.ReliefModesTest', 'cn.net.rms.confluxmap.mc.ui.screen.ReliefSavedTerrainTest'])
+        if (reliefSmoke && project.hasProperty('reliefZoomTest')) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefZoomContinuityTest']
+        if (reliefBench) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefBenchmark']
+        if ((reliefBench || reliefSmoke) && project.hasProperty('reliefSaveTest')) clientTests = ['cn.net.rms.confluxmap.mc.ui.screen.ReliefSavedTerrainTest']
+    }
     inputs.property 'clientTestEntrypoints', clientTests
     def legacyClientTests = mcVersion < 12104 && project.hasProperty('legacyWaypointSmoke')
         ? ['cn.net.rms.confluxmap.mc.ui.screen.LegacyWaypointPortClientTest'] : []

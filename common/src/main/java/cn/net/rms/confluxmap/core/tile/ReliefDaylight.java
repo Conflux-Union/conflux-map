@@ -13,12 +13,20 @@ import java.util.Map;
  */
 final class ReliefDaylight {
     static final double PITCH = Math.toRadians(50);
-    private static final double SUN_ELEVATION = Math.toRadians(38);
-    private static final double SUN_X = Math.cos(SUN_ELEVATION) * -0.878;
-    private static final double SUN_Z = Math.cos(SUN_ELEVATION) * 0.479;
+    static final int SHADOW_DISTANCE = 40;
+    static final float SIDE = 0.82F;
+    static final double SUN_AZIMUTH_X = -0.878;
+    static final double SUN_AZIMUTH_Z = 0.479;
+    private record Style(double sunElevation, float ambient, float sunStrength, float skyOcclusion,
+                         float cornerOcclusion, float heightShade, float exposure,
+                         float[] sunTint, float[] shadowTint) implements TurningSurface.Style {}
+
+    static final TurningSurface.Style DEFAULT = new Style(38, 0.34F, 0.62F, 0.85F, 1.5F, 0.22F, 1.16F,
+        new float[]{1.14F, 1.0F, 0.8F}, new float[]{0.74F, 0.86F, 1.18F});
+    private static final double SUN_ELEVATION = Math.toRadians(DEFAULT.sunElevation());
+    private static final double SUN_X = Math.cos(SUN_ELEVATION) * SUN_AZIMUTH_X;
+    private static final double SUN_Z = Math.cos(SUN_ELEVATION) * SUN_AZIMUTH_Z;
     private static final double SUN_Y = Math.sin(SUN_ELEVATION);
-    private static final float[] SHADOW_TINT = {0.74F, 0.86F, 1.18F};
-    private static final float[] SUN_TINT = {1.14F, 1.0F, 0.8F};
     private static final double[][] SUN_JITTER = {{0.03, 0, -0.02}, {-0.02, 0, 0.03},
         {0.02, 0, 0.02}, {-0.03, 0, -0.03}};
     public static final double[][] SKY_RAYS;
@@ -186,8 +194,8 @@ final class ReliefDaylight {
         }
         float sky = (float)(open / total);
         if (!fancy) {
-            boolean shadow = blocked(ox, oy, oz, SUN_X, SUN_Y, SUN_Z, 40, 96);
-            surface(shadow ? 0 : side ? SUN_Z / SUN_Y : 1, 1, sky, emissionLevel / 15F, side ? 0.82F : 1, oy, light[0]);
+            boolean shadow = blocked(ox, oy, oz, SUN_X, SUN_Y, SUN_Z, SHADOW_DISTANCE, 96);
+            surface(DEFAULT, shadow ? 0 : side ? SUN_Z / SUN_Y : 1, 1, sky, emissionLevel / 15F, side ? SIDE : 1, oy, light[0]);
             for (int i = 1; i < 4; i++) System.arraycopy(light[0], 0, light[i], 0, 3);
             return;
         }
@@ -204,32 +212,33 @@ final class ReliefDaylight {
             for (var jitter : SUN_JITTER) {
                 double sx = SUN_X + jitter[0], sz = SUN_Z + jitter[2];
                 if (!blocked(x + fx, y + fy + (side ? 0 : 1e-4), z + fz + (side ? 1e-4 : 0),
-                    sx, SUN_Y, sz, 40, 96)) direct += side ? sz / SUN_Y : 1;
+                    sx, SUN_Y, sz, SHADOW_DISTANCE, 96)) direct += side ? sz / SUN_Y : 1;
             }
             float ao = side ? ambientOcclusionSouth(x, y, z+1, fx, fy) : ambientOcclusionTop(x, y+1, z, fx, fz);
-            surface(direct / SUN_JITTER.length, ao, sky, emissionLevel / 15F, side ? 0.82F : 1, y + fy, light[i]);
+            surface(DEFAULT, direct / SUN_JITTER.length, ao, sky, emissionLevel / 15F, side ? SIDE : 1, y + fy, light[i]);
         }
     }
 
-    private void surface(double lambert, float ao, float sky, float emission, float facing, double y, float[] rgb) {
-        float aoSun = Math.max(0, 1 - 1.5F * (1 - ao));
+    static void surface(TurningSurface.Style style, double lambert, float ao, float sky, float emission,
+                        float facing, double y, float[] rgb) {
+        float aoSun = Math.max(0, 1 - style.cornerOcclusion() * (1 - ao));
         float aoSky = Math.min(ao, aoSun);
-        float direct = (float) (0.62F * lambert) * aoSun;
+        float direct = (float) (style.sunStrength() * lambert) * aoSun;
         // The surface map is a daytime view lit only by the sun and the sky, so it depends on
         // blocks alone and light updates never make its colours stale.
-        float ambient = 0.34F * aoSky;
-        float occlusion = 0.85F;
+        float ambient = style.ambient() * aoSky;
+        float occlusion = style.skyOcclusion();
         if (occlusion > 0) {
             // Less sky overhead, less ambient light: under trees, down in valleys and at the
             // foot of walls. This is what makes the levels of the world read apart.
             ambient *= 1 - occlusion * (1 - (0.15F + 0.85F * sky));
         }
-        float[] skyTint = SHADOW_TINT;
-        float[] sunTint = SUN_TINT;
+        float[] skyTint = style.shadowTint();
+        float[] sunTint = style.sunTint();
         float r = ambient * skyTint[0] + direct * sunTint[0];
         float g = ambient * skyTint[1] + direct * sunTint[1];
         float b = ambient * skyTint[2] + direct * sunTint[2];
-        float heightShade = 0.22F;
+        float heightShade = style.heightShade();
         if (heightShade != 0) {
             // High ground a little brighter, low ground darker, so hills and valleys still read
             // apart when zoomed out too far to see their shadows.
@@ -254,9 +263,10 @@ final class ReliefDaylight {
         float r = SRGB_TO_LINEAR[texel >>> 16 & 255] * channel(0, s, t);
         float g = SRGB_TO_LINEAR[texel >>> 8 & 255] * channel(1, s, t);
         float b = SRGB_TO_LINEAR[texel & 255] * channel(2, s, t);
-        int alpha = texel >>> 24;
-        float saturation = 1.35F;
-        float exposure = 1.16F;
+        return grade(1.35F, DEFAULT.exposure(), r, g, b, texel >>> 24);
+    }
+
+    static int grade(float saturation, float exposure, float r, float g, float b, int alpha) {
         float l = luminance(r, g, b);
         r = (l + (r - l) * saturation) * exposure;
         g = (l + (g - l) * saturation) * exposure;

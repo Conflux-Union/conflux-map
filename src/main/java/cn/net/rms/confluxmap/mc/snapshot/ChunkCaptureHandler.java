@@ -21,9 +21,7 @@ public final class ChunkCaptureHandler {
     }
 
     public static void chunkDirty(final int chunkX, final int chunkZ) {
-        //#if MC==260300
-        //$$ cn.net.rms.confluxmap.relief.ReliefSession.dirty(chunkX, chunkZ);
-        //#endif
+        cn.net.rms.confluxmap.relief.ReliefSession.dirty(chunkX, chunkZ);
         final ChunkCaptureService s = service;
         if (s == null || disabledForSession) {
             return;
@@ -37,9 +35,7 @@ public final class ChunkCaptureHandler {
 
     /** A whole chunk arrived from the server; its already-captured neighbours go stale with it. */
     public static void chunkLoaded(final int chunkX, final int chunkZ) {
-        //#if MC==260300
-        //$$ cn.net.rms.confluxmap.relief.ReliefSession.chunkLoaded(chunkX, chunkZ);
-        //#endif
+        cn.net.rms.confluxmap.relief.ReliefSession.chunkLoaded(chunkX, chunkZ);
         final ChunkCaptureService s = service;
         if (s == null || disabledForSession) {
             return;
@@ -58,9 +54,7 @@ public final class ChunkCaptureHandler {
     public static void blockDirty(
         final int blockX, final int blockY, final int blockZ, final int stateId
     ) {
-        //#if MC==260300
-        //$$ cn.net.rms.confluxmap.relief.ReliefSession.dirty(blockX, blockY, blockZ);
-        //#endif
+        cn.net.rms.confluxmap.relief.ReliefSession.dirty(blockX, blockY, blockZ);
         final ChunkCaptureService s = service;
         if (s == null || disabledForSession) {
             return;

@@ -13,6 +13,7 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -64,6 +65,9 @@ public final class RegionDiskCache {
     }
 
     private record FlushResult(boolean written, int diskVersion) {
+    }
+
+    private record RegionSnapshot(RegionFileCodec.RegionData data, int version) {
     }
 
     private final Path baseDir;
@@ -541,6 +545,20 @@ public final class RegionDiskCache {
     }
 
     private int writeRegion(final RegionColumns region, final MapLayer.Type type) {
+        final RegionSnapshot snapshot = capture(region);
+        return RegionFileWriter.writeAtomic(
+            regionFile(type, region.regionX, region.regionZ), snapshot.data(), type.ordinal(), logger
+        ) ? snapshot.version() : -1;
+    }
+
+    /** Encode an export-only CFR without writing to the cache or advancing its flushed version. */
+    public static byte[] encodeSnapshot(final RegionColumns region, final MapLayer.Type type) throws IOException {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        RegionFileCodec.encode(bytes, type.ordinal(), capture(region).data());
+        return bytes.toByteArray();
+    }
+
+    private static RegionSnapshot capture(final RegionColumns region) {
         final int size = RegionColumns.SIZE;
         final short[] surfaceY = new short[size * size];
         final String[] biomeId = new String[size * size];
@@ -577,9 +595,7 @@ public final class RegionDiskCache {
             surfaceY, fluidDepth, kind, biomeId,
             baseArgb, xaeroBaseArgb, tintArgb, overlayArgb, xaeroOverlayArgb, light
         );
-        return RegionFileWriter.writeAtomic(
-            regionFile(type, region.regionX, region.regionZ), data, type.ordinal(), logger
-        ) ? copiedVersion : -1;
+        return new RegionSnapshot(data, copiedVersion);
     }
 
     private void quarantine(final Path file) {

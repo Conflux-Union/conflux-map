@@ -96,21 +96,22 @@ public final class ConfluxMapCompanion {
                 java.util.function.Consumer<byte[]> reply = data -> sendWebMapPacket(player, data);
                 java.util.function.BooleanSupplier operator =
                     () -> cn.net.rms.confluxmap.compat.MinecraftAccess.hasPermission(player, 2);
-                //#if MC==260300
-                //$$ final var owner = server.isDedicatedServer() ? null : server.getSingleplayerProfile();
+                //#if MC>=12000
+                //$$ final var owner = server.isDedicated() ? null : server.getHostProfile();
+                //#if MC>=12109
                 //$$ final UUID ownerId = owner == null ? null : owner.id();
-                //$$ if (ServerConfigControl.handleLive(
-                //$$     payload, config, ServerConfigControl.Actor.of(ownerId, player.getUUID(), operator.getAsBoolean()),
-                //$$     key -> saveRuntimeSetting(server, key), key -> applyRuntimeSetting(server, key), reply
-                //$$ )) return;
                 //#else
-                final UUID ownerId = null;
-                if (ServerConfigControl.handle(
-                    payload, config, ServerConfigControl.Actor.of(ownerId, player.getUuid(), operator.getAsBoolean()),
-                    this::saveWebMapConfig,
-                    () -> applyServerSettings(server), reply
-                )) return;
+                //$$ final UUID ownerId = owner == null ? null : owner.getId();
                 //#endif
+                //#else
+                // Older integrated servers only know the owner's name. Verify the local connection too.
+                final UUID ownerId = !server.isDedicated() && player.networkHandler.connection.isLocal()
+                    && server.isHost(player.getGameProfile()) ? player.getUuid() : null;
+                //#endif
+                if (ServerConfigControl.handleLive(
+                    payload, config, ServerConfigControl.Actor.of(ownerId, player.getUuid(), operator.getAsBoolean()),
+                    key -> saveRuntimeSetting(server, key), key -> applyRuntimeSetting(server, key), reply
+                )) return;
                 if (backend != null && backend == current) backend.features().handle(
                     player.getUuid(), cn.net.rms.confluxmap.compat.MinecraftAccess.playerName(player),
                     operator, () -> webMapBackend == backend && server.getPlayerManager().getPlayer(player.getUuid()) == player,
@@ -183,11 +184,7 @@ public final class ConfluxMapCompanion {
 
     private void onServerStarting(final MinecraftServer server) {
         ServerChunkDirtyHandler.bind(null);
-        //#if MC==260300
-        //$$ config = configIo.load(server.isDedicatedServer());
-        //#else
-        config = configIo.load();
-        //#endif
+        config = configIo.load(server.isDedicated());
         if (server.isDedicated()) {
             GpuBackend.configure(config.predictionBackend);
         }
@@ -376,6 +373,7 @@ public final class ConfluxMapCompanion {
         if (master && config.enabled) activateIfNeeded(server);
         if (master) {
             ServerChunkDirtyHandler.bind(isEnabled() ? summaries : null);
+            if (!isEnabled() && summaries != null) summaries.surfaceJobs.cancel();
             if (summaries != null) summaries.refreshCaptureState();
         }
         if (master || key.equals("webMap.enabled")) {

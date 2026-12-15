@@ -8,9 +8,7 @@ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.mc.world.LayerSelector;
 import java.util.EnumMap;
 import java.util.Map;
-//#if MC>=260300
-//$$ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
-//#endif
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 //#if MC>=260100
 //$$ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -75,6 +73,10 @@ public final class Keybinds {
             for (final KeybindAction action : KeybindAction.values()) {
                 vanillaBindings.put(action, registerTranslation(action.translationKey(), action.vanillaDefaultKey()));
             }
+            //#if MC<12109
+            // Constructors also populate the single-binding gameplay index, before options load.
+            KeyBinding.updateKeysByCode();
+            //#endif
             actionHandler = new KeybindActionHandler(
                 config,
                 configIo,
@@ -84,14 +86,14 @@ public final class Keybinds {
             maliLibHint = null;
         }
         ClientTickEvents.END_CLIENT_TICK.register(client -> poll());
-        //#if MC>=260300
-        //$$ ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
-        //$$     if (maliLibBackend == null && config.legacyMapHotkeys != null) {
-        //$$         migrateMapKeys(client, config, configIo);
-        //$$     }
-        //$$     repairNegativeKeyMappings(client);
-        //$$ });
-        //#endif
+        ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+            if (maliLibBackend == null && config.legacyMapHotkeys != null) {
+                migrateMapKeys(client, config, configIo);
+            }
+            //#if MC>=260300
+            //$$ repairNegativeKeyMappings(client);
+            //#endif
+        });
     }
 
     private static KeyBinding register(final String name, final int key) {
@@ -143,37 +145,35 @@ public final class Keybinds {
         return actionHandler.trigger(action);
     }
 
-    //#if MC>=260300
-    //$$ // Only vanilla needs GUI forwarding. MaLiLib has already processed this event before Screen.keyPressed.
-    //$$ public boolean handleVanillaMapInput(java.util.function.Predicate<KeyMapping> matches) {
-    //$$     if (maliLibBackend != null) return false;
-    //$$     for (var entry : vanillaBindings.entrySet()) {
-    //$$         if (!entry.getValue().isUnbound() && matches.test(entry.getValue())) {
-    //$$             return actionHandler.triggerShortcut(entry.getKey());
-    //$$         }
-    //$$     }
-    //$$     return false;
-    //$$ }
-    //$$
-    //$$ private void migrateMapKeys(Minecraft client, ConfluxConfig config, ConfigIo io) {
-    //$$     for (var entry : vanillaBindings.entrySet()) {
-    //$$         var action = entry.getKey();
-    //$$         var binding = entry.getValue();
-    //$$         if (!action.mapOnly() || !binding.isDefault()) continue;
-    //$$         String old = config.legacyMapHotkeys.get(action.configName());
-    //$$         if (old == null || old.isBlank() || hasNegativeKeyboardBinding(old)) continue;
-    //$$         try {
-    //$$             binding.setKey(InputConstants.getKey(old));
-    //$$         } catch (IllegalArgumentException invalid) {
-    //$$             ConfluxMapMod.LOGGER.warn("Invalid legacy binding for {}: {}", action.configName(), old);
-    //$$         }
-    //$$     }
-    //$$     KeyMapping.resetMapping();
-    //$$     client.options.save();
-    //$$     config.legacyMapHotkeys = null;
-    //$$     io.save(config);
-    //$$ }
-    //#endif
+    // Only vanilla needs GUI forwarding. MaLiLib has already processed this event before Screen.keyPressed.
+    public boolean handleVanillaMapInput(final java.util.function.Predicate<KeyBinding> matches) {
+        if (maliLibBackend != null) return false;
+        for (var entry : vanillaBindings.entrySet()) {
+            if (!entry.getValue().isUnbound() && matches.test(entry.getValue())) {
+                return actionHandler.triggerShortcut(entry.getKey());
+            }
+        }
+        return false;
+    }
+
+    private void migrateMapKeys(final MinecraftClient client, final ConfluxConfig config, final ConfigIo io) {
+        for (var entry : vanillaBindings.entrySet()) {
+            var action = entry.getKey();
+            var binding = entry.getValue();
+            if (!action.mapOnly() || !binding.isDefault()) continue;
+            String old = config.legacyMapHotkeys.get(action.configName());
+            if (old == null || old.isBlank() || hasNegativeKeyboardBinding(old)) continue;
+            try {
+                binding.setBoundKey(InputUtil.fromTranslationKey(old));
+            } catch (IllegalArgumentException invalid) {
+                ConfluxMapMod.LOGGER.warn("Invalid legacy binding for {}: {}", action.configName(), old);
+            }
+        }
+        KeyBinding.updateKeysByCode();
+        client.options.write();
+        config.legacyMapHotkeys = null;
+        io.save(config);
+    }
 
     private void poll() {
         //#if MC>=260300
@@ -194,14 +194,10 @@ public final class Keybinds {
         for (final KeybindAction action : KeybindAction.values()) {
             final KeyBinding binding = vanillaBindings.get(action);
             while (binding.wasPressed()) {
-                //#if MC>=260300
-                //$$ // Drain every click, including Q/E in gameplay. Never replay a queued click in a newly opened screen.
-                //$$ if (MinecraftAccess.screen(Minecraft.getInstance()) == null && !action.mapOnly()) {
-                //$$     actionHandler.triggerShortcut(action);
-                //$$ }
-                //#else
-                actionHandler.trigger(action);
-                //#endif
+                // Drain every click, including Q/E in gameplay. Never replay a queued click in a newly opened screen.
+                if (MinecraftAccess.screen(MinecraftClient.getInstance()) == null && !action.mapOnly()) {
+                    actionHandler.triggerShortcut(action);
+                }
             }
         }
     }

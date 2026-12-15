@@ -24,11 +24,7 @@ import org.junit.jupiter.api.Test;
 final class KeybindActionTest {
     @Test
     void sharedRegistryContainsEveryExistingActionWithUniqueBackendKeys() {
-        //#if MC>=260300
-        //$$ assertEquals(14, KeybindAction.values().length);
-        //#else
-        assertEquals(11, KeybindAction.values().length);
-        //#endif
+        assertEquals(14, KeybindAction.values().length);
         assertEquals(
             Set.of(
                 "toggle_minimap",
@@ -41,9 +37,9 @@ final class KeybindActionTest {
                 "toggle_local_waypoints",
                 "open_config",
                 "cycle_prediction",
-                //#if MC>=260300
-                //$$ "turn_left", "turn_right", "cycle_dimension",
-                //#endif
+                "turn_left",
+                "turn_right",
+                "cycle_dimension",
                 "reload_prediction"
             ),
             Arrays.stream(KeybindAction.values())
@@ -58,6 +54,12 @@ final class KeybindActionTest {
 
     @Test
     void maliLibDefaultsPreserveVanillaDefaults() {
+        assertEquals(Keys.Q, KeybindAction.TURN_LEFT.vanillaDefaultKey());
+        assertEquals(Keys.E, KeybindAction.TURN_RIGHT.vanillaDefaultKey());
+        assertEquals(Keys.R, KeybindAction.CYCLE_DIMENSION.vanillaDefaultKey());
+        assertEquals("Q", KeybindAction.TURN_LEFT.maliLibDefaultKeys());
+        assertEquals("E", KeybindAction.TURN_RIGHT.maliLibDefaultKeys());
+        assertEquals("R", KeybindAction.CYCLE_DIMENSION.maliLibDefaultKeys());
         assertEquals("H", KeybindAction.TOGGLE_MINIMAP.maliLibDefaultKeys());
         assertEquals("RIGHT_BRACKET", KeybindAction.CYCLE_ZOOM.maliLibDefaultKeys());
         assertEquals("M", KeybindAction.OPEN_MAP.maliLibDefaultKeys());
@@ -110,38 +112,26 @@ final class KeybindActionTest {
 
             assertTrue(settings.getAllowExtraKeys(), action.configName());
             assertSame(KeyAction.PRESS, settings.getActivateOn(), action.configName());
-            //#if MC>=260300
-            //$$ assertSame(action.mapOnly() ? KeybindSettings.Context.GUI : KeybindSettings.Context.ANY,
-            //$$     settings.getContext(), action.configName());
-            //#else
-            assertSame(
-                action == KeybindAction.OPEN_MAP
-                    ? KeybindSettings.Context.ANY
-                    : KeybindSettings.Context.INGAME,
-                settings.getContext(),
-                action.configName()
-            );
-            //#endif
+            assertSame(action.mapOnly() ? KeybindSettings.Context.GUI : KeybindSettings.Context.ANY,
+                settings.getContext(), action.configName());
             assertTrue(settings.isOrderSensitive(), action.configName());
             assertFalse(settings.isExclusive(), action.configName());
             assertFalse(settings.shouldCancel(), action.configName());
         }
     }
 
-    //#if MC>=260300
-    //$$ @Test
-    //$$ void theSameBindingsAreRestrictedToTheGameAndTheActiveMap() {
-    //$$     for (KeybindAction action : KeybindAction.values()) {
-    //$$         boolean onlyMap = switch (action) {
-    //$$             case TURN_LEFT, TURN_RIGHT, CYCLE_DIMENSION -> true;
-    //$$             default -> false;
-    //$$         };
-    //$$         assertEquals(!onlyMap, action.acceptsShortcut(true, false), action.name());
-    //$$         assertTrue(action.acceptsShortcut(false, true), action.name());
-    //$$         assertFalse(action.acceptsShortcut(false, false), action.name());
-    //$$     }
-    //$$ }
-    //#endif
+    @Test
+    void theSameBindingsAreRestrictedToTheGameAndTheActiveMap() {
+        for (KeybindAction action : KeybindAction.values()) {
+            boolean onlyMap = switch (action) {
+                case TURN_LEFT, TURN_RIGHT, CYCLE_DIMENSION -> true;
+                default -> false;
+            };
+            assertEquals(!onlyMap, action.acceptsShortcut(true, false), action.name());
+            assertTrue(action.acceptsShortcut(false, true), action.name());
+            assertFalse(action.acceptsShortcut(false, false), action.name());
+        }
+    }
 
     @Test
     void maliLibConfigShortcutAllowsNativeGameKeysToRemainHeld() {

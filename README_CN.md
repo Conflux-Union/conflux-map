@@ -39,7 +39,7 @@ Conflux Map 是一款 Fabric 平台的小地图与世界地图模组。客户端
 
 - [小地图](https://conflux-union.github.io/conflux-map/zh/features/minimap/) —— 方形/圆形、自定义位置、自动避让原版 HUD
 - [世界地图](https://conflux-union.github.io/conflux-map/zh/features/world-map/) —— 地图/群系/区块加载等级图层、分维度高度视图
-- **2.5D 视图（26.3）** 的渲染器移植并改编自 Dara Adedeji（SunkenInTime）的 [Diorama](https://github.com/SunkenInTime/diorama)。[移植所用版本](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224) · [MIT 许可证](common/src/main/resources/META-INF/licenses/diorama.txt)
+- **2.5D 视图** 的渲染器移植并改编自 Dara Adedeji（SunkenInTime）的 [Diorama](https://github.com/SunkenInTime/diorama)。[移植所用版本](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224) · [MIT 许可证](common/src/main/resources/META-INF/licenses/diorama.txt)
 - [地图补全](https://conflux-union.github.io/conflux-map/zh/features/autofill-prediction/) —— 由世界种子预测未探索地形、探索后实时替换
 - [结构与群系搜索](https://conflux-union.github.io/conflux-map/zh/features/structure-biome-search/) —— 查找并标记原版结构与群系
 - [箱子战利品预览](https://conflux-union.github.io/conflux-map/zh/features/chest-loot-preview/) —— 预览并显示箱子战利品内容

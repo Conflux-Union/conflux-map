@@ -39,7 +39,7 @@ Conflux Map is a Fabric minimap and world map mod. The client runs on its own: t
 
 - [Minimap](https://conflux-union.github.io/conflux-map/features/minimap/) — square or round, custom placement, automatic vanilla HUD avoidance
 - [World map](https://conflux-union.github.io/conflux-map/features/world-map/) — map/biome/chunk load-level layers, per-dimension height views
-- **2.5D view (26.3)** uses a renderer ported and adapted from [Diorama](https://github.com/SunkenInTime/diorama) by Dara Adedeji (SunkenInTime). [Upstream revision](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224) · [MIT license](common/src/main/resources/META-INF/licenses/diorama.txt)
+- **2.5D view** uses a renderer ported and adapted from [Diorama](https://github.com/SunkenInTime/diorama) by Dara Adedeji (SunkenInTime). [Upstream revision](https://github.com/SunkenInTime/diorama/tree/06f49d38c57a32531b15d2a8ca944658e3593224) · [MIT license](common/src/main/resources/META-INF/licenses/diorama.txt)
 - [Map autofill](https://conflux-union.github.io/conflux-map/features/autofill-prediction/) — seed-based terrain prediction for unexplored areas, replaced live as you explore
 - [Structure & biome search](https://conflux-union.github.io/conflux-map/features/structure-biome-search/) — find and pin vanilla structures and biomes
 - [Chest loot preview](https://conflux-union.github.io/conflux-map/features/chest-loot-preview/) — preview and display chest loot contents

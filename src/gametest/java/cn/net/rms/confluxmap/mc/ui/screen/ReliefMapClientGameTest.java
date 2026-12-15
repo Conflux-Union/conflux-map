@@ -1,9 +1,11 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
-//#if MC==260300
+//#if MC>=12104
 //$$ import cn.net.rms.confluxmap.ConfluxMapClient;
 //$$ import cn.net.rms.confluxmap.compat.MinecraftAccess;
+//#if MC==260300
 //$$ import com.mojang.blaze3d.platform.InputConstants;
+//#endif
 //$$ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 //$$ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 //$$
@@ -17,6 +19,25 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         var p = hit(map, x, z, y);
 //$$         return p != null && p.faceY() == blockY;
 //$$     }
+//$$     private static void openReliefView(ClientGameTestContext context, FullscreenMapScreen map, int x, int z) {
+//$$         context.waitFor(client -> map.capturedGroundAt(x, z).surfaceY().orElse(-1) == 131, 600);
+//$$         context.runOnClient(client -> {
+//$$             map.jumpToCoordinates(x, z);
+//$$             map.setScaleForTest(0.25);
+//$$         });
+//$$         context.clickScreenButton("confluxmap.map.tools.view");
+//$$         context.clickScreenButton("confluxmap.map.display_mode.biome");
+//$$         context.waitFor(client -> map.biomeMode());
+//$$         context.takeScreenshot("conflux-biome-view-menu");
+//$$         context.clickScreenButton("confluxmap.map.relief.title");
+//$$         context.waitFor(client -> map.showingRelief() && map.scale == 1.0);
+//$$         context.runOnClient(client -> {
+//$$             if (!map.toolPanel.isOpen(FullscreenMapToolPanel.Group.VIEW))
+//$$                 throw new AssertionError("2.5D closed the view panel with animations disabled");
+//$$         });
+//$$         context.clickScreenButton("confluxmap.map.tools.view");
+//$$     }
+//#if MC==260300
 //$$     private static boolean cornersDetailed(FullscreenMapScreen map) {
 //$$         for (double x : new double[]{-40.5, 40.5}) for (double z : new double[]{-36.5, 12.5}) {
 //$$             var p = hit(map, x, z, 110);
@@ -70,22 +91,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             });
 //$$             MapHotkeyTest.openFromGameplay(context);
 //$$             var map = context.computeOnClient(client -> (FullscreenMapScreen) MinecraftAccess.screen(client));
-//$$             context.waitFor(client -> map.capturedGroundAt(0, 0).surfaceY().orElse(-1) == 131, 600);
-//$$             context.runOnClient(client -> {
-//$$                 map.jumpToCoordinates(0, 0);
-//$$                 map.setScaleForTest(0.25);
-//$$             });
-//$$             context.clickScreenButton("confluxmap.map.tools.view");
-//$$             context.clickScreenButton("confluxmap.map.display_mode.biome");
-//$$             context.waitFor(client -> map.biomeMode());
-//$$             context.takeScreenshot("conflux-biome-view-menu");
-//$$             context.clickScreenButton("confluxmap.map.relief.title");
-//$$             context.waitFor(client -> map.showingRelief() && map.scale == 1.0);
-//$$             context.runOnClient(client -> {
-//$$                 if (!map.toolPanel.isOpen(FullscreenMapToolPanel.Group.VIEW))
-//$$                     throw new AssertionError("2.5D closed the view panel with animations disabled");
-//$$             });
-//$$             context.clickScreenButton("confluxmap.map.tools.view");
+//$$             openReliefView(context, map, 0, 0);
 //$$             context.waitFor(client -> fullscreenDetailed(map), 3600);
 //$$             context.takeScreenshot("conflux-relief-1x-fullscreen");
 //$$             context.runOnClient(client -> map.setScaleForTest(0.25));
@@ -221,5 +227,96 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             context.runOnClient(client -> ConfluxMapClient.get().config().reliefDefaultView = false);
 //$$         }
 //$$     }
+//#else
+//$$     @Override
+//$$     public void runTest(ClientGameTestContext context) {
+//$$         try (var fixture = context.worldBuilder().create()) {
+//$$             var app = ConfluxMapClient.get();
+//$$             context.waitFor(client -> app.mapWorlds().current() != null && app.gameBridge().player().isPresent(), 600);
+//$$             var player = context.computeOnClient(client -> app.gameBridge().player().orElseThrow());
+//$$             int x = player.blockX(), z = player.blockZ();
+//$$             var server = fixture.getServer();
+//$$             server.runCommand("gamemode creative @p");
+//$$             server.runCommand("fill " + (x-12) + " 131 " + (z-12) + " " + (x+12) + " 131 " + (z+12) + " minecraft:grass_block");
+//$$             server.runCommand("tp @p " + (x+.5) + " 132 " + (z+.5));
+//$$             var config = app.config();
+//$$             boolean animations = config.uiTransitionsEnabled, defaultView = config.reliefDefaultView, caves = config.reliefCaves;
+//$$             try {
+//$$                 context.runOnClient(client -> {
+//$$                     config.uiTransitionsEnabled = false;
+//$$                     config.reliefDefaultView = false;
+//$$                     config.reliefCaves = false;
+//$$                 });
+//$$                 context.setScreen(() -> new FullscreenMapScreen(null));
+//$$                 var map = context.computeOnClient(client -> (FullscreenMapScreen) MinecraftAccess.screen(client));
+//$$                 openReliefView(context, map, x, z);
+//$$                 context.waitFor(client -> seesFace(map, x+.5, z+.5, 132, 131), 900);
+//$$                 context.takeScreenshot("conflux-relief-portable");
+//$$                 context.runOnClient(client -> {
+//$$                     map.setScaleForTest(.25);
+//$$                     map.rotation.step(1, true);
+//$$                 });
+//$$                 context.waitTicks(5);
+//$$                 context.waitFor(client -> map.rotation.degrees() == 90 && seesFace(map, x+.5, z+.5, 132, 131), 600);
+//$$                 var bounds = new cn.net.rms.confluxmap.core.export.MapExportBounds(x-8, z-4, x+7, z+3);
+//$$                 context.runOnClient(client -> map.exportRegion(bounds));
+//$$                 context.waitFor(client -> MinecraftAccess.screen(client) instanceof ReliefExportScreen page
+//$$                     && page.ready() && page.canSubmit(), 900);
+//$$                 var page = context.computeOnClient(client -> (ReliefExportScreen) MinecraftAccess.screen(client));
+//$$                 context.takeScreenshot("conflux-relief-export");
+//$$                 // Exercise the encoder without the submit action copying into the desktop clipboard.
+//$$                 context.runOnClient(client -> page.startJob(page.requestFor(bounds)));
+//$$                 context.waitFor(client -> page.status().terminal(), 900);
+//$$                 var result = context.computeOnClient(client -> page.status());
+//$$                 if (result.output() == null) throw new AssertionError("2.5D export failed: " + result);
+//$$                 var png = javax.imageio.ImageIO.read(result.output().toFile());
+//$$                 if (png == null || png.getWidth() != 4 * bounds.blockHeight() || png.getHeight() == 0)
+//$$                     throw new AssertionError("Wrong east-facing PNG dimensions");
+//#if MC>=260100
+//$$                 context.runOnClient(client -> page.onClose());
+//#else
+//$$                 context.runOnClient(client -> page.close());
+//#endif
+//$$                 context.waitFor(client -> MinecraftAccess.screen(client) == map && map.showingRelief());
+//$$                 context.runOnClient(client -> MapCacheExportScreen.open(map));
+//$$                 context.waitFor(client -> MinecraftAccess.screen(client) instanceof MapCacheExportScreen cache
+//$$                     && cache.children().stream().anyMatch(child -> child instanceof net.minecraft.client.gui.widget.ClickableWidget w
+//$$                         && w.active && w.getMessage().getString().equals(
+//$$                             cn.net.rms.confluxmap.compat.Texts.translatable("confluxmap.cache.begin").getString())), 900);
+//$$                 context.clickScreenButton("confluxmap.cache.begin");
+//$$                 context.waitFor(client -> MinecraftAccess.screen(client) instanceof MapCacheExportScreen cache
+//$$                     && cache.output() != null, 900);
+//$$                 var archive = context.computeOnClient(client -> ((MapCacheExportScreen) MinecraftAccess.screen(client)).output());
+//$$                 try (var zip = new java.util.zip.ZipFile(archive.toFile());
+//$$                      var input = zip.getInputStream(zip.getEntry("manifest.json"))) {
+//$$                     var manifest = new com.google.gson.Gson().fromJson(
+//$$                         new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8), com.google.gson.JsonObject.class);
+//$$                     if (!manifest.get("surface").getAsBoolean() || manifest.get("caves").getAsBoolean()
+//$$                         || zip.stream().noneMatch(entry -> entry.getName().endsWith(".cfr"))
+//$$                         || zip.stream().anyMatch(entry -> entry.getName().contains("/cave")))
+//$$                         throw new AssertionError("Unexpected default cache export: " + manifest);
+//$$                 }
+//#if MC>=260100
+//$$                 context.runOnClient(client -> ((MapCacheExportScreen) MinecraftAccess.screen(client)).onClose());
+//#else
+//$$                 context.runOnClient(client -> ((MapCacheExportScreen) MinecraftAccess.screen(client)).close());
+//#endif
+//$$                 context.waitFor(client -> MinecraftAccess.screen(client) == map && map.showingRelief());
+//$$                 context.clickScreenButton("confluxmap.map.tools.view");
+//$$                 context.clickScreenButton("confluxmap.map.display_mode.terrain");
+//$$                 context.waitFor(client -> !map.showingRelief());
+//$$             } finally {
+//$$                 context.setScreen(() -> null);
+//$$                 context.runOnClient(client -> {
+//$$                     config.uiTransitionsEnabled = animations;
+//$$                     config.reliefDefaultView = defaultView;
+//$$                     config.reliefCaves = caves;
+//$$                 });
+//$$             }
+//$$         } catch (java.io.IOException failure) {
+//$$             throw new AssertionError("Cannot read exported terrain", failure);
+//$$         }
+//$$     }
+//#endif
 //$$ }
 //#endif

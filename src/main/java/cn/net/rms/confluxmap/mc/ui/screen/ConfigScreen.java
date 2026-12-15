@@ -98,13 +98,6 @@ public final class ConfigScreen extends ConfluxScreen {
     private final ManualSeedService manualSeedService;
     private final UiResourceTheme uiTheme;
     private final ConfigRows rows;
-    //#if MC>=260300
-    //$$ @Override public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent click, boolean twice) {
-    //$$     if (isClosing() || tabSwitch.phase() == TabSwitchFlow.Phase.RETIRING) return true;
-    //$$     if (rows.clickSetting(click.x(), click.y(), click.button())) return true;
-    //$$     return super.mouseClicked(click, twice);
-    //$$ }
-    //#endif
     Category category = Category.MINIMAP;
     int rowWidth = MAX_ROW_WIDTH;
     private ConfigTabLayout measuredTabs;
@@ -187,6 +180,23 @@ public final class ConfigScreen extends ConfluxScreen {
         // may re-stagger the rows — those fade with the screen like every other widget.
         rowFadeArmed = config.uiTransitionsEnabled && revealOpening();
         rebuild();
+    }
+
+    @Override
+    //#if MC>=12109
+    //$$ public boolean mouseClicked(final net.minecraft.client.gui.Click click, final boolean doubledClick) {
+    //$$     if (handleSettingClick(click.x(), click.y(), click.button())) return true;
+    //$$     return super.mouseClicked(click, doubledClick);
+    //$$ }
+    //#else
+    public boolean mouseClicked(final double x, final double y, final int button) {
+        if (handleSettingClick(x, y, button)) return true;
+        return super.mouseClicked(x, y, button);
+    }
+    //#endif
+
+    private boolean handleSettingClick(final double x, final double y, final int button) {
+        return isClosing() || tabSwitch.phase() == TabSwitchFlow.Phase.RETIRING || rows.clickSetting(x, y, button);
     }
 
     @Override

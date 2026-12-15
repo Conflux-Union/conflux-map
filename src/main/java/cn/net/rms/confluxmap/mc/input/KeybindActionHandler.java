@@ -40,27 +40,27 @@ final class KeybindActionHandler {
         return trigger(action, null);
     }
 
-    //#if MC>=260300
-    //$$ boolean triggerShortcut(final KeybindAction action) {
-    //$$     final var client = Minecraft.getInstance();
-    //$$     if (client.player == null || client.gui.overlay() != null) return false;
-    //$$     final var screen = MinecraftAccess.screen(client);
-    //$$     final var map = screen instanceof FullscreenMapScreen active ? active : null;
-    //$$     if (!action.acceptsShortcut(screen == null, map != null && map.acceptsShortcut(action))) return false;
-    //$$     return trigger(action, map);
-    //$$ }
-    //#endif
+    boolean triggerShortcut(final KeybindAction action) {
+        final var client = MinecraftClient.getInstance();
+        //#if MC>=260200
+        //$$ if (client.player == null || client.gui.overlay() != null) return false;
+        //#else
+        if (client.player == null || client.getOverlay() != null) return false;
+        //#endif
+        final var screen = MinecraftAccess.screen(client);
+        final var map = screen instanceof FullscreenMapScreen active ? active : null;
+        if (!action.acceptsShortcut(screen == null, map != null && map.acceptsShortcut(action))) return false;
+        return trigger(action, map);
+    }
 
     private boolean trigger(final KeybindAction action, final FullscreenMapScreen map) {
         boolean configChanged = false;
         final boolean handled;
         switch (action) {
-            //#if MC>=260300
-            //$$ case TURN_LEFT:
-            //$$ case TURN_RIGHT:
-            //$$ case CYCLE_DIMENSION:
-            //$$     return map != null && map.handleMapShortcut(action);
-            //#endif
+            case TURN_LEFT:
+            case TURN_RIGHT:
+            case CYCLE_DIMENSION:
+                return map != null && map.handleMapShortcut(action);
             case TOGGLE_MINIMAP:
                 if (!minimapAllowed()) {
                     MinecraftAccess.setScreen(MinecraftClient.getInstance(), new ServerRestrictionScreen(
@@ -81,9 +81,7 @@ final class KeybindActionHandler {
                 handled = true;
                 break;
             case OPEN_MAP:
-                //#if MC>=260300
-                //$$ if (map != null) return map.handleMapShortcut(action);
-                //#endif
+                if (map != null) return map.handleMapShortcut(action);
                 handled = toggleMapScreen();
                 break;
             case CYCLE_LAYER:

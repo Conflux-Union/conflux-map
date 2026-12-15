@@ -69,11 +69,7 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
                 if (shouldDeferToVanillaDebugShortcut(keybind)) {
                     return false;
                 }
-                //#if MC>=260300
-                //$$ return actionHandler.triggerShortcut(action);
-                //#else
-                return actionHandler.trigger(action);
-                //#endif
+                return actionHandler.triggerShortcut(action);
             });
             orderedHotkeys.add(hotkey);
             if (action == KeybindAction.OPEN_MAP) {

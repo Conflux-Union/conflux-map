@@ -238,7 +238,20 @@ final class ReliefInteractionTest {
         ctx.takeScreenshot("end-void-teleported");
         ctx.runOnClient(mc -> MapCacheExportScreen.open(map));
         ctx.waitFor(mc -> mc.gui.screen() instanceof MapCacheExportScreen);
-        ctx.waitTicks(10);
+        ctx.waitFor(mc -> mc.gui.screen().children().stream().anyMatch(child ->
+            child instanceof net.minecraft.client.gui.components.AbstractWidget w && w.active &&
+            w.getMessage().getString().equals(cn.net.rms.confluxmap.compat.Texts.translatable("confluxmap.cache.begin").getString())), 900);
+        ctx.runOnClient(mc -> {
+            for (String option : java.util.List.of("surface", "caves", "render", "exploration", "waypoints", "settings")) {
+                boolean checked = option.equals("surface") || option.equals("render") || option.equals("exploration");
+                String prefix = (checked ? "[✓] " : "[ ] ") +
+                    cn.net.rms.confluxmap.compat.Texts.translatable("confluxmap.cache." + option).getString() + " ";
+                if (mc.gui.screen().children().stream().noneMatch(child ->
+                        child instanceof net.minecraft.client.gui.components.AbstractWidget w &&
+                        w.getMessage().getString().startsWith(prefix)))
+                    throw new AssertionError("Wrong default cache option " + option);
+            }
+        });
         ctx.takeScreenshot("cache-dimensions");
         ctx.clickScreenButton("confluxmap.cache.begin");
         ctx.waitFor(mc -> mc.gui.screen() instanceof MapCacheExportScreen page && page.output() != null, 900);
@@ -248,7 +261,9 @@ final class ReliefInteractionTest {
             if (!names.contains("manifest.json") || names.stream().noneMatch(n -> n.startsWith("minecraft_the_end/"))
                 || names.stream().noneMatch(n -> n.startsWith("minecraft_overworld/") && n.endsWith(".cfr"))
                 || names.stream().noneMatch(n -> n.contains("/relief/") && n.endsWith(".omt"))
-                || names.stream().anyMatch(n -> n.contains("-east") || n.contains("-south") || n.endsWith(".part"))
+                || names.stream().anyMatch(n -> n.contains("-east") || n.contains("-south") || n.endsWith(".part")
+                    || n.contains("/relief/cave") || n.contains("/relief/on-roof-")
+                    || n.startsWith("config/") || n.startsWith("waypoints/"))
                 || names.stream().noneMatch(n -> n.contains("-west") && n.endsWith(".omt"))) {
                 throw new AssertionError("Wrong saved facings or ZIP layout " + names.stream().limit(25).toList());
             }
@@ -277,10 +292,10 @@ final class ReliefInteractionTest {
 
     private static void uncheck(ClientGameTestContext ctx, String key) {
         var pos = ctx.computeOnClient(mc -> {
-            String name = "[x] " + cn.net.rms.confluxmap.compat.Texts.translatable(key).getString();
+            String name = "[✓] " + cn.net.rms.confluxmap.compat.Texts.translatable(key).getString();
             for (var child : mc.gui.screen().children()) {
                 if (child instanceof net.minecraft.client.gui.components.AbstractWidget w
-                    && w.getMessage().getString().equals(name)) return new int[]{w.getX()+12,w.getY()+10};
+                    && w.getMessage().getString().startsWith(name + "  ")) return new int[]{w.getX()+12,w.getY()+10};
             }
             throw new AssertionError("Missing option " + name);
         });
