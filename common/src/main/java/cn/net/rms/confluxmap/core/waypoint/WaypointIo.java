@@ -124,14 +124,15 @@ public final class WaypointIo {
             }
             final int skippedWaypoints = waypoints.size() - result.size();
             final int skippedCollections = collections.size() - sets.size();
-            final boolean writable = skippedWaypoints == 0 && skippedCollections == 0;
-            if (!writable) {
+            final int skippedRecords = skippedWaypoints + skippedCollections;
+            if (skippedRecords > 0) {
                 logger.warn(
                     "Waypoint file {}: skipped {} waypoint and {} collection records; keeping the original read-only",
                     file, skippedWaypoints, skippedCollections
                 );
+                return new WaypointStore.State(sets, result, skippedRecords);
             }
-            return new WaypointStore.State(sets, result, writable);
+            return new WaypointStore.State(sets, result);
         } catch (final IOException | RuntimeException e) {
             logger.warn("Waypoint file {} unreadable ({}), quarantining and starting empty", file, e.toString());
             AtomicFiles.quarantine(file, logger);

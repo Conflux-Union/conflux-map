@@ -45,16 +45,30 @@ public final class WaypointStore {
         private final List<WaypointSet> sets;
         private final List<Waypoint> waypoints;
         private final boolean persistenceWritable;
+        private final int skippedRecordCount;
 
         public State(final List<WaypointSet> sets, final List<Waypoint> waypoints) {
             this(sets, waypoints, true);
         }
 
-        /** Read-only states come from files this build cannot safely write back, including partial loads. */
+        /** A false flag represents a file in a newer, unsupported format. */
         public State(
             final List<WaypointSet> sets,
             final List<Waypoint> waypoints,
             final boolean persistenceWritable
+        ) {
+            this(sets, waypoints, persistenceWritable, 0);
+        }
+
+        State(final List<WaypointSet> sets, final List<Waypoint> waypoints, final int skippedRecordCount) {
+            this(sets, waypoints, false, skippedRecordCount);
+        }
+
+        private State(
+            final List<WaypointSet> sets,
+            final List<Waypoint> waypoints,
+            final boolean persistenceWritable,
+            final int skippedRecordCount
         ) {
             final Map<String, WaypointSet> normalizedSets = new LinkedHashMap<>();
             normalizedSets.put(WaypointSet.DEFAULT_NAME, WaypointSet.DEFAULT);
@@ -93,6 +107,7 @@ public final class WaypointStore {
             this.sets = List.copyOf(normalizedSets.values());
             this.waypoints = List.copyOf(waypointCopies);
             this.persistenceWritable = persistenceWritable;
+            this.skippedRecordCount = skippedRecordCount;
         }
 
         public List<WaypointSet> sets() {
@@ -110,6 +125,11 @@ public final class WaypointStore {
         public boolean persistenceWritable() {
             return persistenceWritable;
         }
+
+        /** Portable backups may include recovered records, but never rewrite the source. */
+        public boolean backupExportable() {
+            return persistenceWritable || skippedRecordCount > 0;
+        }
     }
 
     private final WorldIdentity world;
@@ -117,6 +137,7 @@ public final class WaypointStore {
     private final Map<String, WaypointSet> setsByName = new LinkedHashMap<>();
     private final List<Consumer<List<Waypoint>>> listeners = new ArrayList<>();
     private final boolean persistenceWritable;
+    private final int skippedRecordCount;
     private long revision;
 
     public WaypointStore(final WorldIdentity world, final List<Waypoint> initial) {
@@ -126,6 +147,7 @@ public final class WaypointStore {
     public WaypointStore(final WorldIdentity world, final State initial) {
         this.world = world;
         this.persistenceWritable = initial.persistenceWritable();
+        this.skippedRecordCount = initial.skippedRecordCount;
         for (final WaypointSet set : initial.sets()) {
             setsByName.put(set.name(), set);
         }
@@ -159,11 +181,16 @@ public final class WaypointStore {
 
     /** One consistent persistence snapshot containing empty sets as well as member waypoints. */
     public State state() {
-        return new State(sets(), list(), persistenceWritable);
+        return new State(sets(), list(), persistenceWritable, skippedRecordCount);
     }
 
     public boolean persistenceWritable() {
         return persistenceWritable;
+    }
+
+    /** Number of records skipped on partial recovery; zero for unsupported future files. */
+    public int skippedRecordCount() {
+        return skippedRecordCount;
     }
 
     /** Monotonic in-memory mutation counter for UI snapshot invalidation. */

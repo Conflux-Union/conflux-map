@@ -2007,12 +2007,12 @@ public final class WaypointListScreen extends WaypointTabScreen {
             visibleRowCount,
             scrollOffset
         );
-        // The model cannot distinguish an unwritable store from a missing session; the
-        // banner is about the store's format, so the store answers it directly.
         if (tab == Tab.LOCAL && lastLocalStore != null && !lastLocalStore.persistenceWritable()) {
-            final String readOnly = this.textRenderer.trimToWidth(
-                Texts.translatable("confluxmap.screen.waypoints.read_only").getString(), contentWidth()
-            );
+            final int skippedRecords = lastLocalStore.skippedRecordCount();
+            final String message = skippedRecords > 0
+                ? Texts.translatable("confluxmap.screen.waypoints.partially_recovered", skippedRecords).getString()
+                : Texts.translatable("confluxmap.screen.waypoints.read_only").getString();
+            final String readOnly = this.textRenderer.trimToWidth(message, contentWidth());
             draw.drawTextWithShadow(
                 this.textRenderer, readOnly, width / 2f - this.textRenderer.getWidth(readOnly) / 2f,
                 height - BOTTOM_MARGIN - 10, 0xFFFF7777

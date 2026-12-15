@@ -422,7 +422,7 @@ class WaypointServiceTest {
             + "  }, null]\n"
             + "}\n";
         assertReadOnlyWorldSurvivesWorldSwitch(
-            tempDir, "partial", document, List.of("A"),
+            tempDir, "partial", document, 1, List.of("A"),
             List.of(WaypointSet.DEFAULT, new WaypointSet("Trips", true))
         );
     }
@@ -434,13 +434,16 @@ class WaypointServiceTest {
             + "  \"sets\": {\"futureShape\": true},\n"
             + "  \"waypoints\": \"futureShape\"\n"
             + "}\n";
-        assertReadOnlyWorldSurvivesWorldSwitch(tempDir, "future", document, List.of(), List.of(WaypointSet.DEFAULT));
+        assertReadOnlyWorldSurvivesWorldSwitch(
+            tempDir, "future", document, 0, List.of(), List.of(WaypointSet.DEFAULT)
+        );
     }
 
     private static void assertReadOnlyWorldSurvivesWorldSwitch(
         final Path tempDir,
         final String worldId,
         final String document,
+        final int skippedRecords,
         final List<String> names,
         final List<WaypointSet> sets
     ) throws IOException {
@@ -469,6 +472,8 @@ class WaypointServiceTest {
             assertEquals(names, service.list().stream().map(waypoint -> waypoint.name).toList());
             assertEquals(sets, service.current().sets());
             assertFalse(service.current().persistenceWritable(), "reloading must not make the file writable");
+            assertEquals(skippedRecords, service.current().skippedRecordCount());
+            assertEquals(skippedRecords > 0, service.current().state().backupExportable());
             assertEquals(document, Files.readString(file), "leaving the world must not rewrite the file");
             assertTrue(Files.notExists(file.resolveSibling(worldId + ".json.bad")));
         } finally {

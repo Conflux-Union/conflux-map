@@ -286,6 +286,8 @@ class WaypointIoTest {
         WaypointIo.save(file, store.state(), LOGGER);
 
         assertFalse(loaded.persistenceWritable());
+        assertFalse(store.state().backupExportable());
+        assertEquals(0, store.skippedRecordCount());
         assertEquals(futureJson, Files.readString(file));
         assertTrue(Files.notExists(file.resolveSibling("future.json.bad")));
     }
@@ -314,6 +316,7 @@ class WaypointIoTest {
                 loaded.sets()
             );
             assertFalse(loaded.persistenceWritable(), "a partially read file must stay read-only");
+            assertTrue(loaded.backupExportable());
             assertEquals(document, Files.readString(file), "the original must be kept as is");
             assertTrue(Files.notExists(file.resolveSibling(file.getFileName() + ".bad")));
         }
