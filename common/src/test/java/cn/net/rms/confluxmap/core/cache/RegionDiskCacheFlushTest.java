@@ -544,6 +544,52 @@ class RegionDiskCacheFlushTest {
     }
 
     @Test
+    void ordinaryLoadFailureIsRetriedAfterSweepAndRecoversInTheSameCache() throws Exception {
+        final var logger = LogManager.getLogger("load-region-retry-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final Path worldDir = tempDir.resolve("load-region-retry");
+        final Path region = worldDir.resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.0.cfr");
+        Files.createDirectories(region.getParent());
+        final byte[] source = new byte[RegionFileCodec.CHUNK_TABLE_ENTRIES];
+        source[0] = (byte) SampleSource.REAL_CACHED.ordinal();
+        final short[] surfaceY = new short[RegionFileCodec.COLUMN_COUNT];
+        final byte[] kind = new byte[RegionFileCodec.COLUMN_COUNT];
+        Arrays.fill(kind, (byte) SurfaceKind.LAND.ordinal());
+        final RegionFileCodec.RegionData data = new RegionFileCodec.RegionData(
+            0, 0, 1L, source, new int[RegionFileCodec.CHUNK_TABLE_ENTRIES],
+            new long[RegionFileCodec.CHUNK_TABLE_ENTRIES], surfaceY,
+            new byte[RegionFileCodec.COLUMN_COUNT], kind,
+            new String[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new int[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new int[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new byte[RegionFileCodec.COLUMN_COUNT]
+        );
+        try (var out = Files.newOutputStream(region)) {
+            RegionFileCodec.encode(out, MapLayer.Type.SURFACE.ordinal(), data);
+        }
+        final AtomicBoolean failRead = new AtomicBoolean(true);
+        final RegionDiskCache cache = new RegionDiskCache(
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            file -> {
+                if (failRead.get()) {
+                    throw new IOException("simulated first load failure");
+                }
+                return Files.newInputStream(file);
+            }
+        );
+
+        cache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertFalse(mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
+
+        failRead.set(false);
+        cache.sweepForTest(0, 0);
+        cache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertTrue(mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0),
+            "a later load attempt after the sweep must succeed in the same cache instance");
+    }
+
+    @Test
     void loadRegionDoesNotQuarantineOnOrdinaryIoFailureButQuarantinesCorruptFile() throws Exception {
         final var logger = LogManager.getLogger("load-region-io-test");
         final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());

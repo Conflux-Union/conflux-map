@@ -89,6 +89,8 @@ public final class RegionDiskCache {
     private final Set<RegionSlot> regionMergedFromDisk = ConcurrentHashMap.newKeySet();
     /** Completion handles for callers, such as export, that must compose after the disk merge. */
     private final Map<RegionSlot, CompletableFuture<Void>> regionLoadCompletions = new ConcurrentHashMap<>();
+    /** Regions whose last read failed with an ordinary IO error; cleared once a sweep allows retry. */
+    private final Set<RegionSlot> regionLoadFailures = ConcurrentHashMap.newKeySet();
     /** Bounds queued disk reads when a wide coarse viewport covers hundreds of LOD-0 regions. */
     private final AtomicInteger pendingRegionLoads = new AtomicInteger();
     /** Guarded by {@code this}: accepted reads waiting for the single IO drain. */
@@ -375,8 +377,10 @@ public final class RegionDiskCache {
 
     private boolean loadRegion(final MapLayer.Type layerType, final int regionX, final int regionZ) {
         final Path file = regionFile(layerType, regionX, regionZ);
+        final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
         final RegionFileCodec.RegionData data;
         synchronized (RegionFileWriter.lockFor(file)) {
+            regionLoadFailures.remove(slot);
             if (!Files.exists(file)) {
                 return false;
             }
@@ -392,7 +396,8 @@ public final class RegionDiskCache {
                 return false;
             } catch (final IOException e) {
                 // Ordinary read failures are not proof of corruption; leave the file in place
-                // so a later load attempt can recover once the environment does.
+                // and let the next periodic sweep clear the completed handle for a retry.
+                regionLoadFailures.add(slot);
                 logger.warn("cache: region file {} could not be read ({}), treating as empty", file, e.toString());
                 return false;
             }
@@ -496,6 +501,14 @@ public final class RegionDiskCache {
     }
 
     private void sweep(final int playerRegionX, final int playerRegionZ) {
+        if (!regionLoadFailures.isEmpty()) {
+            final List<RegionSlot> failed = new ArrayList<>(regionLoadFailures);
+            regionLoadFailures.removeAll(failed);
+            for (final RegionSlot slot : failed) {
+                regionLoadCompletions.remove(slot);
+                regionLoadTouched.remove(slot);
+            }
+        }
         final MapWorld world = mapWorlds.ifCurrent(token);
         if (world == null) {
             return;
