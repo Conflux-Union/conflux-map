@@ -1,17 +1,35 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.ConfluxMapClient;
-import cn.net.rms.confluxmap.compat.*;
-import cn.net.rms.confluxmap.core.model.*;
-import cn.net.rms.confluxmap.core.waypoint.*;
-import cn.net.rms.confluxmap.core.waypoint.library.*;
-import cn.net.rms.confluxmap.core.waypoint.list.*;
+import cn.net.rms.confluxmap.compat.MinecraftAccess;
+import cn.net.rms.confluxmap.compat.MouseButtons;
+import cn.net.rms.confluxmap.compat.Texts;
+import cn.net.rms.confluxmap.compat.Widgets;
+import cn.net.rms.confluxmap.core.model.DimensionId;
+import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.waypoint.Waypoint;
+import cn.net.rms.confluxmap.core.waypoint.WaypointDimensionFilter;
+import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
+import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
+import cn.net.rms.confluxmap.core.waypoint.library.WaypointGridLayout;
+import cn.net.rms.confluxmap.core.waypoint.library.WaypointListMemory;
+import cn.net.rms.confluxmap.core.waypoint.library.WaypointMediaService;
+import cn.net.rms.confluxmap.core.waypoint.library.WaypointMetadata;
+import cn.net.rms.confluxmap.core.waypoint.list.GroupRef;
+import cn.net.rms.confluxmap.core.waypoint.list.WaypointListModel;
+import cn.net.rms.confluxmap.core.waypoint.list.WaypointRow;
 import cn.net.rms.confluxmap.mc.teleport.TeleportCommandAccess;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.ui.WaypointMarkerRenderer;
 import cn.net.rms.confluxmap.mc.ui.widget.ConfluxTextButton;
 import cn.net.rms.confluxmap.mc.ui.widget.WaypointStarButton;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.TextFieldWidget;
@@ -22,6 +40,12 @@ import net.minecraft.text.Text;
 
 /** Native alternative layout for the waypoint list. Every gesture re-resolves world/source/UUID. */
 final class CompactWaypointScreen extends WaypointTabScreen {
+    private static final int SEARCH_Y = 52;
+    private static final int DIMENSION_FILTER_Y = 76;
+    private static final int GROUP_FILTER_Y = 100;
+    private static final int MOVE_CONTROLS_Y = 124;
+    private static final int GRID_TOP = 128;
+    private static final int GRID_TOP_WITH_SELECTION = 152;
     private static final int CELL_CONTROL_WIDTH = 12;
     private static final int ACTION_HEIGHT = 16;
     private static final int ACTION_GAP = 2;
@@ -65,12 +89,25 @@ final class CompactWaypointScreen extends WaypointTabScreen {
     private boolean pinnedPanel;
 
     CompactWaypointScreen(WaypointListScreen normal, Screen parent, WaypointListMemory.State state) {
-        this.normal = normal; this.parent = parent; world = app.gameBridge().session().world();
-        shared = "PUBLIC".equals(state.tab()); filterShared = shared;
-        query = state.search(); scroll = state.compactScroll(); filterGroup = state.set();
-        dimension = "ALL".equals(state.dimensionMode()) ? WaypointDimensionFilter.all()
-            : "ONLY".equals(state.dimensionMode()) && state.dimension() != null ? WaypointDimensionFilter.only(DimensionId.parse(state.dimension())) : WaypointDimensionFilter.current();
+        this.normal = normal;
+        this.parent = parent;
+        world = app.gameBridge().session().world();
+        shared = "PUBLIC".equals(state.tab());
+        filterShared = shared;
+        query = state.search();
+        scroll = state.compactScroll();
+        filterGroup = state.set();
+        dimension = restoreDimensionFilter(state);
     }
+
+    private static WaypointDimensionFilter restoreDimensionFilter(WaypointListMemory.State state) {
+        if ("ALL".equals(state.dimensionMode())) return WaypointDimensionFilter.all();
+        if ("ONLY".equals(state.dimensionMode()) && state.dimension() != null) {
+            return WaypointDimensionFilter.only(DimensionId.parse(state.dimension()));
+        }
+        return WaypointDimensionFilter.current();
+    }
+
     private static Text label(String key) { return Texts.translatable("confluxmap.compact." + key); }
     private boolean valid() { return world.equals(app.gameBridge().session().world()) && world.equals(app.waypointLibraryService().world()) && app.companionSession().waypointsAllowed(); }
     private WaypointListModel model(boolean source) { return source ? app.sharedWaypointListModel() : app.localWaypointListModel(); }
@@ -81,19 +118,54 @@ final class CompactWaypointScreen extends WaypointTabScreen {
         return row == null || row.guest() ? null : new Entry(row, key.shared(), 0);
     }
     @Override protected void init() {
-        hovered = null; pendingDelete = null; pinnedPanel = false; preview.show(null);
+        hovered = null;
+        pendingDelete = null;
+        pinnedPanel = false;
+        preview.show(null);
         final int headerWidth = WaypointListChrome.create(width, height, shared).headerWidth();
-        search = new TextFieldWidget(this.textRenderer, (width - headerWidth) / 2, 52, headerWidth, 20, Texts.translatable("confluxmap.screen.waypoints.search"));
-        search.setMaxLength(64); search.setText(query); rebuild(); setInitialFocus(search);
+        search = new TextFieldWidget(this.textRenderer, (width - headerWidth) / 2, SEARCH_Y, headerWidth, 20,
+            Texts.translatable("confluxmap.screen.waypoints.search"));
+        search.setMaxLength(64);
+        search.setText(query);
+        rebuild();
+        setInitialFocus(search);
     }
     private void rebuild() {
         if (!valid()) return;
-        clearChildren(); actions.clear(); panel = null;
+        clearChildren();
+        actions.clear();
+        panel = null;
         addDrawableChild(search);
         if (!app.sharedWaypoints().availability().enabled()) shared = false;
-        List<Entry> next = new ArrayList<>(); List<GroupChoice> groupOptions = new ArrayList<>();
+
         DimensionId current = app.gameBridge().session().dimension();
+        refreshEntries(current);
+        selected.removeIf(key -> resolve(key) == null);
+
+        final WaypointListChrome chrome = WaypointListChrome.create(width, height, shared);
+        final int listTop = selected.isEmpty() ? GRID_TOP : GRID_TOP_WITH_SELECTION;
+        layout = WaypointGridLayout.create(entries.size(), chrome.left(), listTop, chrome.right() - chrome.left(),
+            Math.max(0, height - 34 - listTop), true, this.textRenderer.fontHeight, scroll,
+            options.compactWidthPercent(), options.compactHeightPercent());
+        scroll = layout.scroll();
+        moveTarget = Math.min(moveTarget, Math.max(0, groups.size() - 1));
+        addWaypointTabs(shared ? Page.PUBLIC : Page.LOCAL, app.sharedWaypoints().availability());
+        addFilterAndSelectionControls(chrome);
+        addCellControls();
+        addFooterControls(chrome);
+
+        localRevision = model(false).stateVersion();
+        publicRevision = model(true).stateVersion();
+        lastDimension = current;
+    }
+
+    private void refreshEntries(DimensionId current) {
+        List<Entry> next = new ArrayList<>();
+        List<GroupChoice> groupOptions = new ArrayList<>();
         var player = app.gameBridge().player();
+        double x = player.map(p -> p.x()).orElse(0.0);
+        double y = player.map(p -> p.y()).orElse(0.0);
+        double z = player.map(p -> p.z()).orElse(0.0);
         for (boolean source : new boolean[]{false, true}) {
             if (source && !app.sharedWaypoints().availability().enabled()) continue;
             for (GroupRef group : model(source).groupsForDisplay()) groupOptions.add(new GroupChoice(source, group));
@@ -101,31 +173,42 @@ final class CompactWaypointScreen extends WaypointTabScreen {
             for (WaypointRow row : model(source).waypoints()) {
                 if (row.guest() || !dimension.matches(row.dimensionId(), current)) continue;
                 if (filterGroup != null && (filterShared != source || !filterGroup.equals(row.groupKey()))) continue;
-                double dx = row.x() - player.map(p -> p.x()).orElse(0.0), dy = row.y() - player.map(p -> p.y()).orElse(0.0), dz = row.z() - player.map(p -> p.z()).orElse(0.0);
-                Entry entry = new Entry(row, source, row.dimensionId().equals(current) ? Math.sqrt(dx * dx + dy * dy + dz * dz) : Double.POSITIVE_INFINITY);
-                if (WaypointDetailsText.matches(extra(entry), query) || WaypointSearch.matches(query, row.name(), row.secondaryText(), row.dimensionId().toString(), row.x(), row.y(), row.z())) next.add(entry);
+                Entry entry = new Entry(row, source, compactDistance(row, current, x, y, z));
+                if (WaypointDetailsText.matches(extra(entry), query)
+                        || WaypointSearch.matches(query, row.name(), row.secondaryText(), row.dimensionId().toString(),
+                            row.x(), row.y(), row.z())) {
+                    next.add(entry);
+                }
             }
         }
-        next.sort(Comparator.<Entry, Boolean>comparing(e -> !(options.favorites && extra(e).starred())).thenComparing(e -> options.sourcePriority && (options.localFirst ? e.shared : !e.shared)).thenComparingDouble(Entry::distance).thenComparing(e -> e.row.name()).thenComparing(e -> e.row.id()));
-        entries = List.copyOf(next); groups = List.copyOf(groupOptions);
-        selected.removeIf(key -> resolve(key) == null);
-        final WaypointListChrome chrome = WaypointListChrome.create(width, height, shared);
-        final int listTop = selected.isEmpty() ? 128 : 152;
-        layout = WaypointGridLayout.create(entries.size(), chrome.left(), listTop, chrome.right() - chrome.left(),
-            Math.max(0, height - 34 - listTop), true, this.textRenderer.fontHeight, scroll,
-            options.compactWidthPercent(), options.compactHeightPercent());
-        scroll = layout.scroll(); moveTarget = Math.min(moveTarget, Math.max(0, groups.size() - 1));
-        addWaypointTabs(shared ? Page.PUBLIC : Page.LOCAL, app.sharedWaypoints().availability());
+        next.sort(Comparator.<Entry, Boolean>comparing(e -> !(options.favorites && extra(e).starred()))
+            .thenComparing(e -> options.sourcePriority && (options.localFirst ? e.shared : !e.shared))
+            .thenComparingDouble(Entry::distance)
+            .thenComparing(e -> e.row.name())
+            .thenComparing(e -> e.row.id()));
+        entries = List.copyOf(next);
+        groups = List.copyOf(groupOptions);
+    }
+
+    private static double compactDistance(WaypointRow row, DimensionId current, double x, double y, double z) {
+        if (!row.dimensionId().equals(current)) return Double.POSITIVE_INFINITY;
+        double dx = row.x() - x;
+        double dy = row.y() - y;
+        double dz = row.z() - z;
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    private void addFilterAndSelectionControls(WaypointListChrome chrome) {
         int hx = (width - chrome.headerWidth()) / 2;
         String dimensionName = dimension.mode() == WaypointDimensionFilter.Mode.ONLY ? dimension.dimension().toString()
             : Texts.translatable(dimension.mode() == WaypointDimensionFilter.Mode.ALL ? "confluxmap.screen.waypoints.dimension_all" : "confluxmap.compact.current_dimension").getString();
-        addDrawableChild(Widgets.button(hx, 76, chrome.headerWidth(), 20,
+        addDrawableChild(Widgets.button(hx, DIMENSION_FILTER_Y, chrome.headerWidth(), 20,
             Texts.translatable("confluxmap.screen.waypoints.dimension_filter", dimensionName, entries.size()), b -> cycleDimension()));
         String groupName = filterGroup == null ? Texts.translatable("confluxmap.screen.waypoints.set_all").getString()
             : groups.stream().filter(g -> g.shared == filterShared && g.group.key().equals(filterGroup)).map(g -> groupLabel(g.group)).findFirst().orElse(filterGroup);
-        addDrawableChild(Widgets.button(hx, 100, chrome.headerWidth() - 88, 20,
+        addDrawableChild(Widgets.button(hx, GROUP_FILTER_Y, chrome.headerWidth() - 88, 20,
             Texts.translatable("confluxmap.screen.waypoints.set_filter", groupName, entries.size()), b -> cycleGroup()));
-        addDrawableChild(Widgets.button(hx + chrome.headerWidth() - 84, 100, 84, 20,
+        addDrawableChild(Widgets.button(hx + chrome.headerWidth() - 84, GROUP_FILTER_Y, 84, 20,
             Texts.translatable("confluxmap.screen.waypoints.selection_all"), b -> {
                 List<WaypointMediaService.Key> selectable = entries.stream().filter(e -> model(e.shared).canMoveWaypoint(e.row).granted()).map(e -> e.key(world)).toList();
                 if (!selectable.isEmpty() && selected.containsAll(selectable)) selected.removeAll(selectable); else selected.addAll(selectable);
@@ -133,18 +216,25 @@ final class CompactWaypointScreen extends WaypointTabScreen {
             }));
         if (!selected.isEmpty() && !groups.isEmpty()) {
             String target = sourceName(groups.get(moveTarget).shared) + ": " + groupLabel(groups.get(moveTarget).group);
-            addDrawableChild(Widgets.button(hx, 124, chrome.headerWidth() - 88, 20,
+            addDrawableChild(Widgets.button(hx, MOVE_CONTROLS_Y, chrome.headerWidth() - 88, 20,
                 Texts.translatable("confluxmap.screen.waypoints.selection_target", target), b -> { moveTarget = (moveTarget + 1) % groups.size(); rebuild(); }));
-            addDrawableChild(Widgets.button(hx + chrome.headerWidth() - 84, 124, 84, 20,
+            addDrawableChild(Widgets.button(hx + chrome.headerWidth() - 84, MOVE_CONTROLS_Y, 84, 20,
                 Texts.translatable("confluxmap.screen.waypoints.selection_move", selected.size()), b -> moveSelection()));
         }
+    }
+
+    private void addCellControls() {
         for (WaypointGridLayout.Cell cell : layout.cells()) {
-            Entry entry = entries.get(cell.index()); var key = entry.key(world);
+            Entry entry = entries.get(cell.index());
+            var key = entry.key(world);
             int size = controlSize(cell);
             int controlY = cell.y() + (cell.height() - size) / 2;
             String check = selected.contains(key) ? "\u2713" : "";
             addDrawableChild(new ConfluxTextButton(cell.x() + 1, controlY, size, size, Texts.literal(check), b -> {
-                if (resolve(key) != null) { if (!selected.remove(key)) selected.add(key); rebuild(); }
+                if (resolve(key) != null) {
+                    if (!selected.remove(key)) selected.add(key);
+                    rebuild();
+                }
             }) {
                 @Override protected void drawForeground(GuiDraw draw) {
                     if (!check.isEmpty()) {
@@ -153,12 +243,23 @@ final class CompactWaypointScreen extends WaypointTabScreen {
                     }
                 }
             }).active = model(entry.shared).canMoveWaypoint(entry.row).granted();
-            if (options.favorites) addDrawableChild(new WaypointStarButton(cell.x() + size + 2, controlY,
-                size, size, extra(entry).starred(), b -> {
-                Entry currentEntry = resolve(key); if (!options.favorites || currentEntry == null || !app.waypointLibraryService().writable()) return;
-                app.waypointLibraryService().library().setStarred(key.waypoint(), key.shared(), !extra(currentEntry).starred()); app.waypointLibraryService().save(); reset();
-            })).active = app.waypointLibraryService().writable();
+            if (options.favorites) {
+                addDrawableChild(new WaypointStarButton(cell.x() + size + 2, controlY,
+                    size, size, extra(entry).starred(), b -> toggleFavorite(key)))
+                    .active = app.waypointLibraryService().writable();
+            }
         }
+    }
+
+    private void toggleFavorite(WaypointMediaService.Key key) {
+        Entry currentEntry = resolve(key);
+        if (!options.favorites || currentEntry == null || !app.waypointLibraryService().writable()) return;
+        app.waypointLibraryService().library().setStarred(key.waypoint(), key.shared(), !extra(currentEntry).starred());
+        app.waypointLibraryService().save();
+        reset();
+    }
+
+    private void addFooterControls(WaypointListChrome chrome) {
         addDrawableChild(Widgets.button(chrome.left(), height - 24, chrome.createWidth(), 20,
             Texts.translatable(shared ? "confluxmap.screen.waypoints.create_public" : "confluxmap.screen.waypoints.create_local"), b -> create())).active = model(shared).canCreateWaypoint().granted();
         if (!shared) addDrawableChild(Widgets.button(chrome.left() + chrome.createWidth() + 4, height - 24, chrome.createWidth(), 20,
@@ -170,8 +271,8 @@ final class CompactWaypointScreen extends WaypointTabScreen {
             Texts.translatable("confluxmap.enhancements.settings"), b -> MinecraftAccess.setScreen(MinecraftClient.getInstance(), ConfigScreen.waypointEnhancements(this))));
         addDrawableChild(Widgets.button(chrome.right() - 80, height - 24, 80, 20,
             Texts.translatable("confluxmap.screen.waypoint.done"), b -> onClose()));
-        localRevision = model(false).stateVersion(); publicRevision = model(true).stateVersion(); lastDimension = current;
     }
+
     @Override void selectSource(final boolean source) {
         shared = source;
         filterGroup = null;
