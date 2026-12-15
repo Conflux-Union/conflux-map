@@ -324,11 +324,20 @@ public final class ConfluxMapClient implements ClientModInitializer {
             new NamespaceAdoption.Store(travelRoot, ".json"),
             new NamespaceAdoption.Store(portalRoot, ".json")
         );
-        sessionTracker.bindNamespaceAdopter(identity -> {
+        sessionTracker.bindAsyncNamespaceAdopter(identity -> {
             final String legacyWorldId = companionSession.companionWorldId();
-            NamespaceAdoption.adopt(adoptableStores, identity, legacyWorldId, ConfluxMapMod.LOGGER);
-            waypointMediaService.adoptNamespace(identity, legacyWorldId, ConfluxMapMod.LOGGER);
-            mapScreenshotIndex.adoptNamespace(identity, legacyWorldId);
+            if (legacyWorldId == null || legacyWorldId.equals(identity.worldId())) {
+                return java.util.concurrent.CompletableFuture.completedFuture(null);
+            }
+            final RegionCacheService cache = regionCache;
+            final java.util.concurrent.CompletableFuture<Void> cacheMove = cache != null
+                ? cache.adoptNamespace(identity, legacyWorldId, adoptableStores, ConfluxMapMod.LOGGER)
+                : java.util.concurrent.CompletableFuture.completedFuture(null);
+            final java.util.concurrent.CompletableFuture<Void> mediaMove =
+                waypointMediaService.adoptNamespaceAsync(identity, legacyWorldId, ConfluxMapMod.LOGGER);
+            final java.util.concurrent.CompletableFuture<Void> screenshotMove =
+                mapScreenshotIndex.adoptNamespaceAsync(identity, legacyWorldId);
+            return java.util.concurrent.CompletableFuture.allOf(cacheMove, mediaMove, screenshotMove);
         });
         mapWorlds = new MapWorldService();
         daylightModel = new DaylightModel();
@@ -537,8 +546,8 @@ public final class ConfluxMapClient implements ClientModInitializer {
         sessionTracker.addListener(correctionStore::onSessionChanged);
         sessionTracker.addListener(session -> mapSyncClient.reset());
         sessionTracker.addListener(datapackBiomeNames::onSessionChanged);
-        sessionTracker.addListener(session -> chunkLoadStateClient.reset());
-        sessionTracker.addListener(session -> chunkTimingClient.reset());
+        sessionTracker.addListener(session -> chunkLoadStateClient.deactivate());
+        sessionTracker.addListener(session -> chunkTimingClient.onSessionChanged());
         sessionTracker.addListener(predictionBootstrap::onSessionChanged);
         sessionTracker.addListener(predictionPaletteBuilder::onSessionChanged);
         sessionTracker.addListener(predictionTileService::onSessionChanged);
@@ -549,6 +558,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         clientMultiworldService.register();
         sessionTracker.register();
         ClientTickEvents.END_CLIENT_TICK.register(navigation::tick);
+        ClientTickEvents.END_CLIENT_TICK.register(ignored -> mapSyncClient.tick());
 
         chunkCapture.register();
         portalScanService.register();
@@ -669,6 +679,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         //#endif
         waypointMediaService.close();
         api.shutdown();
+        navigation.shutdown();
         executors.shutdown(5000L);
     }
 

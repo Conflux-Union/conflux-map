@@ -208,37 +208,21 @@ public final class BiomeSearchService {
         final BooleanSupplier stop = cancelled == null ? () -> false : cancelled;
         final int[] rings = ringRadii(radius);
         final List<BiomeCandidateSearch.Candidate> merged = new ArrayList<>();
-        if (order == SearchOrder.FARTHEST) {
-            for (int index = rings.length - 1; index >= 0; index--) {
-                if (stop.getAsBoolean()) {
-                    return List.of();
-                }
-                merged.addAll(scanRing(
-                    sampler, targetBiomeId, centerX, centerZ, rings[index], limit, order,
-                    executor, parallelism, stop
-                ));
-                if (stop.getAsBoolean()) {
-                    return List.of();
-                }
-                if (distinctCount(centerX, centerZ, radius, merged, order) >= limit) {
-                    break;
-                }
+        final int step = order == SearchOrder.FARTHEST ? -1 : 1;
+        final int start = order == SearchOrder.FARTHEST ? rings.length - 1 : 0;
+        for (int index = start; index >= 0 && index < rings.length; index += step) {
+            if (stop.getAsBoolean()) {
+                return List.of();
             }
-        } else {
-            for (final int ring : rings) {
-                if (stop.getAsBoolean()) {
-                    return List.of();
-                }
-                merged.addAll(scanRing(
-                    sampler, targetBiomeId, centerX, centerZ, ring, limit, order,
-                    executor, parallelism, stop
-                ));
-                if (stop.getAsBoolean()) {
-                    return List.of();
-                }
-                if (distinctCount(centerX, centerZ, radius, merged, order) >= limit) {
-                    break;
-                }
+            merged.addAll(scanRing(
+                sampler, targetBiomeId, centerX, centerZ, rings[index], limit, order,
+                executor, parallelism, stop
+            ));
+            if (stop.getAsBoolean()) {
+                return List.of();
+            }
+            if (distinctCount(centerX, centerZ, radius, merged, order) >= limit) {
+                break;
             }
         }
         return BiomeCandidateSearch.select(centerX, centerZ, radius, limit, merged, order);

@@ -161,9 +161,16 @@ public final class ServerNetworking {
                     server.execute(() -> {
                         if (peerSessions.get(id) != session) return;
                         companion.chunkTimings().subscribe(server, id, req.viewport(),
-                            () -> companion.isEnabled() && peerSessions.get(id) == session
-                                && server.getPlayerManager().getPlayer(id) == player
-                                && MinecraftAccess.hasPermission(player, 2),
+                            () -> {
+                                if (!companion.isEnabled()
+                                    || peerSessions.get(id) != session
+                                    || server.getPlayerManager().getPlayer(id) != player) {
+                                    return ChunkTimingService.AccessState.GONE;
+                                }
+                                return MinecraftAccess.hasPermission(player, 2)
+                                    ? ChunkTimingService.AccessState.ALLOWED
+                                    : ChunkTimingService.AccessState.REVOKED;
+                            },
                             snapshot -> sendNegotiated(player, session, snapshot));
                     });
                 }
@@ -335,9 +342,15 @@ public final class ServerNetworking {
             hello, ConfluxMapMod.getVersion(), PredictorVersion.full(), MinecraftAccess.hasPermission(player, 2)
         );
         final NegotiatedMapSync session = handshake.session();
-        waitingForEnable.remove(player.getUuid());
-        companion.summaries().remove(player.getUuid());
-        peerSessions.put(player.getUuid(), session);
+        final UUID playerId = player.getUuid();
+        waitingForEnable.remove(playerId);
+        companion.summaries().remove(playerId);
+        companion.chunkTimings().remove(playerId);
+        final ChunkLoadStateService loadStates = companion.chunkLoadStates();
+        if (loadStates != null) {
+            loadStates.remove(playerId);
+        }
+        peerSessions.put(playerId, session);
         if (handshake.selection() != null) {
             send(player, handshake.selection());
         }
@@ -432,7 +445,13 @@ public final class ServerNetworking {
         }
         if (!service.subscribe(
             server, player.getUuid(), request,
-            delta -> sendNegotiated(player, peerSession(player), delta)
+            delta -> {
+                if (peerSessions.get(player.getUuid()) == null
+                    || server.getPlayerManager().getPlayer(player.getUuid()) != player) {
+                    return;
+                }
+                sendNegotiated(player, peerSession(player), delta);
+            }
         )) {
             send(player, new ErrorS2C(ErrorS2C.ERR_MALFORMED_REQUEST, "invalid load-state dimension"));
         }

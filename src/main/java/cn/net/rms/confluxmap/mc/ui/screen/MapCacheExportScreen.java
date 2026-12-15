@@ -53,9 +53,17 @@ final class MapCacheExportScreen extends ConfluxScreen {
     private Path output;
     private Text status, summary, hint;
 
-    static void open(Screen parent) {
-        var world = ConfluxMapClient.get().mapWorlds().current();
-        if (world != null) MinecraftAccess.setScreen(MinecraftClient.getInstance(), new MapCacheExportScreen(parent, world));
+    static void open(final Screen parent) {
+        final var world = ConfluxMapClient.get().mapWorlds().current();
+        if (world == null) {
+            return;
+        }
+        final MapCacheExportScreen screen = new MapCacheExportScreen(parent, world);
+        if (parent instanceof FullscreenMapScreen map) {
+            map.openChildScreen(screen);
+        } else {
+            MinecraftAccess.setScreen(MinecraftClient.getInstance(), screen);
+        }
     }
 
     private MapCacheExportScreen(Screen parent, MapWorld world) {

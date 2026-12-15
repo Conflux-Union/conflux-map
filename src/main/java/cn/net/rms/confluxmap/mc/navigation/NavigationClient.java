@@ -69,10 +69,7 @@ public final class NavigationClient {
             traversal.clear();
         } else if (lastActiveSession.active() && !lastActiveSession.dimension().equals(next.dimension())) {
             traversal.changedDimension(next.dimension());
-            guidance = null;
-            activeRoute = List.of();
-            nextStop = null;
-            cooldown = 0;
+            resetRoute();
         }
         session = next;
         lastActiveSession = next;
@@ -111,6 +108,10 @@ public final class NavigationClient {
         shared = false;
         revision = Long.MIN_VALUE;
         destination = null;
+        resetRoute();
+    }
+
+    private void resetPlanner() {
         guidance = null;
         activeRoute = List.of();
         nextStop = null;
@@ -120,6 +121,23 @@ public final class NavigationClient {
             pending.cancel(true);
             pending = null;
         }
+    }
+
+    private void resetRoute() {
+        resetPlanner();
+        cooldown = 0;
+    }
+
+    /**
+     * Final client-shutdown path, called before the executor pools drain: stops route-planning
+     * work that is no longer needed. Accepted travel-store writes are already queued on the IO
+     * executor and drain with it.
+     */
+    public void shutdown() {
+        cancel();
+        traversal.clear();
+        session = SessionGuard.Session.NONE;
+        lastActiveSession = SessionGuard.Session.NONE;
     }
 
     public Guidance guidance() {
@@ -163,7 +181,7 @@ public final class NavigationClient {
 
     private void observePortals(final MinecraftClient client) {
         if (store.network().hasUnpaired()) {
-            traversal.tick();
+            traversal.tick(client.player.getX(), client.player.getZ());
             final var contact = PortalContact.find(client, session.dimension());
             if (contact != null) {
                 final TravelNetwork current = store.network();
@@ -203,14 +221,7 @@ public final class NavigationClient {
 
     private boolean planReady() {
         if (plannedNetwork != store.network()) {
-            if (pending != null) {
-                pending.cancel(true);
-                pending = null;
-            }
-            planner = null;
-            guidance = null;
-            activeRoute = List.of();
-            nextStop = null;
+            resetPlanner();
             final TravelNetwork snapshot = store.network();
             plannedNetwork = snapshot;
             final Point goal = Point.at(destination.dimension, destination.x, destination.y, destination.z);

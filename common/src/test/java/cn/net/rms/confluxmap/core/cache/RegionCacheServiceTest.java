@@ -8,12 +8,17 @@ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
+import cn.net.rms.confluxmap.core.store.NamespaceAdoption;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.Test;
@@ -135,5 +140,58 @@ class RegionCacheServiceTest {
         Files.createDirectories(root);
         Files.writeString(root.resolve("level.dat"), "test save");
         return root;
+    }
+
+    @Test
+    void namespaceAdoptionWaitsForQueuedIoAndDoesNotBlockCaller(@TempDir final Path tempDir)
+        throws Exception {
+        final WorldIdentity legacy = WorldIdentity.companionMultiplayer(
+            "play.example.net:25565", "11111111-2222-3333-4444-555555555555", "old-world"
+        );
+        final WorldIdentity adopted = WorldIdentity.companionMultiplayer(
+            "play.example.net:25565", "aaaaaaaa-0000-0000-0000-000000000000", "old-world"
+        );
+        final Path oldDir = tempDir.resolve(legacy.serverId()).resolve("old-world");
+        Files.createDirectories(oldDir);
+        Files.writeString(oldDir.resolve("marker"), "old");
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final TileService tiles = new TileService(
+                mapWorlds, executors, new ConfluxConfig(), new DaylightModel()
+            );
+            final RegionCacheService cache = new RegionCacheService(
+                tempDir, mapWorlds, executors, tiles, LOGGER
+            );
+            final CountDownLatch blocked = new CountDownLatch(1);
+            final CountDownLatch release = new CountDownLatch(1);
+            executors.io().execute(() -> {
+                blocked.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(blocked.await(5, TimeUnit.SECONDS));
+            final CompletableFuture<Void> adoption = cache.adoptNamespace(
+                adopted, "old-world",
+                List.of(new NamespaceAdoption.Store(tempDir, "")), LOGGER
+            );
+            assertFalse(adoption.isDone(), "adoption must wait behind queued old-namespace IO");
+            assertTrue(Files.exists(oldDir.resolve("marker")));
+            release.countDown();
+            adoption.join();
+            assertTrue(Files.isRegularFile(
+                tempDir.resolve(adopted.serverId()).resolve(adopted.worldId()).resolve("marker")
+            ));
+            assertFalse(Files.exists(oldDir));
+        } finally {
+            executors.shutdown(1000L);
+        }
+    }
+
+    private static MapWorldService mapWorldService() {
+        return new MapWorldService();
     }
 }

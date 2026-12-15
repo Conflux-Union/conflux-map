@@ -1,8 +1,10 @@
 package cn.net.rms.confluxmap.core.cache;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.color.DaylightModel;
@@ -13,19 +15,26 @@ import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -179,6 +188,16 @@ class RegionDiskCacheFlushTest {
         assertEquals(1_000L, first);
         assertEquals(1_001L, second);
         assertEquals(List.of(1_000L, 1_001L), snapshots.list());
+    }
+
+    @Test
+    void snapshotTimestampNeverMovesBackwardWhenWallClockRegresses() throws Exception {
+        final MapSnapshots snapshots = new MapSnapshots(tempDir.resolve("missing-cache"), session.world());
+        final long first = snapshots.save(2_000L);
+        final long second = snapshots.save(1_500L);
+        assertEquals(2_000L, first);
+        assertEquals(2_001L, second);
+        assertEquals(List.of(2_000L, 2_001L), snapshots.list());
     }
 
     @Test
@@ -399,6 +418,123 @@ class RegionDiskCacheFlushTest {
         );
     }
 
+    @Test
+    void snapshotSaveFailsAndPreservesRegionFileWhenExistingDiskFileCannotBeDecoded() throws Exception {
+        final Path root = tempDir.resolve("cache-corrupt");
+        final var logger = LogManager.getLogger("snapshot-corrupt-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+        putChunk(0, 0, session.token(), (short) 64);
+        final long first = cache.saveSnapshot(session.world()).join().get(0);
+
+        final var nextSession = new SessionGuard.Session(TOKEN + 1, session.world(), session.dimension());
+        cache.onSessionChanged(nextSession);
+        executors.io().submit(() -> {}).get();
+        final Path region = liveRegion(root, 0, 0);
+        final byte[] corrupt = "corrupt region bytes".getBytes(StandardCharsets.UTF_8);
+        Files.write(region, corrupt);
+        putChunk(1, 0, nextSession.token(), (short) 95);
+
+        assertThrows(CompletionException.class, () -> cache.saveSnapshot(session.world()).join());
+        assertArrayEquals(corrupt, Files.readAllBytes(region), "failed merge must not overwrite the existing file");
+        assertEquals(
+            List.of(first), cache.snapshots(session.world()).join(),
+            "a failed snapshot save must not publish a new snapshot"
+        );
+    }
+
+    @Test
+    void snapshotSaveRetriesDirtyRegionAfterDiskReadRecoversAndPreservesOldAndNewChunks() throws Exception {
+        final Path root = tempDir.resolve("cache-corrupt-retry");
+        final var logger = LogManager.getLogger("snapshot-corrupt-retry-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+        putChunk(0, 0, session.token(), (short) 64);
+        final long first = cache.saveSnapshot(session.world()).join().get(0);
+
+        final var nextSession = new SessionGuard.Session(TOKEN + 1, session.world(), session.dimension());
+        cache.onSessionChanged(nextSession);
+        executors.io().submit(() -> {}).get();
+        final Path region = liveRegion(root, 0, 0);
+        final byte[] valid = Files.readAllBytes(region);
+        Files.write(region, "corrupt region bytes".getBytes(StandardCharsets.UTF_8));
+        putChunk(1, 0, nextSession.token(), (short) 95);
+
+        assertThrows(CompletionException.class, () -> cache.saveSnapshot(session.world()).join());
+        Files.write(region, valid);
+
+        final List<Long> saved = cache.saveSnapshot(session.world()).join();
+        assertEquals(2, saved.size());
+        assertTrue(saved.contains(first));
+
+        final var archive = new MapWorldService();
+        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
+        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        browser.browseSnapshot(
+            new SessionGuard.Session(TOKEN + 2, session.world(), session.dimension()), saved.get(1)
+        );
+        browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
+        assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(1, 0));
+        assertEquals((short) 64, archive.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0));
+        assertEquals((short) 95, archive.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(16, 0));
+    }
+
+    @Test
+    void snapshotFlushRefusesToOverwriteExistingRegionWhenReadThrowsIoException() throws Exception {
+        final var logger = LogManager.getLogger("io-failure-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final Path worldDir = tempDir.resolve("cache-io");
+        final AtomicBoolean failRead = new AtomicBoolean();
+        final RegionDiskCache disk = new RegionDiskCache(
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, false,
+            file -> {
+                if (failRead.get()) {
+                    throw new IOException("simulated region read failure: " + file);
+                }
+                return Files.newInputStream(file);
+            }
+        );
+        putChunk(0, 0, session.token(), (short) 64);
+        disk.flushForSnapshot(mapWorlds.current());
+        final Path region = worldDir.resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId())
+            .resolve("r.0.0.cfr");
+        final byte[] before = Files.readAllBytes(region);
+
+        putChunk(1, 0, session.token(), (short) 95);
+        failRead.set(true);
+        assertThrows(IOException.class, () -> disk.flushForSnapshot(mapWorlds.current()));
+        assertArrayEquals(before, Files.readAllBytes(region), "failed merge must not overwrite the existing file");
+
+        disk.sweepForTest(100, 100);
+        assertTrue(
+            mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0)
+                && mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(1, 0),
+            "a region whose flush failed must not be evicted as if it were persisted"
+        );
+
+        failRead.set(false);
+        disk.flushForSnapshot(mapWorlds.current());
+        try (InputStream in = Files.newInputStream(region)) {
+            final RegionFileCodec.RegionData data =
+                RegionFileCodec.decode(in, 0, 0, MapLayer.SURFACE.type().ordinal());
+            assertEquals(SampleSource.REAL_LIVE, SampleSource.byOrdinal(data.chunkSourceOrdinal()[0]));
+            assertEquals(SampleSource.REAL_LIVE, SampleSource.byOrdinal(data.chunkSourceOrdinal()[1]));
+            assertEquals((short) 64, data.surfaceY()[0]);
+            assertEquals((short) 95, data.surfaceY()[16]);
+        }
+    }
+
+    private Path liveRegion(final Path root, final int regionX, final int regionZ) {
+        return root.resolve("local/flush-test")
+            .resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId())
+            .resolve(String.format("r.%d.%d.cfr", regionX, regionZ));
+    }
+
     private void putChunk(final int chunkX, final int chunkZ) {
         putChunk(chunkX, chunkZ, TOKEN, (short) 64);
     }
@@ -442,5 +578,146 @@ class RegionDiskCacheFlushTest {
             .resolve(DimensionId.OVERWORLD.fileName())
             .resolve(MapLayer.SURFACE.cacheId())
             .resolve("r.0.0.cfr");
+    }
+
+
+    @Test
+    void prefetchRetriesFailedRegionAfterSweepWithOneExtraRead() throws Exception {
+        final var logger = LogManager.getLogger("prefetch-retry-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final Path worldDir = tempDir.resolve("prefetch-retry");
+        final Path region = worldDir.resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.0.cfr");
+        Files.createDirectories(region.getParent());
+        final byte[] source = new byte[RegionFileCodec.CHUNK_TABLE_ENTRIES];
+        source[0] = (byte) SampleSource.REAL_CACHED.ordinal();
+        final short[] surfaceY = new short[RegionFileCodec.COLUMN_COUNT];
+        final byte[] kind = new byte[RegionFileCodec.COLUMN_COUNT];
+        Arrays.fill(kind, (byte) SurfaceKind.LAND.ordinal());
+        final RegionFileCodec.RegionData data = new RegionFileCodec.RegionData(
+            0, 0, 1L, source, new int[RegionFileCodec.CHUNK_TABLE_ENTRIES],
+            new long[RegionFileCodec.CHUNK_TABLE_ENTRIES], surfaceY,
+            new byte[RegionFileCodec.COLUMN_COUNT], kind,
+            new String[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new int[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new int[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new byte[RegionFileCodec.COLUMN_COUNT]
+        );
+        try (var out = Files.newOutputStream(region)) {
+            RegionFileCodec.encode(out, MapLayer.Type.SURFACE.ordinal(), data);
+        }
+        final AtomicBoolean failRead = new AtomicBoolean(true);
+        final AtomicInteger reads = new AtomicInteger();
+        final RegionDiskCache cache = new RegionDiskCache(
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            file -> {
+                reads.incrementAndGet();
+                if (failRead.get()) {
+                    throw new IOException("simulated first prefetch read failure");
+                }
+                return Files.newInputStream(file);
+            }
+        );
+        final ViewportRegionPrefetch prefetch = new ViewportRegionPrefetch(() -> cache);
+        final ViewportRegionPrefetch.LayerViewportRect viewport =
+            new ViewportRegionPrefetch.LayerViewportRect(
+                MapLayer.Type.SURFACE, 1, 0, 0, 0, 0
+            );
+
+        prefetch.offer(viewport);
+        executors.io().submit(() -> { }).get();
+        assertEquals(1, reads.get());
+        assertFalse(mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
+
+        failRead.set(false);
+        cache.sweepForTest(0, 0);
+        prefetch.offer(viewport);
+        executors.io().submit(() -> { }).get();
+
+        assertTrue(mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
+        assertEquals(2, reads.get(), "the same viewport must cause exactly one retry read");
+    }
+    @Test
+    void ordinaryLoadFailureIsRetriedAfterSweepAndRecoversInTheSameCache() throws Exception {
+        final var logger = LogManager.getLogger("load-region-retry-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final Path worldDir = tempDir.resolve("load-region-retry");
+        final Path region = worldDir.resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.0.cfr");
+        Files.createDirectories(region.getParent());
+        final byte[] source = new byte[RegionFileCodec.CHUNK_TABLE_ENTRIES];
+        source[0] = (byte) SampleSource.REAL_CACHED.ordinal();
+        final short[] surfaceY = new short[RegionFileCodec.COLUMN_COUNT];
+        final byte[] kind = new byte[RegionFileCodec.COLUMN_COUNT];
+        Arrays.fill(kind, (byte) SurfaceKind.LAND.ordinal());
+        final RegionFileCodec.RegionData data = new RegionFileCodec.RegionData(
+            0, 0, 1L, source, new int[RegionFileCodec.CHUNK_TABLE_ENTRIES],
+            new long[RegionFileCodec.CHUNK_TABLE_ENTRIES], surfaceY,
+            new byte[RegionFileCodec.COLUMN_COUNT], kind,
+            new String[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new int[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new int[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new byte[RegionFileCodec.COLUMN_COUNT]
+        );
+        try (var out = Files.newOutputStream(region)) {
+            RegionFileCodec.encode(out, MapLayer.Type.SURFACE.ordinal(), data);
+        }
+        final AtomicBoolean failRead = new AtomicBoolean(true);
+        final RegionDiskCache cache = new RegionDiskCache(
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            file -> {
+                if (failRead.get()) {
+                    throw new IOException("simulated first load failure");
+                }
+                return Files.newInputStream(file);
+            }
+        );
+
+        cache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertFalse(mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
+
+        failRead.set(false);
+        cache.sweepForTest(0, 0);
+        cache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertTrue(mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0),
+            "a later load attempt after the sweep must succeed in the same cache instance");
+    }
+
+    @Test
+    void loadRegionDoesNotQuarantineOnOrdinaryIoFailureButQuarantinesCorruptFile() throws Exception {
+        final var logger = LogManager.getLogger("load-region-io-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final Path worldDir = tempDir.resolve("load-region-io");
+        final Path region = worldDir.resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.0.cfr");
+        Files.createDirectories(region.getParent());
+        final byte[] bytes = "not a region yet".getBytes(StandardCharsets.UTF_8);
+        Files.write(region, bytes);
+        final AtomicBoolean failRead = new AtomicBoolean(true);
+        final RegionDiskCache ioFailCache = new RegionDiskCache(
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            file -> {
+                if (failRead.get()) {
+                    throw new IOException("simulated load IO failure");
+                }
+                return Files.newInputStream(file);
+            }
+        );
+
+        ioFailCache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+
+        assertArrayEquals(bytes, Files.readAllBytes(region));
+        assertFalse(Files.exists(region.resolveSibling("r.0.0.cfr.bad")),
+            "ordinary IO failure must not quarantine and move the region file");
+
+        final Path corrupt = worldDir.resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.1.cfr");
+        Files.write(corrupt, bytes);
+        final RegionDiskCache corruptCache = new RegionDiskCache(
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true
+        );
+        corruptCache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 1).join();
+        assertTrue(Files.exists(corrupt.resolveSibling("r.0.1.cfr.bad")),
+            "a genuinely corrupt region file is quarantined");
     }
 }

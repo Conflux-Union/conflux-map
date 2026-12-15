@@ -21,7 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Collection;
-import java.util.Comparator;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,7 +31,8 @@ import org.apache.logging.log4j.Logger;
 /** Session-scoped correction store with optional persistent tile files. */
 public final class CorrectionStore {
     private static final Logger LOGGER = LogManager.getLogger("ConfluxMap/CorrectionStore");
-    private static final int INVALIDATION_FORMAT_VERSION = 1;
+    public static final long CORRECTION_REUSE_TTL_MS = 30L * 60L * 1_000L;
+    private static final int INVALIDATION_FORMAT_VERSION = 2;
     private static final int MAX_INVALIDATIONS = 65_536;
 
     public record Key(String dimension, int lod, int tileX, int tileZ) {
@@ -43,6 +44,9 @@ public final class CorrectionStore {
     private final Map<Key, CorrectionTile> tiles = new HashMap<>();
     private final Map<Key, Boolean> dirty = new HashMap<>();
     private final Map<Key, Long> invalidations = new HashMap<>();
+    /** Conservative floor when capacity evicts a still-reusable invalidation entry. */
+    private long invalidationFloorMillis;
+    private boolean invalidationJournalDirty;
     private long lastFlushMillis;
 
     public CorrectionStore(final Path root) {
@@ -228,8 +232,8 @@ public final class CorrectionStore {
         final CorrectionProfile correctionProfile
     ) {
         final RegionTarget target = regionTarget(dimension, lod, slice);
-        final CorrectionTile tile = get(target.key());
-        if (tile.correctionProfile() != correctionProfile) {
+        final CorrectionTile tile = residentOrPersisted(target.key());
+        if (tile == null || tile.correctionProfile() != correctionProfile) {
             return false;
         }
         final boolean changed = tile.validateRegionSlice(
@@ -247,7 +251,8 @@ public final class CorrectionStore {
         final String dimension, final int lod, final ChunkRegionSlice slice
     ) {
         final RegionTarget target = regionTarget(dimension, lod, slice);
-        return get(target.key()).regionSliceRevision(
+        final CorrectionTile tile = residentOrPersisted(target.key());
+        return tile == null ? Long.MIN_VALUE : tile.regionSliceRevision(
             target.minTileChunkX(), target.minTileChunkZ(), slice
         );
     }
@@ -274,8 +279,8 @@ public final class CorrectionStore {
         final CorrectionProfile correctionProfile
     ) {
         final RegionTarget target = regionTarget(dimension, lod, slice);
-        final CorrectionTile tile = get(target.key());
-        if (!tile.matchesSource(
+        final CorrectionTile tile = residentOrPersisted(target.key());
+        if (tile == null || !tile.matchesSource(
             expectedPatchMode, expectedBaselineProfile, correctionProfile
         )) {
             return Long.MIN_VALUE;
@@ -309,7 +314,8 @@ public final class CorrectionStore {
         final long ttlMillis
     ) {
         final RegionTarget target = regionTarget(dimension, lod, slice);
-        return get(target.key()).regionSliceFreshAt(
+        final CorrectionTile tile = residentOrPersisted(target.key());
+        return tile != null && tile.regionSliceFreshAt(
             target.minTileChunkX(), target.minTileChunkZ(),
             slice.width(), slice.height(), nowMillis, ttlMillis
         );
@@ -326,8 +332,9 @@ public final class CorrectionStore {
         final CorrectionProfile correctionProfile
     ) {
         final RegionTarget target = regionTarget(dimension, lod, slice);
-        final CorrectionTile tile = get(target.key());
-        return tile.matchesSource(expectedPatchMode, expectedBaselineProfile, correctionProfile)
+        final CorrectionTile tile = residentOrPersisted(target.key());
+        return tile != null
+            && tile.matchesSource(expectedPatchMode, expectedBaselineProfile, correctionProfile)
             && tile.regionSliceFreshAt(
                 target.minTileChunkX(), target.minTileChunkZ(),
                 slice.width(), slice.height(), nowMillis, ttlMillis
@@ -349,8 +356,8 @@ public final class CorrectionStore {
         final CorrectionProfile correctionProfile
     ) {
         final RegionTarget target = regionTarget(dimension, lod, slice);
-        final CorrectionTile tile = get(target.key());
-        if (!tile.matchesSource(expectedPatchMode, expectedBaselineProfile, correctionProfile)) {
+        final CorrectionTile tile = residentOrPersisted(target.key());
+        if (tile == null || !tile.matchesSource(expectedPatchMode, expectedBaselineProfile, correctionProfile)) {
             return slice;
         }
         return tile.trimFreshBorders(
@@ -358,18 +365,160 @@ public final class CorrectionStore {
         );
     }
 
+    /**
+     * Invalidates the world region slice at every loaded LOD without allocating missing tiles,
+     * and records a persistent invalidation so unloaded persisted tiles are stale when reopened.
+     */
     public synchronized boolean invalidateRegionSlice(
         final String dimension, final int lod, final ChunkRegionSlice slice
     ) {
-        final RegionTarget target = regionTarget(dimension, lod, slice);
-        final CorrectionTile tile = get(target.key());
-        final boolean changed = tile.invalidateRegionSlice(
-            target.minTileChunkX(), target.minTileChunkZ(), slice.width(), slice.height()
-        );
-        if (changed) {
-            dirty.put(target.key(), Boolean.TRUE);
+        return invalidateRegionSlices(dimension, lod, List.of(slice));
+    }
+
+    /** Invalidates one network invalidation batch with a single journal rewrite. */
+    public synchronized boolean invalidateRegionSlices(
+        final String dimension, final int lod, final java.util.Collection<ChunkRegionSlice> slices
+    ) {
+        return invalidateRegionBatch(dimension, lod, slices, true);
+    }
+
+    /**
+     * Invalidates a region that left the active subscription. The stale marker stays in memory
+     * (and its resident tiles are marked dirty) without writing the journal on every pan frame.
+     */
+    public synchronized boolean invalidateRegionSliceTransient(
+        final String dimension, final int lod, final ChunkRegionSlice slice
+    ) {
+        return invalidateRegionSliceTransientBatch(dimension, lod, List.of(slice));
+    }
+
+    /** Batch transient invalidation; journal persistence is deferred to the periodic flush. */
+    public synchronized boolean invalidateRegionSliceTransientBatch(
+        final String dimension, final int lod, final java.util.Collection<ChunkRegionSlice> slices
+    ) {
+        return invalidateRegionBatch(dimension, lod, slices, false);
+    }
+
+    private boolean invalidateRegionBatch(
+        final String dimension,
+        final int lod,
+        final Collection<ChunkRegionSlice> slices,
+        final boolean persistNow
+    ) {
+        if (slices == null || slices.isEmpty()) {
+            return false;
+        }
+        final List<ChunkRegionSlice> valid = new java.util.ArrayList<>(slices.size());
+        for (final ChunkRegionSlice slice : slices) {
+            if (slice != null) {
+                regionTarget(dimension, lod, slice);
+                valid.add(slice);
+            }
+        }
+        if (valid.isEmpty()) {
+            return false;
+        }
+        final long now = System.currentTimeMillis();
+        final boolean changed = invalidateResidentRegionSlices(dimension, valid);
+        for (final ChunkRegionSlice slice : valid) {
+            recordRegionInvalidationAreas(dimension, slice, now);
+        }
+        if (persistNow) {
+            persistInvalidations();
+        } else {
+            invalidationJournalDirty = true;
         }
         return changed;
+    }
+
+    /** One pass over resident tiles for a whole network invalidation batch. */
+    private boolean invalidateResidentRegionSlices(
+        final String dimension, final java.util.Collection<ChunkRegionSlice> slices
+    ) {
+        final Map<Long, java.util.List<ChunkRegionSlice>> byRegion = new java.util.HashMap<>();
+        for (final ChunkRegionSlice slice : slices) {
+            byRegion.computeIfAbsent(regionKey(slice.regionX(), slice.regionZ()),
+                ignored -> new java.util.ArrayList<>()).add(slice);
+        }
+        if (byRegion.isEmpty()) {
+            return false;
+        }
+        boolean changed = false;
+        for (final Map.Entry<Key, CorrectionTile> entry : tiles.entrySet()) {
+            final Key key = entry.getKey();
+            if (!key.dimension().equals(dimension)) {
+                continue;
+            }
+            final int chunksPerTile = 16 << key.lod();
+            final long tileMinX = (long) key.tileX() * chunksPerTile;
+            final long tileMinZ = (long) key.tileZ() * chunksPerTile;
+            final long tileMaxX = tileMinX + chunksPerTile - 1L;
+            final long tileMaxZ = tileMinZ + chunksPerTile - 1L;
+            final int minRegionX = (int) Math.floorDiv(tileMinX, ChunkRegionSlice.REGION_CHUNKS);
+            final int maxRegionX = (int) Math.floorDiv(tileMaxX, ChunkRegionSlice.REGION_CHUNKS);
+            final int minRegionZ = (int) Math.floorDiv(tileMinZ, ChunkRegionSlice.REGION_CHUNKS);
+            final int maxRegionZ = (int) Math.floorDiv(tileMaxZ, ChunkRegionSlice.REGION_CHUNKS);
+            for (int regionZ = minRegionZ; regionZ <= maxRegionZ; regionZ++) {
+                for (int regionX = minRegionX; regionX <= maxRegionX; regionX++) {
+                    final java.util.List<ChunkRegionSlice> candidates =
+                        byRegion.get(regionKey(regionX, regionZ));
+                    if (candidates == null) {
+                        continue;
+                    }
+                    for (final ChunkRegionSlice slice : candidates) {
+                        final long overlapMinX = Math.max(slice.minChunkX(), tileMinX);
+                        final long overlapMaxX = Math.min(slice.maxChunkX(), tileMaxX);
+                        final long overlapMinZ = Math.max(slice.minChunkZ(), tileMinZ);
+                        final long overlapMaxZ = Math.min(slice.maxChunkZ(), tileMaxZ);
+                        if (overlapMinX > overlapMaxX || overlapMinZ > overlapMaxZ) {
+                            continue;
+                        }
+                        final int localMinX = (int) (overlapMinX - tileMinX);
+                        final int localMaxX = (int) (overlapMaxX - tileMinX);
+                        final int localMinZ = (int) (overlapMinZ - tileMinZ);
+                        final int localMaxZ = (int) (overlapMaxZ - tileMinZ);
+                        if (entry.getValue().invalidateRegionSlice(
+                            localMinX, localMinZ, localMaxX - localMinX + 1, localMaxZ - localMinZ + 1
+                        )) {
+                            dirty.put(key, Boolean.TRUE);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        return changed;
+    }
+
+    private static long regionKey(final int regionX, final int regionZ) {
+        return ((long) regionX << 32) ^ (regionZ & 0xFFFFFFFFL);
+    }
+
+    private void recordRegionInvalidationAreas(
+        final String dimension, final ChunkRegionSlice slice, final long now
+    ) {
+        final int minX = slice.minChunkX();
+        final int maxX = slice.maxChunkX();
+        final int minZ = slice.minChunkZ();
+        final int maxZ = slice.maxChunkZ();
+        // A region slice is one LOD-0 tile; overlap checks work across every candidate LOD.
+        final int minTileX = Math.floorDiv(minX, 16);
+        final int maxTileX = Math.floorDiv(maxX, 16);
+        final int minTileZ = Math.floorDiv(minZ, 16);
+        final int maxTileZ = Math.floorDiv(maxZ, 16);
+        for (int tileZ = minTileZ; tileZ <= maxTileZ; tileZ++) {
+            for (int tileX = minTileX; tileX <= maxTileX; tileX++) {
+                invalidations.put(new Key(dimension, 0, tileX, tileZ), now);
+            }
+        }
+    }
+
+    private CorrectionTile residentOrPersisted(final Key key) {
+        final CorrectionTile resident = tiles.get(key);
+        if (resident != null) {
+            return resident;
+        }
+        return Files.isRegularFile(pathFor(key)) ? get(key) : null;
     }
 
     /** Refreshes an unchanged committed snapshot without treating an empty body as replacement. */
@@ -426,16 +575,29 @@ public final class CorrectionStore {
             }
         }
         final long now = System.currentTimeMillis();
+        final java.util.List<Key> valid = new java.util.ArrayList<>();
         for (final Key area : areas) {
-            if (area == null) {
-                continue;
+            if (area != null) {
+                valid.add(area);
             }
-            invalidations.entrySet().removeIf(
-                entry -> covers(area, entry.getKey()) && entry.getValue() <= now
-            );
+        }
+        if (valid.isEmpty()) {
+            return false;
+        }
+        invalidations.entrySet().removeIf(entry -> {
+            if (entry.getValue() > now) {
+                return false;
+            }
+            for (final Key area : valid) {
+                if (covers(area, entry.getKey())) {
+                    return true;
+                }
+            }
+            return false;
+        });
+        for (final Key area : valid) {
             invalidations.put(area, now);
         }
-        pruneInvalidations(now);
         persistInvalidations();
         return true;
     }
@@ -455,11 +617,15 @@ public final class CorrectionStore {
                 // Keep it dirty; a later session-end flush can retry.
             }
         }
+        if (invalidationJournalDirty) {
+            persistInvalidations();
+        }
         lastFlushMillis = System.currentTimeMillis();
     }
 
     public synchronized void flushIfDue(final long nowMillis) {
-        if (!dirty.isEmpty() && (lastFlushMillis == 0L || nowMillis - lastFlushMillis >= 30_000L)) {
+        if ((!dirty.isEmpty() || invalidationJournalDirty)
+            && (lastFlushMillis == 0L || nowMillis - lastFlushMillis >= 30_000L)) {
             flush();
         }
     }
@@ -515,6 +681,9 @@ public final class CorrectionStore {
         if (validatedAtMillis <= 0L) {
             return false;
         }
+        if (validatedAtMillis <= invalidationFloorMillis) {
+            return true;
+        }
         for (final Map.Entry<Key, Long> invalidation : invalidations.entrySet()) {
             if (invalidation.getValue() >= validatedAtMillis && overlaps(invalidation.getKey(), key)) {
                 return true;
@@ -530,18 +699,20 @@ public final class CorrectionStore {
     }
 
     private void pruneInvalidations(final long nowMillis) {
-        final long oldestUseful = nowMillis - PredictionTileService.CORRECTION_REUSE_TTL_MS;
+        final long oldestUseful = nowMillis - CORRECTION_REUSE_TTL_MS;
         invalidations.entrySet().removeIf(entry -> entry.getValue() < oldestUseful);
-        while (invalidations.size() > MAX_INVALIDATIONS) {
-            final Key oldest = invalidations.entrySet().stream()
-                .min(Comparator.comparingLong(Map.Entry::getValue))
-                .map(Map.Entry::getKey)
-                .orElse(null);
-            if (oldest == null) {
-                break;
-            }
-            invalidations.remove(oldest);
+        if (invalidations.size() <= MAX_INVALIDATIONS) {
+            return;
         }
+        final long[] timestamps = new long[invalidations.size()];
+        int index = 0;
+        for (final Long value : invalidations.values()) {
+            timestamps[index++] = value;
+        }
+        Arrays.sort(timestamps);
+        final long cutoff = timestamps[invalidations.size() - MAX_INVALIDATIONS - 1];
+        invalidationFloorMillis = Math.max(invalidationFloorMillis, cutoff);
+        invalidations.entrySet().removeIf(entry -> entry.getValue() <= cutoff);
     }
 
     private Path invalidationPath() {
@@ -550,14 +721,19 @@ public final class CorrectionStore {
 
     private void loadInvalidations() {
         invalidations.clear();
+        invalidationFloorMillis = 0L;
+        invalidationJournalDirty = false;
         final Path path = invalidationPath();
         if (!Files.isRegularFile(path)) {
             return;
         }
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
-            if (in.readInt() != 0x43464956 || in.readUnsignedByte() != INVALIDATION_FORMAT_VERSION) {
+            final int magic = in.readInt();
+            final int version = in.readUnsignedByte();
+            if (magic != 0x43464956 || (version != 1 && version != INVALIDATION_FORMAT_VERSION)) {
                 throw new IOException("invalid correction invalidation header");
             }
+            invalidationFloorMillis = version >= 2 ? in.readLong() : 0L;
             final int count = in.readInt();
             if (count < 0 || count > MAX_INVALIDATIONS) {
                 throw new IOException("invalid correction invalidation count " + count);
@@ -580,10 +756,12 @@ public final class CorrectionStore {
         final Path path = invalidationPath();
         final Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
         try {
+            pruneInvalidations(System.currentTimeMillis());
             Files.createDirectories(path.getParent());
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
                 out.writeInt(0x43464956);
                 out.writeByte(INVALIDATION_FORMAT_VERSION);
+                out.writeLong(invalidationFloorMillis);
                 out.writeInt(invalidations.size());
                 for (final Map.Entry<Key, Long> entry : invalidations.entrySet()) {
                     out.writeUTF(entry.getKey().dimension());
@@ -598,7 +776,9 @@ public final class CorrectionStore {
             } catch (final java.nio.file.AtomicMoveNotSupportedException e) {
                 Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
             }
+            invalidationJournalDirty = false;
         } catch (final IOException e) {
+            invalidationJournalDirty = true;
             try {
                 Files.deleteIfExists(tmp);
             } catch (final IOException ignored) {

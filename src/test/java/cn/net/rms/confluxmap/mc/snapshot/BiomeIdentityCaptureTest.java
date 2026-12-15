@@ -9,6 +9,15 @@ import org.junit.jupiter.api.Test;
 
 class BiomeIdentityCaptureTest {
     @Test
+    void identityBorderInsetMatchesTheBiomeStorageModel() {
+        //#if MC>=260400
+        //$$ assertEquals(0, BiomeIdentityCapture.identityBorderInset());
+        //#else
+        assertEquals(2, BiomeIdentityCapture.identityBorderInset());
+        //#endif
+    }
+
+    @Test
     void unloadedNetherNeighborCannotTurnBoundaryColumnsIntoPlains() {
         final short[] surfaceY = new short[ChunkSnapshot.COLUMNS];
         Arrays.fill(surfaceY, (short) 64);

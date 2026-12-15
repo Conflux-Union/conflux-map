@@ -94,7 +94,7 @@ final class WaypointMapPhotoOverlay {
         final var model = key.shared() ? app.sharedWaypointListModel() : app.localWaypointListModel();
         if (!screen.viewingLiveWorld() || !key.world().equals(app.gameBridge().session().world())
             || model.rowById(key.waypoint()) == null) return false;
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointImagesScreen(screen, key,
+        screen.openChildScreen(new WaypointImagesScreen(screen, key,
             () -> key.world().equals(app.gameBridge().session().world()) && model.rowById(key.waypoint()) != null));
         return true;
     }

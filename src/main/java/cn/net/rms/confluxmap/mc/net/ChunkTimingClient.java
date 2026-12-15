@@ -7,7 +7,6 @@ import cn.net.rms.confluxmap.core.net.LoadStateSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.MapSyncCapability;
 import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
 import cn.net.rms.confluxmap.core.net.TimingSubscribeC2S;
-import cn.net.rms.confluxmap.server.ChunkTimingService;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
@@ -20,6 +19,8 @@ public final class ChunkTimingClient {
     private final BooleanSupplier availabilityCheck;
     private final ToIntFunction<DimensionId> dimensionResolver;
     private final Predicate<LoadStateSubscribeC2S> sender;
+    private final java.util.function.Supplier<Object> playerIdentity;
+    private Object observedPlayer;
     private int nextId;
     private LoadStateSubscribeC2S current;
     private TimingSnapshotS2C snapshot;
@@ -43,6 +44,7 @@ public final class ChunkTimingClient {
             final var companion = ConfluxMapMod.companion();
             return companion == null ? -1 : companion.localLoadStateDimension(server, dimension);
         };
+        this.playerIdentity = () -> MinecraftClient.getInstance().player;
         this.sender = viewport -> {
             final MinecraftServer server = localServer();
             if (server == null) {
@@ -52,17 +54,21 @@ public final class ChunkTimingClient {
             if (companion == null || !companion.hasLocalLoadStates(server)) {
                 return false;
             }
-            server.execute(() -> companion.chunkTimings().subscribe(
-                server,
-                localViewer,
-                viewport,
-                () -> companion.hasLocalLoadStates(server),
-                result -> MinecraftClient.getInstance().execute(() -> {
-                    if (localServer() == server) {
-                        accept(result);
-                    }
-                })
-            ));
+            try {
+                server.execute(() -> companion.chunkTimings().subscribe(
+                    server,
+                    localViewer,
+                    viewport,
+                    () -> companion.hasLocalLoadStates(server),
+                    result -> MinecraftClient.getInstance().execute(() -> {
+                        if (localServer() == server) {
+                            accept(result);
+                        }
+                    })
+                ));
+            } catch (final RuntimeException closing) {
+                return false;
+            }
             return true;
         };
     }
@@ -73,9 +79,19 @@ public final class ChunkTimingClient {
         final ToIntFunction<DimensionId> dimensionResolver,
         final Predicate<LoadStateSubscribeC2S> sender
     ) {
+        this(availabilityCheck, dimensionResolver, sender, () -> null);
+    }
+
+    ChunkTimingClient(
+        final BooleanSupplier availabilityCheck,
+        final ToIntFunction<DimensionId> dimensionResolver,
+        final Predicate<LoadStateSubscribeC2S> sender,
+        final java.util.function.Supplier<Object> playerIdentity
+    ) {
         this.availabilityCheck = availabilityCheck;
         this.dimensionResolver = dimensionResolver;
         this.sender = sender;
+        this.playerIdentity = playerIdentity;
     }
 
     private static MinecraftServer localServer() {
@@ -89,6 +105,15 @@ public final class ChunkTimingClient {
     public void update(final DimensionId dimension, final int x, final int z) {
         if (revoked) {
             return;
+        }
+        final Object player = playerIdentity.get();
+        if (player != observedPlayer) {
+            observedPlayer = player;
+            if (current != null) {
+                // A replaced player entity on the same dimension drops the old server viewer
+                // without a permission revocation notice; resubscribe instead of staying frozen.
+                reset();
+            }
         }
         final int dim = dimensionResolver.applyAsInt(dimension);
         if (dim < 0) {
@@ -113,9 +138,11 @@ public final class ChunkTimingClient {
     }
 
     void accept(final TimingSnapshotS2C result) {
-        if (result.subscriptionId() == ChunkTimingService.REVOKED_SUBSCRIPTION_ID) {
-            revoked = true;
-            reset();
+        if (result.subscriptionId() == TimingSnapshotS2C.REVOKED_SUBSCRIPTION_ID) {
+            if (current != null) {
+                revoked = true;
+                reset();
+            }
             return;
         }
         if (current != null && result.subscriptionId() == current.subscriptionId()) {
@@ -142,5 +169,17 @@ public final class ChunkTimingClient {
     void resetOnDisconnect() {
         revoked = false;
         reset();
+    }
+
+    /** Session rotation/handshake: cancel the old subscription and allow fresh permission grants. */
+    public void onSessionChanged() {
+        deactivate();
+        revoked = false;
+    }
+
+    /** New HELLO policy: the server cleared old subscriptions in handleHello; resubscribe lazily. */
+    public void onHandshake() {
+        reset();
+        revoked = false;
     }
 }

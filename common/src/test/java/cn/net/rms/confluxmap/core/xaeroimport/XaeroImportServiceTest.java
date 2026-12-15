@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.xaeroimport;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -285,5 +286,42 @@ class XaeroImportServiceTest {
         final String[] array = new String[length];
         java.util.Arrays.fill(array, value);
         return array;
+    }
+
+    @Test
+    void unreadableExistingRegionFileFailsImportAndPreservesOriginalBytes() throws Exception {
+        final Path layer = tempDir.resolve("xaero/world-map/Multiplayer_127.0.0.1/DIM-1/mw$default");
+        Files.createDirectories(layer);
+        writeXaeroRegion(layer, 0, 0, 0, 0, 64);
+        final WorldIdentity world = WorldIdentity.multiplayer("127.0.0.1:25565");
+        final Path regionFile = WorldStorageMigration.directory(tempDir, world, LOGGER)
+            .resolve("minecraft_the_nether").resolve("nether_roof").resolve("r.0.0.cfr");
+        Files.createDirectories(regionFile.getParent());
+        final byte[] corrupt = new byte[] {1, 2, 3, 4, 5, 6, 7, 8};
+        Files.write(regionFile, corrupt);
+
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, tiles, LOGGER);
+            final XaeroImportService service = new XaeroImportService(
+                mapWorlds, cache, tiles, tempDir, BAKER, LOGGER);
+            mapWorlds.switchSession(new SessionGuard.Session(
+                1L, world, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD));
+
+            final XaeroImportService.ScanResult result = service.scan(tempDir, "127.0.0.1:25565", false);
+            assertNotNull(result);
+            final XaeroImportService.DimensionPlan nether = result.dimensions().stream()
+                .filter(plan -> plan.dimension().path().equals("the_nether"))
+                .findFirst().orElseThrow();
+            service.start(nether);
+            awaitTerminal(service);
+
+            assertEquals(XaeroImportService.State.FAILED, service.progress().state());
+            assertArrayEquals(corrupt, Files.readAllBytes(regionFile));
+        } finally {
+            executors.shutdown(1000L);
+        }
     }
 }

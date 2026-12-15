@@ -226,6 +226,8 @@ class LanguageResourceTest {
             final Matcher literal = STRING_LITERAL.matcher(normalizedSource(file));
             while (literal.find()) {
                 final String value = literal.group(1);
+                // Minecraft owns keyboard identifiers such as key.keyboard.r; they are not mod translations.
+                if (value.startsWith("key.keyboard.")) continue;
                 if (TRANSLATION_KEY.matcher(value).matches()) {
                     keys.add(value);
                 } else if (TRANSLATION_KEY_PREFIX.matcher(value).matches()) {

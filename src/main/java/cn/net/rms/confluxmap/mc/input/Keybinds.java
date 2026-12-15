@@ -22,7 +22,11 @@ import net.minecraft.client.gui.screen.Screen;
 //$$ import net.minecraft.client.input.KeyInput;
 //#endif
 import net.minecraft.client.option.KeyBinding;
+//#if MC>=260100
+//$$ import com.mojang.blaze3d.platform.InputConstants;
+//#else
 import net.minecraft.client.util.InputUtil;
+//#endif
 import cn.net.rms.confluxmap.compat.Keys;
 
 /** Selects one input backend while routing every gameplay action through one handler. */
@@ -38,6 +42,7 @@ public final class Keybinds {
     public static final String CATEGORY = "key.categories.confluxmap";
     //#endif
 
+    private final ConfluxConfig config;
     private final Map<KeybindAction, KeyBinding> vanillaBindings = new EnumMap<>(KeybindAction.class);
     private final KeybindActionHandler actionHandler;
     private final MaliLibKeybindBackend maliLibBackend;
@@ -47,6 +52,7 @@ public final class Keybinds {
     //#endif
 
     public Keybinds(final ConfluxConfig config, final ConfigIo configIo, final LayerSelector layerSelector) {
+        this.config = config;
         MaliLibKeybindBackend detectedBackend = null;
         KeybindActionHandler detectedHandler = null;
         if (FabricLoader.getInstance().isModLoaded("malilib")) {
@@ -74,9 +80,11 @@ public final class Keybinds {
             ConfluxMapMod.LOGGER.info("MaliLib detected; Conflux Map hotkeys are registered with MaliLib");
         } else {
             for (final KeybindAction action : KeybindAction.values()) {
-                // Registering duplicate WASD bindings would shadow gameplay movement on older versions.
-                if (action.mapOnly() && action != KeybindAction.MAP_DIMENSION
-                    && action != KeybindAction.TURN_LEFT && action != KeybindAction.TURN_RIGHT) continue;
+                // Keep map-only movement and dimension cycling out of vanilla keybinding competition;
+                // rotation stays registered so players can rebind Q/E on the vanilla backend.
+                if (action.mapOnly() && action != KeybindAction.TURN_LEFT && action != KeybindAction.TURN_RIGHT) {
+                    continue;
+                }
                 vanillaBindings.put(action, registerTranslation(action.translationKey(), action.vanillaDefaultKey()));
             }
             //#if MC<12109
@@ -181,6 +189,22 @@ public final class Keybinds {
         int matchedKeys = -1;
         for (final KeybindAction action : KeybindAction.values()) {
             if (!action.mapOnly()) continue;
+            if (maliLibBackend == null && action == KeybindAction.MAP_DIMENSION) {
+                //#if MC>=12109
+                //$$ if (mapDimensionMatches(
+                //$$     config.mapDimensionKey, Keys.keyName(input), controlDown, altDown
+                //$$ )) {
+                //$$     return action;
+                //$$ }
+                //#else
+                if (mapDimensionMatches(
+                    config.mapDimensionKey, Keys.keyName(key, scanCode), controlDown, altDown
+                )) {
+                    return action;
+                }
+                //#endif
+                continue;
+            }
             if (maliLibBackend != null) {
                 if (maliLibBackend.matchesMapKey(action, key, controlDown, altDown)) {
                     final int chordSize = maliLibBackend.mapChordSize(action);
@@ -192,6 +216,9 @@ public final class Keybinds {
                 continue;
             }
             final KeyBinding binding = mapBinding(action);
+            if (binding == null) {
+                continue;
+            }
             //#if MC>=12109
             //$$ if (binding.matchesKey(input)) return action;
             //#else
@@ -257,6 +284,31 @@ public final class Keybinds {
         //#endif
     }
 
+    /** Map-only dimension cycling compares the saved full key name; blank means unbound. */
+    static boolean mapDimensionMatches(
+        final String configuredKey,
+        final String currentKeyName,
+        final boolean controlDown,
+        final boolean altDown
+    ) {
+        return !controlDown && !altDown
+            && configuredKey != null && !configuredKey.isBlank()
+            && currentKeyName != null && configuredKey.equals(currentKeyName);
+    }
+
+    /** Capture result: Esc or an unknown key unbinds, any other key stores its stable name. */
+    public static String mapDimensionKeyAfterCapture(final int keyCode, final String keyName) {
+        if (keyCode == Keys.ESCAPE || keyName == null || keyName.isBlank()
+            || "key.keyboard.unknown".equals(keyName)) {
+            return "";
+        }
+        return keyName;
+    }
+
+    public boolean usesMaliLib() {
+        return maliLibBackend != null;
+    }
+
     public boolean mapChordContains(final KeybindAction action, final int key) {
         return maliLibBackend != null && maliLibBackend.mapChordContains(action, key);
     }
@@ -312,12 +364,20 @@ public final class Keybinds {
             var binding = entry.getValue();
             if (!action.mapOnly() || !binding.isDefault()) continue;
             String old = config.legacyMapHotkeys.get(action.configName());
-            if (old == null && action == KeybindAction.MAP_DIMENSION) old = config.legacyMapHotkeys.get("cycleDimension");
             if (old == null || old.isBlank() || hasNegativeKeyboardBinding(old)) continue;
             try {
                 binding.setBoundKey(InputUtil.fromTranslationKey(old));
             } catch (IllegalArgumentException invalid) {
                 ConfluxMapMod.LOGGER.warn("Invalid legacy binding for {}: {}", action.configName(), old);
+            }
+        }
+        if (ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY.equals(config.mapDimensionKey)) {
+            String oldDimension = config.legacyMapHotkeys.get(KeybindAction.MAP_DIMENSION.configName());
+            if (oldDimension == null) {
+                oldDimension = config.legacyMapHotkeys.get("cycleDimension");
+            }
+            if (oldDimension != null && !oldDimension.isBlank() && !hasNegativeKeyboardBinding(oldDimension)) {
+                config.mapDimensionKey = oldDimension;
             }
         }
         KeyBinding.updateKeysByCode();

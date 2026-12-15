@@ -33,7 +33,6 @@ import cn.net.rms.confluxmap.core.predict.PredictionBaselineCache;
 import cn.net.rms.confluxmap.core.predict.PredictionDimensions;
 import cn.net.rms.confluxmap.core.predict.PredictionMipCache;
 import cn.net.rms.confluxmap.core.predict.PredictionState;
-import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.predict.PredictionTileShading;
 import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.core.predict.QuadrantLayout;
@@ -137,18 +136,6 @@ public final class PredictedTileSource implements TileSource {
             final short packed = surfaces[pixel];
             return packed == BaselineGrid.NO_SURFACE_SHORT ? BaselineGrid.NO_SURFACE : packed;
         }
-    }
-
-    /**
-     * One composition's context inputs: the session token, the requested view mode, and the
-     * Nether pivot height the composition runs under - the same values {@link #compose(TileNode)}
-     * snapshots at compose start.
-     */
-    public record ComposeRequest(
-        long token,
-        PredictionViewMode requestedMode,
-        int currentNetherY
-    ) {
     }
 
     private final SessionGuard sessionGuard;
@@ -256,7 +243,7 @@ public final class PredictedTileSource implements TileSource {
     @Override
     public TileUpdate compose(final TileNode node) {
         final TileKey key = node.key;
-        final boolean timing = PredictionTileService.debugTimingEnabled();
+        final boolean timing = PredictionState.debugTimingEnabled();
         final long composeStartNanos = timing ? System.nanoTime() : 0L;
         // The compose context is read once, here, as one snapshot, and never
         // re-read mid-compose - the composition runs under the values as of compose start,
@@ -612,7 +599,7 @@ public final class PredictedTileSource implements TileSource {
         final DerivedGrid derived;
         final QuadrantLayout quadrants = state.quadrantLayout(key.dimension());
         final QuadrantLayout.Mask quadrantMask;
-        final boolean timing = PredictionTileService.debugTimingEnabled();
+        final boolean timing = PredictionState.debugTimingEnabled();
         CountingSampler counting = null;
         long[] overworldStageSink = null;
         long stageGpuDelta = 0L;
@@ -1292,7 +1279,7 @@ public final class PredictedTileSource implements TileSource {
         final long directValidatedAt
     ) {
         return tile != null
-            && tile.isVisuallyReusableAt(nowMillis, PredictionTileService.CORRECTION_REUSE_TTL_MS)
+            && tile.isVisuallyReusableAt(nowMillis, CorrectionStore.CORRECTION_REUSE_TTL_MS)
             && (!directHasServerState
                 || directValidatedAt == 0L
                 || tile.freshnessValidatedAtMillis() >= directValidatedAt);
@@ -1409,20 +1396,27 @@ public final class PredictedTileSource implements TileSource {
     public boolean invalidateRegionCorrection(
         final String dimension, final int lod, final ChunkRegionSlice slice
     ) {
+        return invalidateRegionCorrections(dimension, lod, List.of(slice));
+    }
+
+    public boolean invalidateRegionCorrections(
+        final String dimension, final int lod, final List<ChunkRegionSlice> slices
+    ) {
         final CorrectionStore store = state.manualSeed() ? null : correctionStore;
-        if (store == null || !store.invalidateRegionSlice(dimension, lod, slice)) {
+        if (store == null || slices == null || slices.isEmpty()
+            || !store.invalidateRegionSlices(dimension, lod, slices)) {
             return false;
         }
-        final CorrectionStore.Key key = regionKey(dimension, lod, slice);
         final SessionGuard.Session session = sessionGuard.current();
-        final TileKey tile = correctionTile(session, key);
-        if (tile == null) {
-            return true;
-        }
         synchronized (this) {
             lowerCoverageGeneration++;
             missingLowerCoverage.clear();
-            mipCache.removeCoverage(tile);
+            for (final ChunkRegionSlice slice : slices) {
+                final TileKey tile = correctionTile(session, regionKey(dimension, lod, slice));
+                if (tile != null) {
+                    mipCache.removeCoverage(tile);
+                }
+            }
         }
         return true;
     }
@@ -1644,7 +1638,7 @@ public final class PredictedTileSource implements TileSource {
             : mipCache.lowerCoverageValidatedAt(parent);
         return validatedAt > 0L
             && nowMillis >= validatedAt
-            && nowMillis - validatedAt <= PredictionTileService.CORRECTION_REUSE_TTL_MS;
+            && nowMillis - validatedAt <= CorrectionStore.CORRECTION_REUSE_TTL_MS;
     }
 
     /** Whether the parent can be reconstructed entirely from newer, committed lower-LOD results. */
@@ -1764,7 +1758,7 @@ public final class PredictedTileSource implements TileSource {
                     childKey.dimension(), childKey.lod(), childKey.tileX(), childKey.tileZ()
                 );
                 if (!correction.hasCommittedState()
-                    || !correction.isFreshAt(nowMillis, PredictionTileService.CORRECTION_REUSE_TTL_MS)) {
+                    || !correction.isFreshAt(nowMillis, CorrectionStore.CORRECTION_REUSE_TTL_MS)) {
                     if (!hasFreshPersistedChildren(childKey, token, nowMillis)) {
                         return false;
                     }
@@ -1795,7 +1789,7 @@ public final class PredictedTileSource implements TileSource {
                 );
                 final PredictionMipCache.Tile child;
                 if (correction != null && correction.hasCommittedState()
-                    && correction.isFreshAt(nowMillis, PredictionTileService.CORRECTION_REUSE_TTL_MS)) {
+                    && correction.isFreshAt(nowMillis, CorrectionStore.CORRECTION_REUSE_TTL_MS)) {
                     final Composition composition = composeTile(childKey, token);
                     child = composition == null ? null : composition.tile();
                 } else {

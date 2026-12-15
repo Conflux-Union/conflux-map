@@ -31,7 +31,8 @@ final class FullscreenMapLocationMenu {
 
     /** Digit shortcuts for the open menu, one per button in list order. */
     private static final int[] HOTKEY_KEYS = {
-        Keys.DIGIT_1, Keys.DIGIT_2, Keys.DIGIT_3, Keys.DIGIT_4, Keys.DIGIT_5, Keys.DIGIT_6, Keys.DIGIT_7
+        Keys.DIGIT_1, Keys.DIGIT_2, Keys.DIGIT_3, Keys.DIGIT_4, Keys.DIGIT_5,
+        Keys.DIGIT_6, Keys.DIGIT_7, Keys.DIGIT_8, Keys.DIGIT_9
     };
 
     enum Action {

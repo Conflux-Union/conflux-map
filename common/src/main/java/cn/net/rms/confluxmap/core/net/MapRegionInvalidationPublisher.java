@@ -53,7 +53,12 @@ public final class MapRegionInvalidationPublisher {
             }
             final RegionMask visible = visibleMask(subscription.request, region);
             if (visible != null) {
-                subscription.pending.computeIfAbsent(region, ignored -> new RegionMask()).or(visible);
+                final PendingRegion entry =
+                    subscription.pending.computeIfAbsent(region, ignored -> new PendingRegion());
+                // A new region-level change invalidates every previously acknowledged slice,
+                // including slices outside the current viewport.
+                entry.acknowledged.clearAll();
+                entry.dirty.or(visible);
             }
         }
     }
@@ -66,10 +71,10 @@ public final class MapRegionInvalidationPublisher {
         final List<MapRegionInvalidateS2C.Region> regions = new ArrayList<>(Math.min(
             subscription.pending.size(), Proto.MAX_REGION_INVALIDATIONS
         ));
-        final java.util.Iterator<Map.Entry<MapRegionInvalidateS2C.Region, RegionMask>> iterator =
+        final java.util.Iterator<Map.Entry<MapRegionInvalidateS2C.Region, PendingRegion>> iterator =
             subscription.pending.entrySet().iterator();
         while (iterator.hasNext() && regions.size() < Proto.MAX_REGION_INVALIDATIONS) {
-            final Map.Entry<MapRegionInvalidateS2C.Region, RegionMask> entry = iterator.next();
+            final Map.Entry<MapRegionInvalidateS2C.Region, PendingRegion> entry = iterator.next();
             iterator.remove();
             regions.add(entry.getKey());
         }
@@ -90,12 +95,13 @@ public final class MapRegionInvalidationPublisher {
             final MapRegionInvalidateS2C.Region key = new MapRegionInvalidateS2C.Region(
                 region.regionX(), region.regionZ()
             );
-            final RegionMask pendingMask = subscription.pending.get(key);
-            if (pendingMask == null) {
+            final PendingRegion entry = subscription.pending.get(key);
+            if (entry == null) {
                 continue;
             }
-            pendingMask.clearSlice(region.slice());
-            if (pendingMask.isEmpty()) {
+            entry.dirty.clearSlice(region.slice());
+            entry.acknowledged.setSlice(region.slice());
+            if (entry.dirty.isEmpty()) {
                 subscription.pending.remove(key);
             }
         }
@@ -187,28 +193,47 @@ public final class MapRegionInvalidationPublisher {
     }
 
     private static void copyVisible(
-        final Map<MapRegionInvalidateS2C.Region, RegionMask> source,
-        final Map<MapRegionInvalidateS2C.Region, RegionMask> target,
+        final Map<MapRegionInvalidateS2C.Region, PendingRegion> source,
+        final Map<MapRegionInvalidateS2C.Region, PendingRegion> target,
         final MapRegionSyncSubscribeC2S request
     ) {
-        for (final Map.Entry<MapRegionInvalidateS2C.Region, RegionMask> entry : source.entrySet()) {
+        for (final Map.Entry<MapRegionInvalidateS2C.Region, PendingRegion> entry : source.entrySet()) {
             final RegionMask visible = visibleMask(request, entry.getKey());
             if (visible == null) {
                 continue;
             }
-            visible.and(entry.getValue());
-            if (!visible.isEmpty()) {
-                target.put(entry.getKey(), visible);
+            // Region invalidations cover the whole source region; a viewport pan can move the
+            // visible chunk slice within the same region without overlapping the old mask, so
+            // re-project the undelivered notification onto the new visible slice instead of
+            // intersecting it away. Chunks already acknowledged without a new change stay clean.
+            final RegionMask dirty = visible.copy();
+            dirty.andNot(entry.getValue().acknowledged);
+            if (!dirty.isEmpty()) {
+                target.put(entry.getKey(), new PendingRegion(dirty, entry.getValue().acknowledged.copy()));
             }
         }
     }
 
     private static final class Subscription {
         final MapRegionSyncSubscribeC2S request;
-        final Map<MapRegionInvalidateS2C.Region, RegionMask> pending = new LinkedHashMap<>();
+        final Map<MapRegionInvalidateS2C.Region, PendingRegion> pending = new LinkedHashMap<>();
 
         Subscription(final MapRegionSyncSubscribeC2S request) {
             this.request = request;
+        }
+    }
+
+    private static final class PendingRegion {
+        final RegionMask dirty;
+        final RegionMask acknowledged;
+
+        PendingRegion() {
+            this(new RegionMask(), new RegionMask());
+        }
+
+        PendingRegion(final RegionMask dirty, final RegionMask acknowledged) {
+            this.dirty = dirty;
+            this.acknowledged = acknowledged;
         }
     }
 
@@ -232,6 +257,22 @@ public final class MapRegionInvalidationPublisher {
             }
         }
 
+        void andNot(final RegionMask other) {
+            for (int i = 0; i < words.length; i++) {
+                words[i] &= ~other.words[i];
+            }
+        }
+
+        void clearAll() {
+            java.util.Arrays.fill(words, 0L);
+        }
+
+        RegionMask copy() {
+            final RegionMask copy = new RegionMask();
+            System.arraycopy(words, 0, copy.words, 0, words.length);
+            return copy;
+        }
+
         private static int rowBits(final int minX, final int maxX) {
             return ((1 << (maxX - minX + 1)) - 1) << minX;
         }
@@ -241,6 +282,13 @@ public final class MapRegionInvalidationPublisher {
             for (int z = minZ; z <= maxZ; z++) {
                 words[z >>> 2] |= ((long) bits) << ((z & 3) * 16);
             }
+        }
+
+        void setSlice(final ChunkRegionSlice slice) {
+            setRect(
+                slice.minLocalChunkX(), slice.minLocalChunkZ(),
+                slice.maxLocalChunkX(), slice.maxLocalChunkZ()
+            );
         }
 
         void clearSlice(final ChunkRegionSlice slice) {

@@ -21,6 +21,19 @@ public final class RegionFileWriter {
     private RegionFileWriter() {
     }
 
+    private static final Object[] FILE_LOCKS = new Object[64];
+
+    static {
+        for (int i = 0; i < FILE_LOCKS.length; i++) {
+            FILE_LOCKS[i] = new Object();
+        }
+    }
+
+    /** Striped per-file lock serializing read-modify-write merges with other region writers. */
+    public static Object lockFor(final Path file) {
+        return FILE_LOCKS[(file.toAbsolutePath().normalize().hashCode() & 0x7fffffff) % FILE_LOCKS.length];
+    }
+
     /** Returns true when the region file was written; failures are logged, not thrown. */
     public static boolean writeAtomic(
         final Path file,
@@ -28,24 +41,26 @@ public final class RegionFileWriter {
         final int layerOrdinal,
         final Logger logger
     ) {
-        try {
-            Files.createDirectories(file.getParent());
-            final Path tmp = file.resolveSibling(file.getFileName()
-                + ".tmp." + Thread.currentThread().getId() + "." + WRITE_SEQ.incrementAndGet());
+        synchronized (lockFor(file)) {
             try {
-                try (FileOutputStream fos = new FileOutputStream(tmp.toFile())) {
-                    RegionFileCodec.encode(fos, layerOrdinal, data);
-                    fos.flush();
-                    fos.getChannel().force(true);
+                Files.createDirectories(file.getParent());
+                final Path tmp = file.resolveSibling(file.getFileName()
+                    + ".tmp." + Thread.currentThread().getId() + "." + WRITE_SEQ.incrementAndGet());
+                try {
+                    try (FileOutputStream fos = new FileOutputStream(tmp.toFile())) {
+                        RegionFileCodec.encode(fos, layerOrdinal, data);
+                        fos.flush();
+                        fos.getChannel().force(true);
+                    }
+                    move(tmp, file);
+                    return true;
+                } finally {
+                    Files.deleteIfExists(tmp);
                 }
-                move(tmp, file);
-                return true;
-            } finally {
-                Files.deleteIfExists(tmp);
+            } catch (final IOException e) {
+                logger.warn("cache: failed to write region file {} ({})", file, e.toString());
+                return false;
             }
-        } catch (final IOException e) {
-            logger.warn("cache: failed to write region file {} ({})", file, e.toString());
-            return false;
         }
     }
 

@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.core.cache;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
+import cn.net.rms.confluxmap.core.store.NamespaceAdoption;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -12,6 +13,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Supplier;
 import org.apache.logging.log4j.Logger;
 
 /**
@@ -28,6 +31,8 @@ public final class RegionCacheService {
 
     private volatile RegionDiskCache current;
     private SessionGuard.Session currentSession;
+    /** Serializes snapshot operations and namespace moves; always completed normally. */
+    private CompletableFuture<Void> snapshotTail = CompletableFuture.completedFuture(null);
 
     public RegionCacheService(
         final Path root,
@@ -63,9 +68,9 @@ public final class RegionCacheService {
         final SessionGuard.Session endingSession = currentSession;
         final MapWorld endingWorld = mapWorlds.switchSession(session);
         final RegionDiskCache endingCache = current;
-        if (!readOnly && endingCache != null && endingWorld != null) {
-            endingCache.flushAllOnSessionEnd(endingWorld);
-        }
+        final CompletableFuture<Void> endingFlush = !readOnly && endingCache != null && endingWorld != null
+            ? endingCache.flushAllOnSessionEnd(endingWorld)
+            : CompletableFuture.completedFuture(null);
         final boolean waitForEndingFlush = !readOnly
             && migrationMustFollowEndingFlush(session, endingSession);
         final RegionDiskCache next = session.active()
@@ -75,16 +80,33 @@ public final class RegionCacheService {
             )
             : null;
         if (waitForEndingFlush) {
-            // Both jobs use the single IO queue. The previous session's flush therefore writes
-            // into its old namespace before this move, rather than recreating it afterwards.
-            executors.io().execute(() -> {
-                WorldStorageMigration.directory(root, session.world(), logger);
-                WorldStorageMigration.directory(root.resolveSibling("snapshots"), session.world(), logger);
-            });
-        } else if (!readOnly && session.active()) {
-            executors.io().execute(
-                () -> WorldStorageMigration.directory(root.resolveSibling("snapshots"), session.world(), logger)
+            // Wait for the previous session's flush before moving namespaces, and keep new
+            // session IO work behind the move so it cannot recreate the old namespace first.
+            final CompletableFuture<Void> migration = enqueueSnapshot(() ->
+                endingFlush.thenCompose(ignored -> runOn(executors.snapshots(), () -> {
+                    WorldStorageMigration.directory(root, session.world(), logger);
+                    WorldStorageMigration.directory(
+                        root.resolveSibling("snapshots"), session.world(), logger
+                    );
+                }))
             );
+            try {
+                executors.io().execute(() -> {
+                    try {
+                        migration.join();
+                    } catch (final RuntimeException ignored) {
+                        // A failed namespace move is already logged by the migration helper.
+                    }
+                });
+            } catch (final RejectedExecutionException ignored) {
+                // Executors are shutting down.
+            }
+        } else if (!readOnly && session.active()) {
+            enqueueSnapshot(() -> runOn(executors.snapshots(), () ->
+                WorldStorageMigration.directory(
+                    root.resolveSibling("snapshots"), session.world(), logger
+                )
+            ));
         }
         current = next;
         currentSession = session;
@@ -100,42 +122,127 @@ public final class RegionCacheService {
     }
 
     public CompletableFuture<List<Long>> snapshots(final WorldIdentity world) {
-        return updateSnapshots(world, snapshots -> {});
+        requireLiveCache();
+        return enqueueSnapshot(() -> submit(
+            executors.snapshots(), () -> listSnapshots(world)
+        ));
     }
 
     public CompletableFuture<List<Long>> saveSnapshot(final WorldIdentity world) {
+        requireLiveCache();
         final RegionDiskCache cache = current;
         final MapWorld live = mapWorlds.current();
-        return updateSnapshots(world, snapshots -> {
-            if (cache != null && live != null && live.session().world().equals(world)) {
-                cache.flushForSnapshot(live);
+        final CompletableFuture<Void> flush = cache != null && live != null
+            && live.session().world().equals(world)
+            ? runOn(executors.io(), () -> {
+                try {
+                    cache.flushForSnapshot(live);
+                } catch (final IOException e) {
+                    throw new CompletionException(e);
+                }
+            })
+            : CompletableFuture.completedFuture(null);
+        return enqueueSnapshot(() -> flush.thenCompose(ignored -> submit(
+            executors.snapshots(), () -> {
+                final MapSnapshots snapshots = new MapSnapshots(root, world, logger);
+                try {
+                    snapshots.save(System.currentTimeMillis());
+                    return snapshots.list();
+                } catch (final IOException e) {
+                    throw new CompletionException(e);
+                }
             }
-            snapshots.save(System.currentTimeMillis());
-        });
+        )));
+    }
+
+    /**
+     * Moves legacy-namespace data only after all prior session IO and snapshot work has drained,
+     * and keeps later IO/snapshot work behind the move. Runs asynchronously so the caller never
+     * blocks the main thread on a large snapshot copy.
+     */
+    public CompletableFuture<Void> adoptNamespace(
+        final WorldIdentity identity,
+        final String legacyWorldId,
+        final List<NamespaceAdoption.Store> stores,
+        final Logger adoptionLogger
+    ) {
+        if (readOnly || legacyWorldId == null || legacyWorldId.equals(identity.worldId())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        // Barrier queued on the FIFO IO executor: covers the ending session flush and every
+        // queued store save that used the old namespace.
+        final CompletableFuture<Void> ioBarrier = runOn(executors.io(), () -> { });
+        return enqueueSnapshot(() -> ioBarrier.thenCompose(ignored -> runOn(executors.io(), () ->
+            NamespaceAdoption.adopt(stores, identity, legacyWorldId, adoptionLogger)
+        )));
     }
 
     public CompletableFuture<List<Long>> deleteSnapshot(final WorldIdentity world, final long timestamp) {
-        return updateSnapshots(world, snapshots -> snapshots.delete(timestamp));
-    }
-
-    @FunctionalInterface
-    private interface SnapshotOperation {
-        void run(MapSnapshots snapshots) throws IOException;
-    }
-
-    private CompletableFuture<List<Long>> updateSnapshots(
-        final WorldIdentity world, final SnapshotOperation operation
-    ) {
-        if (readOnly) throw new IllegalStateException("Snapshot management requires the live cache");
-        return CompletableFuture.supplyAsync(() -> {
+        requireLiveCache();
+        return enqueueSnapshot(() -> submit(executors.snapshots(), () -> {
+            final MapSnapshots snapshots = new MapSnapshots(root, world, logger);
             try {
-                final MapSnapshots snapshots = new MapSnapshots(root, world, logger);
-                operation.run(snapshots);
+                snapshots.delete(timestamp);
                 return snapshots.list();
             } catch (final IOException e) {
                 throw new CompletionException(e);
             }
-        }, executors.io());
+        }));
+    }
+
+    private static CompletableFuture<Void> runOn(final java.util.concurrent.Executor executor, final Runnable task) {
+        return submit(executor, () -> {
+            task.run();
+            return null;
+        });
+    }
+
+    private static <T> CompletableFuture<T> submit(
+        final java.util.concurrent.Executor executor, final Supplier<T> task
+    ) {
+        final CompletableFuture<T> result = new CompletableFuture<>();
+        try {
+            executor.execute(() -> {
+                try {
+                    result.complete(task.get());
+                } catch (final Throwable failure) {
+                    result.completeExceptionally(failure);
+                }
+            });
+        } catch (final RuntimeException rejected) {
+            result.completeExceptionally(rejected);
+        }
+        return result;
+    }
+
+    private void requireLiveCache() {
+        if (readOnly) {
+            throw new IllegalStateException("Snapshot management requires the live cache");
+        }
+    }
+
+    private List<Long> listSnapshots(final WorldIdentity world) {
+        try {
+            return new MapSnapshots(root, world, logger).list();
+        } catch (final IOException e) {
+            throw new CompletionException(e);
+        }
+    }
+
+    private <T> CompletableFuture<T> enqueueSnapshot(final Supplier<CompletableFuture<T>> task) {
+        synchronized (this) {
+            final CompletableFuture<T> next = snapshotTail
+                .handle((ignored, error) -> null)
+                .thenCompose(ignored -> {
+                    try {
+                        return task.get();
+                    } catch (final RuntimeException rejected) {
+                        return CompletableFuture.failedFuture(rejected);
+                    }
+                });
+            snapshotTail = next.handle((ignored, error) -> null);
+            return next;
+        }
     }
 
     private static boolean migrationMustFollowEndingFlush(

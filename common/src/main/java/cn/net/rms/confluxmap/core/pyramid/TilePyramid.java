@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
@@ -94,7 +95,7 @@ public final class TilePyramid {
      * in-flight-ness is tracked here, not read off {@code work}, and counted: the earlier exit
      * must leave the later flight marked.
      */
-    private final Map<TileKey, Integer> composing = new HashMap<>();
+    private final Map<TileNode, Integer> composing = new java.util.IdentityHashMap<>();
     private volatile UploadMailbox uploads;
 
     private static final InputEpochs.Input[] INPUTS = InputEpochs.Input.values();
@@ -219,7 +220,7 @@ public final class TilePyramid {
                 scheduler.cancelIfQueued(node);
                 return true;
             });
-            composing.keySet().removeIf(key -> !key.world().equals(current));
+            composing.keySet().removeIf(node -> !node.key.world().equals(current));
             slotDemands.keySet().removeIf(key -> !key.world().equals(current));
         }
     }
@@ -265,7 +266,7 @@ public final class TilePyramid {
                 slotDemands.merge(key, DemandRegistry.URGENT, (have, given) -> have | given);
                 final TileNode node = ensureNodeLocked(key, requested);
                 node.demand = demandLevelLocked(node.key);
-                if (node.work == TileNode.Work.IDLE && !composing.containsKey(key)) {
+                if (node.work == TileNode.Work.IDLE && !composing.containsKey(node)) {
                     node.stale = true;
                     node.uploadQueued = false;
                     if (!requested.contains(node)) {
@@ -292,7 +293,7 @@ public final class TilePyramid {
             slotDemands.merge(key, DemandRegistry.VIEWPORT, (have, given) -> have | given);
             final TileNode node = ensureNodeLocked(key, requested);
             node.demand = demandLevelLocked(node.key);
-            if (node.work == TileNode.Work.IDLE && !composing.containsKey(key)) {
+            if (node.work == TileNode.Work.IDLE && !composing.containsKey(node)) {
                 node.stale = true;
                 node.uploadQueued = false;   // the rework supersedes the in-queue pixels
                 if (!requested.contains(node)) {
@@ -350,7 +351,7 @@ public final class TilePyramid {
             }
             node.stale = true;
             if (node.demand != 0 && node.work == TileNode.Work.IDLE && !node.uploadQueued
-                    && !composing.containsKey(key)) {
+                    && !composing.containsKey(node)) {
                 requested.add(node);
             }
         }
@@ -422,7 +423,7 @@ public final class TilePyramid {
         synchronized (this) {
             final TileNode node = nodes.get(key);
             return node != null
-                && !composing.containsKey(key)
+                && !composing.containsKey(node)
                 && !node.stale
                 && inputsMatchLocked(node.composedInputs);
         }
@@ -489,6 +490,26 @@ public final class TilePyramid {
         }
     }
 
+    /** Whether the specified dimension/viewport range has any queued, composing or upload work. */
+    public boolean hasPendingWorkIn(
+        final DimensionId dimension,
+        final ViewportRect rect
+    ) {
+        if (rect == null) {
+            return false;
+        }
+        synchronized (this) {
+            for (final TileNode node : nodes.values()) {
+                if (node.key.dimension().equals(dimension) && rect.contains(node.key)
+                    && (node.work != TileNode.Work.IDLE || node.uploadQueued
+                        || composing.containsKey(node))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     /**
      * Test seam: every node with work in the pipeline - queued, running, composing, or with an
      * upload still queued.
@@ -498,7 +519,7 @@ public final class TilePyramid {
             final Set<TileKey> keys = new HashSet<>();
             for (final TileNode node : nodes.values()) {
                 if (node.work != TileNode.Work.IDLE || node.uploadQueued
-                        || composing.containsKey(node.key)) {
+                        || composing.containsKey(node)) {
                     keys.add(node.key);
                 }
             }
@@ -608,7 +629,7 @@ public final class TilePyramid {
     private boolean needsWorkLocked(final TileNode node) {
         if ((node.demand & (DemandRegistry.URGENT | DemandRegistry.VIEWPORT)) == 0
                 || node.work != TileNode.Work.IDLE || node.uploadQueued
-                || composing.containsKey(node.key)) {
+                || composing.containsKey(node)) {
             return false;
         }
         return !node.gpu || node.stale || !inputsMatchLocked(node.composedInputs);
@@ -637,7 +658,7 @@ public final class TilePyramid {
             if (nodes.get(node.key) != node) {
                 return;   // forgotten while queued: compose runs, commit drops the result
             }
-            composing.merge(node.key, 1, Integer::sum);
+            composing.merge(node, 1, Integer::sum);
             node.stale = false;
             node.composedInputs = snapshotLocked();
         }
@@ -646,7 +667,7 @@ public final class TilePyramid {
     /** Worker thread, always runs: in-flight ends even when compose threw. */
     private void endCompose(final TileNode node) {
         synchronized (this) {
-            composing.computeIfPresent(node.key,
+            composing.computeIfPresent(node,
                 (key, flights) -> flights == 1 ? null : flights - 1);
         }
     }

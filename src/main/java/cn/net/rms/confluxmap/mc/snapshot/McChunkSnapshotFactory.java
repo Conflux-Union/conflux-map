@@ -135,7 +135,7 @@ public final class McChunkSnapshotFactory {
             System.arraycopy(arrays.overlayArgb, 0, arrays.xaeroOverlayArgb, 0, ChunkSnapshot.COLUMNS);
         }
         BiomeIdentityCapture.capture(
-            world, pos, baseX, baseZ, arrays.surfaceY, arrays.biomeId, tints.biomeIdentityWindow()
+            world, chunk, pos, baseX, baseZ, arrays.surfaceY, arrays.biomeId, tints.biomeIdentityWindow()
         );
         return arrays.toSnapshot(chunkX, chunkZ, sessionToken, world.getTime());
     }
@@ -226,7 +226,7 @@ public final class McChunkSnapshotFactory {
         System.arraycopy(arrays.baseArgb, 0, arrays.xaeroBaseArgb, 0, ChunkSnapshot.COLUMNS);
         System.arraycopy(arrays.overlayArgb, 0, arrays.xaeroOverlayArgb, 0, ChunkSnapshot.COLUMNS);
         BiomeIdentityCapture.capture(
-            world, pos, baseX, baseZ, surfaceY, arrays.biomeId, tints.biomeIdentityWindow()
+            world, chunk, pos, baseX, baseZ, surfaceY, arrays.biomeId, tints.biomeIdentityWindow()
         );
         return arrays.toSnapshot(
             selection.chunkX(), selection.chunkZ(), sessionToken, selection.revision(), surfaceY

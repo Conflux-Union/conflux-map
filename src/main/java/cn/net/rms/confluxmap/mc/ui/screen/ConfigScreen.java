@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.bridge.GameBridge;
+import cn.net.rms.confluxmap.compat.Keys;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.core.config.ConfigIo;
@@ -15,6 +16,7 @@ import cn.net.rms.confluxmap.core.util.Stagger;
 import cn.net.rms.confluxmap.mc.net.WebMapClient;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import cn.net.rms.confluxmap.mc.net.shared.SharedWaypointClient;
+import cn.net.rms.confluxmap.mc.input.Keybinds;
 import cn.net.rms.confluxmap.mc.predict.ManualSeedService;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.ui.UiResourceTheme;
@@ -25,6 +27,10 @@ import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
+//#if MC>=12109
+//$$ import net.minecraft.client.gui.Click;
+//$$ import net.minecraft.client.input.KeyInput;
+//#endif
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.ClickableWidget;
@@ -106,6 +112,8 @@ public final class ConfigScreen extends ConfluxScreen {
     private int contentHeight;
     private String searchQuery = "";
     private TextFieldWidget searchField;
+    private boolean capturingMapDimensionKey;
+    private RowButton mapDimensionKeyButton;
 
     String searchQuery() { return searchQuery; }
     private boolean searching() { return !searchQuery.isBlank(); }
@@ -184,7 +192,7 @@ public final class ConfigScreen extends ConfluxScreen {
 
     @Override
     //#if MC>=12109
-    //$$ public boolean mouseClicked(final net.minecraft.client.gui.Click click, final boolean doubledClick) {
+    //$$ public boolean mouseClicked(final Click click, final boolean doubledClick) {
     //$$     if (handleSettingClick(click.x(), click.y(), click.button())) return true;
     //$$     return super.mouseClicked(click, doubledClick);
     //$$ }
@@ -196,7 +204,11 @@ public final class ConfigScreen extends ConfluxScreen {
     //#endif
 
     private boolean handleSettingClick(final double x, final double y, final int button) {
-        return isClosing() || tabSwitch.phase() == TabSwitchFlow.Phase.RETIRING || rows.clickSetting(x, y, button);
+        if (isClosing() || tabSwitch.phase() == TabSwitchFlow.Phase.RETIRING) {
+            return true;
+        }
+        cancelCaptureUnlessClickingRow(x, y);
+        return rows.clickSetting(x, y, button);
     }
 
     @Override
@@ -345,6 +357,88 @@ public final class ConfigScreen extends ConfluxScreen {
         requestClose(target);
     }
 
+    boolean capturingMapDimensionKey() {
+        return capturingMapDimensionKey;
+    }
+
+    boolean mapDimensionKeyConfigurable() {
+        final ConfluxMapClient app = ConfluxMapClient.get();
+        return app != null && app.keybinds() != null && !app.keybinds().usesMaliLib();
+    }
+
+    void mapDimensionKeyRowBuilt(final RowButton button) {
+        mapDimensionKeyButton = button;
+    }
+
+    /** Cancels an in-progress capture without changing the saved binding. */
+    void cancelMapDimensionKeyCapture() {
+        if (!capturingMapDimensionKey) {
+            return;
+        }
+        capturingMapDimensionKey = false;
+        if (mapDimensionKeyButton != null) {
+            mapDimensionKeyButton.setMessage(ConfigValueLabels.mapDimensionKeyLabel(
+                "confluxmap.config.map.dimension_key", false, config.mapDimensionKey
+            ));
+        }
+    }
+
+    /** Arms the map key row; the next key press is consumed by this screen. */
+    void toggleMapDimensionKeyCapture() {
+        if (!mapDimensionKeyConfigurable()) {
+            return;
+        }
+        if (capturingMapDimensionKey) {
+            cancelMapDimensionKeyCapture();
+            return;
+        }
+        capturingMapDimensionKey = true;
+        setFocused(null);
+        rebuild();
+    }
+
+    private void captureMapDimensionKey(final int keyCode, final String keyName) {
+        config.mapDimensionKey = Keybinds.mapDimensionKeyAfterCapture(keyCode, keyName);
+        capturingMapDimensionKey = false;
+        configIo.save(config);
+        rebuild();
+    }
+
+    @Override
+    //#if MC>=12109
+    //$$ public boolean keyPressed(final KeyInput input) {
+    //$$     if (capturingMapDimensionKey) {
+    //$$         captureMapDimensionKey(input.key(), Keys.keyName(input));
+    //$$         return true;
+    //$$     }
+    //$$     return super.keyPressed(input);
+    //#else
+    public boolean keyPressed(final int keyCode, final int scanCode, final int modifiers) {
+        if (capturingMapDimensionKey) {
+            captureMapDimensionKey(keyCode, Keys.keyName(keyCode, scanCode));
+            return true;
+        }
+        return super.keyPressed(keyCode, scanCode, modifiers);
+    //#endif
+    }
+
+    private void cancelCaptureUnlessClickingRow(final double mouseX, final double mouseY) {
+        if (!capturingMapDimensionKey) {
+            return;
+        }
+        final RowButton button = mapDimensionKeyButton;
+        if (button == null || mouseX < Widgets.x(button) || mouseX >= Widgets.x(button) + button.getWidth()
+            || mouseY < Widgets.y(button) || mouseY >= Widgets.y(button) + button.getHeight()) {
+            cancelMapDimensionKeyCapture();
+        }
+    }
+
+    @Override
+    public void removed() {
+        cancelMapDimensionKeyCapture();
+        super.removed();
+    }
+
     /** Rebuilds every row; also callable from a row's own click handler (e.g. to reveal a follow-up row). */
     void rebuild() {
         sharedAvailability = sharedWaypoints.availability();
@@ -353,6 +447,7 @@ public final class ConfigScreen extends ConfluxScreen {
         playerMarkerAccess = playerMarkerSettingsAccess();
         manualSeedAvailable = manualSeedService.available();
         final boolean searchFocused = searchField != null && getFocused() == searchField;
+        mapDimensionKeyButton = null;
         rows.clearInputs();
         clearChildren();
         addTabs();
@@ -370,6 +465,9 @@ public final class ConfigScreen extends ConfluxScreen {
             pane.scrollOffset(limit);
             rebuild();
             return;
+        }
+        if (capturingMapDimensionKey && mapDimensionKeyButton == null) {
+            capturingMapDimensionKey = false;
         }
         addBottomButtons();
     }
@@ -453,6 +551,7 @@ public final class ConfigScreen extends ConfluxScreen {
     }
 
     private void selectCategory(final Category c) {
+        cancelMapDimensionKeyCapture();
         if (searching()) {
             searchQuery = "";
             Widgets.setText(searchField, "");

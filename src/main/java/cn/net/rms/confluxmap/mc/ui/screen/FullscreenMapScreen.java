@@ -564,11 +564,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     @Override
     protected void init() {
+        mapViewReleased = false;
         mapKeysDown.clear();
         scale = config.clampFullscreenMapScale(scale);
         if (applyServerRestriction()) {
             return;
         }
+        MapChildLifecycle.mapShown(this, this::releaseFromExternalClose);
         locationMenu.reset();
         // init() reruns on resize; announce the open event exactly once per screen life.
         if (!openAnnounced) {
@@ -1464,6 +1466,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     /** Opens a child screen that will return to this map without tearing down archived browser state. */
     public void openChildScreen(final Screen child) {
         openingChildScreen = true;
+        MapChildLifecycle.prepareChild(this, child);
         MinecraftAccess.setScreen(MinecraftClient.getInstance(), child);
     }
 
@@ -1473,8 +1476,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
     }
 
-    /** Called if a child confirmation dialog is externally replaced without returning to this map. */
+    /** Called when the map or any descendant screen is externally replaced without returning. */
     void releaseFromExternalClose() {
+        coordinateJump = null;
         if (timeline != null) {
             timeline.finishConfirmDelete();
         }
@@ -1482,24 +1486,19 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         detachMapScreen();
     }
 
-    /** Detaches the live map pipeline and persists view state; runs at most once per close. */
+    /** Final map release: persists view state and releases archive resources exactly once. */
     private void releaseMapView() {
         if (mapViewReleased) {
             return;
         }
         mapViewReleased = true;
+        MapChildLifecycle.mapClosed(this);
         rememberView();
         closeRelief();
-        screenshotOverlay.clear();
-        waypointPhotoOverlay.clear();
-        waypointHover.clear();
-        mapPhotoMarkers.clear();
-        timingOverlay.close();
-        chunkLoadStates.deactivate();
+        resumeRelief = false;
         tiles.clearViewport();
         mapBrowser.tiles().clearViewport();
         predictionTiles.clearViewport();
-        ConfluxMapClient.get().mapSyncClient().clearViewport();
         ConfluxMapClient.get().mcaBackfillService().clearViewport();
         structureMarkers.flush();
         mapBrowser.clear();
@@ -1533,6 +1532,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         super.removed();
     }
 
+    /** Temporary screen detach: inputs, overlays, HUD subscriptions and API notification. */
     private void detachMapScreen() {
         regionSelectPress = regionSelectDragging = mapPointerPress = false;
         if (relief != null) {
@@ -1787,6 +1787,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private void updateKeyboard() {
         if (!MinecraftClient.getInstance().isWindowFocused()) {
             keyboard.reset();
+            mapPointerPress = false;
+            regionSelectPress = false;
+            regionSelectDragging = false;
             return;
         }
         if (!canNavigateMap()) {

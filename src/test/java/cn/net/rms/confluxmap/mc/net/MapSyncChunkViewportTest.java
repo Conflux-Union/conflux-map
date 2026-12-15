@@ -521,4 +521,86 @@ class MapSyncChunkViewportTest {
             executors.shutdown(2_000L);
         }
     }
+
+    @Test
+    void horizontalEightBySixteenPanRequestsOnlyNewChunkColumns(@TempDir final Path tempDir) {
+        assertEquals(256L, panChunkRequestTotal(tempDir.resolve("trimmed"), true));
+        assertEquals(1152L, panChunkRequestTotal(tempDir.resolve("untrimmed"), false));
+    }
+
+    private static long panChunkRequestTotal(final Path root, final boolean freshTrimming) {
+        final DimensionId dimension = DimensionId.OVERWORLD;
+        final SessionGuard sessions = new SessionGuard();
+        sessions.begin(WorldIdentity.singleplayer(freshTrimming ? "trimmed" : "untrimmed"), dimension);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final ConfluxConfig config = new ConfluxConfig();
+            config.predictionDebounceMs = 100;
+            final PredictionTileService predictions = new PredictionTileService(
+                sessions, new PredictionState(), executors,
+                new TileService(new MapWorldService(), executors, config, new DaylightModel())
+            );
+            final CorrectionStore corrections = new CorrectionStore(root);
+            corrections.onSessionChanged(sessions.current());
+            predictions.bindCorrectionStore(corrections);
+            final CompanionSession companion = new CompanionSession();
+            MapSyncTestCompanion.activateWithCapabilities(companion, new HelloPolicyS2C(
+                new HelloPolicyS2C.Flags(false, true, false, false, false, true, true),
+                "pan-cost", "1.17", new HelloPolicyS2C.Budgets(1024 * 1024, 8, 0, 4),
+                List.of(new HelloPolicyS2C.DimDescriptor(
+                    dimension.toString(), "overworld", true, false, 0L, WorldPreset.DEFAULT
+                ))
+            ), freshTrimming
+                ? MapSyncCapability.all()
+                : java.util.Map.of(
+                    MapSyncCapability.REGION_CORRECTION, 1,
+                    MapSyncCapability.REGION_INVALIDATION, 1
+                ));
+            final List<Message> sent = new ArrayList<>();
+            final long[] now = {1_000L};
+            final MapSyncClient client = new MapSyncClient(
+                companion, message -> {
+                    sent.add(message);
+                    return 10;
+                }, corrections, predictions, config, () -> now[0]
+            );
+            long chunks = 0L;
+            for (int shift = 0; shift <= 8; shift++) {
+                final ChunkViewport view = new ChunkViewport(shift, shift + 7, 0, 15);
+                sent.clear();
+                client.reportViewport(dimension, 0, 0, 0, 0, 0, view);
+                now[0] += 150L;
+                client.reportViewport(dimension, 0, 0, 0, 0, 0, view);
+                final MapRegionViewReqC2S request = assertInstanceOf(
+                    MapRegionViewReqC2S.class, sent.get(sent.size() - 1)
+                );
+                for (final MapRegionViewReqC2S.RegionReq region : request.regions()) {
+                    chunks += region.slice().chunkCount();
+                    final ChunkPatchCodec.Patch patch = new ChunkPatchCodec.Patch(
+                        region.slice().width(), region.slice().height(), 16,
+                        new byte[ChunkPatchCodec.maskBytes(
+                            region.slice().width() * region.slice().height())],
+                        new byte[ChunkPatchCodec.maskBytes(
+                            region.slice().width() * 16 * region.slice().height() * 16)],
+                        List.of()
+                    );
+                    final long revision = ChunkPatchCodec.regionRevision(
+                        0, region.slice(), patch, companion.mapSyncCorrectionProfile()
+                    );
+                    client.onRegionPatch(new MapRegionPatchS2C(
+                        request.reqId(), request.dimIndex(), request.lod(),
+                        region.regionX(), region.regionZ(),
+                        region.minLocalChunkX(), region.minLocalChunkZ(),
+                        region.maxLocalChunkX(), region.maxLocalChunkZ(),
+                        Proto.PATCH_MODE_ABSOLUTE, revision, ChunkPatchCodec.encode(patch)
+                    ), 20);
+                }
+                assertEquals(MapSyncProgress.State.COMPLETED, client.status().state());
+                now[0] += 150L;
+            }
+            return chunks;
+        } finally {
+            executors.shutdown(2_000L);
+        }
+    }
 }

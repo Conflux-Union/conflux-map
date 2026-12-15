@@ -156,6 +156,76 @@ class ClientWorldProfileResolverTest {
     }
 
     @Test
+    void velocityQueryWaitsForUserConfirmationBeforeAdoptingAnUnboundLegacyProfileWithoutASeedHash() {
+        final ClientWorldProfileResolver resolver = resolver();
+        final ClientWorldObservation observation = noSeed("vanilla", "commands-a", "dimensions-a");
+        final ClientWorldProfile legacy = resolver.resolve(SERVER, observation).profile();
+
+        final ClientWorldResolution resolved = resolver.resolveVelocityServer(
+            SERVER, "survival", observation, null, true
+        );
+
+        assertEquals(ClientWorldResolution.State.AMBIGUOUS, resolved.state());
+        assertEquals(1, resolver.profiles(SERVER).size());
+        final ClientWorldResolution selected = resolver.selectVelocityServer(
+            SERVER, legacy.id(), "survival", observation
+        );
+        assertEquals(legacy.id(), selected.profile().id());
+        assertEquals("survival", selected.profile().velocityServerName().orElseThrow());
+        assertEquals(legacy.id(), resolver.resolveVelocityServer(
+            SERVER, "SURVIVAL", observation, null, false
+        ).profile().id());
+    }
+
+    @Test
+    void velocityQueryStaysAmbiguousBetweenMultipleUnboundLegacyProfilesWithoutASeedHash() {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
+        final ClientWorldProfile first = new ClientWorldProfile("first", "world", "First");
+        final ClientWorldProfile second = new ClientWorldProfile("second", "client-second", "Second");
+        registry.mutableProfiles(SERVER).addAll(List.of(first, second));
+        final ClientWorldProfileResolver resolver = new ClientWorldProfileResolver(registry, UUID::randomUUID);
+
+        final ClientWorldResolution resolution = resolver.resolveVelocityServer(
+            SERVER, "survival", noSeed("vanilla", "c", "d"), null, true
+        );
+
+        assertEquals(ClientWorldResolution.State.AMBIGUOUS, resolution.state());
+    }
+
+    @Test
+    void velocityQueryStillSeparatesANewNameWhenNoLegacyProfileIsUnbound() {
+        final ClientWorldProfileResolver resolver = resolver();
+        final ClientWorldObservation observation = noSeed("vanilla", "commands-a", "dimensions-a");
+        final ClientWorldProfile survival = resolver.resolveVelocityServer(
+            SERVER, "survival", observation, null, false
+        ).profile();
+
+        final ClientWorldProfile creative = resolver.resolveVelocityServer(
+            SERVER, "creative", observation, null, true
+        ).profile();
+
+        assertNotEquals(survival.id(), creative.id());
+        assertEquals("creative", creative.velocityServerName().orElseThrow());
+    }
+
+    @Test
+    void emptySignalsWithoutASeedStayCollectingUntilASignalSampleArrives() {
+        final ClientWorldProfileResolver resolver = resolver();
+        final ClientWorldObservation seeded = observation(11L, "survival");
+        resolver.resolve(SERVER, seeded);
+        final ClientWorldObservation emptySignals = new ClientWorldObservation(OptionalLong.empty(), Map.of());
+
+        assertEquals(
+            ClientWorldResolution.State.COLLECTING,
+            resolver.resolve(SERVER, emptySignals).state()
+        );
+        assertEquals(
+            ClientWorldResolution.State.AMBIGUOUS,
+            resolver.resolve(SERVER, noSeed("unknown", "unknown", "unknown")).state()
+        );
+    }
+
+    @Test
     void velocityServerNameSeparatesAndRevisitsSameSeedBackends() {
         final ClientWorldProfileResolver resolver = resolver();
         final ClientWorldObservation shared = observation(11L, "velocity");
@@ -252,5 +322,21 @@ class ClientWorldProfileResolverTest {
             OptionalLong.empty(),
             Map.of("brand", brand, "commands", commands, "dimensions", dimensions)
         );
+    }
+
+    @Test
+    void selectVelocityServerPreservesACustomDisplayName() {
+        final ClientWorldProfileResolver resolver = resolver();
+        final ClientWorldObservation observation = observation(11L, "survival");
+        final ClientWorldProfile profile = resolver.resolve(SERVER, observation).profile();
+        resolver.rename(SERVER, profile.id(), "Custom Home");
+
+        final ClientWorldResolution selected = resolver.selectVelocityServer(
+            SERVER, profile.id(), "survival", observation
+        );
+
+        assertEquals(profile.id(), selected.profile().id());
+        assertEquals("Custom Home", selected.profile().displayName());
+        assertEquals("survival", selected.profile().velocityServerName().orElseThrow());
     }
 }

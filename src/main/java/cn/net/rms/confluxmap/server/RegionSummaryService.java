@@ -349,6 +349,7 @@ public final class RegionSummaryService {
         }
         final SummaryDiskCache disk = diskFor(server);
         final int[] tileRequestBytes = RequestBytes.spread(requestPayloadBytes, request.tiles().size());
+        final List<MapViewReqC2S.TileReq> acceptedTiles = new ArrayList<>(request.tiles().size());
         int tileIndex = 0;
         int overflow = 0;
         for (final MapViewReqC2S.TileReq tile : request.tiles()) {
@@ -368,16 +369,21 @@ public final class RegionSummaryService {
             } else {
                 queued = channel.tiles.enqueue(key, () -> buildResponse(server, disk, job));
             }
-            if (!queued) {
+            if (queued) {
+                acceptedTiles.add(tile);
+            } else {
                 overflow++;
             }
         }
         if (overflow > 0) {
             sender.send(new ErrorS2C(ErrorS2C.ERR_RATE_LIMITED, "map correction queue is full"));
         }
-        invalidations.acknowledge(clientId, request);
-        regionInvalidations.acknowledge(clientId, request);
-        liveChunks.nominate(request, now);
+        final MapViewReqC2S acceptedRequest = new MapViewReqC2S(
+            request.reqId(), request.dimIndex(), request.lod(), acceptedTiles
+        );
+        invalidations.acknowledge(clientId, acceptedRequest);
+        regionInvalidations.acknowledge(clientId, acceptedRequest);
+        liveChunks.nominate(acceptedRequest, now);
         drain(channel, now);
     }
 
@@ -463,6 +469,7 @@ public final class RegionSummaryService {
         final int[] regionRequestBytes = RequestBytes.spread(
             requestPayloadBytes, request.regions().size()
         );
+        final List<MapRegionViewReqC2S.RegionReq> acceptedRegions = new ArrayList<>(request.regions().size());
         int overflow = 0;
         int regionIndex = 0;
         synchronized (channel.regionQueue) {
@@ -477,18 +484,23 @@ public final class RegionSummaryService {
                 );
                 if (channel.regionQueue.containsKey(key)) {
                     channel.regionQueue.put(key, job);
+                    acceptedRegions.add(region);
                 } else if (channel.regionQueue.size() >= config.maxPendingTilesPerPlayer) {
                     overflow++;
                 } else {
                     channel.regionQueue.put(key, job);
+                    acceptedRegions.add(region);
                 }
             }
         }
         if (overflow > 0) {
             sender.send(new ErrorS2C(ErrorS2C.ERR_RATE_LIMITED, "map region correction queue is full"));
         }
-        regionInvalidations.acknowledge(clientId, request);
-        liveChunks.nominate(request, now);
+        final MapRegionViewReqC2S acceptedRequest = new MapRegionViewReqC2S(
+            request.reqId(), request.dimIndex(), request.lod(), acceptedRegions
+        );
+        regionInvalidations.acknowledge(clientId, acceptedRequest);
+        liveChunks.nominate(acceptedRequest, now);
         drainRegions(server, channel, now);
     }
 
@@ -805,10 +817,22 @@ public final class RegionSummaryService {
             }
             return result;
         } catch (final CompletionException | java.util.concurrent.CancellationException e) {
+            final Throwable cause = e instanceof CompletionException && e.getCause() != null
+                ? e.getCause() : e;
+            ConfluxMapMod.LOGGER.warn(
+                "[ConfluxMap] companion: failed to build region page dim {} region {},{} lod {} ({})",
+                job.dimIndex(), job.request().regionX(), job.request().regionZ(),
+                job.lod(), cause.toString()
+            );
+            // Cache the bounded degraded result so a deterministic failure is not rebuilt on
+            // every poll and cannot starve later region requests in the player's queue.
+            final RegionPageResult degraded = unavailableRegionResult();
             synchronized (regionPageTasks) {
-                regionPageTasks.remove(key, task);
+                regionPageTasks.put(key, new RegionPageTask(
+                    CompletableFuture.completedFuture(degraded), task.lastRequestedAtNanos
+                ));
             }
-            return null;
+            return degraded;
         }
     }
 

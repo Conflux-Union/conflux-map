@@ -24,8 +24,10 @@ public final class FakeTileSource implements TileSource {
     private final Set<TileKey> cheapKeys = new HashSet<>();
     private final Set<TileKey> faultKeys = new HashSet<>();
     private final Map<TileKey, CountDownLatch> holds = new HashMap<>();
+    private final Map<TileKey, java.util.ArrayDeque<CountDownLatch>> queuedHolds = new HashMap<>();
     private final List<TileKey> admittedOrder = new ArrayList<>();
     private final AtomicInteger admittedCount = new AtomicInteger();
+    private final AtomicInteger returnedCount = new AtomicInteger();
 
     public FakeTileSource(final AdmissionPolicy policy) {
         this.policy = policy;
@@ -48,7 +50,27 @@ public final class FakeTileSource implements TileSource {
 
     /** Registers a latch the composition of {@code key} blocks on until the test releases it. */
     public void hold(final TileKey key, final CountDownLatch latch) {
-        holds.put(key, latch);
+        synchronized (this) {
+            holds.put(key, latch);
+        }
+    }
+
+    /** Queues one latch for the next composition of {@code key}. */
+    public void holdNext(final TileKey key, final CountDownLatch latch) {
+        synchronized (this) {
+            queuedHolds.computeIfAbsent(key, ignored -> new java.util.ArrayDeque<>()).addLast(latch);
+        }
+    }
+
+    public boolean awaitReturned(final int count, final long timeoutMs) throws InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (returnedCount.get() < count) {
+            if (System.nanoTime() > deadline) {
+                return false;
+            }
+            Thread.sleep(5);
+        }
+        return true;
     }
 
     /** The keys whose compose has been entered, in dispatch order. */
@@ -91,8 +113,11 @@ public final class FakeTileSource implements TileSource {
 
     @Override
     public TileUpdate compose(final TileNode node) {
-        final CountDownLatch hold = holds.get(node.key);
+        final CountDownLatch hold;
         synchronized (this) {
+            final java.util.ArrayDeque<CountDownLatch> queued = queuedHolds.get(node.key);
+            hold = queued != null && !queued.isEmpty()
+                ? queued.pollFirst() : holds.get(node.key);
             admittedOrder.add(node.key);
         }
         admittedCount.incrementAndGet();
@@ -101,9 +126,11 @@ public final class FakeTileSource implements TileSource {
                 hold.await();
             } catch (final InterruptedException e) {
                 Thread.currentThread().interrupt();
+                returnedCount.incrementAndGet();
                 return null;
             }
         }
+        returnedCount.incrementAndGet();
         return faultKeys.contains(node.key) ? null : TileUpdate.fullTile(node.key, new int[0]);
     }
 

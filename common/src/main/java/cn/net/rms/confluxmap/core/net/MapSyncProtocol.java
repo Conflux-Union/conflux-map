@@ -363,12 +363,6 @@ public final class MapSyncProtocol {
         );
     }
 
-    private static Map<MapSyncCapability, Integer> withoutTimings() {
-        final Map<MapSyncCapability, Integer> capabilities = MapSyncCapability.all();
-        capabilities.remove(MapSyncCapability.CHUNK_TIMINGS);
-        return capabilities;
-    }
-
     private static Map<MapSyncCapability, Integer> legacyCapabilities(
         final boolean serverViewDistance
     ) {

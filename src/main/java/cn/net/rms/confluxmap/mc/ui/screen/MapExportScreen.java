@@ -176,7 +176,7 @@ class MapExportScreen extends ConfluxScreen {
             Texts.translatable("confluxmap.screen.map_export.new_export"),
             ignored -> {
                 submitted = false;
-                parent.beginExportSelection(this);
+                handOffToSelection();
             }
         ));
         if (status.state() == MapExportStatus.State.COMPLETED && status.output() != null) {
@@ -222,6 +222,10 @@ class MapExportScreen extends ConfluxScreen {
         if (parsed != null) {
             bounds = parsed;
         }
+        handOffToSelection();
+    }
+
+    private void handOffToSelection() {
         parent.beginExportSelection(this);
     }
 

@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.compat.Keys;
+import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import fi.dy.masa.malilib.hotkeys.KeyAction;
@@ -217,5 +218,27 @@ final class KeybindActionTest {
             new InputStreamReader(stream, StandardCharsets.UTF_8),
             new TypeToken<Map<String, String>>() { }.getType()
         );
+    }
+
+    @Test
+    void mapDimensionKeyMatchesFullKeyNamesAndSupportsRebindUnbindReset() {
+        final String defaultKey = ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY;
+        assertTrue(Keybinds.mapDimensionMatches(defaultKey, "key.keyboard.r", false, false));
+        assertFalse(Keybinds.mapDimensionMatches(defaultKey, "key.keyboard.b", false, false));
+        assertFalse(Keybinds.mapDimensionMatches(defaultKey, "key.keyboard.r", true, false));
+        assertFalse(Keybinds.mapDimensionMatches(defaultKey, "key.keyboard.r", false, true));
+
+        final String rebound = "key.keyboard.b";
+        assertTrue(Keybinds.mapDimensionMatches(rebound, rebound, false, false));
+        assertFalse(Keybinds.mapDimensionMatches(rebound, "key.keyboard.r", false, false));
+        assertTrue(Keybinds.mapDimensionMatches("scancode.66", "scancode.66", false, false));
+        assertFalse(Keybinds.mapDimensionMatches("scancode.66", "key.keyboard.b", false, false),
+            "a scancode binding must not match the ordinary B key");
+
+        assertFalse(Keybinds.mapDimensionMatches("", "key.keyboard.r", false, false));
+        assertEquals("", Keybinds.mapDimensionKeyAfterCapture(Keys.ESCAPE, "key.keyboard.r"));
+        assertEquals(rebound, Keybinds.mapDimensionKeyAfterCapture(Keys.B, rebound));
+        assertEquals(defaultKey, ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY);
+        assertTrue(Keybinds.mapDimensionMatches(defaultKey, "key.keyboard.r", false, false));
     }
 }

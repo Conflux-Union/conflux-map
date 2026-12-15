@@ -2,8 +2,10 @@ package cn.net.rms.confluxmap.core.pyramid;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.util.TileMath;
@@ -61,11 +63,10 @@ public final class FramePlanner {
         boolean current(TileKey key);
     }
 
-    /** Previous frame's ancestor stand-in per slot position, one map per plane. */
+    /** Previous frame's ancestor stand-in per continuously visible slot, one map per plane. */
     private final Map<TileKey, TileKey> realStandIns = new HashMap<>();
     private final Map<TileKey, TileKey> predictedStandIns = new HashMap<>();
-    private int realLod = -1;
-    private int predictedLod = -1;
+    private final Set<TileKey> visibleScratch = new HashSet<>();
 
     public FramePlan plan(
         final List<TileKey> realSlots,
@@ -79,11 +80,11 @@ public final class FramePlanner {
         final List<TileKey> requests = new ArrayList<>();
         final List<TileKey> misses = new ArrayList<>();
 
-        realLod = beginPlane(realSlots, realLod, realStandIns);
+        beginPlane(realSlots, realStandIns);
         for (final TileKey slot : realSlots) {
             planRealSlot(slot, textures, real, misses, requests);
         }
-        predictedLod = beginPlane(predictedSlots, predictedLod, predictedStandIns);
+        beginPlane(predictedSlots, predictedStandIns);
         for (final TileKey slot : predictedSlots) {
             planPredictedSlot(slot, textures, freshness, below, above, misses, requests);
         }
@@ -145,16 +146,13 @@ public final class FramePlanner {
         requests.add(slot);
     }
 
-    private static int beginPlane(
+    private void beginPlane(
         final List<TileKey> slots,
-        final int previousLod,
         final Map<TileKey, TileKey> standIns
     ) {
-        final int lod = slots.isEmpty() ? -1 : slots.get(0).lod();
-        if (lod != previousLod) {
-            standIns.clear();
-        }
-        return lod;
+        visibleScratch.clear();
+        visibleScratch.addAll(slots);
+        standIns.keySet().retainAll(visibleScratch);
     }
 
     /**

@@ -108,6 +108,14 @@ public final class ClientNetworking {
     private void dispatch(final MinecraftClient client, final Message msg, final int payloadBytes) {
         if (msg instanceof final HelloPolicyS2C p) {
             session.onPolicy(p);
+            final ChunkTimingClient timings = chunkTimings;
+            if (timings != null) {
+                timings.onHandshake();
+            }
+            final ChunkLoadStateClient loadStates = chunkLoadStates;
+            if (loadStates != null) {
+                loadStates.onHandshake();
+            }
             requestDatapackBiomeNames(MinecraftAccess.language(client));
         } else if (msg instanceof MapCompatibilityS2C || msg instanceof MapCapabilitiesS2C) {
             session.onSelection(msg);

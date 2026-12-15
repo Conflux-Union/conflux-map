@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Set;
 
@@ -645,5 +646,26 @@ class FramePlannerTest {
         public boolean current(final TileKey key) {
             return !stale.contains(key);
         }
+    }
+
+    @Test
+    void longFixedLodPanBoundsStickyStandInHistory() throws Exception {
+        final FramePlanner planner = new FramePlanner();
+        final Lookup lookup = new Lookup();
+        for (int x = 0; x < 10_000; x++) {
+            final TileKey slot = new TileKey(
+                WorldIdentity.singleplayer("sticky-pan"), DimensionId.OVERWORLD,
+                "surface", 2, x, 0
+            );
+            final TileKey ancestor = new TileKey(
+                slot.world(), slot.dimension(), slot.layerId(), 3,
+                Math.floorDiv(x, 2), 0
+            );
+            lookup.resident.add(ancestor);
+            planner.plan(List.of(slot), List.of(), lookup, new Fresh());
+        }
+        final Field field = FramePlanner.class.getDeclaredField("realStandIns");
+        field.setAccessible(true);
+        assertEquals(1, ((java.util.Map<?, ?>) field.get(planner)).size());
     }
 }

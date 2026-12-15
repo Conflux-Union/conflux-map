@@ -828,4 +828,24 @@ class ConfigIoTest {
         assertEquals(ConfluxConfig.SCHEMA_VERSION, loaded.schemaVersion);
         assertTrue(Files.readString(file, StandardCharsets.UTF_8).contains("\"minimapPositionX\": " + expectedX));
     }
+
+    @Test
+    void mapDimensionCycleKeyRoundTripsAndDefaultsToR(@TempDir final Path tmp) throws IOException {
+        final Path file = tmp.resolve("config.json");
+        final ConfigIo io = new ConfigIo(file, LOGGER);
+        assertEquals(ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY, new ConfluxConfig().mapDimensionKey);
+
+        final ConfluxConfig config = new ConfluxConfig();
+        config.mapDimensionKey = "key.keyboard.b";
+        io.save(config);
+        assertEquals("key.keyboard.b", io.load().mapDimensionKey);
+
+        config.mapDimensionKey = "";
+        io.save(config);
+        assertEquals("", io.load().mapDimensionKey, "an explicit unbind must persist");
+
+        config.mapDimensionKey = null;
+        config.normalize();
+        assertEquals(ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY, config.mapDimensionKey);
+    }
 }

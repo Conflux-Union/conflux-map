@@ -1,7 +1,12 @@
 package cn.net.rms.confluxmap.compat;
 
-//#if MC>=260300
+//#if MC>=260100
 //$$ import com.mojang.blaze3d.platform.InputConstants;
+//#else
+import net.minecraft.client.util.InputUtil;
+//#endif
+//#if MC>=12109
+//$$ import net.minecraft.client.input.KeyInput;
 //#endif
 
 /**
@@ -39,6 +44,8 @@ public final class Keys {
     //$$ public static final int DIGIT_5 = InputConstants.KEY_5;
     //$$ public static final int DIGIT_6 = InputConstants.KEY_6;
     //$$ public static final int DIGIT_7 = InputConstants.KEY_7;
+    //$$ public static final int DIGIT_8 = InputConstants.KEY_8;
+    //$$ public static final int DIGIT_9 = InputConstants.KEY_9;
     //$$ public static final int DOWN = InputConstants.KEY_DOWN;
     //$$ public static final int E = InputConstants.KEY_E;
     //$$ public static final int ENTER = InputConstants.KEY_RETURN;
@@ -90,6 +97,8 @@ public final class Keys {
     public static final int DIGIT_5 = org.lwjgl.glfw.GLFW.GLFW_KEY_5;
     public static final int DIGIT_6 = org.lwjgl.glfw.GLFW.GLFW_KEY_6;
     public static final int DIGIT_7 = org.lwjgl.glfw.GLFW.GLFW_KEY_7;
+    public static final int DIGIT_8 = org.lwjgl.glfw.GLFW.GLFW_KEY_8;
+    public static final int DIGIT_9 = org.lwjgl.glfw.GLFW.GLFW_KEY_9;
     public static final int DOWN = org.lwjgl.glfw.GLFW.GLFW_KEY_DOWN;
     public static final int E = org.lwjgl.glfw.GLFW.GLFW_KEY_E;
     public static final int ENTER = org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER;
@@ -142,6 +151,37 @@ public final class Keys {
         );
     }
     //#endif
+
+    //#if MC>=12109
+    //$$ /** Translation key for a captured key event (e.g. {@code key.keyboard.r}). */
+    //$$ public static String keyName(final KeyInput input) {
+    //#if MC>=260100
+    //$$     return InputConstants.getKey(input).getName();
+    //#else
+    //$$     return InputUtil.fromKeyCode(input).getTranslationKey();
+    //#endif
+    //$$ }
+    //#else
+    public static String keyName(final int keyCode, final int scanCode) {
+        return InputUtil.fromKeyCode(keyCode, scanCode).getTranslationKey();
+    }
+    //#endif
+
+    /** Minecraft's localized display text for a saved key translation name. */
+    public static String keyDisplayName(final String name) {
+        if (name == null || name.isBlank()) {
+            return "";
+        }
+        try {
+            //#if MC>=260100
+            //$$ return InputConstants.getKey(name).getDisplayName().getString();
+            //#else
+            return InputUtil.fromTranslationKey(name).getLocalizedText().getString();
+            //#endif
+        } catch (final IllegalArgumentException | IndexOutOfBoundsException invalidName) {
+            return name;
+        }
+    }
 
     private Keys() {
     }

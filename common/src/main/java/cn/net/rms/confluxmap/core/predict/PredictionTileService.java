@@ -472,6 +472,12 @@ public final class PredictionTileService {
         return source.invalidateRegionCorrection(dimension, lod, slice);
     }
 
+    public boolean invalidateRegionCorrections(
+        final String dimension, final int lod, final List<ChunkRegionSlice> slices
+    ) {
+        return source.invalidateRegionCorrections(dimension, lod, slices);
+    }
+
     public boolean applyCorrection(
         final CorrectionStore.Key key,
         final long revision,
@@ -1116,12 +1122,11 @@ public final class PredictionTileService {
         if (rect == null) {
             return true;
         }
-        for (final TileKey key : pyramid.workKeysForTest()) {
-            if (rect.contains(key)) {
-                return false;
-            }
-        }
-        return true;
+        return !pyramid.hasPendingWorkIn(
+            rect.dimension(),
+            new cn.net.rms.confluxmap.core.pyramid.ViewportRect(
+                rect.lod(), rect.minTileX(), rect.maxTileX(), rect.minTileZ(), rect.maxTileZ())
+        );
     }
 
     /**
@@ -1131,8 +1136,7 @@ public final class PredictionTileService {
      * for them when timing is off.
      */
     public static boolean debugTimingEnabled() {
-        return Boolean.getBoolean("confluxmap.debugPredictionTiming")
-            || "1".equals(System.getenv("CONFLUXMAP_DEBUG_TIMING"));
+        return PredictionState.debugTimingEnabled();
     }
 
     private static ViewportLoadTiming.Rect timingRect(final ViewportRect rect) {
@@ -1436,11 +1440,6 @@ public final class PredictionTileService {
         final String currentBaselineProfile
     ) {
         return PredictedTileSource.supportsCorrectionBaseline(corrections, currentBaselineProfile);
-    }
-
-    /** Test-support only: queued plus in-flight predicted keys, remapped onto the pyramid. */
-    public synchronized Set<TileKey> queuedOrInFlightKeysForTest() {
-        return pyramid.workKeysForTest();
     }
 
     /** Test-support only: how many baseline plane sets the reuse cache currently holds. */

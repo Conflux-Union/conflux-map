@@ -64,6 +64,10 @@ public final class WaypointService implements WaypointDataView {
     private final MapExecutors executors;
     private final Logger logger;
     private final List<Consumer<List<Waypoint>>> changeListeners = new ArrayList<>();
+    /** Serializes waypoint snapshot writes and enforces newest-wins ordering per world. */
+    private final Object saveLock = new Object();
+    private final Map<WorldIdentity, Long> latestSaveSequence = new java.util.HashMap<>();
+    private long nextSaveSequence;
 
     private volatile WaypointStore current;
 
@@ -174,26 +178,37 @@ public final class WaypointService implements WaypointDataView {
 
     private void saveSnapshot(final WorldIdentity world, final WaypointStore.State snapshot) {
         final Path file = fileFor(world);
-        executors.io().execute(() -> WaypointIo.save(file, snapshot, logger));
+        final long sequence = nextSaveSequence(world);
+        executors.io().execute(() -> writeSnapshot(world, file, snapshot, sequence));
     }
 
     private void saveOutgoingSnapshot(final WorldIdentity world, final WaypointStore.State snapshot) {
         final Path file = fileFor(world);
-        final Future<?> save = executors.io().submit(() -> WaypointIo.save(file, snapshot, logger));
-        boolean interrupted = false;
-        while (true) {
-            try {
-                save.get();
-                break;
-            } catch (final InterruptedException e) {
-                interrupted = true;
-            } catch (final ExecutionException e) {
-                logger.error("Failed to save outgoing waypoints for {}", world, e.getCause());
-                break;
-            }
+        final long sequence = nextSaveSequence(world);
+        // Write the small JSON snapshot directly instead of waiting behind the shared IO queue;
+        // newer-wins sequencing makes superseded queued saves no-ops.
+        writeSnapshot(world, file, snapshot, sequence);
+    }
+
+    private long nextSaveSequence(final WorldIdentity world) {
+        synchronized (saveLock) {
+            final long sequence = ++nextSaveSequence;
+            latestSaveSequence.put(world, sequence);
+            return sequence;
         }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
+    }
+
+    private void writeSnapshot(
+        final WorldIdentity world,
+        final Path file,
+        final WaypointStore.State snapshot,
+        final long sequence
+    ) {
+        synchronized (saveLock) {
+            if (latestSaveSequence.getOrDefault(world, Long.MIN_VALUE) > sequence) {
+                return;
+            }
+            WaypointIo.save(file, snapshot, logger);
         }
     }
 

@@ -147,6 +147,15 @@ public final class MinecraftAccess {
         //#endif
     }
 
+    // Keep the field erased from Screen so dedicated servers can load this class for command
+    // permission helpers without touching client-only screen classes.
+    private static volatile java.util.function.Consumer<Object> screenObserver;
+
+    /** Installs one observer for mod-owned screen switches; used by the map child lifecycle tracker. */
+    public static void setScreenObserver(final java.util.function.Consumer<Screen> observer) {
+        screenObserver = observer == null ? null : value -> observer.accept((Screen) value);
+    }
+
     /** Changes the active screen through the version-appropriate owner. */
     public static void setScreen(final MinecraftClient client, final Screen screen) {
         //#if MC>=260200
@@ -154,6 +163,15 @@ public final class MinecraftAccess {
         //#else
         client.setScreen(screen);
         //#endif
+        final java.util.function.Consumer<Object> observer = screenObserver;
+        if (observer == null) {
+            return;
+        }
+        try {
+            observer.accept(screen);
+        } catch (final RuntimeException ignored) {
+            // Screen lifecycle observation must never prevent a screen switch.
+        }
     }
 
     /** Inventory-style screens also host JEI/REI overlays, so the minimap HUD must yield to them. */

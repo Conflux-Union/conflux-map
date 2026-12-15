@@ -523,7 +523,10 @@ final class MapLocationMenuController {
             }
             case CANCEL_NAVIGATION -> ConfluxMapClient.get().navigation().cancel();
             case ADD_NODE -> {
-                if (screen.viewingLiveWorld()) {
+                final var app = ConfluxMapClient.get();
+                if (screen.viewingLiveWorld() && app.companionSession().waypointsAllowed()
+                    && app.navigation().store().writable()
+                    && TravelNode.supported(screen.viewSession().dimension())) {
                     screen.gameBridge.player().ifPresent(player -> screen.openChildScreen(
                         new TravelNodeEditScreen(returnTo, new TravelNode(
                             UUID.randomUUID(), Texts.translatable("confluxmap.travel.portal").getString(),

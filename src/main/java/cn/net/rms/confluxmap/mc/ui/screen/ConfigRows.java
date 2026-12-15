@@ -483,6 +483,18 @@ final class ConfigRows {
             case MAP:
                 y = addActionRow(y, "confluxmap.cache.export", () -> MapCacheExportScreen.open(screen),
                     cn.net.rms.confluxmap.ConfluxMapClient.get().mapWorlds().current() != null, "confluxmap.cache.no_world");
+                if (screen.mapDimensionKeyConfigurable()) {
+                    y = addSectionRow(y, "confluxmap.screen.config.section.map_controls");
+                    y = addKeybindRow(y, "confluxmap.config.map.dimension_key");
+                    y = addActionRow(
+                        y, "confluxmap.config.map.dimension_key_reset",
+                        () -> {
+                            config.mapDimensionKey = ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY;
+                            configIo.save(config);
+                            screen.rebuild();
+                        }
+                    );
+                }
                 if (FullscreenMapScreen.supportsRelief()) {
                     y = addActionRow(y, "confluxmap.config.map.selection_border", () -> editSelectionColor(true));
                     y = addActionRow(y, "confluxmap.config.map.selection_fill", () -> editSelectionColor(false));
@@ -1430,6 +1442,24 @@ final class ConfigRows {
             rowSlots.add(new RowSlot(y, button, List.of(button)));
             setting("confluxmap.config.minimap.zoom", () -> source().minimapZoomIndex, v -> config.minimapZoomIndex = v,
                 v -> ConfigValueLabels.zoomLabel(v).getString());
+        }
+        return y + ConfigScreen.ROW_HEIGHT;
+    }
+
+    private int addKeybindRow(final int y, final String labelKey) {
+        final String tooltipKey = "confluxmap.config.map.dimension_key.tooltip";
+        if (!search.matches(labelKey, tooltipKey, rowCategory.labelKey())) return y;
+        if (!measuring && screen.rowVisible(y)) {
+            final RowButton button = screen.addRowWidget(new RowButton(
+                screen.rowX(), y, screen.rowWidth, ConfigScreen.ROW_HEIGHT - 2,
+                ConfigValueLabels.mapDimensionKeyLabel(
+                    labelKey, screen.capturingMapDimensionKey(), config.mapDimensionKey
+                ),
+                ignored -> screen.toggleMapDimensionKeyCapture()
+            ));
+            screen.setHoverTooltip(button, tooltipKey);
+            screen.mapDimensionKeyRowBuilt(button);
+            rowSlots.add(new RowSlot(y, button, List.of(button)));
         }
         return y + ConfigScreen.ROW_HEIGHT;
     }

@@ -69,14 +69,6 @@ final class TimelineDeleteConfirmScreen extends ConfluxScreen {
     }
 
     @Override
-    public void removed() {
-        if (!returningToParent) {
-            parent.releaseFromExternalClose();
-        }
-        super.removed();
-    }
-
-    @Override
     public boolean isPauseScreen() {
         return false;
     }

@@ -27,6 +27,7 @@ public final class MapExecutors {
     private final ExecutorService side;
     private final ExecutorService scans;
     private final ExecutorService io;
+    private final ExecutorService snapshots;
     private final int threadsPerPool;
 
     /**
@@ -52,6 +53,7 @@ public final class MapExecutors {
         side = Executors.newFixedThreadPool(this.threadsPerPool, factory("ConfluxMap-Side"));
         scans = Executors.newFixedThreadPool(SCAN_THREADS, factory("ConfluxMap-Scan"));
         io = Executors.newSingleThreadExecutor(factory("ConfluxMap-IO"));
+        snapshots = Executors.newSingleThreadExecutor(factory("ConfluxMap-Snapshot"));
     }
 
     private static ThreadFactory factory(final String prefix) {
@@ -77,6 +79,11 @@ public final class MapExecutors {
 
     public ExecutorService io() {
         return io;
+    }
+
+    /** Dedicated single-thread queue for heavy snapshot copy/delete work; keeps the IO thread responsive. */
+    public ExecutorService snapshots() {
+        return snapshots;
     }
 
     public int tileThreads() {
@@ -116,6 +123,14 @@ public final class MapExecutors {
         io.shutdown();
         try {
             io.awaitTermination(remainingNanos(deadline), TimeUnit.NANOSECONDS);
+        } catch (final InterruptedException e) {
+            interrupted = true;
+        }
+        // Snapshot saves flush on IO before copying; shutting snapshots down after IO has
+        // drained lets an accepted flush still hand off its copy while bounding shutdown.
+        snapshots.shutdown();
+        try {
+            snapshots.awaitTermination(remainingNanos(deadline), TimeUnit.NANOSECONDS);
         } catch (final InterruptedException e) {
             interrupted = true;
         }

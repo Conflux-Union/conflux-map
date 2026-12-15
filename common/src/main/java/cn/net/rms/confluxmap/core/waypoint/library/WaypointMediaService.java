@@ -110,8 +110,22 @@ public final class WaypointMediaService implements AutoCloseable {
         } }, executor);
     }
     public void adoptNamespace(WorldIdentity world, String legacyWorldId, Logger logger) {
-        if (legacyWorldId == null || legacyWorldId.equals(world.worldId())) return;
-        async(() -> NamespaceAdoption.adopt(List.of(new NamespaceAdoption.Store(root, "")), world, legacyWorldId, logger));
+        adoptNamespaceAsync(world, legacyWorldId, logger);
+    }
+
+    /** Completion-visible variant; ordered on the media executor before a new session binds. */
+    public CompletableFuture<Void> adoptNamespaceAsync(WorldIdentity world, String legacyWorldId, Logger logger) {
+        if (legacyWorldId == null || legacyWorldId.equals(world.worldId())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return async(() -> NamespaceAdoption.adopt(
+            List.of(new NamespaceAdoption.Store(root, "")), world, legacyWorldId, logger
+        )).handle((ignored, error) -> {
+            if (error != null) {
+                logger.warn("Could not adopt waypoint media for {}", world, error);
+            }
+            return null;
+        });
     }
     public CompletableFuture<List<Photo>> list(Key key) {
         return async(() -> List.copyOf(load(key).bindings.getOrDefault(key.binding(), List.of())));

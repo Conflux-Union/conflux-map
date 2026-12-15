@@ -17,6 +17,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayDeque;
@@ -67,6 +68,12 @@ public final class RegionDiskCache {
     private record FlushResult(boolean written, int diskVersion) {
     }
 
+    /** Opens an existing region file for the pre-write merge; overridable in tests to inject IO failures. */
+    @FunctionalInterface
+    interface RegionInputOpener {
+        InputStream open(Path file) throws IOException;
+    }
+
     private record RegionSnapshot(RegionFileCodec.RegionData data, int version) {
     }
 
@@ -78,13 +85,14 @@ public final class RegionDiskCache {
     private final TileService tiles;
     private final Logger logger;
     private final boolean quarantineCorruptFiles;
+    private final RegionInputOpener openRegionInput;
 
-    /** Regions {@link #ensureRegionLoaded} has already claimed, per (layer, region), this session. */
-    private final Set<RegionSlot> regionLoadTouched = ConcurrentHashMap.newKeySet();
     /** Regions whose on-disk chunks have actually been merged into the live {@link MapWorld}. */
     private final Set<RegionSlot> regionMergedFromDisk = ConcurrentHashMap.newKeySet();
     /** Completion handles for callers, such as export, that must compose after the disk merge. */
     private final Map<RegionSlot, CompletableFuture<Void>> regionLoadCompletions = new ConcurrentHashMap<>();
+    /** Regions whose last read failed with an ordinary IO error; cleared once a sweep allows retry. */
+    private final Set<RegionSlot> regionLoadFailures = ConcurrentHashMap.newKeySet();
     /** Bounds queued disk reads when a wide coarse viewport covers hundreds of LOD-0 regions. */
     private final AtomicInteger pendingRegionLoads = new AtomicInteger();
     /** Guarded by {@code this}: accepted reads waiting for the single IO drain. */
@@ -146,6 +154,14 @@ public final class RegionDiskCache {
         final Executor io, final TileService tiles, final Logger logger,
         final boolean quarantineCorruptFiles
     ) {
+        this(session, worldDir, mapWorlds, io, tiles, logger, quarantineCorruptFiles, Files::newInputStream);
+    }
+
+    RegionDiskCache(
+        final SessionGuard.Session session, final Path worldDir, final MapWorldService mapWorlds,
+        final Executor io, final TileService tiles, final Logger logger,
+        final boolean quarantineCorruptFiles, final RegionInputOpener openRegionInput
+    ) {
         this.baseDir = worldDir.resolve(session.dimension().fileName());
         this.token = session.token();
         this.dimension = session.dimension();
@@ -154,6 +170,7 @@ public final class RegionDiskCache {
         this.tiles = tiles;
         this.logger = logger;
         this.quarantineCorruptFiles = quarantineCorruptFiles;
+        this.openRegionInput = openRegionInput;
     }
 
     /**
@@ -191,7 +208,6 @@ public final class RegionDiskCache {
             return null;
         }
         final CompletableFuture<Void> completion = new CompletableFuture<>();
-        regionLoadTouched.add(slot);
         regionLoadCompletions.put(slot, completion);
         pendingRegionLoads.incrementAndGet();
         queuedRegionLoads.addLast(slot);
@@ -206,7 +222,6 @@ public final class RegionDiskCache {
             regionLoadDrainScheduled = false;
             queuedRegionLoads.removeLastOccurrence(slot);
             pendingRegionLoads.decrementAndGet();
-            regionLoadTouched.remove(slot);
             regionLoadCompletions.remove(slot);
             completion.completeExceptionally(e);
             return null;
@@ -362,20 +377,30 @@ public final class RegionDiskCache {
 
     private boolean loadRegion(final MapLayer.Type layerType, final int regionX, final int regionZ) {
         final Path file = regionFile(layerType, regionX, regionZ);
-        if (!Files.exists(file)) {
-            return false;
-        }
+        final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
         final RegionFileCodec.RegionData data;
-        try (InputStream in = new BufferedInputStream(Files.newInputStream(file))) {
-            data = RegionFileCodec.decode(in, regionX, regionZ, layerType.ordinal());
-        } catch (final IOException | RegionFileCodec.RegionFileException e) {
-            if (quarantineCorruptFiles) {
-                logger.warn("cache: region file {} unreadable ({}), quarantining and treating as empty", file, e.toString());
-                quarantine(file);
-            } else {
-                logger.warn("cache: region file {} unreadable ({}), treating as empty", file, e.toString());
+        synchronized (RegionFileWriter.lockFor(file)) {
+            regionLoadFailures.remove(slot);
+            if (!Files.exists(file)) {
+                return false;
             }
-            return false;
+            try (InputStream in = new BufferedInputStream(openRegionInput.open(file))) {
+                data = RegionFileCodec.decode(in, regionX, regionZ, layerType.ordinal());
+            } catch (final RegionFileCodec.RegionFileException e) {
+                if (quarantineCorruptFiles) {
+                    logger.warn("cache: region file {} unreadable ({}), quarantining and treating as empty", file, e.toString());
+                    quarantine(file);
+                } else {
+                    logger.warn("cache: region file {} unreadable ({}), treating as empty", file, e.toString());
+                }
+                return false;
+            } catch (final IOException e) {
+                // Ordinary read failures are not proof of corruption; leave the file in place
+                // and let the next periodic sweep clear the completed handle for a retry.
+                regionLoadFailures.add(slot);
+                logger.warn("cache: region file {} could not be read ({}), treating as empty", file, e.toString());
+                return false;
+            }
         }
 
         final MapWorld world = mapWorlds.ifCurrent(token);
@@ -476,6 +501,14 @@ public final class RegionDiskCache {
     }
 
     private void sweep(final int playerRegionX, final int playerRegionZ) {
+        final boolean allowRetry = !regionLoadFailures.isEmpty();
+        if (allowRetry) {
+            final List<RegionSlot> failed = new ArrayList<>(regionLoadFailures);
+            regionLoadFailures.removeAll(failed);
+            for (final RegionSlot slot : failed) {
+                regionLoadCompletions.remove(slot);
+                }
+        }
         final MapWorld world = mapWorlds.ifCurrent(token);
         if (world == null) {
             return;
@@ -493,8 +526,7 @@ public final class RegionDiskCache {
                     && result.diskVersion() >= 0 && store.evictIfUnchanged(region, result.diskVersion())) {
                     final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
                     flushedVersion.remove(slot);
-                    regionLoadTouched.remove(slot);
-                    regionMergedFromDisk.remove(slot);
+                            regionMergedFromDisk.remove(slot);
                     regionLoadCompletions.remove(slot);
                     evicted++;
                 }
@@ -503,8 +535,10 @@ public final class RegionDiskCache {
         if (flushed > 0) {
             logger.info("cache: flushed {} regions", flushed);
         }
-        if (evicted > 0) {
+        if (evicted > 0 || allowRetry) {
             evictionEpoch.incrementAndGet();
+        }
+        if (evicted > 0) {
             logger.info("cache: evicted {} regions from memory (kept on disk)", evicted);
         }
     }
@@ -535,7 +569,7 @@ public final class RegionDiskCache {
     }
 
     /**
-     * Runs in the same IO task as the snapshot copy, using the {@link MapWorld} captured
+     * Runs on the IO executor before the snapshot copy, using the {@link MapWorld} captured
      * when the save was requested so a subsequent session rotation queued behind this task
      * cannot skip flushing the dirty regions.
      */
@@ -574,31 +608,45 @@ public final class RegionDiskCache {
      * already return null (the new session has rotated in), so this deliberately does not use
      * that check and instead trusts the world it was handed.
      */
-    void flushAllOnSessionEnd(final MapWorld world) {
-        io.execute(() -> {
-            int flushed = 0;
-            for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
-                final ColumnStore store = world.store(new MapLayer(type, 0));
-                for (final RegionColumns region : store.allRegions()) {
-                    if (writeRegion(region, type) >= 0) {
-                        flushed++;
+    CompletableFuture<Void> flushAllOnSessionEnd(final MapWorld world) {
+        final CompletableFuture<Void> done = new CompletableFuture<>();
+        try {
+            io.execute(() -> {
+                try {
+                    int flushed = 0;
+                    for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
+                        final ColumnStore store = world.store(new MapLayer(type, 0));
+                        for (final RegionColumns region : store.allRegions()) {
+                            if (writeRegion(region, type) >= 0) {
+                                flushed++;
+                            }
+                        }
                     }
+                    if (flushed > 0) {
+                        logger.info("cache: flushed {} regions", flushed);
+                    }
+                } finally {
+                    done.complete(null);
                 }
-            }
-            if (flushed > 0) {
-                logger.info("cache: flushed {} regions", flushed);
-            }
-        });
+            });
+        } catch (final RejectedExecutionException rejected) {
+            done.complete(null);
+        }
+        return done;
     }
 
     private int writeRegion(final RegionColumns region, final MapLayer.Type type) {
         final RegionSnapshot snapshot = capture(region);
         final Path file = regionFile(type, region.regionX, region.regionZ);
         final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
-        if (!regionMergedFromDisk.contains(slot)) {
-            mergeMissingChunksFromDisk(file, type, snapshot.data());
+        synchronized (RegionFileWriter.lockFor(file)) {
+            if (!regionMergedFromDisk.contains(slot)
+                && !mergeMissingChunksFromDisk(file, type, snapshot.data())) {
+                return -1;
+            }
+            return RegionFileWriter.writeAtomic(file, snapshot.data(), type.ordinal(), logger)
+                ? snapshot.version() : -1;
         }
-        return RegionFileWriter.writeAtomic(file, snapshot.data(), type.ordinal(), logger) ? snapshot.version() : -1;
     }
 
     /** Encode an export-only CFR without writing to the cache or advancing its flushed version. */
@@ -648,15 +696,27 @@ public final class RegionDiskCache {
         return new RegionSnapshot(data, copiedVersion);
     }
 
-    private void mergeMissingChunksFromDisk(
+    /**
+     * Merges unexplored-in-memory chunks from an existing region file before it is replaced.
+     * Returns {@code true} only when the existing file is confirmed absent or was decoded
+     * successfully; an existing file whose contents cannot be read or decoded must block the
+     * write so the live data cannot clobber unexplored disk chunks.
+     */
+    private boolean mergeMissingChunksFromDisk(
         final Path file,
         final MapLayer.Type type,
         final RegionFileCodec.RegionData target
     ) {
-        if (!Files.isRegularFile(file)) {
-            return;
+        final InputStream opened;
+        try {
+            opened = openRegionInput.open(file);
+        } catch (final NoSuchFileException e) {
+            // The file genuinely does not exist yet, so creating it is safe.
+            return true;
+        } catch (final IOException e) {
+            return regionMergeFailed(file, e);
         }
-        try (InputStream in = new BufferedInputStream(Files.newInputStream(file))) {
+        try (InputStream in = new BufferedInputStream(opened)) {
             final RegionFileCodec.RegionData disk = RegionFileCodec.decode(
                 in, target.rx(), target.rz(), type.ordinal()
             );
@@ -671,12 +731,18 @@ public final class RegionDiskCache {
                     RegionFileCodec.copyChunkColumns(disk, target, chunkLocalX, chunkLocalZ);
                 }
             }
+            return true;
         } catch (final IOException | RegionFileCodec.RegionFileException e) {
-            logger.warn(
-                "cache: existing region file {} unreadable during flush merge ({}), writing live chunks only",
-                file, e.toString()
-            );
+            return regionMergeFailed(file, e);
         }
+    }
+
+    private boolean regionMergeFailed(final Path file, final Exception error) {
+        logger.warn(
+            "cache: existing region file {} unreadable during flush merge ({}), refusing to overwrite it",
+            file, error.toString()
+        );
+        return false;
     }
 
     private void quarantine(final Path file) {

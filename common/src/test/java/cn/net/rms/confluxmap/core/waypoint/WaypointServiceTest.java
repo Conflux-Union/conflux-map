@@ -249,6 +249,69 @@ class WaypointServiceTest {
     }
 
     @Test
+    void outgoingSaveDoesNotWaitBehindBlockedIoQueue(@TempDir final Path tempDir) throws Exception {
+        final Path saveRoot = createSave(tempDir.resolve("saves").resolve("New World"));
+        final WorldIdentity world = WorldIdentity.singleplayerSave(saveRoot);
+        final SessionGuard.Session session = new SessionGuard.Session(1L, world, DimensionId.OVERWORLD);
+        final CountDownLatch ioBlocked = new CountDownLatch(1);
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            executors.io().execute(() -> {
+                ioBlocked.countDown();
+                try {
+                    releaseIo.await();
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(ioBlocked.await(1L, TimeUnit.SECONDS));
+
+            final WaypointService service = new WaypointService(tempDir, executors, LOGGER);
+            service.onSessionChanged(session);
+            service.current().add(Waypoint.create(
+                "Old", DimensionId.OVERWORLD, 0.0, 64.0, 0.0, 0xFFFF0000, "", Waypoint.Type.NORMAL
+            ));
+            service.current().add(Waypoint.create(
+                "Latest", DimensionId.OVERWORLD, 1.0, 64.0, 2.0, 0xFFFFFFFF, "", Waypoint.Type.NORMAL
+            ));
+            final CountDownLatch saved = new CountDownLatch(1);
+            final Throwable[] failure = new Throwable[1];
+            final Thread closer = new Thread(() -> {
+                try {
+                    service.onSessionChanged(SessionGuard.Session.NONE);
+                } catch (final Throwable error) {
+                    failure[0] = error;
+                } finally {
+                    saved.countDown();
+                }
+            });
+            closer.start();
+            assertTrue(saved.await(1L, TimeUnit.SECONDS), "outgoing save must not block on the IO queue");
+            closer.join(1_000L);
+            if (failure[0] != null) {
+                throw new AssertionError(failure[0]);
+            }
+            assertEquals(
+                List.of("Old", "Latest"),
+                WaypointIo.load(tempDir.resolve("local").resolve(world.worldId() + ".json"), LOGGER)
+                    .stream().map(waypoint -> waypoint.name).toList()
+            );
+            releaseIo.countDown();
+            executors.io().submit(() -> { }).get();
+            assertEquals(
+                List.of("Old", "Latest"),
+                WaypointIo.load(tempDir.resolve("local").resolve(world.worldId() + ".json"), LOGGER)
+                    .stream().map(waypoint -> waypoint.name).toList(),
+                "a superseded queued save must not overwrite the newer outgoing snapshot"
+            );
+        } finally {
+            releaseIo.countDown();
+            executors.shutdown(1000L);
+        }
+    }
+
+    @Test
     void recreatedSaveWithTheSameDirectoryNameDoesNotInheritWaypoints(@TempDir final Path tempDir) throws IOException {
         final Path saveRoot = createSave(tempDir.resolve("saves").resolve("New World"));
         final WorldIdentity deletedWorld = WorldIdentity.singleplayerSave(saveRoot);

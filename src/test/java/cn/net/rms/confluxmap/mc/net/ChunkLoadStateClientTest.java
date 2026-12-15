@@ -150,4 +150,40 @@ class ChunkLoadStateClientTest {
         assertFalse(client.snapshot().active());
         assertFalse(assertInstanceOf(LoadStateSubscribeC2S.class, sent.get(1)).active());
     }
+
+    @Test
+    void playerEntityReplacementAndHandshakeResendActiveViewport() {
+        final CompanionSession companion = new CompanionSession();
+        companion.onPolicy(new HelloPolicyS2C(
+            new HelloPolicyS2C.Flags(false, true, false, true),
+            "world",
+            "1.17.1",
+            new HelloPolicyS2C.Budgets(65_536, 8, 300, 2),
+            List.of(new HelloPolicyS2C.DimDescriptor(
+                "minecraft:overworld", "overworld", true, false, 0L, WorldPreset.DEFAULT
+            ))
+        ));
+        final List<Message> sent = new ArrayList<>();
+        final Object[] player = {new Object()};
+        final ChunkLoadStateClient client = new ChunkLoadStateClient(
+            companion,
+            message -> {
+                sent.add(message);
+                return 1;
+            },
+            Runnable::run,
+            () -> player[0]
+        );
+        assertTrue(client.reportViewport(DimensionId.OVERWORLD, 0, 15, 0, 15));
+        assertEquals(1, sent.size());
+
+        player[0] = new Object();
+        assertTrue(client.reportViewport(DimensionId.OVERWORLD, 0, 15, 0, 15));
+        assertEquals(2, sent.size());
+        assertTrue(assertInstanceOf(LoadStateSubscribeC2S.class, sent.get(1)).active());
+
+        client.onHandshake();
+        assertTrue(client.reportViewport(DimensionId.OVERWORLD, 0, 15, 0, 15));
+        assertEquals(3, sent.size());
+    }
 }

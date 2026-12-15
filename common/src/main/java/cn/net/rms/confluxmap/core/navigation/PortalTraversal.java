@@ -31,11 +31,16 @@ public final class PortalTraversal {
     private TravelNode entrance;
     private int remaining;
     private boolean awaitingExit;
+    private boolean hasArrival;
+    private double arrivalX;
+    private double arrivalZ;
+    private static final double ARRIVAL_RADIUS = 32.0;
 
     public void clear() {
         entrance = null;
         awaitingExit = false;
         remaining = 0;
+        hasArrival = false;
     }
 
     public void changedDimension(final DimensionId dimension) {
@@ -46,9 +51,22 @@ public final class PortalTraversal {
         }
         awaitingExit = true;
         remaining = 200; // Allow up to 10s for multiplayer / initial destination chunk loading.
+        hasArrival = false;
     }
 
-    public void tick() {
+    /** Records the first valid destination tick, then checks arrival distance and timeout. */
+    public void tick(final double playerX, final double playerZ) {
+        if (awaitingExit) {
+            if (!hasArrival) {
+                hasArrival = true;
+                arrivalX = playerX;
+                arrivalZ = playerZ;
+            } else if (distanceSquared(arrivalX, arrivalZ, playerX, playerZ)
+                > ARRIVAL_RADIUS * ARRIVAL_RADIUS) {
+                clear();
+                return;
+            }
+        }
         if (remaining > 0 && --remaining == 0) {
             clear();
         }
@@ -70,6 +88,15 @@ public final class PortalTraversal {
             remaining = 5;
             return network;
         }
+        if (hasArrival) {
+            final double portalX = (portal.minX + portal.maxX) / 2.0;
+            final double portalZ = (portal.minZ + portal.maxZ) / 2.0;
+            if (distanceSquared(arrivalX, arrivalZ, portalX, portalZ)
+                > ARRIVAL_RADIUS * ARRIVAL_RADIUS) {
+                clear();
+                return network;
+            }
+        }
         final TravelNode source = entrance;
         clear();
         if (source.dimension().equals(portal.dimension) || !source.equals(network.nodes().get(source.id()))
@@ -80,5 +107,13 @@ public final class PortalTraversal {
             TravelNode.Kind.PORTAL, portal.dimension, Math.floorDiv(portal.minX + portal.maxX, 2),
             portal.minY, Math.floorDiv(portal.minZ + portal.maxZ, 2));
         return network.save(exit, source.id());
+    }
+
+    private static double distanceSquared(
+        final double firstX, final double firstZ, final double secondX, final double secondZ
+    ) {
+        final double dx = firstX - secondX;
+        final double dz = firstZ - secondZ;
+        return dx * dx + dz * dz;
     }
 }
