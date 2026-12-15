@@ -385,8 +385,8 @@ class SharedWaypointSessionHandlerTest {
 
     @Test
     void resultCodesAreExplicitlyMappedRatherThanUsingEnumOrdinals() {
-        assertEquals(0, SharedWaypointSessionHandler.statusCode(SharedWaypointService.MutationStatus.APPLIED));
-        assertEquals(1, SharedWaypointSessionHandler.statusCode(SharedWaypointService.MutationStatus.REJECTED));
+        assertEquals(0, SharedWaypointWire.statusCode(SharedWaypointService.MutationStatus.APPLIED));
+        assertEquals(1, SharedWaypointWire.statusCode(SharedWaypointService.MutationStatus.REJECTED));
         final int[] expected = {0, 1, 2, 3, 4, 5, 6, 7, 11, 8, 9};
         final SharedWaypointService.MutationError[] errors = {
             SharedWaypointService.MutationError.NONE,
@@ -404,7 +404,7 @@ class SharedWaypointSessionHandlerTest {
         for (int i = 0; i < errors.length; i++) {
             assertEquals(
                 expected[i],
-                SharedWaypointSessionHandler.errorCode(errors[i], SharedWaypointProto.PROTO_MINOR)
+                SharedWaypointWire.errorCode(errors[i], SharedWaypointProto.PROTO_MINOR)
             );
         }
     }

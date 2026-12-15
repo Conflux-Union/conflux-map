@@ -4,13 +4,10 @@ import cn.net.rms.confluxmap.core.net.shared.CreateC2S;
 import cn.net.rms.confluxmap.core.net.shared.DeleteC2S;
 import cn.net.rms.confluxmap.core.net.shared.GroupCreateC2S;
 import cn.net.rms.confluxmap.core.net.shared.GroupDeleteC2S;
-import cn.net.rms.confluxmap.core.net.shared.GroupRemoveS2C;
 import cn.net.rms.confluxmap.core.net.shared.GroupRenameC2S;
-import cn.net.rms.confluxmap.core.net.shared.GroupUpsertS2C;
 import cn.net.rms.confluxmap.core.net.shared.HelloC2S;
 import cn.net.rms.confluxmap.core.net.shared.LockC2S;
 import cn.net.rms.confluxmap.core.net.shared.MoveBatchC2S;
-import cn.net.rms.confluxmap.core.net.shared.RemoveS2C;
 import cn.net.rms.confluxmap.core.net.shared.ResultS2C;
 import cn.net.rms.confluxmap.core.net.shared.SetWaypointGroupC2S;
 import cn.net.rms.confluxmap.core.net.shared.SharedWaypointMessage;
@@ -18,15 +15,15 @@ import cn.net.rms.confluxmap.core.net.shared.SharedWaypointProto;
 import cn.net.rms.confluxmap.core.net.shared.SnapshotS2C;
 import cn.net.rms.confluxmap.core.net.shared.StatusS2C;
 import cn.net.rms.confluxmap.core.net.shared.SubscribeC2S;
-import cn.net.rms.confluxmap.core.net.shared.UpsertS2C;
 import cn.net.rms.confluxmap.core.net.shared.UpdateC2S;
 import java.time.Clock;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Minecraft-free shared-waypoint protocol state machine.
@@ -111,31 +108,144 @@ public final class SharedWaypointSessionHandler {
         }
     }
 
-    private static final class SessionTokenBucket {
-        private final double capacity;
-        private final double refillPerMillisecond;
-        private double tokens;
-        private long lastEpochMs;
+    /**
+     * A decoded mutation request. Every reply echoes {@code operationId}; the disabled reply is
+     * the same for every kind, so only the enabled one is request-specific.
+     */
+    private record MutationRequest(UUID operationId, Function<Session, Dispatch> enabledReply) {
 
-        private SessionTokenBucket(final int capacity, final int refillPerMinute, final long nowEpochMs) {
-            this.capacity = capacity;
-            refillPerMillisecond = (double) refillPerMinute / 60_000d;
-            tokens = capacity;
-            lastEpochMs = nowEpochMs;
-        }
-
-        private boolean tryConsume(final long nowEpochMs) {
-            if (nowEpochMs > lastEpochMs) {
-                tokens = Math.min(capacity, tokens + (nowEpochMs - lastEpochMs) * refillPerMillisecond);
-                lastEpochMs = nowEpochMs;
-            }
-            if (tokens < 1d) {
-                return false;
-            }
-            tokens -= 1d;
-            return true;
+        /** Wraps a service call so its result is mapped with the session's negotiated wire minor. */
+        private static MutationRequest of(
+            final UUID operationId,
+            final Supplier<SharedWaypointService.MutationResult> call
+        ) {
+            return new MutationRequest(operationId, session -> mutation(session, call.get()));
         }
     }
+
+    @FunctionalInterface
+    private interface MutationDecoder {
+        MutationRequest decode(SharedWaypointMessage message, Peer peer, Environment environment);
+    }
+
+    // Exact message classes keep unsupported message kinds out of the disabled reply path.
+    private static final Map<Class<? extends SharedWaypointMessage>, MutationDecoder> MUTATIONS = Map.of(
+        CreateC2S.class, (message, peer, environment) -> {
+            final CreateC2S create = (CreateC2S) message;
+            return MutationRequest.of(
+                create.operationId(),
+                () -> environment.service().create(
+                    actor(peer),
+                    new SharedWaypointService.CreateRequest(
+                        create.operationId(), create.expectedRevision(), create.name(), create.dimensionId(),
+                        create.x(), create.y(), create.z(), create.color(), create.type(),
+                        create.iconItemId(), create.markerLabel(), create.groupId()
+                    )
+                )
+            );
+        },
+        DeleteC2S.class, (message, peer, environment) -> {
+            final DeleteC2S delete = (DeleteC2S) message;
+            return MutationRequest.of(
+                delete.operationId(),
+                () -> environment.service().delete(
+                    actor(peer),
+                    new SharedWaypointService.DeleteRequest(
+                        delete.operationId(), delete.expectedRevision(), delete.id()
+                    )
+                )
+            );
+        },
+        UpdateC2S.class, (message, peer, environment) -> {
+            final UpdateC2S update = (UpdateC2S) message;
+            return MutationRequest.of(
+                update.operationId(),
+                () -> environment.service().update(
+                    actor(peer),
+                    new SharedWaypointService.UpdateRequest(
+                        update.operationId(), update.expectedRevision(), update.id(), update.name(),
+                        update.dimensionId(), update.x(), update.y(), update.z(), update.color(), update.type(),
+                        update.iconItemId(), update.markerLabel(), update.groupId(), update.groupSpecified()
+                    )
+                )
+            );
+        },
+        GroupCreateC2S.class, (message, peer, environment) -> {
+            final GroupCreateC2S groupCreate = (GroupCreateC2S) message;
+            return MutationRequest.of(
+                groupCreate.operationId(),
+                () -> environment.service().createGroup(
+                    actor(peer),
+                    new SharedWaypointService.GroupCreateRequest(
+                        groupCreate.operationId(), groupCreate.expectedRevision(), groupCreate.name()
+                    )
+                )
+            );
+        },
+        GroupRenameC2S.class, (message, peer, environment) -> {
+            final GroupRenameC2S groupRename = (GroupRenameC2S) message;
+            return MutationRequest.of(
+                groupRename.operationId(),
+                () -> environment.service().renameGroup(
+                    actor(peer),
+                    new SharedWaypointService.GroupRenameRequest(
+                        groupRename.operationId(), groupRename.expectedRevision(),
+                        groupRename.groupId(), groupRename.name()
+                    )
+                )
+            );
+        },
+        GroupDeleteC2S.class, (message, peer, environment) -> {
+            final GroupDeleteC2S groupDelete = (GroupDeleteC2S) message;
+            return MutationRequest.of(
+                groupDelete.operationId(),
+                () -> environment.service().deleteGroup(
+                    actor(peer),
+                    new SharedWaypointService.GroupDeleteRequest(
+                        groupDelete.operationId(), groupDelete.expectedRevision(), groupDelete.groupId()
+                    )
+                )
+            );
+        },
+        SetWaypointGroupC2S.class, (message, peer, environment) -> {
+            final SetWaypointGroupC2S setGroup = (SetWaypointGroupC2S) message;
+            return MutationRequest.of(
+                setGroup.operationId(),
+                () -> environment.service().setWaypointGroup(
+                    actor(peer),
+                    new SharedWaypointService.SetGroupRequest(
+                        setGroup.operationId(), setGroup.expectedRevision(),
+                        setGroup.waypointId(), setGroup.groupId()
+                    )
+                )
+            );
+        },
+        MoveBatchC2S.class, (message, peer, environment) -> {
+            final MoveBatchC2S moveBatch = (MoveBatchC2S) message;
+            return MutationRequest.of(
+                moveBatch.operationId(),
+                () -> environment.service().moveBatch(
+                    actor(peer),
+                    new SharedWaypointService.MoveBatchRequest(
+                        moveBatch.operationId(), moveBatch.expectedRevision(),
+                        moveBatch.entries().stream()
+                            .map(entry -> new SharedWaypointService.MoveBatchRequest.Entry(
+                                entry.waypointId(), entry.expectedWaypointRevision(), entry.groupId()
+                            ))
+                            .toList()
+                    )
+                )
+            );
+        },
+        LockC2S.class, (message, peer, environment) -> {
+            final LockC2S lock = (LockC2S) message;
+            return new MutationRequest(lock.operationId(), session -> Dispatch.direct(new ResultS2C(
+                lock.operationId(),
+                SharedWaypointProto.RESULT_STATUS_REJECTED,
+                SharedWaypointProto.RESULT_ERROR_INVALID_REQUEST
+            )));
+        }
+    );
 
     private final Map<UUID, Session> sessions = new LinkedHashMap<>();
     private final Clock clock;
@@ -158,149 +268,24 @@ public final class SharedWaypointSessionHandler {
         Objects.requireNonNull(environment, "environment");
 
         if (message instanceof final HelloC2S hello) {
-            final Session session = session(peer.id());
-            if (session == null || session.muted || !session.controlRequests.tryConsume(clock.millis())) {
-                return Dispatch.none();
-            }
-            session.subscribed = false;
-            session.compatible = hello.major() == SharedWaypointProto.PROTO_MAJOR && hello.minor() >= 0;
-            session.negotiatedMinor = hello.minor() < 0
-                ? 0
-                : Math.min(hello.minor(), SharedWaypointProto.PROTO_MINOR);
-            session.operator = peer.operator();
-            return Dispatch.direct(status(peer, environment, session.compatible, session.negotiatedMinor));
+            return handleHello(peer, hello, environment);
         }
-
         final Session session = sessions.get(peer.id());
         if (session == null || !session.compatible || session.muted) {
             return Dispatch.none();
         }
         if (message instanceof SubscribeC2S) {
-            // Snapshot construction is bounded independently from mutation throttling.
-            if (!session.controlRequests.tryConsume(clock.millis())) {
-                return Dispatch.none();
-            }
-            session.operator = peer.operator();
-            if (!environment.enabled()) {
-                session.subscribed = false;
-                return Dispatch.direct(status(peer, environment, true, session.negotiatedMinor));
-            }
-            session.subscribed = true;
-            final SharedWaypointStore.Snapshot snapshot = environment.service().snapshot();
-            return Dispatch.direct(new SnapshotS2C(
-                snapshot.revision(), peer.operator(), snapshot.waypoints(), snapshot.groups()
-            ));
+            return handleSubscribe(session, peer, environment);
         }
-        if (message instanceof final CreateC2S create) {
-            if (!environment.enabled()) {
-                return disabled(session, create.operationId(), peer, environment);
-            }
-            return mutation(session, environment.service().create(
-                actor(peer),
-                new SharedWaypointService.CreateRequest(
-                    create.operationId(), create.expectedRevision(), create.name(), create.dimensionId(),
-                    create.x(), create.y(), create.z(), create.color(), create.type(),
-                    create.iconItemId(), create.markerLabel(), create.groupId()
-                )
-            ));
+        final MutationDecoder decoder = MUTATIONS.get(message.getClass());
+        if (decoder == null) {
+            return Dispatch.none();
         }
-        if (message instanceof final DeleteC2S delete) {
-            if (!environment.enabled()) {
-                return disabled(session, delete.operationId(), peer, environment);
-            }
-            return mutation(session, environment.service().delete(
-                actor(peer),
-                new SharedWaypointService.DeleteRequest(
-                    delete.operationId(), delete.expectedRevision(), delete.id()
-                )
-            ));
+        final MutationRequest request = decoder.decode(message, peer, environment);
+        if (!environment.enabled()) {
+            return disabled(session, request.operationId(), peer, environment);
         }
-        if (message instanceof final UpdateC2S update) {
-            if (!environment.enabled()) {
-                return disabled(session, update.operationId(), peer, environment);
-            }
-            return mutation(session, environment.service().update(
-                actor(peer),
-                new SharedWaypointService.UpdateRequest(
-                    update.operationId(), update.expectedRevision(), update.id(), update.name(),
-                    update.dimensionId(), update.x(), update.y(), update.z(), update.color(), update.type(),
-                    update.iconItemId(), update.markerLabel(), update.groupId(), update.groupSpecified()
-                )
-            ));
-        }
-        if (message instanceof final GroupCreateC2S groupCreate) {
-            if (!environment.enabled()) {
-                return disabled(session, groupCreate.operationId(), peer, environment);
-            }
-            return mutation(session, environment.service().createGroup(
-                actor(peer),
-                new SharedWaypointService.GroupCreateRequest(
-                    groupCreate.operationId(), groupCreate.expectedRevision(), groupCreate.name()
-                )
-            ));
-        }
-        if (message instanceof final GroupRenameC2S groupRename) {
-            if (!environment.enabled()) {
-                return disabled(session, groupRename.operationId(), peer, environment);
-            }
-            return mutation(session, environment.service().renameGroup(
-                actor(peer),
-                new SharedWaypointService.GroupRenameRequest(
-                    groupRename.operationId(), groupRename.expectedRevision(),
-                    groupRename.groupId(), groupRename.name()
-                )
-            ));
-        }
-        if (message instanceof final GroupDeleteC2S groupDelete) {
-            if (!environment.enabled()) {
-                return disabled(session, groupDelete.operationId(), peer, environment);
-            }
-            return mutation(session, environment.service().deleteGroup(
-                actor(peer),
-                new SharedWaypointService.GroupDeleteRequest(
-                    groupDelete.operationId(), groupDelete.expectedRevision(), groupDelete.groupId()
-                )
-            ));
-        }
-        if (message instanceof final SetWaypointGroupC2S setGroup) {
-            if (!environment.enabled()) {
-                return disabled(session, setGroup.operationId(), peer, environment);
-            }
-            return mutation(session, environment.service().setWaypointGroup(
-                actor(peer),
-                new SharedWaypointService.SetGroupRequest(
-                    setGroup.operationId(), setGroup.expectedRevision(),
-                    setGroup.waypointId(), setGroup.groupId()
-                )
-            ));
-        }
-        if (message instanceof final MoveBatchC2S moveBatch) {
-            if (!environment.enabled()) {
-                return disabled(session, moveBatch.operationId(), peer, environment);
-            }
-            return mutation(session, environment.service().moveBatch(
-                actor(peer),
-                new SharedWaypointService.MoveBatchRequest(
-                    moveBatch.operationId(), moveBatch.expectedRevision(),
-                    moveBatch.entries().stream()
-                        .map(entry -> new SharedWaypointService.MoveBatchRequest.Entry(
-                            entry.waypointId(), entry.expectedWaypointRevision(), entry.groupId()
-                        ))
-                        .toList()
-                )
-            ));
-        }
-        if (message instanceof final LockC2S lock) {
-            if (!environment.enabled()) {
-                return disabled(session, lock.operationId(), peer, environment);
-            }
-            return Dispatch.direct(new ResultS2C(
-                lock.operationId(),
-                SharedWaypointProto.RESULT_STATUS_REJECTED,
-                SharedWaypointProto.RESULT_ERROR_INVALID_REQUEST
-            ));
-        }
-        return Dispatch.none();
+        return request.enabledReply().apply(session);
     }
 
     /** Saturating strike accounting; no untrusted packet can grow state beyond the session cap. */
@@ -382,7 +367,7 @@ public final class SharedWaypointSessionHandler {
         final int negotiatedMinor = session != null && session.compatible
             ? session.negotiatedMinor
             : SharedWaypointProto.PROTO_MINOR;
-        return status(peer, environment, true, negotiatedMinor);
+        return buildStatus(peer, environment, true, negotiatedMinor);
     }
 
     private Session session(final UUID playerId) {
@@ -398,7 +383,7 @@ public final class SharedWaypointSessionHandler {
         return created;
     }
 
-    private static StatusS2C status(
+    private static StatusS2C buildStatus(
         final Peer peer,
         final Environment environment,
         final boolean supported,
@@ -417,6 +402,43 @@ public final class SharedWaypointSessionHandler {
             environment.service() != null
                 && environment.service().accessPolicy() == SharedWaypointService.AccessPolicy.OWNER_MANAGED
         );
+    }
+
+    /** Hello stage: the only message that creates a session, and where the wire minor is negotiated. */
+    private Dispatch handleHello(final Peer peer, final HelloC2S hello, final Environment environment) {
+        final Session session = session(peer.id());
+        if (session == null || session.muted || !session.controlRequests.tryConsume(clock.millis())) {
+            return Dispatch.none();
+        }
+        session.subscribed = false;
+        session.compatible = hello.major() == SharedWaypointProto.PROTO_MAJOR && hello.minor() >= 0;
+        session.negotiatedMinor = hello.minor() < 0
+            ? 0
+            : Math.min(hello.minor(), SharedWaypointProto.PROTO_MINOR);
+        session.operator = peer.operator();
+        return Dispatch.direct(buildStatus(peer, environment, session.compatible, session.negotiatedMinor));
+    }
+
+    /** Subscribe stage: a snapshot while enabled, otherwise an unsubscribed status reply. */
+    private Dispatch handleSubscribe(
+        final Session session,
+        final Peer peer,
+        final Environment environment
+    ) {
+        // Snapshot construction is bounded independently from mutation throttling.
+        if (!session.controlRequests.tryConsume(clock.millis())) {
+            return Dispatch.none();
+        }
+        session.operator = peer.operator();
+        if (!environment.enabled()) {
+            session.subscribed = false;
+            return Dispatch.direct(buildStatus(peer, environment, true, session.negotiatedMinor));
+        }
+        session.subscribed = true;
+        final SharedWaypointStore.Snapshot snapshot = environment.service().snapshot();
+        return Dispatch.direct(new SnapshotS2C(
+            snapshot.revision(), peer.operator(), snapshot.waypoints(), snapshot.groups()
+        ));
     }
 
     private Dispatch disabled(
@@ -440,7 +462,7 @@ public final class SharedWaypointSessionHandler {
                     SharedWaypointProto.RESULT_STATUS_REJECTED,
                     SharedWaypointProto.RESULT_ERROR_DISABLED
                 ),
-                status(peer, environment, true, session.negotiatedMinor)
+                buildStatus(peer, environment, true, session.negotiatedMinor)
             ),
             null
         );
@@ -456,60 +478,16 @@ public final class SharedWaypointSessionHandler {
     ) {
         final ResultS2C result = new ResultS2C(
             mutation.operationId(),
-            statusCode(mutation.status()),
-            errorCode(mutation.error(), session.negotiatedMinor)
+            SharedWaypointWire.statusCode(mutation.status()),
+            SharedWaypointWire.errorCode(mutation.error(), session.negotiatedMinor)
         );
-        return new Dispatch(List.of(result), deltaMessages(mutation));
+        return new Dispatch(List.of(result), SharedWaypointWire.deltaMessages(mutation));
     }
 
-    /** Converts an applied service mutation into the deltas sent to subscribed modded clients. */
+    /** Kept for the Fabric and Paper adapters; the mapping itself lives in {@link SharedWaypointWire}. */
     public static List<SharedWaypointMessage> deltaMessages(
         final SharedWaypointService.MutationResult mutation
     ) {
-        Objects.requireNonNull(mutation, "mutation");
-        if (!mutation.applied() || mutation.replayed()) {
-            return List.of();
-        }
-        final List<SharedWaypointMessage> messages = new ArrayList<>(mutation.deltas().size());
-        for (final SharedWaypointStore.Delta delta : mutation.deltas()) {
-            final SharedWaypointMessage message = switch (delta.kind()) {
-                case UPSERT -> new UpsertS2C(delta.revision(), delta.waypoint());
-                case REMOVE -> new RemoveS2C(delta.revision(), delta.removedId());
-                case GROUP_UPSERT -> new GroupUpsertS2C(delta.revision(), delta.group());
-                case GROUP_REMOVE -> new GroupRemoveS2C(delta.revision(), delta.removedGroupId());
-                case NOOP -> null;
-            };
-            if (message != null) {
-                messages.add(message);
-            }
-        }
-        return messages;
-    }
-
-    static int statusCode(final SharedWaypointService.MutationStatus status) {
-        return switch (status) {
-            case APPLIED -> SharedWaypointProto.RESULT_STATUS_APPLIED;
-            case REJECTED -> SharedWaypointProto.RESULT_STATUS_REJECTED;
-        };
-    }
-
-    static int errorCode(final SharedWaypointService.MutationError error, final int negotiatedMinor) {
-        return switch (error) {
-            case NONE -> SharedWaypointProto.RESULT_ERROR_NONE;
-            case INVALID_REQUEST -> SharedWaypointProto.RESULT_ERROR_INVALID_REQUEST;
-            case REVISION_CONFLICT -> SharedWaypointProto.RESULT_ERROR_REVISION_CONFLICT;
-            case NOT_FOUND -> SharedWaypointProto.RESULT_ERROR_NOT_FOUND;
-            case FORBIDDEN -> SharedWaypointProto.RESULT_ERROR_FORBIDDEN;
-            case WORLD_QUOTA_EXCEEDED -> SharedWaypointProto.RESULT_ERROR_WORLD_QUOTA_EXCEEDED;
-            case PLAYER_QUOTA_EXCEEDED -> SharedWaypointProto.RESULT_ERROR_PLAYER_QUOTA_EXCEEDED;
-            case RATE_LIMITED -> SharedWaypointProto.RESULT_ERROR_RATE_LIMITED;
-            case DUPLICATE_LOCATION -> negotiatedMinor >= 1
-                ? SharedWaypointProto.RESULT_ERROR_DUPLICATE_LOCATION
-                : SharedWaypointProto.RESULT_ERROR_INVALID_REQUEST;
-            case PERSISTENCE_FAILED -> SharedWaypointProto.RESULT_ERROR_PERSISTENCE_FAILED;
-            case ID_GENERATION_FAILED -> SharedWaypointProto.RESULT_ERROR_ID_GENERATION_FAILED;
-            // No dedicated wire code for the group quota; the world quota is the closest stable error.
-            case GROUP_QUOTA_EXCEEDED -> SharedWaypointProto.RESULT_ERROR_WORLD_QUOTA_EXCEEDED;
-        };
+        return SharedWaypointWire.deltaMessages(mutation);
     }
 }
