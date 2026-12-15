@@ -27,9 +27,9 @@ class WebSurfaceCacheTest {
         //#endif
         var dispatcher = new com.mojang.brigadier.CommandDispatcher<ServerCommandSource>();
         var root = com.mojang.brigadier.builder.LiteralArgumentBuilder.<ServerCommandSource>literal("confluxmap");
-        //#if MC==11802 || MC==12001 || MC==12109 || MC==12111
-        // These named jars need Fabric access changes to initialise the example dimension registry.
+        // The named jars listed below need Fabric access changes to initialise the example dimension registry.
         // Use the vanilla ID reader here. The actual dimension lookup needs a running server.
+        //#if MC==11802 || MC==12001 || MC==12109 || MC==12111
         //$$ com.mojang.brigadier.arguments.ArgumentType<net.minecraft.util.Identifier> id =
         //$$     net.minecraft.util.Identifier::fromCommandInput;
         //$$ root.then(WebSurfaceCommands.node(null, id));

@@ -120,7 +120,12 @@ final class MapExportSelectionController {
         exportSelection.reset();
         this.screen.mapPointerPress = false;
         this.screen.annotations.cancelPointer();
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), this.screen);
+        // Replacing the map with itself would call removed() and release the active view.
+        if (returnsToForm) {
+            MinecraftAccess.setScreen(MinecraftClient.getInstance(), screen);
+        } else {
+            rebuildExportSelectionControls();
+        }
     }
 
     MapExportRequest createExportRequest(
