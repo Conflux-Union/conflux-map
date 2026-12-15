@@ -221,49 +221,13 @@ public final class ChunkCaptureService {
      * tint honest without requiring a second capture.
      */
     private DirtyChunkSet.Readiness captureReadiness(final int chunkX, final int chunkZ) {
-        return captureReadiness(
+        return CapturePlanning.captureReadiness(
             chunkX,
             chunkZ,
             localCaptureViewport,
             this::isChunkLoaded,
-            needsTintNeighbors(MinecraftAccess.biomeBlendRadius(client))
+            CapturePlanning.needsTintNeighbors(MinecraftAccess.biomeBlendRadius(client))
         );
-    }
-
-    static DirtyChunkSet.Readiness captureReadiness(
-        final int chunkX,
-        final int chunkZ,
-        final ChunkViewport expectedViewport,
-        final DirtyChunkSet.ChunkPredicate loaded,
-        final boolean needsTintNeighbors
-    ) {
-        if (!loaded.test(chunkX, chunkZ)) {
-            return DirtyChunkSet.Readiness.MISSING;
-        }
-        if (!needsTintNeighbors) {
-            return DirtyChunkSet.Readiness.READY;
-        }
-        for (int dz = -1; dz <= 1; dz++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                if (dx == 0 && dz == 0) {
-                    continue;
-                }
-                final int neighborX = chunkX + dx;
-                final int neighborZ = chunkZ + dz;
-                if (!loaded.test(neighborX, neighborZ)
-                    && (expectedViewport == null
-                    || expectedViewport.contains(neighborX, neighborZ))) {
-                    return expectedViewport == null
-                        ? DirtyChunkSet.Readiness.WAITING
-                        : DirtyChunkSet.Readiness.AWAITING_NEIGHBORS;
-                }
-            }
-        }
-        return DirtyChunkSet.Readiness.READY;
-    }
-
-    static boolean needsTintNeighbors(final int biomeBlendRadius) {
-        return biomeBlendRadius > 0;
     }
 
     private boolean isChunkLoaded(final int chunkX, final int chunkZ) {
@@ -352,13 +316,13 @@ public final class ChunkCaptureService {
             // A real layer change needs background coverage for its new store. A player-relative
             // pivot change is handled by visibleRefresh; reseeding the entire server distance on
             // every two-block Y movement wastes thousands of off-screen snapshots.
-            if (shouldReseedBackground(lastDecision, decision)) {
+            if (CapturePlanning.shouldReseedBackground(lastDecision, decision)) {
                 reseedViewport(viewpointChunkX, viewpointChunkZ);
             }
             lastDecision = decision;
         }
         final MapLayer previousWorkerLayer = workerLayer;
-        if (isWorkerFloorLayer(decision.layer())) {
+        if (CapturePlanning.isWorkerFloorLayer(decision.layer())) {
             workerLayer = decision.layer();
             terrainWorker.updatePivot(decision.pivotY());
         } else {
@@ -371,11 +335,13 @@ public final class ChunkCaptureService {
         terrainWorker.resolveMaterialRequests();
 
         final int worldTopY = client.world.getTopY();
-        final List<LayerSelector.Decision> backgroundPlan = capturePlan(decision, worldTopY);
+        final List<LayerSelector.Decision> backgroundPlan = CapturePlanning.capturePlan(
+            decision, worldTopY
+        );
         final int backgroundChunkBudget = Math.max(
             1, config.snapshotBudgetPerTick / backgroundPlan.size()
         );
-        final ChunkViewport visible = visibleCaptureViewport(
+        final ChunkViewport visible = CapturePlanning.visibleCaptureViewport(
             minimapViewport, localCaptureViewport
         );
         if (workerLayer != null) {
@@ -404,7 +370,7 @@ public final class ChunkCaptureService {
         final int finishedResults = finishWorkerResults(captured, token, tickBudget);
         int visibleAttempts = 0;
         if (visibleBatch != null) {
-            final List<LayerSelector.Decision> visiblePlan = visibleCapturePlan(
+            final List<LayerSelector.Decision> visiblePlan = CapturePlanning.visibleCapturePlan(
                 new LayerSelector.Decision(visibleBatch.layer(), visibleBatch.pivotY())
             );
             for (final long[] chunk : visibleBatch.chunks()) {
@@ -415,7 +381,7 @@ public final class ChunkCaptureService {
                 visibleAttempts += visiblePlan.size();
                 if (!captureChunk(captured, chunk, visiblePlan, token)) {
                     visibleRefresh.markDirty((int) chunk[0], (int) chunk[1]);
-                } else if (!hasSecondaryLayer(visibleBatch.layer())) {
+                } else if (!CapturePlanning.hasSecondaryLayer(visibleBatch.layer())) {
                     dirtyChunks.discard((int) chunk[0], (int) chunk[1]);
                 }
             }
@@ -437,7 +403,7 @@ public final class ChunkCaptureService {
                 this::captureReadiness
             );
             for (final long[] chunk : background) {
-                final List<LayerSelector.Decision> chunkPlan = backgroundCapturePlan(
+                final List<LayerSelector.Decision> chunkPlan = CapturePlanning.backgroundCapturePlan(
                     decision,
                     worldTopY,
                     visible != null && visible.contains((int) chunk[0], (int) chunk[1])
@@ -472,7 +438,7 @@ public final class ChunkCaptureService {
         EncodedChunk encoded = null;
         boolean primeTerrain = false;
         for (final LayerSelector.Decision decision : plan) {
-            if (isWorkerFloorLayer(decision.layer())) {
+            if (CapturePlanning.isWorkerFloorLayer(decision.layer())) {
                 if (terrainWorker.hasFreshChunk((int) chunk[0], (int) chunk[1])) {
                     accepted++;
                     continue;
@@ -540,98 +506,10 @@ public final class ChunkCaptureService {
         return attempts;
     }
 
-    private static boolean isWorkerFloorLayer(final MapLayer layer) {
-        return layer.type() == MapLayer.Type.CAVE_AUTO
-            || layer.type() == MapLayer.Type.CAVE_SLICE
-            || layer.type() == MapLayer.Type.NETHER_CURRENT
-            || layer.type() == MapLayer.Type.NETHER_SLICE;
-    }
-
-    private static boolean hasSecondaryLayer(final MapLayer layer) {
-        return layer.type().isNetherFloor();
-    }
-
     private int captureViewDistance() {
-        return captureViewDistance(
+        return CapturePlanning.captureViewDistance(
             MinecraftAccess.viewDistance(client), serverViewDistance.getAsInt()
         );
-    }
-
-    static int captureViewDistance(
-        final int clientViewDistance, final int advertisedServerViewDistance
-    ) {
-        return advertisedServerViewDistance >= 0
-            ? advertisedServerViewDistance : clientViewDistance;
-    }
-
-    /**
-     * Limits visible capture work to the server send-distance square plus its loaded guard ring.
-     * At the largest minimap size/zoom the screen can cover thousands of chunks, while only this
-     * intersection can exist in {@link ClientWorld}; queueing the rest makes every tick sort
-     * coordinates that the snapshot factory can only reject.
-     */
-    static ChunkViewport visibleCaptureViewport(
-        final ChunkViewport visible, final ChunkViewport localAuthority
-    ) {
-        if (visible == null || localAuthority == null) {
-            return null;
-        }
-        final int minChunkX = Math.max(
-            visible.minChunkX(), Math.subtractExact(localAuthority.minChunkX(), 1)
-        );
-        final int maxChunkX = Math.min(
-            visible.maxChunkX(), Math.addExact(localAuthority.maxChunkX(), 1)
-        );
-        final int minChunkZ = Math.max(
-            visible.minChunkZ(), Math.subtractExact(localAuthority.minChunkZ(), 1)
-        );
-        final int maxChunkZ = Math.min(
-            visible.maxChunkZ(), Math.addExact(localAuthority.maxChunkZ(), 1)
-        );
-        return minChunkX > maxChunkX || minChunkZ > maxChunkZ
-            ? null
-            : new ChunkViewport(minChunkX, maxChunkX, minChunkZ, maxChunkZ);
-    }
-
-    /**
-     * A below-roof Nether player still needs the persistent roof surface for the fullscreen map.
-     * Divide the per-tick chunk batch by this plan's size so normal budgets remain bounded. A
-     * configured budget of one deliberately captures one chunk in both layers, making progress on
-     * the visible cave and the persistent roof instead of starving either one.
-     */
-    static List<LayerSelector.Decision> capturePlan(
-        final LayerSelector.Decision selected,
-        final int worldTopY
-    ) {
-        if (selected.layer().type().isNetherFloor()) {
-            return List.of(
-                selected,
-                new LayerSelector.Decision(MapLayer.NETHER_CEILING, worldTopY - 1)
-            );
-        }
-        return List.of(selected);
-    }
-
-    static boolean shouldReseedBackground(
-        final LayerSelector.Decision previous,
-        final LayerSelector.Decision current
-    ) {
-        return previous == null || !previous.layer().equals(current.layer());
-    }
-
-    static List<LayerSelector.Decision> visibleCapturePlan(
-        final LayerSelector.Decision selected
-    ) {
-        return List.of(selected);
-    }
-
-    static List<LayerSelector.Decision> backgroundCapturePlan(
-        final LayerSelector.Decision selected,
-        final int worldTopY,
-        final boolean visibleChunk
-    ) {
-        final List<LayerSelector.Decision> plan = capturePlan(selected, worldTopY);
-        return visibleChunk && plan.size() > 1 ? plan.subList(1, plan.size()) : plan;
     }
 
     private void storeSnapshots(final List<CapturedSnapshot> captured) {

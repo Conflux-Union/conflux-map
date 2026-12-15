@@ -12,11 +12,11 @@ import org.junit.jupiter.api.Test;
 class ChunkCaptureLayerPlanTest {
     @Test
     void playerHeightChangeDoesNotReseedTheWholeServerViewDistance() {
-        assertFalse(ChunkCaptureService.shouldReseedBackground(
+        assertFalse(CapturePlanning.shouldReseedBackground(
             new LayerSelector.Decision(MapLayer.CAVE_AUTO, 32),
             new LayerSelector.Decision(MapLayer.CAVE_AUTO, 34)
         ));
-        assertFalse(ChunkCaptureService.shouldReseedBackground(
+        assertFalse(CapturePlanning.shouldReseedBackground(
             new LayerSelector.Decision(MapLayer.NETHER_CURRENT, 64),
             new LayerSelector.Decision(MapLayer.NETHER_CURRENT, 66)
         ));
@@ -24,7 +24,7 @@ class ChunkCaptureLayerPlanTest {
 
     @Test
     void changingLayerStillSeedsBackgroundCoverage() {
-        assertTrue(ChunkCaptureService.shouldReseedBackground(
+        assertTrue(CapturePlanning.shouldReseedBackground(
             new LayerSelector.Decision(MapLayer.SURFACE, 0),
             new LayerSelector.Decision(MapLayer.CAVE_AUTO, 32)
         ));
@@ -36,14 +36,14 @@ class ChunkCaptureLayerPlanTest {
             MapLayer.NETHER_CURRENT, 64
         );
 
-        assertEquals(List.of(selected), ChunkCaptureService.visibleCapturePlan(selected));
+        assertEquals(List.of(selected), CapturePlanning.visibleCapturePlan(selected));
     }
 
     @Test
     void visibleNetherChunkKeepsItsRoofCaptureAsBackgroundWork() {
         assertEquals(
             List.of(new LayerSelector.Decision(MapLayer.NETHER_CEILING, 127)),
-            ChunkCaptureService.backgroundCapturePlan(
+            CapturePlanning.backgroundCapturePlan(
                 new LayerSelector.Decision(MapLayer.NETHER_CURRENT, 64), 128, true
             )
         );
@@ -56,7 +56,7 @@ class ChunkCaptureLayerPlanTest {
                 new LayerSelector.Decision(MapLayer.NETHER_CURRENT, 64),
                 new LayerSelector.Decision(MapLayer.NETHER_CEILING, 127)
             ),
-            ChunkCaptureService.capturePlan(
+            CapturePlanning.capturePlan(
                 new LayerSelector.Decision(MapLayer.NETHER_CURRENT, 64), 128
             )
         );
@@ -65,6 +65,6 @@ class ChunkCaptureLayerPlanTest {
     @Test
     void anAlreadySelectedPersistentSurfaceIsCapturedOnlyOnce() {
         final LayerSelector.Decision surface = new LayerSelector.Decision(MapLayer.SURFACE, 0);
-        assertEquals(List.of(surface), ChunkCaptureService.capturePlan(surface, 320));
+        assertEquals(List.of(surface), CapturePlanning.capturePlan(surface, 320));
     }
 }

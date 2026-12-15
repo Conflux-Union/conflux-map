@@ -14,25 +14,25 @@ import org.junit.jupiter.api.Test;
 class ChunkCaptureViewDistanceTest {
     @Test
     void tintNeighborsAreOnlyRequiredWhenBiomeBlendIsEnabled() {
-        assertFalse(ChunkCaptureService.needsTintNeighbors(0));
-        assertTrue(ChunkCaptureService.needsTintNeighbors(1));
+        assertFalse(CapturePlanning.needsTintNeighbors(0));
+        assertTrue(CapturePlanning.needsTintNeighbors(1));
     }
 
     @Test
     void advertisedServerDistanceOverridesSmallerClientSetting() {
-        assertEquals(12, ChunkCaptureService.captureViewDistance(4, 12));
+        assertEquals(12, CapturePlanning.captureViewDistance(4, 12));
     }
 
     @Test
     void clientSettingIsUsedOnlyWhenTheServerDidNotAdvertiseItsDistance() {
-        assertEquals(4, ChunkCaptureService.captureViewDistance(4, -1));
+        assertEquals(4, CapturePlanning.captureViewDistance(4, -1));
     }
 
     @Test
     void maximumMinimapRangeIsClippedToTheCaptureableArea() {
         assertEquals(
             ChunkViewport.centered(0, 0, 13),
-            ChunkCaptureService.visibleCaptureViewport(
+            CapturePlanning.visibleCaptureViewport(
                 ChunkViewport.centered(0, 0, 32),
                 ChunkViewport.centered(0, 0, 12)
             )
@@ -43,7 +43,7 @@ class ChunkCaptureViewDistanceTest {
     void remoteMinimapViewportWithNoLoadedOverlapSchedulesNothing() {
         assertEquals(
             null,
-            ChunkCaptureService.visibleCaptureViewport(
+            CapturePlanning.visibleCaptureViewport(
                 ChunkViewport.centered(100, 100, 2),
                 ChunkViewport.centered(0, 0, 12)
             )
@@ -56,7 +56,7 @@ class ChunkCaptureViewDistanceTest {
 
         assertEquals(
             Readiness.AWAITING_NEIGHBORS,
-            ChunkCaptureService.captureReadiness(
+            CapturePlanning.captureReadiness(
                 0, 0, ChunkViewport.centered(0, 0, 1),
                 (x, z) -> loaded.contains(x + "," + z), true
             )
@@ -69,7 +69,7 @@ class ChunkCaptureViewDistanceTest {
 
         assertEquals(
             Readiness.READY,
-            ChunkCaptureService.captureReadiness(
+            CapturePlanning.captureReadiness(
                 0, 0, ChunkViewport.centered(0, 0, 0),
                 (x, z) -> loaded.contains(x + "," + z), true
             )
@@ -91,7 +91,7 @@ class ChunkCaptureViewDistanceTest {
                 8,
                 0,
                 0,
-                (x, z) -> ChunkCaptureService.captureReadiness(
+                (x, z) -> CapturePlanning.captureReadiness(
                     x, z, expected, (nx, nz) -> loaded.contains(nx + "," + nz), true
                 )
             );
