@@ -308,7 +308,7 @@ jobs:
           ./gradlew --stop
           find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Save unified Gradle cache
-        if: success() && contains(matrix.shard, needs.Get-Versions.outputs.latest) && steps.gradle-cache.outputs.cache-matched-key == ''
+        if: success() && contains(matrix.shard, needs.Get-Versions.outputs.latest) && (steps.gradle-cache.outputs.cache-matched-key == '' || !startsWith(steps.gradle-cache.outputs.cache-matched-key, format('{0}-gradle-unified-v2-{1}', runner.os, hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**'))))
         uses: actions/cache/save@v5
         with:
           path: |
