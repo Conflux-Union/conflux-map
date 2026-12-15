@@ -98,9 +98,9 @@ public final class ConfigScreen extends ConfluxScreen {
     private final ManualSeedService manualSeedService;
     private final UiResourceTheme uiTheme;
     private final ConfigRows rows;
-
     Category category = Category.MINIMAP;
     int rowWidth = MAX_ROW_WIDTH;
+    private ConfigTabLayout measuredTabs;
     /** Shared row scrolling: the offset, the wheel test and the scrollbar. */
     final RowScrollPane pane = new RowScrollPane(ROW_HEIGHT);
     private int contentHeight;
@@ -137,6 +137,7 @@ public final class ConfigScreen extends ConfluxScreen {
     public ConfigScreen(final Screen parent) {
         super(Texts.translatable("confluxmap.screen.config.title"));
         this.parent = parent;
+        if (parent instanceof FullscreenMapScreen && FullscreenMapScreen.supportsRelief()) category = Category.MAP;
         final ConfluxMapClient app = ConfluxMapClient.get();
         this.config = app.config();
         this.configIo = app.configIo();
@@ -164,6 +165,14 @@ public final class ConfigScreen extends ConfluxScreen {
     @Override
     protected void init() {
         rowWidth = Math.min(MAX_ROW_WIDTH, width - MARGIN * 2);
+        if (FullscreenMapScreen.supportsRelief()) {
+            int widest = 0;
+            for (Category tab : Category.values()) {
+                widest = Math.max(widest, this.textRenderer.getWidth(tabLabel(tab, true)));
+            }
+            measuredTabs = ConfigTabLayout.fit(width, Category.values().length, MARGIN,
+                TAB_GAP, TAB_Y, TAB_HEIGHT, widest + 2 * TAB_GAP);
+        }
         pane.scrollOffset(0);
         manualSeedAvailable = manualSeedService.available();
         // Arm for a real open only: a resize re-init lands on a settled reveal, and a
@@ -171,6 +180,23 @@ public final class ConfigScreen extends ConfluxScreen {
         // may re-stagger the rows — those fade with the screen like every other widget.
         rowFadeArmed = config.uiTransitionsEnabled && revealOpening();
         rebuild();
+    }
+
+    @Override
+    //#if MC>=12109
+    //$$ public boolean mouseClicked(final net.minecraft.client.gui.Click click, final boolean doubledClick) {
+    //$$     if (handleSettingClick(click.x(), click.y(), click.button())) return true;
+    //$$     return super.mouseClicked(click, doubledClick);
+    //$$ }
+    //#else
+    public boolean mouseClicked(final double x, final double y, final int button) {
+        if (handleSettingClick(x, y, button)) return true;
+        return super.mouseClicked(x, y, button);
+    }
+    //#endif
+
+    private boolean handleSettingClick(final double x, final double y, final int button) {
+        return isClosing() || tabSwitch.phase() == TabSwitchFlow.Phase.RETIRING || rows.clickSetting(x, y, button);
     }
 
     @Override
@@ -420,6 +446,7 @@ public final class ConfigScreen extends ConfluxScreen {
     }
 
     private ConfigTabLayout tabLayout() {
+        if (measuredTabs != null) return measuredTabs;
         return ConfigTabLayout.fit(
             width, Category.values().length, MARGIN, TAB_GAP, TAB_Y, TAB_HEIGHT
         );
@@ -457,6 +484,7 @@ public final class ConfigScreen extends ConfluxScreen {
     /** Swaps the rows in place: the transitions-off path and the pre-transition behavior. */
     private void switchTo(final Category c) {
         category = c;
+        if (c == Category.SERVER) WebMapClient.refreshServerConfig();
         pane.scrollOffset(0);
         rebuild();
     }

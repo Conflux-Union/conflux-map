@@ -37,6 +37,111 @@ class ConfigIoTest {
     }
 
     @Test
+    void oldMapBindingsAreOnlyKeptUntilTheControlsImportThem(@TempDir final Path tmp) throws IOException {
+        var file = tmp.resolve("config.json");
+        var io = new ConfigIo(file, LOGGER);
+        Files.writeString(file, "{\"mapHotkeys\":{\"turnLeft\":\"key.keyboard.t\"}}");
+        var cfg = io.load().copy();
+        assertEquals("key.keyboard.t", cfg.legacyMapHotkeys.get("turnLeft"));
+        cfg.legacyMapHotkeys = null;
+        io.save(cfg);
+        assertFalse(Files.readString(file).contains("mapHotkeys"));
+        Files.writeString(file, "{\"mapHotkeys\":{}}");
+        io.save(io.load());
+        assertFalse(Files.readString(file).contains("mapHotkeys"));
+    }
+
+    @Test
+    void oldQualityFlagsMigrateOnce(@TempDir final Path tmp) throws IOException {
+        var file = tmp.resolve("config.json");
+        var io = new ConfigIo(file, LOGGER);
+        for (boolean fancy : new boolean[]{true, false}) {
+            for (String flag : new String[]{"reliefBalanced", "reliefLightweight"}) {
+                Files.writeString(file, "{\"reliefFancy\":" + fancy + ",\"" + flag
+                    + "\":true,\"minimapLightRotation\":false}");
+                var cfg = io.load();
+                assertEquals(ConfluxConfig.ReliefQuality.LOW, cfg.reliefQuality);
+                assertEquals(fancy ? ConfluxConfig.ReliefQuality.HIGH : ConfluxConfig.ReliefQuality.MEDIUM,
+                    cfg.minimapReliefQuality);
+                assertFalse(Files.readString(file).contains(flag));
+            }
+            Files.writeString(file, "{\"reliefFancy\":" + fancy + ",\"minimapLightRotation\":true}");
+            var cfg = io.load();
+            assertEquals(fancy ? ConfluxConfig.ReliefQuality.HIGH : ConfluxConfig.ReliefQuality.MEDIUM, cfg.reliefQuality);
+            assertEquals(ConfluxConfig.ReliefQuality.LOW, cfg.minimapReliefQuality);
+        }
+    }
+
+    @Test
+    void reliefSettingsUpgradeCopyAndRoundTrip(@TempDir final Path tmp) throws IOException {
+        var file = tmp.resolve("config.json");
+        Files.writeString(file, "{}");
+        var io = new ConfigIo(file, LOGGER);
+        var config = io.load();
+        assertTrue(config.reliefAutoRange && config.reliefOutlines && config.reliefRoundedFog);
+        assertTrue(config.reliefFillFromSave);
+        assertEquals(ConfluxConfig.ReliefQuality.LOW, config.reliefQuality);
+        assertEquals(ConfluxConfig.ReliefQuality.LOW, config.minimapReliefQuality);
+        assertEquals(0xFF66CCFF, config.regionBorder());
+        assertEquals(0x303399FF, config.regionFill());
+        config.minimapReliefQuality = ConfluxConfig.ReliefQuality.HIGH;
+        config.regionBorderColor = 0xFFE42819;
+        config.regionFillColor = 0xFF008855;
+        assertTrue(config.reliefSaveNorth);
+        assertFalse(config.reliefSaveEast || config.reliefSaveSouth || config.reliefSaveWest);
+        config.reliefSaveNorth = false;
+        config.reliefSaveEast = config.reliefSaveWest = true;
+        assertFalse(config.reliefDefaultView);
+        assertTrue(config.minimapFollowRelief);
+        assertFalse(config.minimapRelief);
+        assertEquals(12, config.reliefRadius);
+
+        config.reliefDefaultView = true;
+        config.minimapFollowRelief = false;
+        config.minimapRelief = true;
+        config.reliefAutoRange = false;
+        config.reliefFillFromSave = false;
+        assertTrue(config.reliefGpuBaking && config.reliefFog);
+        assertTrue(config.reliefRotationLighting);
+        config.reliefRotationLighting = false;
+        assertFalse(config.reliefCaves || config.reliefFogOfWar);
+        config.reliefCaves = true;
+        config.reliefFogOfWar = true;
+        config.reliefGpuBaking = false;
+        config.reliefFog = false;
+        config.reliefQuality = ConfluxConfig.ReliefQuality.MEDIUM;
+        config.reliefOutlines = false;
+        config.reliefRoundedFog = false;
+        config.reliefRadius = 18;
+        io.save(config.copy());
+        var saved = io.load();
+        assertTrue(saved.reliefDefaultView);
+        assertFalse(saved.minimapFollowRelief);
+        assertTrue(saved.minimapRelief);
+        assertFalse(saved.reliefAutoRange);
+        assertFalse(saved.reliefFillFromSave);
+        assertEquals(ConfluxConfig.ReliefQuality.HIGH, saved.minimapReliefQuality);
+        assertEquals(0xFFE42819, saved.regionBorder());
+        assertEquals(0x30008855, saved.regionFill());
+        assertFalse(saved.reliefSaveNorth || saved.reliefSaveSouth);
+        assertTrue(saved.reliefSaveEast && saved.reliefSaveWest);
+        assertTrue(saved.reliefCaves && saved.reliefFogOfWar);
+        assertFalse(saved.reliefGpuBaking || saved.reliefFog);
+        assertFalse(saved.reliefRotationLighting);
+        assertEquals(ConfluxConfig.ReliefQuality.MEDIUM, saved.reliefQuality);
+        assertFalse(saved.reliefOutlines);
+        assertFalse(saved.reliefRoundedFog);
+        assertEquals(18, saved.reliefRadius);
+
+        config.reliefRadius = Integer.MAX_VALUE;
+        io.save(config);
+        assertEquals(24, io.load().reliefRadius);
+        config.reliefRadius = Integer.MIN_VALUE;
+        io.save(config);
+        assertEquals(4, io.load().reliefRadius);
+    }
+
+    @Test
     void predictionBackendDefaultsToAutoAndRoundTrips(@TempDir final Path tmp)
         throws IOException {
         final Path file = tmp.resolve("config.json");

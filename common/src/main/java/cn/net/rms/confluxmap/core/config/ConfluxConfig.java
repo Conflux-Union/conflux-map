@@ -30,6 +30,8 @@ public final class ConfluxConfig {
     public static final int MIN_FULLSCREEN_MIN_ZOOM_LIMIT_PERCENT = 80;
     public static final int MAX_FULLSCREEN_ZOOM_LIMIT_PERCENT = 200;
     public static final int DEFAULT_FULLSCREEN_ZOOM_LIMIT_PERCENT = 100;
+    public static final int MIN_RELIEF_RADIUS = 4;
+    public static final int MAX_RELIEF_RADIUS = 24;
     public static final double ORIGINAL_FULLSCREEN_MIN_ZOOM = 0.015625;
     public static final double ORIGINAL_FULLSCREEN_MAX_ZOOM = 8.0;
     public static final int MIN_MINIMAP_BACKGROUND_OPACITY = 0;
@@ -312,6 +314,35 @@ public final class ConfluxConfig {
     public int fullscreenMinZoomPercent = DEFAULT_FULLSCREEN_ZOOM_LIMIT_PERCENT;
     public int fullscreenMaxZoomPercent = DEFAULT_FULLSCREEN_ZOOM_LIMIT_PERCENT;
     public boolean fullscreenLoadedRangeVisible = false;
+    /** Only retained until the vanilla controls have loaded and can import old 26.3 bindings. */
+    @com.google.gson.annotations.SerializedName("mapHotkeys")
+    public Map<String, String> legacyMapHotkeys;
+    public boolean reliefDefaultView = false;
+    public boolean minimapFollowRelief = true;
+    public boolean minimapRelief = false;
+    public enum ReliefQuality { HIGH, MEDIUM, LOW }
+    public ReliefQuality minimapReliefQuality = ReliefQuality.LOW;
+    public ReliefQuality reliefQuality = ReliefQuality.LOW;
+    public boolean reliefRotationLighting = true;
+    public int regionBorderColor = 0xFF66CCFF;
+    public int regionFillColor = 0xFF3399FF;
+
+    public int regionBorder() { return 0xFF000000 | regionBorderColor; }
+    public int regionFill() { return 0x30000000 | (regionFillColor & 0xFFFFFF); }
+
+    public boolean reliefAutoRange = true;
+    public int reliefRadius = 12;
+    public boolean reliefCaves = false;
+    public boolean reliefFillFromSave = true;
+    public boolean reliefSaveNorth = true;
+    public boolean reliefSaveEast;
+    public boolean reliefSaveSouth;
+    public boolean reliefSaveWest;
+    public boolean reliefGpuBaking = true;
+    public boolean reliefFog = true;
+    public boolean reliefFogOfWar = false;
+    public boolean reliefOutlines = true;
+    public boolean reliefRoundedFog = true;
     public LoadedRangeStyle fullscreenLoadedRangeStyle = LoadedRangeStyle.DIM;
     public int fullscreenUnloadedBrightnessPercent = 50;
 
@@ -550,6 +581,28 @@ public final class ConfluxConfig {
         c.fullscreenMinZoomPercent = fullscreenMinZoomPercent;
         c.fullscreenMaxZoomPercent = fullscreenMaxZoomPercent;
         c.fullscreenLoadedRangeVisible = fullscreenLoadedRangeVisible;
+        c.legacyMapHotkeys = legacyMapHotkeys == null ? null : new LinkedHashMap<>(legacyMapHotkeys);
+        c.reliefDefaultView = reliefDefaultView;
+        c.minimapFollowRelief = minimapFollowRelief;
+        c.minimapRelief = minimapRelief;
+        c.minimapReliefQuality = minimapReliefQuality;
+        c.reliefQuality = reliefQuality;
+        c.reliefRotationLighting = reliefRotationLighting;
+        c.regionBorderColor = regionBorderColor;
+        c.regionFillColor = regionFillColor;
+        c.reliefAutoRange = reliefAutoRange;
+        c.reliefRadius = reliefRadius;
+        c.reliefCaves = reliefCaves;
+        c.reliefFillFromSave = reliefFillFromSave;
+        c.reliefSaveNorth = reliefSaveNorth;
+        c.reliefSaveEast = reliefSaveEast;
+        c.reliefSaveSouth = reliefSaveSouth;
+        c.reliefSaveWest = reliefSaveWest;
+        c.reliefGpuBaking = reliefGpuBaking;
+        c.reliefFog = reliefFog;
+        c.reliefFogOfWar = reliefFogOfWar;
+        c.reliefOutlines = reliefOutlines;
+        c.reliefRoundedFog = reliefRoundedFog;
         c.fullscreenLoadedRangeStyle = fullscreenLoadedRangeStyle;
         c.fullscreenUnloadedBrightnessPercent = fullscreenUnloadedBrightnessPercent;
         c.snapshotBudgetPerTick = snapshotBudgetPerTick;
@@ -787,6 +840,13 @@ public final class ConfluxConfig {
 
     /** Clamp out-of-range values loaded from a hand-edited file. */
     public void normalize() {
+        if (reliefQuality == null) reliefQuality = ReliefQuality.LOW;
+        if (minimapReliefQuality == null) minimapReliefQuality = ReliefQuality.LOW;
+        if (legacyMapHotkeys != null) {
+            legacyMapHotkeys.values().removeIf(java.util.Objects::isNull);
+            if (legacyMapHotkeys.isEmpty()) legacyMapHotkeys = null;
+        }
+        reliefRadius = Math.max(MIN_RELIEF_RADIUS, Math.min(MAX_RELIEF_RADIUS, reliefRadius));
         fullscreenMinZoomPercent = normalizedFullscreenZoomPercent(
             fullscreenMinZoomPercent,
             MIN_FULLSCREEN_MIN_ZOOM_LIMIT_PERCENT

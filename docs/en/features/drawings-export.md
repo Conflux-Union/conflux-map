@@ -19,7 +19,7 @@ The fullscreen world map includes built-in annotation tools, a measure tool, reg
 
 ## Region Selection & PNG Export
 
-- **Chunk-Aligned Selection**: Drag with the **right mouse button** on the fullscreen map to select a region snapped to chunk borders, with chunk and block counts labeled at the center.
+- **Chunk-Aligned Selection**: Drag with the **right mouse button** on the fullscreen map to select a region snapped to chunk borders, with chunk and block counts labeled at the center. When rotation is enabled, hold `Shift` while dragging with the right mouse button to select a region.
 - **Background PNG Export**: Export any area at a chosen resolution by entering corner coordinates or using the current selection. Exports run in the background with size estimates, progress, cancellation, and buttons to **copy to clipboard** or **open the output directory**.
 
 ## One-Click Xaero Map Data Migration

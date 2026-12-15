@@ -17,6 +17,12 @@ final class SplitMapBlurResourceTest {
     private static final String RESOURCE =
         "/assets/confluxmap/shaders/post/split_map_blur.json";
 
+    //#if MC>=12100
+    //$$ @Test
+    //$$ void vanillaBlurDoesNotShipTheLegacyPostEffect() {
+    //$$     org.junit.jupiter.api.Assertions.assertNull(SplitMapBlurResourceTest.class.getResource(RESOURCE));
+    //$$ }
+    //#else
     @Test
     void legacyEffectMatchesVanillaDefaultPasses() throws IOException {
         try (InputStream input = SplitMapBlurResourceTest.class.getResourceAsStream(RESOURCE)) {
@@ -53,4 +59,5 @@ final class SplitMapBlurResourceTest {
         }
         throw new AssertionError("Missing uniform " + name);
     }
+    //#endif
 }

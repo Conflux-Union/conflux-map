@@ -33,8 +33,7 @@ final class MapScreenshotOverlay {
     private static MapScreenshotIndex index() { return ConfluxMapClient.get().mapScreenshotIndex(); }
 
     void draw(GuiDraw draw, FullscreenMapScreen map, MapPhotoMarkers photos, TextRenderer font,
-              SessionGuard.Session session, int width, int height, double centerX, double centerZ,
-              double scale, int mx, int my) {
+              SessionGuard.Session session, int width, int height, int mx, int my) {
         markers.clear();
         var mode = ConfluxMapClient.get().waypointListMemory().options().screenshotMode;
         if (index() == null || !session.active() || mode == MapPhotoMode.OFF) return;
@@ -50,8 +49,8 @@ final class MapScreenshotOverlay {
         for (var group : groups) {
             var shot = group.get(0);
             var point = shot.location();
-            float x = (float) (width / 2.0 + (point.x() - centerX) / scale);
-            float y = (float) (height / 2.0 + (point.z() - centerZ) / scale);
+            float x = map.markerX(point.x(), point.z());
+            float y = map.markerY(point.x(), point.z());
             if (x < 0f || y < 0f || x >= width || y >= height) continue;
             var bounds = photos.draw(draw, map, font, x, y, group.size(), mode == MapPhotoMode.THUMBNAIL, mx, my, shot.file(), shot.rotation(),
                 () -> ConfluxMapClient.get().waypointMediaService().screenshotPixels(index().file(shot), true));

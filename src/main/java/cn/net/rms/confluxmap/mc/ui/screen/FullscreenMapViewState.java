@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
+import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -8,7 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Remembers the {@link FullscreenMapScreen}'s zoom in each dimension for the
+ * Remembers the {@link FullscreenMapScreen}'s view and zoom in each dimension for the
  * lifetime of one play session. The center always comes from the current player
  * when a new map screen opens. Pure UI state (no disk persistence, no MC types) -
  * deliberately not core/ only because it's owned by the composition root alongside
@@ -23,7 +24,10 @@ public final class FullscreenMapViewState {
     public record View(double centerX, double centerZ, double scale) {
     }
 
+    record Display(FullscreenDisplayMode flatMode, boolean relief, double reliefScale) {}
+
     private final Map<DimensionId, Double> scalePerDimension = new HashMap<>();
+    private final Map<DimensionId, Display> displays = new HashMap<>();
     private WorldIdentity currentWorld;
 
     public View viewForOpening(
@@ -43,16 +47,26 @@ public final class FullscreenMapViewState {
         scalePerDimension.put(dimension, scale);
     }
 
-    /** Session listener: keep zoom levels across dimensions, but never across world identities. */
+    Display display(DimensionId dimension, FullscreenDisplayMode defaultMode, boolean defaultRelief) {
+        return displays.getOrDefault(dimension, new Display(defaultMode, defaultRelief, 1.0));
+    }
+
+    void rememberDisplay(DimensionId dimension, Display display) {
+        displays.put(dimension, display);
+    }
+
+    public boolean minimapRelief(DimensionId dimension, boolean follow, boolean independent, boolean defaultRelief) {
+        if (!follow) return independent;
+        Display display = displays.get(dimension);
+        return display == null ? defaultRelief : display.relief();
+    }
+
+    /** Session listener: keep view choices across dimensions, never across world identities. */
     public void onSessionChanged(final SessionGuard.Session session) {
-        if (!session.active()) {
+        if (!session.active() || !Objects.equals(currentWorld, session.world())) {
             scalePerDimension.clear();
-            currentWorld = null;
-            return;
-        }
-        if (!Objects.equals(currentWorld, session.world())) {
-            scalePerDimension.clear();
-            currentWorld = session.world();
+            displays.clear();
+            currentWorld = session.active() ? session.world() : null;
         }
     }
 }

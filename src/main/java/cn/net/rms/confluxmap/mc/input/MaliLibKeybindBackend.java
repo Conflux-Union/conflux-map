@@ -77,7 +77,7 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
                 if (shouldDeferToVanillaDebugShortcut(keybind)) {
                     return false;
                 }
-                return actionHandler.trigger(action);
+                return actionHandler.triggerShortcut(action);
             });
             if (action == KeybindAction.OPEN_MAP) {
                 detectedOpenMapKeybind = hotkey.getKeybind();
@@ -189,7 +189,11 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
         }
         final String storageKey = MaliLibShortcutKey.storageKey(
             KeybindMulti.getKeyCode(vanillaHint),
+            //#if MC>=260300
+            //$$ KeybindMulti::getStorageStringForScanCode
+            //#else
             KeybindMulti::getStorageStringForKeyCode
+            //#endif
         );
         if (storageKey.equals(configScreenStorageKey)) {
             return;

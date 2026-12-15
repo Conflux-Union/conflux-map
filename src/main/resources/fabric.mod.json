@@ -32,7 +32,8 @@
     ]
   },
   "mixins": [
-    "${id}.mixins.json"
+    "${id}.mixins.json",
+    { "config": "confluxmap-relief.mixins.json", "environment": "client" }
   ],
   "accessWidener": "${id}.accesswidener",
   "depends": {

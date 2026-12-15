@@ -56,7 +56,22 @@ final class MapExportWorkflowTest {
         final String cancellation = source.substring(cancelStart, cancelEnd);
         assertTrue(cancellation.contains("rebuildWaypointControls();"));
         assertTrue(cancellation.contains("if (form != null && returnsToForm)"));
-        assertTrue(cancellation.contains("MinecraftAccess.setScreen"));
+        assertTrue(cancellation.contains("screen.openChildScreen(form);"));
+    }
+
+    @Test
+    void selectingOnTheActiveMapDoesNotReplaceItAndFinishingPreservesItsView() throws IOException {
+        final String source = source("src/main/java/cn/net/rms/confluxmap/mc/ui/screen/MapExportSelectionController.java");
+        final int begin = source.indexOf("void beginExportSelection(");
+        final int finish = source.indexOf("void finishExportSelection()");
+        assertTrue(begin >= 0 && finish > begin);
+        final String selection = source.substring(begin, finish);
+        assertTrue(selection.contains("if (returnsToForm) {\n            MinecraftAccess.setScreen("));
+        assertTrue(selection.contains("} else {\n            rebuildExportSelectionControls();"));
+
+        final String completion = source.substring(finish);
+        final int apply = completion.indexOf("form.applySelection(completed.get());");
+        assertTrue(apply >= 0 && completion.indexOf("screen.openChildScreen(form);") > apply);
     }
 
     @Test
