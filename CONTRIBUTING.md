@@ -31,6 +31,7 @@ The clone must be recursive: `native/cubiomes` is a git submodule. If you cloned
 | --- | --- |
 | `common/` | Minecraft-free domain code: map stores, tile composition, waypoints, network protocol. Plain Java 16. |
 | `src/` | The Fabric client and server implementation, written against Minecraft 1.17.1 and preprocessed into every other version. |
+| `relief/` | The 2.5D relief renderer. `relief/java` and `relief/resources` are filtered per version by the `prepareRelief` task in `common.gradle` and injected into every version project; `relief/test` joins every version's test source set, and `versions/26.3/relief/gametest` compiles only on 26.3. |
 | `api/` | The experimental client-side API module (see [`docs/en/technical/api.md`](docs/en/technical/api.md)). |
 | `paper/` | The standalone Paper plugin. |
 | `versions/` | One Gradle subproject per supported Minecraft version. `versions/mainProject` names the source version; every other version is generated from `src/`. |
@@ -49,6 +50,9 @@ The clone must be recursive: `native/cubiomes` is a git submodule. If you cloned
 ./gradlew :1.17.1:check        # full verification for one version
 ./gradlew :1.17.1:runClient    # dev client
 ./gradlew :1.17.1:runServer    # dev server
+./gradlew :26.3:test           # shared, Fabric and relief (relief/test) tests for 26.3
+./gradlew :26.3:compileGametestJava    # compiles the relief GameTests that exist only on 26.3
+./gradlew :26.3:runClientGameTest -PreliefSmoke    # 2.5D map smoke tests in a real client window
 ```
 
 Notes:
@@ -59,7 +63,7 @@ Notes:
 ## Rules changes are reviewed against
 
 1. **`common/` stays Minecraft-free.** No Minecraft, Fabric, Bukkit, mixin, or LWJGL imports there, and no preprocessor directives. Platform access belongs in `src/main` (Fabric) or `paper/`.
-2. **Preprocessor directives belong only in `src/main`.** The other version projects are generated from it; never edit anything under `versions/*/build/`.
+2. **Preprocessor directives belong only in `src/main` and `relief/java`, and the two use different mechanisms.** `src/main` goes through the ReplayMod preprocessor: `//#if` / `//#elseif` / `//#else` / `//#endif` plus mapping-based renames. `relief/java` goes through the line filter in `prepareRelief`: it only understands `//#if MC>=12104 … //#endif` (no `else`, no renames), and a line prefixed with `//$$` is enabled when its enclosing `//#if` block is selected. The other version projects are generated from these sources; never edit anything under `versions/*/build/`.
 3. **One source, many versions.** A change to `src/main` ships to every supported version at once. Build and test the versions your change can affect, especially when touching version-gated code.
 4. **`common/` and `api/` compile as Java 16** — don't use newer language features there.
 5. **Mixins are registered in `src/main/resources/confluxmap.mixins.json`**, which is expanded per version at build time; there are no per-version copies to keep in sync.
@@ -74,6 +78,7 @@ Match the verification to what changed:
 
 - Most changes: `./gradlew :common:test` plus the tests of the versions you touched.
 - Paper changes: `./gradlew :paper:check`.
+- Relief (2.5D) changes: `./gradlew :26.3:test`, plus `./gradlew :26.3:runClientGameTest -PreliefSmoke` for the interactive 2.5D smoke tests (it opens a real game window).
 - Map sync, prediction, or native changes: CI runs the full version matrix on the PR; test what you can locally.
 
 Native integration tests skip themselves when the platform library can't initialize — skipped native tests on an unusual platform are expected, not a failure. Behavior changes should come with focused tests through the existing public seams.
