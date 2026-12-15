@@ -17,7 +17,6 @@
     "ClientChunkManagerMixin",
     "ClientPlayNetworkHandlerMixin",
     "InGameHudMixin",
-    "KeyBindingMixin",
     "PufferfishEntityRendererAccessor",
     "ScreenMixin",
     "StatusEffectHudMixin",

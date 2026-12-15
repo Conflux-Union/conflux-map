@@ -244,8 +244,9 @@ public final class ConfluxConfig {
     public enum UiTransitionSpeed { FAST, STANDARD, RELAXED }
 
     public boolean minimapEnabled = true;
-    /** Persisted when the player explicitly unbinds the map-only dimension shortcut. */
-    public boolean mapDimensionExplicitUnbound = false;
+    /** Saved key translation name for the map-only dimension cycle; empty means unbound. */
+    public static final String DEFAULT_MAP_DIMENSION_KEY = "key.keyboard.r";
+    public String mapDimensionKey = DEFAULT_MAP_DIMENSION_KEY;
     /** Legacy schema-v1 field. Null after migration and omitted from newly written JSON. */
     @Deprecated
     public Corner minimapCorner;
@@ -518,6 +519,7 @@ public final class ConfluxConfig {
         final ConfluxConfig c = new ConfluxConfig();
         c.schemaVersion = schemaVersion;
         c.minimapEnabled = minimapEnabled;
+        c.mapDimensionKey = mapDimensionKey;
         c.minimapCorner = minimapCorner;
         c.minimapPositionX = minimapPositionX;
         c.minimapPositionY = minimapPositionY;
@@ -818,6 +820,9 @@ public final class ConfluxConfig {
         }
         if (controlStyle == null) {
             controlStyle = ControlStyle.CONFLUX;
+        }
+        if (mapDimensionKey == null) {
+            mapDimensionKey = DEFAULT_MAP_DIMENSION_KEY;
         }
         if (layerOverride == null) {
             layerOverride = LayerOverride.AUTO;

@@ -4,10 +4,10 @@ title: Keybinds
 
 # Keybinds
 
-Mod bindings can be customized in Minecraft's controls screen under **Options → Controls → Key Binds → Conflux Map**.
+Global mod bindings can be customized in Minecraft's controls screen under **Options → Controls → Key Binds → Conflux Map**. Map-only navigation is different: panning and zooming reuse the vanilla movement, jump and sneak bindings, while dimension cycling is configured in **Conflux Map Settings → Map → Map Controls**. That map key is not a global vanilla keybinding.
 
 !!! info "MaliLib Hotkey Support"
-    With optional [MaliLib](https://modrinth.com/mod/malilib) installed, bindings move to its hotkey screen and support **multi-key combinations**. On Minecraft `1.21.1` and newer, Conflux Map also appears in MaliLib's `A+C` settings switcher.
+    With optional [MaliLib](https://modrinth.com/mod/malilib) installed, map hotkeys remain in its hotkey screen and support **multi-key combinations**. On Minecraft `1.21.1` and newer, Conflux Map also appears in MaliLib's `A+C` settings switcher.
 
 ## Default Keybinds
 
@@ -18,7 +18,7 @@ Mod bindings can be customized in Minecraft's controls screen under **Options �
 | `M` | World map | Open the fullscreen world map |
 | `W` / `S` / `A` / `D` | World map | Pan up, down, left or right, including diagonally *(uses Minecraft movement binds unless MaliLib is installed)* |
 | `Space` / `Shift` | World map | Zoom out or in around the center *(uses Jump / Sneak binds unless MaliLib is installed)* |
-| `R` | World map | Cycle dimensions |
+| `R` | World map | Cycle dimensions *(configured in Settings → Map → Map Controls)* |
 | `Tab` / `Shift + Tab` | World map | Focus the next or previous button or dropdown option *(fixed)* |
 | `Enter` | World map | Activate the focused item *(fixed)* |
 | `Y` | Layers | Cycle automatic, surface/roof, current-height, and fixed-height layers |

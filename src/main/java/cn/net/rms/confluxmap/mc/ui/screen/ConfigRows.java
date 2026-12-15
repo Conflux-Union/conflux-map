@@ -394,6 +394,18 @@ final class ConfigRows {
                 y = addToggleRow(y, "confluxmap.config.minimap.show_layer_label", () -> config.showLayerIndicator, v -> config.showLayerIndicator = v);
                 break;
             case MAP:
+                y = addSectionRow(y, "confluxmap.screen.config.section.map_controls");
+                y = addKeybindRow(y, "confluxmap.config.map.dimension_key");
+                y = addActionRow(
+                    y, "confluxmap.config.map.dimension_key_reset",
+                    () -> {
+                        config.mapDimensionKey = ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY;
+                        configIo.save(config);
+                        screen.rebuild();
+                    },
+                    screen.mapDimensionKeyConfigurable(),
+                    "confluxmap.screen.config.map.dimension_key.malilib_disabled"
+                );
                 y = addSectionRow(y, "confluxmap.screen.config.section.fullscreen_zoom");
                 y = addFullscreenZoomLimit(
                     y, "confluxmap.config.map.min_zoom",
@@ -1269,6 +1281,25 @@ final class ConfigRows {
                     b.setMessage(ConfigValueLabels.zoomLabel(config.minimapZoomIndex));
                 }
             ));
+            rowSlots.add(new RowSlot(y, button, List.of(button)));
+        }
+        return y + ConfigScreen.ROW_HEIGHT;
+    }
+
+    private int addKeybindRow(final int y, final String labelKey) {
+        final String tooltipKey = "confluxmap.config.map.dimension_key.tooltip";
+        if (!search.matches(labelKey, tooltipKey, rowCategory.labelKey())) return y;
+        if (!measuring && screen.rowVisible(y)) {
+            final RowButton button = screen.addRowWidget(new RowButton(
+                screen.rowX(), y, screen.rowWidth, ConfigScreen.ROW_HEIGHT - 2,
+                ConfigValueLabels.mapDimensionKeyLabel(
+                    labelKey, screen.capturingMapDimensionKey(), config.mapDimensionKey
+                ),
+                ignored -> screen.toggleMapDimensionKeyCapture()
+            ));
+            button.active = screen.mapDimensionKeyConfigurable();
+            screen.setHoverTooltip(button, tooltipKey);
+            screen.setDisabledTooltip(button, "confluxmap.screen.config.map.dimension_key.malilib_disabled");
             rowSlots.add(new RowSlot(y, button, List.of(button)));
         }
         return y + ConfigScreen.ROW_HEIGHT;

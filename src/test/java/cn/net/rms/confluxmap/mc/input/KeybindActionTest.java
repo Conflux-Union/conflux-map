@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.compat.Keys;
+import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import fi.dy.masa.malilib.hotkeys.KeyAction;
@@ -203,16 +204,21 @@ final class KeybindActionTest {
     }
 
     @Test
-    void mapDimensionDefaultRStateDistinguishesUnboundResetAndExplicitUnbind() {
-        // Default registration is unbound globally with R as its Reset default.
-        assertTrue(Keybinds.mapDimensionUsesDefaultR(true, false));
-        // Explicit unbind disables the implicit map-only R until the binding changes again.
-        assertFalse(Keybinds.mapDimensionUsesDefaultR(true, true));
-        // Custom keyboard, mouse or scancode bindings and Reset (default R) are not unbound.
-        assertFalse(Keybinds.mapDimensionUsesDefaultR(false, false));
-        assertFalse(Keybinds.mapDimensionUsesDefaultR(false, true));
-        // Setter callbacks persist explicit unbind only for a resulting unbound binding.
-        assertTrue(Keybinds.explicitUnboundAfterBindingChange(true));
-        assertFalse(Keybinds.explicitUnboundAfterBindingChange(false));
+    void mapDimensionKeyUsesSavedConfigAndSupportsRebindUnbindReset() {
+        final String defaultKey = ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY;
+        assertTrue(Keybinds.mapDimensionMatches(defaultKey, Keys.R, false, false));
+        assertFalse(Keybinds.mapDimensionMatches(defaultKey, Keys.B, false, false));
+        assertFalse(Keybinds.mapDimensionMatches(defaultKey, Keys.R, true, false));
+        assertFalse(Keybinds.mapDimensionMatches(defaultKey, Keys.R, false, true));
+
+        final String rebound = "key.keyboard.b";
+        assertTrue(Keybinds.mapDimensionMatches(rebound, Keys.B, false, false));
+        assertFalse(Keybinds.mapDimensionMatches(rebound, Keys.R, false, false));
+
+        assertFalse(Keybinds.mapDimensionMatches("", Keys.R, false, false));
+        assertEquals("", Keybinds.mapDimensionKeyAfterCapture(Keys.ESCAPE, "key.keyboard.r"));
+        assertEquals(rebound, Keybinds.mapDimensionKeyAfterCapture(Keys.B, rebound));
+        assertEquals(defaultKey, ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY);
+        assertTrue(Keybinds.mapDimensionMatches(defaultKey, Keys.R, false, false));
     }
 }

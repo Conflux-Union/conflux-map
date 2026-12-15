@@ -47,9 +47,6 @@ public final class Keybinds {
     private final ConfluxConfig config;
     private final ConfigIo configIo;
     private final Map<KeybindAction, KeyBinding> vanillaBindings = new EnumMap<>(KeybindAction.class);
-    private static final Map<Object, Keybinds> BINDING_OWNERS =
-        java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
-    private boolean mapDimensionInteractionReady;
     private final KeybindActionHandler actionHandler;
     private final MaliLibKeybindBackend maliLibBackend;
     private final KeyBinding maliLibHint;
@@ -91,12 +88,6 @@ public final class Keybinds {
                 if (action.mapOnly()) continue;
                 vanillaBindings.put(action, registerTranslation(action.translationKey(), action.vanillaDefaultKey()));
             }
-            // The map-only dimension key keeps R as its configurable default but starts
-            // unbound globally, so it never claims R from gameplay or another mod. While the
-            // map is focused, an unbound default still accepts R unless explicitly unbound.
-            final KeyBinding mapDimension = registerMapDimensionBinding();
-            vanillaBindings.put(KeybindAction.MAP_DIMENSION, mapDimension);
-            BINDING_OWNERS.put(mapDimension, this);
             actionHandler = new KeybindActionHandler(
                 config,
                 configIo,
@@ -130,29 +121,6 @@ public final class Keybinds {
         return KeyBindingHelper.registerKeyBinding(
             new KeyBinding(translationKey, InputUtil.Type.KEYSYM, key, CATEGORY)
         );
-        //#endif
-    }
-
-    /** Default key stays R for Reset, while the globally registered initial key is UNKNOWN. */
-    private static KeyBinding registerMapDimensionBinding() {
-        //#if MC>=260100
-        //$$ final KeyMapping binding = new KeyMapping(
-        //$$     KeybindAction.MAP_DIMENSION.translationKey(),
-        //#if MC>=260300
-        //$$     InputConstants.Type.KEYBOARD,
-        //#else
-        //$$     InputConstants.Type.KEYSYM,
-        //#endif
-        //$$     Keys.R, CATEGORY
-        //$$ );
-        //$$ binding.setKey(InputConstants.UNKNOWN);
-        //$$ return KeyMappingHelper.registerKeyMapping(binding);
-        //#else
-        final KeyBinding binding = new KeyBinding(
-            KeybindAction.MAP_DIMENSION.translationKey(), InputUtil.Type.KEYSYM, Keys.R, CATEGORY
-        );
-        binding.setBoundKey(InputUtil.UNKNOWN_KEY);
-        return KeyBindingHelper.registerKeyBinding(binding);
         //#endif
     }
 
@@ -213,6 +181,12 @@ public final class Keybinds {
         int matchedKeys = -1;
         for (final KeybindAction action : KeybindAction.values()) {
             if (!action.mapOnly()) continue;
+            if (maliLibBackend == null && action == KeybindAction.MAP_DIMENSION) {
+                if (mapDimensionMatches(config.mapDimensionKey, key, controlDown, altDown)) {
+                    return action;
+                }
+                continue;
+            }
             if (maliLibBackend != null) {
                 if (maliLibBackend.matchesMapKey(action, key, controlDown, altDown)) {
                     final int chordSize = maliLibBackend.mapChordSize(action);
@@ -225,18 +199,8 @@ public final class Keybinds {
             }
             final KeyBinding binding = mapBinding(action);
             //#if MC>=12109
-            //$$ if (action == KeybindAction.MAP_DIMENSION
-            //$$     && mapDimensionUsesDefaultR(binding.isUnbound(), config.mapDimensionExplicitUnbound)
-            //$$     && input.key() == Keys.R && !controlDown && !altDown) {
-            //$$     return action;
-            //$$ }
             //$$ if (binding.matchesKey(input)) return action;
             //#else
-            if (action == KeybindAction.MAP_DIMENSION
-                && mapDimensionUsesDefaultR(binding.isUnbound(), config.mapDimensionExplicitUnbound)
-                && key == Keys.R && !controlDown && !altDown) {
-                return action;
-            }
             if (binding.matchesKey(key, scanCode)) return action;
             //#endif
         }
@@ -299,47 +263,31 @@ public final class Keybinds {
         //#endif
     }
 
-    static boolean mapDimensionUsesDefaultR(final boolean unbound, final boolean explicitUnbound) {
-        return unbound && !explicitUnbound;
+    /** Map-only dimension cycling uses the saved key name; blank means explicitly unbound. */
+    static boolean mapDimensionMatches(
+        final String configuredKey,
+        final int keyCode,
+        final boolean controlDown,
+        final boolean altDown
+    ) {
+        if (controlDown || altDown || configuredKey == null || configuredKey.isBlank()) {
+            return false;
+        }
+        final int configured = Keys.keyCodeFromName(configuredKey);
+        return configured != Keys.UNKNOWN && configured == keyCode;
     }
 
-    /** Called from the keybinding setter mixin for every user binding change, including Esc. */
-    public static void onMapDimensionBindingChanged(final Object binding) {
-        final Keybinds owner = BINDING_OWNERS.get(binding);
-        if (owner != null) {
-            owner.handleMapDimensionBindingChanged();
+    /** Capture result: Esc or an unknown key unbinds, any other key stores its stable name. */
+    public static String mapDimensionKeyAfterCapture(final int keyCode, final String keyName) {
+        if (keyCode == Keys.ESCAPE || keyName == null || keyName.isBlank()
+            || "key.keyboard.unknown".equals(keyName)) {
+            return "";
         }
+        return keyName;
     }
 
-    private void handleMapDimensionBindingChanged() {
-        if (!mapDimensionInteractionReady || maliLibBackend != null) {
-            return;
-        }
-        final KeyBinding binding = vanillaBindings.get(KeybindAction.MAP_DIMENSION);
-        if (binding == null) {
-            return;
-        }
-        final boolean explicitUnbound = explicitUnboundAfterBindingChange(binding.isUnbound());
-        if (config.mapDimensionExplicitUnbound != explicitUnbound) {
-            config.mapDimensionExplicitUnbound = explicitUnbound;
-            configIo.save(config);
-        }
-    }
-
-    static boolean explicitUnboundAfterBindingChange(final boolean unbound) {
-        return unbound;
-    }
-
-    /** Normalizes a stale flag after user binding was loaded into options. */
-    private void syncMapDimensionBinding() {
-        if (!mapDimensionInteractionReady) {
-            mapDimensionInteractionReady = true;
-            final KeyBinding binding = vanillaBindings.get(KeybindAction.MAP_DIMENSION);
-            if (binding != null && !binding.isUnbound() && config.mapDimensionExplicitUnbound) {
-                config.mapDimensionExplicitUnbound = false;
-                configIo.save(config);
-            }
-        }
+    public boolean usesMaliLib() {
+        return maliLibBackend != null;
     }
 
     public boolean mapChordContains(final KeybindAction action, final int key) {
@@ -395,7 +343,6 @@ public final class Keybinds {
             }
             return;
         }
-        syncMapDimensionBinding();
         for (final KeybindAction action : KeybindAction.values()) {
             if (action.mapOnly()) continue;
             final KeyBinding binding = vanillaBindings.get(action);

@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
+import cn.net.rms.confluxmap.compat.Keys;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
@@ -35,6 +36,17 @@ final class ConfigValueLabels {
 
     static Text zoomLabel(final int zoomIndex) {
         return Texts.translatable("confluxmap.config.minimap.zoom", resolvedText(ZOOM_VALUE_KEYS[zoomIndex]));
+    }
+
+    static Text mapDimensionKeyLabel(
+        final String labelKey, final boolean capturing, final String keyName
+    ) {
+        final String value = capturing
+            ? resolvedText("confluxmap.value.press_key")
+            : keyName == null || keyName.isBlank()
+                ? resolvedText("confluxmap.value.unbound")
+                : Keys.keyDisplayName(keyName);
+        return Texts.translatable(labelKey, value);
     }
 
     static String resolvedText(final String key) {

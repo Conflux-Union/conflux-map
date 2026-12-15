@@ -37,6 +37,8 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | --- | --- | --- |
 | Show Nether Ceiling Bedrock Thickness | `confluxmap.config.map.bedrock_thickness_shading` | — |
 | Map Color Style | `confluxmap.config.map.color_style` | — |
+| Cycle Dimension Key | `confluxmap.config.map.dimension_key` | Click, then press a key to cycle dimensions while the world map is open. Press Esc to unbind. |
+| Reset Cycle Dimension Key | `confluxmap.config.map.dimension_key_reset` | — |
 | Dynamic Lighting | `confluxmap.config.map.dynamic_lighting` | — |
 | Real Map Coverage Style | `confluxmap.config.map.loaded_range_style` | — |
 | Highlight Real Map Coverage | `confluxmap.config.map.loaded_range_visible` | — |

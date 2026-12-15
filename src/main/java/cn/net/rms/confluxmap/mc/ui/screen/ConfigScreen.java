@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.bridge.GameBridge;
+import cn.net.rms.confluxmap.compat.Keys;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.core.config.ConfigIo;
@@ -15,6 +16,7 @@ import cn.net.rms.confluxmap.core.util.Stagger;
 import cn.net.rms.confluxmap.mc.net.WebMapClient;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import cn.net.rms.confluxmap.mc.net.shared.SharedWaypointClient;
+import cn.net.rms.confluxmap.mc.input.Keybinds;
 import cn.net.rms.confluxmap.mc.predict.ManualSeedService;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.ui.UiResourceTheme;
@@ -25,6 +27,9 @@ import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
+//#if MC>=12109
+//$$ import net.minecraft.client.input.KeyInput;
+//#endif
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.ClickableWidget;
@@ -106,6 +111,7 @@ public final class ConfigScreen extends ConfluxScreen {
     private int contentHeight;
     private String searchQuery = "";
     private TextFieldWidget searchField;
+    private boolean capturingMapDimensionKey;
 
     String searchQuery() { return searchQuery; }
     private boolean searching() { return !searchQuery.isBlank(); }
@@ -317,6 +323,52 @@ public final class ConfigScreen extends ConfluxScreen {
         final Screen target = parent instanceof WaypointListScreen list ? list.layoutAfterSettings()
             : parent instanceof CompactWaypointScreen compact ? compact.layoutAfterSettings() : parent;
         requestClose(target);
+    }
+
+    boolean capturingMapDimensionKey() {
+        return capturingMapDimensionKey;
+    }
+
+    boolean mapDimensionKeyConfigurable() {
+        final ConfluxMapClient app = ConfluxMapClient.get();
+        return app != null && app.keybinds() != null && !app.keybinds().usesMaliLib();
+    }
+
+    /** Arms the map key row; the next key press is consumed by this screen. */
+    void toggleMapDimensionKeyCapture() {
+        if (!mapDimensionKeyConfigurable()) {
+            return;
+        }
+        capturingMapDimensionKey = !capturingMapDimensionKey;
+        if (capturingMapDimensionKey) {
+            setFocused(null);
+        }
+        rebuild();
+    }
+
+    private void captureMapDimensionKey(final int keyCode, final String keyName) {
+        config.mapDimensionKey = Keybinds.mapDimensionKeyAfterCapture(keyCode, keyName);
+        capturingMapDimensionKey = false;
+        configIo.save(config);
+        rebuild();
+    }
+
+    @Override
+    //#if MC>=12109
+    //$$ public boolean keyPressed(final KeyInput input) {
+    //$$     if (capturingMapDimensionKey) {
+    //$$         captureMapDimensionKey(input.key(), Keys.keyName(input));
+    //$$         return true;
+    //$$     }
+    //$$     return super.keyPressed(input);
+    //#else
+    public boolean keyPressed(final int keyCode, final int scanCode, final int modifiers) {
+        if (capturingMapDimensionKey) {
+            captureMapDimensionKey(keyCode, Keys.keyName(keyCode, scanCode));
+            return true;
+        }
+        return super.keyPressed(keyCode, scanCode, modifiers);
+    //#endif
     }
 
     /** Rebuilds every row; also callable from a row's own click handler (e.g. to reveal a follow-up row). */

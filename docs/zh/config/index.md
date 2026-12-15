@@ -37,6 +37,8 @@ title: 配置参考
 | --- | --- | --- |
 | 显示下界顶层基岩厚度 | `confluxmap.config.map.bedrock_thickness_shading` | — |
 | 地图颜色风格 | `confluxmap.config.map.color_style` | — |
+| 切换维度按键 | `confluxmap.config.map.dimension_key` | 点击后按下按键，即可在世界地图中循环切换维度。按 Esc 解绑。 |
+| 恢复默认切换维度按键 | `confluxmap.config.map.dimension_key_reset` | — |
 | 动态光照 | `confluxmap.config.map.dynamic_lighting` | — |
 | 覆盖范围显示方式 | `confluxmap.config.map.loaded_range_style` | — |
 | 真实地图范围高亮 | `confluxmap.config.map.loaded_range_visible` | — |

@@ -9,7 +9,7 @@ Press `M` to open the fullscreen world map for browsing explored terrain, predic
 ## Navigation & Interaction
 
 - **Keyboard navigation** — Hold `WASD` to pan, `Space` to zoom out or `Shift` to zoom in. Press `R` to cycle dimensions. Move between buttons and dropdown options with `Tab` or `Shift + Tab` and press `Enter` to confirm. Closing the map restores gameplay controls.
-- **Rebinding** — Use the MaliLib hotkey screen when installed. Otherwise panning and zooming use Minecraft’s movement, jump and sneak bindings. Rebind dimension cycling in the Conflux Map category. See [Keybinds](../reference/keybinds.md).
+- **Rebinding** — Use the MaliLib hotkey screen when installed. Otherwise panning and zooming use Minecraft’s movement, jump and sneak bindings. Rebind dimension cycling in **Conflux Map Settings → Map → Map Controls**; it is a map-only key, not a global vanilla binding. See [Keybinds](../reference/keybinds.md).
 - **Zoom & Pan**: Continuous zoom centered on the cursor, smooth panning, and an adjustable zoom range — the minimum zoom limit can be set between 80% and 200% of its 0.015625x default, and the maximum zoom limit between 20% and 200% of its 8x default (hover either slider to see the original limit).
 - **Seamless Zooming**: While the tiles for the new zoom level are being prepared, the map shows the data it already holds for that area — the coarser picture when zooming in, the finer tiles already drawn pieced together when zooming out — and sharpens as the exact tiles arrive.
 - **Coordinate Jump**: Enter `X`/`Z` coordinates (within ±30,000,000) and jump there while the background map stays visible.
