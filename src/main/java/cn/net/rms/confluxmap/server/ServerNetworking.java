@@ -47,6 +47,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -57,9 +58,11 @@ import net.minecraft.util.Identifier;
  * Server-side channel handler for {@link Proto#CHANNEL_ID}. Owns the receiver registrations and
  * the per-player state map; defers everything else to {@link ConfluxMapCompanion}.
  *
- * <p>HELLO_C2S is answered with HELLO_POLICY immediately. MAP_VIEW_REQ is registered so the
- * channel is wired, but its handler just logs-and-drops each packet in S3 - the patch-serving
- * implementation lands in S4 ({@code PatchBuilder}) and the request-planning client side in S5.
+ * <p>Decoded C2S messages are dispatched by type through {@link #c2sRoutes}; a type without a
+ * route is logged and dropped. HELLO_C2S negotiates the session and is answered with
+ * HELLO_POLICY. MAP_VIEW_REQ, MAP_REGION_VIEW_REQ and the map-sync subscriptions are served by
+ * {@link RegionSummaryService} once the corrections guard admits them; otherwise they are refused
+ * with {@link ErrorS2C#ERR_COMPANION_DISABLED}.
  */
 public final class ServerNetworking {
     public static final Identifier CHANNEL = Ids.of(Proto.CHANNEL_ID);
@@ -80,6 +83,28 @@ public final class ServerNetworking {
     });
     private final AtomicInteger fullSyncSyncIds = new AtomicInteger();
     private boolean registered;
+    /**
+     * Server-bound routes, tried in order by {@link #dispatch}: one row per C2S message type this
+     * class handles, in the order the {@code instanceof} chain they replace tested the types.
+     */
+    private final List<C2SRoute<?>> c2sRoutes = List.of(
+        route(HelloC2S.class, (inbound, hello) ->
+            handleHello(inbound.server(), inbound.player(), hello)),
+        route(MapViewReqC2S.class, (inbound, req) ->
+            handleMapViewReq(inbound.server(), inbound.player(), req, inbound.payloadBytes())),
+        route(TimingSubscribeC2S.class, (inbound, req) ->
+            handleTimingSubscribe(inbound.server(), inbound.player(), req, inbound.session())),
+        route(LoadStateSubscribeC2S.class, (inbound, req) ->
+            handleLoadStateSubscribe(inbound.server(), inbound.player(), req)),
+        route(MapSyncSubscribeC2S.class, (inbound, req) ->
+            handleMapSyncSubscribe(inbound.server(), inbound.player(), req)),
+        route(MapRegionViewReqC2S.class, (inbound, req) ->
+            handleMapRegionViewReq(inbound.server(), inbound.player(), req, inbound.payloadBytes())),
+        route(MapRegionSyncSubscribeC2S.class, (inbound, req) ->
+            handleMapRegionSyncSubscribe(inbound.server(), inbound.player(), req)),
+        route(BiomeLangReqC2S.class, (inbound, req) ->
+            handleBiomeLangReq(inbound.server(), inbound.player(), req))
+    );
 
     public ServerNetworking(final ConfluxMapCompanion companion) {
         this.companion = companion;
@@ -114,6 +139,36 @@ public final class ServerNetworking {
         fullSyncWorker.shutdownNow();
     }
 
+    /** One received C2S packet and the connection state it was decoded under. */
+    private record Inbound(
+        MinecraftServer server,
+        ServerPlayerEntity player,
+        NegotiatedMapSync session,
+        int payloadBytes
+    ) {}
+
+    /**
+     * A server-bound message type and the handler for it. See {@link #c2sRoutes} for the order the
+     * routes are tried in.
+     */
+    private record C2SRoute<T extends Message>(Class<T> type, BiConsumer<Inbound, T> handler) {
+
+        boolean matches(final Message msg) {
+            return type.isInstance(msg);
+        }
+
+        void handle(final Inbound inbound, final Message msg) {
+            handler.accept(inbound, type.cast(msg));
+        }
+    }
+
+    private static <T extends Message> C2SRoute<T> route(
+        final Class<T> type,
+        final BiConsumer<Inbound, T> handler
+    ) {
+        return new C2SRoute<>(type, handler);
+    }
+
     private void onReceive(
         final MinecraftServer server,
         final ServerPlayerEntity player,
@@ -141,40 +196,7 @@ public final class ServerNetworking {
             final Message msg = session == null
                 ? MapSyncProtocol.decodeServerbound(payload)
                 : session.decodeInbound(payload);
-            if (msg instanceof final HelloC2S hello) {
-                handleHello(server, player, hello);
-            } else if (msg instanceof final MapViewReqC2S req) {
-                handleMapViewReq(server, player, req, payload.length);
-            } else if (msg instanceof final TimingSubscribeC2S req) {
-                if (session != null && session.supports(MapSyncCapability.CHUNK_TIMINGS)) {
-                    final UUID id = player.getUuid();
-                    server.execute(() -> {
-                        if (peerSessions.get(id) != session) return;
-                        companion.chunkTimings().subscribe(server, id, req.viewport(),
-                            () -> {
-                                if (!companion.isEnabled()
-                                    || peerSessions.get(id) != session
-                                    || server.getPlayerManager().getPlayer(id) != player) {
-                                    return ChunkTimingService.AccessState.GONE;
-                                }
-                                return MinecraftAccess.hasPermission(player, 2)
-                                    ? ChunkTimingService.AccessState.ALLOWED
-                                    : ChunkTimingService.AccessState.REVOKED;
-                            },
-                            snapshot -> sendNegotiated(player, session, snapshot));
-                    });
-                }
-            } else if (msg instanceof final LoadStateSubscribeC2S req) {
-                handleLoadStateSubscribe(server, player, req);
-            } else if (msg instanceof final MapSyncSubscribeC2S req) {
-                handleMapSyncSubscribe(server, player, req);
-            } else if (msg instanceof final MapRegionViewReqC2S req) {
-                handleMapRegionViewReq(server, player, req, payload.length);
-            } else if (msg instanceof final MapRegionSyncSubscribeC2S req) {
-                handleMapRegionSyncSubscribe(server, player, req);
-            } else if (msg instanceof final BiomeLangReqC2S req) {
-                handleBiomeLangReq(server, player, req);
-            } else {
+            if (!dispatch(new Inbound(server, player, session, payload.length), msg)) {
                 ConfluxMapMod.LOGGER.warn(
                     "[ConfluxMap] companion: unexpected {} from {} (server-side handlers expect C2S only)",
                     msg.getClass().getSimpleName(), MinecraftAccess.playerName(player)
@@ -185,6 +207,17 @@ public final class ServerNetworking {
                 payload.length, MinecraftAccess.playerName(player), e.getMessage());
             recordMalformed(player);
         }
+    }
+
+    /** Passes {@code msg} to the first of {@link #c2sRoutes} whose type matches; else {@code false}. */
+    private boolean dispatch(final Inbound inbound, final Message msg) {
+        for (final C2SRoute<?> route : c2sRoutes) {
+            if (route.matches(msg)) {
+                route.handle(inbound, msg);
+                return true;
+            }
+        }
+        return false;
     }
 
     private void recordMalformed(final ServerPlayerEntity player) {
@@ -391,8 +424,7 @@ public final class ServerNetworking {
         final int payloadBytes
     ) {
         final NegotiatedMapSync session = peerSession(player);
-        if (!companion.config().shareCorrections || !session.correctionsEnabled()) {
-            send(player, new ErrorS2C(ErrorS2C.ERR_COMPANION_DISABLED, "map corrections are disabled"));
+        if (rejectIfCorrectionsDisabled(player, session)) {
             return;
         }
         companion.summaries().request(
@@ -408,8 +440,7 @@ public final class ServerNetworking {
         final int payloadBytes
     ) {
         final NegotiatedMapSync session = peerSession(player);
-        if (!companion.config().shareCorrections || !session.correctionsEnabled()) {
-            send(player, new ErrorS2C(ErrorS2C.ERR_COMPANION_DISABLED, "map corrections are disabled"));
+        if (rejectIfCorrectionsDisabled(player, session)) {
             return;
         }
         companion.summaries().requestRegions(
@@ -417,6 +448,33 @@ public final class ServerNetworking {
             session.correctionProfile(),
             senderFor(player, session)
         );
+    }
+
+    /** Subscribes the chunk-timing feed; {@code session} is the one the packet was decoded under. */
+    private void handleTimingSubscribe(
+        final MinecraftServer server,
+        final ServerPlayerEntity player,
+        final TimingSubscribeC2S req,
+        final NegotiatedMapSync session
+    ) {
+        if (session != null && session.supports(MapSyncCapability.CHUNK_TIMINGS)) {
+            final UUID id = player.getUuid();
+            server.execute(() -> {
+                if (peerSessions.get(id) != session) return;
+                companion.chunkTimings().subscribe(server, id, req.viewport(),
+                    () -> {
+                        if (!companion.isEnabled()
+                            || peerSessions.get(id) != session
+                            || server.getPlayerManager().getPlayer(id) != player) {
+                            return ChunkTimingService.AccessState.GONE;
+                        }
+                        return MinecraftAccess.hasPermission(player, 2)
+                            ? ChunkTimingService.AccessState.ALLOWED
+                            : ChunkTimingService.AccessState.REVOKED;
+                    },
+                    snapshot -> sendNegotiated(player, session, snapshot));
+            });
+        }
     }
 
     private void handleLoadStateSubscribe(
@@ -448,8 +506,7 @@ public final class ServerNetworking {
         final ServerPlayerEntity player,
         final MapSyncSubscribeC2S request
     ) {
-        if (!companion.config().shareCorrections || !peerSession(player).correctionsEnabled()) {
-            send(player, new ErrorS2C(ErrorS2C.ERR_COMPANION_DISABLED, "map corrections are disabled"));
+        if (rejectIfCorrectionsDisabled(player, peerSession(player))) {
             return;
         }
         if (!companion.summaries().subscribe(
@@ -465,8 +522,7 @@ public final class ServerNetworking {
         final ServerPlayerEntity player,
         final MapRegionSyncSubscribeC2S request
     ) {
-        if (!companion.config().shareCorrections || !peerSession(player).correctionsEnabled()) {
-            send(player, new ErrorS2C(ErrorS2C.ERR_COMPANION_DISABLED, "map corrections are disabled"));
+        if (rejectIfCorrectionsDisabled(player, peerSession(player))) {
             return;
         }
         if (!companion.summaries().subscribeRegions(
@@ -475,6 +531,24 @@ public final class ServerNetworking {
         )) {
             send(player, new ErrorS2C(ErrorS2C.ERR_MALFORMED_REQUEST, "invalid region-sync viewport"));
         }
+    }
+
+    /**
+     * Answers a correction-dependent request with {@link ErrorS2C#ERR_COMPANION_DISABLED} while
+     * correction sharing is off, which is the case when the config withholds it or when the
+     * peer's session was negotiated without it.
+     *
+     * @return {@code true} if the request was refused and the caller must stop handling it
+     */
+    private boolean rejectIfCorrectionsDisabled(
+        final ServerPlayerEntity player,
+        final NegotiatedMapSync session
+    ) {
+        if (!companion.config().shareCorrections || !session.correctionsEnabled()) {
+            send(player, new ErrorS2C(ErrorS2C.ERR_COMPANION_DISABLED, "map corrections are disabled"));
+            return true;
+        }
+        return false;
     }
 
     private NegotiatedMapSync peerSession(final ServerPlayerEntity player) {
