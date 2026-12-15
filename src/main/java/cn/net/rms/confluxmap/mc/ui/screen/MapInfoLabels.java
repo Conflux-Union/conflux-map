@@ -201,8 +201,8 @@ final class MapInfoLabels {
         } else if (screen.loadStateOverlay.showLevels()) {
             text = screen.loadStateOverlay.chunkLoadStateCursorText(mouseX, mouseY);
         } else {
-            final int blockX = (int) Math.floor(screen.centerX + (mouseX - screen.width / 2.0) * screen.scale);
-            final int blockZ = (int) Math.floor(screen.centerZ + (mouseY - screen.height / 2.0) * screen.scale);
+            final int blockX = (int) Math.floor(screen.flatX(mouseX, mouseY));
+            final int blockZ = (int) Math.floor(screen.flatZ(mouseX, mouseY));
             final String biomeName = cursorBiomeName(blockX, blockZ);
             text = blockX + ", " + blockZ + (biomeName == null ? "" : " · " + biomeName);
         }

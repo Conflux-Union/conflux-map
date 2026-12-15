@@ -125,6 +125,11 @@ public final class RegionSummaryService {
     private ProgressiveKey activeProgressiveKey;
     private Path diskRoot;
     private SummaryDiskCache diskCache;
+    final WebSurfaceJobs surfaceJobs = new WebSurfaceJobs();
+
+    WebSurfaceCache surfaceCache(final MinecraftServer server) {
+        return new WebSurfaceCache(server.getSavePath(WorldSavePath.ROOT), diskFor(server), summarizer);
+    }
 
     private record ProgressiveKey(
         ServerWorld world, int lod, int tileX, int tileZ, boolean forceAbsolute
@@ -572,6 +577,17 @@ public final class RegionSummaryService {
         }
     }
 
+    void refreshCaptureState() {
+        liveChunks.refreshCaptureState();
+    }
+
+    void refreshLimits() {
+        for (PlayerChannel channel : channels.values()) {
+            channel.budget.applySettings(config.maxBytesPerSecondPerPlayer, config.minRequestIntervalMs);
+            channel.tiles.setMaxPending(config.maxPendingTilesPerPlayer);
+        }
+    }
+
     public void remove(final UUID player) {
         invalidations.remove(player);
         regionInvalidations.remove(player);
@@ -593,11 +609,13 @@ public final class RegionSummaryService {
 
     /** Captures chunks still loaded when vanilla begins its final save/unload sequence. */
     public void prepareStop() {
+        surfaceJobs.close();
         liveChunks.prepareStop();
     }
 
     /** Flushes captured unloads after vanilla has saved every dimension, then drops session state. */
     public void close(final MinecraftServer server) {
+        surfaceJobs.close();
         liveChunks.close(server, diskFor(server));
         invalidations.clear();
         regionInvalidations.clear();

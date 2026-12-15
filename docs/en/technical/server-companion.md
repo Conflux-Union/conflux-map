@@ -73,6 +73,7 @@ The companion serves a standalone HTTP web map showing explored terrain, predict
 | Option | Default | Behavior |
 |---|---|---|
 | `enableChat` | Off | Shows the web chat panel |
+| `allowRelief` | Off | On Fabric, lets visitors select 2.5D. Disabling it returns connected browsers to the flat map |
 | `showGameChat` | On | Relays game chat into the web panel |
 | `allowWebChat` | Off | Allows browsers to send messages to the game |
 | `allowPlayerSearch` | Off | Player search in the browser |
@@ -83,7 +84,9 @@ The companion serves a standalone HTTP web map showing explored terrain, predict
 
 ### In-Game Server Configuration
 
-Operators can edit these options in game under **Settings → Server** — toggles, enums, and numbers showing the live value, alongside map-sync options such as `allowBiomeMap` and `shareChunkLoadState`. Changes that can apply online take effect immediately; the remainder state that they require a server restart, and a failed save restores the previous value.
+On Fabric, the singleplayer host can edit **Settings → Server** with cheats off. Multiplayer operators need `webMap.allowOperatorClientConfig` enabled on the server. Turn on **Web map → Allow 2.5D web view** to give visitors a view switch. The web service has a separate on/off setting.
+
+Settings that require a restart have their own groups. File-only rows show the key in `config/confluxmap/server.json` and the server keeps those values private. The game and web request intervals are stored separately as `minRequestIntervalMs` and `webMap.minRequestIntervalMs`. Browser requests use the longer interval.
 
 ### Custom Title and Favicon
 

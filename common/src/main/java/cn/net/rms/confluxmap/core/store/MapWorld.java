@@ -4,6 +4,8 @@ import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -27,6 +29,21 @@ public final class MapWorld {
 
     public ColumnStore store(final MapLayer layer) {
         return stores.computeIfAbsent(layer.cacheId(), id -> new ColumnStore());
+    }
+
+    /** Snapshot only populated, transient cave layers without opening stores for unseen heights. */
+    public Set<MapLayer> loadedCaveLayers() {
+        final Set<MapLayer> layers = new HashSet<>();
+        for (final var entry : stores.entrySet()) {
+            if (entry.getValue().regionCount() == 0) continue;
+            final MapLayer layer = MapLayer.parse(entry.getKey());
+            final MapLayer.Type type = layer.type();
+            if (!type.persistent() && (type == MapLayer.Type.CAVE_AUTO
+                || type == MapLayer.Type.CAVE_SLICE || type.isNetherFloor())) {
+                layers.add(layer);
+            }
+        }
+        return Set.copyOf(layers);
     }
 
     /**

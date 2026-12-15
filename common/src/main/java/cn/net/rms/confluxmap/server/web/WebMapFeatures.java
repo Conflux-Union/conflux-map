@@ -41,6 +41,13 @@ public final class WebMapFeatures implements AutoCloseable {
     private long chatRevision, imageRevision;
     private long policyRenderRevision, chatRenderRevision, imageRenderRevision;
     private PolicyRenderKey cachedPolicyKey;
+    private String displayName;
+    private boolean predictionAvailable;
+
+    public synchronized void setPresentation(WebMapManifest manifest) {
+        displayName = manifest.presentation().serverDisplayName();
+        predictionAvailable = manifest.seed() != null;
+    }
     private String cachedPolicyJson;
     private ChatRenderKey cachedChatKey;
     private String cachedChatJson;
@@ -60,13 +67,17 @@ public final class WebMapFeatures implements AutoCloseable {
 
     private record PolicyRenderKey(
             WebMapManifest.Limits limits,
+            String title,
+            String displayName,
+            boolean predictionAvailable,
             WebMapConfig.DefaultMode defaultMode,
             boolean enableChat,
             boolean allowWebChat,
             boolean showWaypointImages,
             boolean sharePlayers,
             boolean allowPlayerSearch,
-            boolean allowWaypointSearch) {}
+            boolean allowWaypointSearch,
+            boolean allowRelief) {}
 
     private record ChatRenderKey(long revision, boolean enableChat, boolean showGameChat) {}
 
@@ -261,23 +272,33 @@ public final class WebMapFeatures implements AutoCloseable {
     public synchronized String policyJson(final WebMapManifest.Limits limits) {
         final PolicyRenderKey key = new PolicyRenderKey(
                 limits,
+                cfg.title,
+                displayName,
+                predictionAvailable,
                 cfg.defaultMode,
                 cfg.enableChat,
                 cfg.allowWebChat,
                 cfg.showWaypointImages,
                 cfg.sharePlayers,
                 cfg.allowPlayerSearch,
-                cfg.allowWaypointSearch);
+                cfg.allowWaypointSearch,
+                cfg.allowRelief);
         if (cachedPolicyJson != null && key.equals(cachedPolicyKey)) {
             return cachedPolicyJson;
         }
         JsonObject o = new JsonObject();
         o.addProperty("type", "web-policy");
+        if (displayName != null) {
+            o.addProperty("title", key.title());
+            o.addProperty("serverDisplayName", displayName);
+            o.addProperty("predictionAvailable", predictionAvailable);
+        }
         final JsonObject requestLimits = new JsonObject();
         requestLimits.addProperty("maxTilesPerRequest", limits.maxTilesPerRequest());
         requestLimits.addProperty("minRequestIntervalMs", limits.minRequestIntervalMs());
         o.add("limits", requestLimits);
         o.addProperty("defaultMode", cfg.defaultMode.name());
+        o.addProperty("allowRelief", cfg.allowRelief);
         o.addProperty("enableChat", cfg.enableChat);
         o.addProperty("allowWebChat", cfg.enableChat && cfg.allowWebChat);
         o.addProperty("showWaypointImages", cfg.showWaypointImages);

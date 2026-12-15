@@ -20,3 +20,6 @@ accessible field net/minecraft/client/gui/GuiGraphicsExtractor guiRenderState Ln
 # 26.4 moved the client's Brigadier command tree behind CommandBox/SuggestionBox with a protected
 # dispatcher field; MinecraftAccess inspects its root children for command availability and signals.
 accessible field net/minecraft/commands/CommandBox dispatcher Lcom/mojang/brigadier/CommandDispatcher;
+
+# The voxel table uses integer texels. Its OpenGL sampler requires nearest minification.
+accessible class com/mojang/renderpearl/backend/opengl/GlSampler

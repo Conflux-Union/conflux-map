@@ -3,6 +3,8 @@ package cn.net.rms.confluxmap.core.store;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
+import cn.net.rms.confluxmap.core.color.ShadingPipeline;
+import cn.net.rms.confluxmap.core.util.Argb;
 import java.util.Arrays;
 
 /**
@@ -252,6 +254,20 @@ public final class RegionColumns {
             || surfaceKind == SurfaceKind.VOID.ordinal()
             ? ChunkSnapshot.NO_SURFACE
             : surfaceY[index];
+    }
+
+    /** Atomic elevation and visible color for the oblique map. Zero means there is no observed surface. */
+    public synchronized long reliefSampleAt(final int localX, final int localZ) {
+        if (!SampleSource.byOrdinal(chunkSource[(localZ >> 4) * CHUNKS + (localX >> 4)]).isExplored()) return 0;
+        final short y = surfaceYAt(localX, localZ);
+        if (y == ChunkSnapshot.NO_SURFACE) return 0;
+        final int i = localZ * SIZE + localX;
+        final int base = Argb.multiply(baseArgb[i], tintArgb[i]);
+        final boolean fluid = kind[i] == SurfaceKind.WATER.ordinal() || kind[i] == SurfaceKind.ICE.ordinal();
+        final int color = fluid
+            ? ShadingPipeline.compositeOver(base, Argb.scale(overlayArgb[i], ShadingPipeline.seafloorBrightness(fluidDepth[i] & 255)))
+            : ShadingPipeline.compositeOver(overlayArgb[i], base);
+        return ((long) y << 32) | Integer.toUnsignedLong(color | 0xFF000000);
     }
 
     /** Biome resource id at one column, or null where no snapshot ever wrote one. */

@@ -18,9 +18,9 @@ final class MapRegionSelectionTest {
         assertTrue(start >= 0 && end > start, "renderContents must be present");
         final String render = source.substring(start, end);
         final int markers = render.indexOf("drawPlayerMarker(matrices, tickDelta);");
-        final int selection = render.indexOf("drawRegionSelection(draw, mouseX, mouseY);");
+        final int selection = render.indexOf("drawRegionSelection(draw);");
         final int measure = render.indexOf("drawMeasureOverlay(draw, mouseX, mouseY);");
-        assertTrue(selection > markers && measure > selection,
+        assertTrue(markers >= 0 && selection > markers && measure > selection,
             "the region selection must draw above markers and below the measure overlay"
         );
     }
@@ -33,15 +33,16 @@ final class MapRegionSelectionTest {
 
         assertTrue(start >= 0 && end > start, "mouseClicked must be present");
         final String clicks = source.substring(start, end);
-        assertTrue(clicks.indexOf("regionSelection = null;") < clicks.indexOf("selectTargetDropdownOption"),
+        final int clear = clicks.indexOf("regionSelection = null;");
+        assertTrue(clear >= 0 && clear < clicks.indexOf("selectTargetDropdownOption"),
             "any press must clear the committed selection first"
         );
-        final int defaultBranch = clicks.indexOf("if (button == MouseButtons.LEFT && annotations.beginAnnotationPointer");
-        final String defaultClicks = clicks.substring(defaultBranch);
-        assertTrue(defaultClicks.contains("regionSelectPress = true;"),
-            "the plain-map right press must arm the region selection"
+        final int dismiss = clicks.indexOf("locationMenu.dismissLocationMenu();");
+        assertTrue(dismiss >= 0 && clicks.indexOf("regionSelectPress = true;") > dismiss,
+            "a right press outside an open menu must still reach the ordinary selection handler"
         );
-        assertFalse(defaultClicks.contains("openLocationMenu("),
+        assertTrue(clicks.contains("regionSelectAnchor = selectionPoint(mouseX, mouseY);"));
+        assertFalse(clicks.contains("openLocationMenu("),
             "the location menu must wait for a non-dragging release, not open on press"
         );
     }
@@ -55,11 +56,19 @@ final class MapRegionSelectionTest {
         assertTrue(start >= 0 && end > start, "mouseReleased must be present");
         final String releases = source.substring(start, end);
         assertTrue(releases.contains("button == MouseButtons.RIGHT && regionSelectPress"));
-        assertTrue(releases.contains("ChunkSelectionMath.betweenBlocks("),
-            "a dragging release must commit the chunk-snapped selection"
+        final int update = releases.indexOf("updateRegionDrag(mouseX, mouseY);");
+        assertTrue(update >= 0 && releases.indexOf("if (regionSelectDragging)") > update,
+            "release must check the final position even without an intermediate drag event"
         );
-        assertTrue(releases.contains("openLocationMenu(mouseX, mouseY);"),
+        assertTrue(releases.indexOf("openLocationMenu(mouseX, mouseY);") > update,
             "a non-dragging release must still open the location menu"
+        );
+        final int helper = source.indexOf("private void updateRegionDrag(");
+        final int after = source.indexOf("MapExportBounds selectedRegion()", helper);
+        assertTrue(helper > end && after > helper);
+        final String drag = source.substring(helper, after);
+        assertTrue(drag.contains("selectionPoint(x, y)") && drag.contains("ChunkSelectionMath.betweenBlocks("),
+            "the drag handler must snap the picked world coordinates to chunks"
         );
     }
 

@@ -12,6 +12,9 @@ import {
   patchAction
 } from '/map-core.js';
 import {createMapRenderer} from '/map-renderer.js';
+import {
+  TILE, STRIDE, DEPTH, margins, lightMargins, projectZ, pickZ, makeSurface, refreshRelief, surfaceHeight, flatHeight
+} from '/relief.js';
 import {installEntityControls} from '/entity-controls.js';
 import {apiPath,chooseServer,installWebExtras} from '/web-extras.js';
 import {createReconnectingWebSocket} from '/map-connection.js';
@@ -24,6 +27,14 @@ const playerList = document.querySelector('#player-list');
 const playerCount = document.querySelector('#player-count');
 const scaleLabel = document.querySelector('#scale-label');
 const centerCoordinates = document.querySelector('#center-coordinates');
+// Extra view and server controls can wrap to several lines after a policy change.
+const controls = document.querySelector('.controls');
+const entityPanel = document.querySelector('#entity-panel');
+new ResizeObserver(() => {
+  const top = Math.ceil(controls.getBoundingClientRect().bottom) + 8;
+  entityPanel.style.top = top + 'px';
+  entityPanel.style.maxHeight = 'calc(100dvh - ' + (top + 22) + 'px)';
+}).observe(controls);
 let messages = {
   connecting: 'Connecting…',
   loadError: 'Map loading failed',
@@ -57,6 +68,12 @@ const manifest = await fetch(apiPath('/api/v1/manifest'), {cache: 'no-store'}).t
 let limits = requestLimits(manifest);
 let modeChosen = false;
 const presentation = manifest.presentation ?? {};
+const reliefOption = document.querySelector('#relief-option');
+const reliefInput = document.querySelector('#relief');
+let relief = false;
+let markerFrame;
+reliefOption.hidden = presentation.allowRelief !== true;
+reliefInput.checked = false;
 const displayName = presentation.serverDisplayName;
 if (displayName && document.title === 'Conflux Map') {
   document.querySelector('.controls strong').textContent = displayName;
@@ -110,8 +127,79 @@ const queuedTileRequests = new Map();
 const inFlightTiles = new Map();
 let tileBatchTimer;
 const database = openDatabase();
+const deferredRelief = new Set();
+const changedRelief = new Set();
 
 class RegionLayer extends L.GridLayer {
+  // Leaflet's redraw() passes the fractional camera zoom directly to
+  // _clampZoom. Keep the same integer tile keys as _setView and the wire LOD.
+  _clampZoom(zoom) {
+    return super._clampZoom(tileZoomForLeafletZoom(zoom));
+  }
+
+  getTileSize() {
+    return relief ? L.point(TILE, STRIDE) : super.getTileSize();
+  }
+
+  _getTiledPixelBounds(center) {
+    const bounds = super._getTiledPixelBounds(center);
+    if (relief) {
+      const lod = lodForLeafletZoom(this._tileZoom);
+      const {top, bottom} = margins(lod);
+      const light = lightMargins(lod);
+      bounds.min.x -= light.west;
+      bounds.max.x += light.east;
+      bounds.min.y -= bottom + light.north;
+      bounds.max.y += top + light.south;
+    }
+    return bounds;
+  }
+
+  _initTile(canvas) {
+    super._initTile(canvas);
+    if (!relief) {
+      canvas.classList.remove('relief');
+      canvas.style.marginTop = '';
+      canvas.style.zIndex = '';
+      canvas.surface = null;
+      if (canvas.height !== TILE) canvas.height = TILE;
+      return;
+    }
+    const {top, bottom} = margins(canvas.mapTile.lod);
+    canvas.classList.add('relief');
+    canvas.style.height = (STRIDE + top + bottom) + 'px';
+    canvas.style.marginTop = -top + 'px';
+    // Southern tiles occlude northern tiles regardless of network arrival order.
+    canvas.style.zIndex = String(canvas.mapTile.z + Math.ceil(30000000 / TILE));
+  }
+
+  reproject(center) {
+    // The projection changes the grid stride, not the source data. Keep
+    // existing tiles, requests and prediction workers through the switch.
+    this._resetGrid();
+    const size = this.getTileSize();
+    const range = this._pxBoundsToTileRange(this._getTiledPixelBounds(center));
+    const tiles = Object.values(this._tiles).sort((a, b) => a.coords.y - b.coords.y);
+    for (const {el, coords} of tiles) {
+      this._initTile(el);
+      L.DomUtil.setPosition(el, coords.scaleBy(size).subtract(this._levels[coords.z].origin));
+      // Leaflet retains several screens of flat tiles after zooming in. Keep
+      // their source data but don't light them until they can affect the view.
+      if (relief && coords.z === this._tileZoom && !range.contains(coords)) {
+        el.style.visibility = 'hidden';
+        deferredRelief.add(el);
+        continue;
+      }
+      paintTile(el);
+    }
+  }
+
+  tile(x, z, lod) {
+    const key = this._tileCoordsToKey({x, y: z, z: -lod});
+    const canvas = this._tiles[key]?.el;
+    return canvas && currentCanvas(canvas) ? canvas : null;
+  }
+
   _setView(center, zoom, noPrune, noUpdate) {
     let tileZoom = tileZoomForLeafletZoom(zoom);
     if ((this.options.maxZoom !== undefined && tileZoom > this.options.maxZoom)
@@ -178,6 +266,7 @@ let layer = new RegionLayer({
   noWrap: true,
   updateWhenIdle: true
 }).addTo(map);
+reliefInput.addEventListener('change', () => setRelief(!reliefOption.hidden && reliefInput.checked));
 dimension.addEventListener('change', () => {
   syncModeAvailability();
   refresh();
@@ -186,17 +275,42 @@ mode.addEventListener('change', () => { modeChosen = true; refresh(); });
 map.on('moveend zoomend', () => {
   scheduleSubscription();
   scheduleVisibleTileSync();
+  if (relief) scheduleReliefMarkers();
 });
 map.on('zoom', updateScaleLabel);
-map.on('move', updateCenterCoordinates);
+map.on('move', () => {
+  if (relief && deferredRelief.size) {
+    const range = layer._pxBoundsToTileRange(layer._getTiledPixelBounds(map.getCenter()));
+    for (const canvas of deferredRelief) {
+      const {x, z, lod} = canvas.mapTile;
+      if (lod === -layer._tileZoom && range.contains(L.point(x, z))) paintTile(canvas);
+    }
+  }
+  updateCenterCoordinates();
+});
 layer.on('tileunload', event => {
+  deferredRelief.delete(event.tile);
   event.tile.cancelPrediction?.();
   event.tile.disposed = true;
+  if (relief && event.tile.surface) invalidateRelief(event.tile);
 });
 const extras = installWebExtras({manifest,message,send: value=>mapSocket.send(value),
   onDark: value=>{mapRenderer.setPredictionDark(value);for(const canvas of layer.getContainer().querySelectorAll('canvas.map-tile'))paintTile(canvas);},
   onPolicy: policy => {
+    if (policy.title) {
+      const name = policy.serverDisplayName || 'Conflux Map';
+      document.title = policy.title === 'Conflux Map' ? name : policy.title;
+      document.querySelector('.controls strong').textContent = name;
+    }
+    // Changing seed access requires a fresh manifest and a new prediction worker pool.
+    if (typeof policy.predictionAvailable === 'boolean'
+        && policy.predictionAvailable !== manifest.predictionAvailable) {
+      location.reload();
+      return;
+    }
     if (policy.limits) limits = requestLimits(policy);
+    reliefOption.hidden = policy.allowRelief !== true;
+    if (reliefOption.hidden) setRelief(false);
     if (!modeChosen && policy.defaultMode) {
       const previous = mode.value;
       applyDefaultMode(policy.defaultMode);
@@ -213,6 +327,68 @@ const entityControls = installEntityControls({
   onChange: () => renderMapState(currentMapState)
 });
 renderMapState(currentMapState);
+
+function centerZ() {
+  const {lat, lng} = map.getCenter();
+  const lod = lodForLeafletZoom(map.getZoom());
+  return relief ? pickZ((x, z) => layer.tile(x, z, lod)?.surface, lng, -lat, lod) : -lat;
+}
+
+function setRelief(enabled) {
+  reliefInput.checked = enabled;
+  if (relief === enabled) return;
+  const x = map.getCenter().lng;
+  const z = centerZ();
+  const projected = enabled ? projectZ(z, elevationAt(x, z)) : z;
+  relief = enabled;
+  const center = L.latLng(-projected, x);
+  layer.reproject(center);
+  map.setView(center, map.getZoom(), {animate: false});
+  layer._update();
+  clearMapMarkers();
+  renderMapState(currentMapState);
+  scheduleSubscription();
+  scheduleVisibleTileSync();
+  updateCenterCoordinates();
+}
+
+function elevationAt(x, z) {
+  const lod = lodForLeafletZoom(map.getZoom());
+  const step = 1 << lod;
+  const col = Math.floor(x / step), row = Math.floor(z / step);
+  const canvas = layer.tile(Math.floor(col / TILE), Math.floor(row / TILE), lod);
+  if (!relief) return flatHeight(canvas, col, row, isNetherDimension(Number(dimension.value)));
+  return surfaceHeight(canvas?.surface, col, row);
+}
+
+function markerPosition({x, z, y}) {
+  return [relief ? -projectZ(z, elevationAt(x, z) ?? y) : -z, x];
+}
+
+function invalidateRelief(canvas) {
+  changedRelief.add(canvas.mapTile);
+  scheduleReliefMarkers();
+}
+
+function scheduleReliefMarkers() {
+  if (markerFrame != null) return;
+  markerFrame = requestAnimationFrame(() => {
+    markerFrame = null;
+    if (relief && changedRelief.size) {
+      refreshRelief(changedRelief, (x, z, lod) => layer.tile(x, z, lod));
+    }
+    changedRelief.clear();
+    if (!relief) return;
+    updateCenterCoordinates();
+    for (const player of currentMapState.players ?? []) {
+      const marker = playerMarkers.get(player.id);
+      if (marker && marker.playerMoveFrame == null) marker.setLatLng(markerPosition(player));
+    }
+    for (const waypoint of currentMapState.waypoints ?? []) {
+      waypointMarkers.get(waypoint.id)?.setLatLng(markerPosition(waypoint));
+    }
+  });
+}
 
 function refresh() {
   beginPredictionGeneration();
@@ -231,13 +407,25 @@ function currentCanvas(canvas) {
 }
 function paintTile(canvas) {
   if (!currentCanvas(canvas)) return false;
+  if (deferredRelief.delete(canvas)) canvas.style.visibility = '';
   const t = canvas.mapTile;
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = false;
   const span = 256 << t.lod;
-  const args = [t.lod, isNetherDimension(t.dim), t.x * span, t.z * span];
+  const nether = isNetherDimension(t.dim);
+  const args = [t.lod, nether, t.x * span, t.z * span];
   const predicted = canvas.mapMode === 'all' ? canvas.predicted : null;
-  if (canvas.authority) {
+  if (relief) {
+    if (!canvas.authority && !predicted && !canvas.authorityUnavailable) return false;
+    const daylight = !nether;
+    const colors = canvas.authority
+      ? mapRenderer.renderCorrectedArgb(predicted, canvas.authority, ...args, daylight)
+      : predicted ? mapRenderer.renderPredictedArgb(predicted, ...args, daylight) : null;
+    canvas.surface = colors ? makeSurface(predicted, canvas.authority, colors, nether) : null;
+    invalidateRelief(canvas);
+    if (canvas.surface) return true; // markReady after the first lit frame
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  } else if (canvas.authority) {
     mapRenderer.drawCorrectedTile(ctx, predicted ?? null, canvas.authority, ...args);
   } else if (predicted) {
     mapRenderer.drawPredictedTile(ctx, predicted, ...args);
@@ -587,8 +775,9 @@ async function sendSubscription() {
   const bounds = map.getBounds();
   const minChunkX = Math.floor(bounds.getWest() / 16);
   const maxChunkX = Math.floor(bounds.getEast() / 16);
-  const minChunkZ = Math.floor(-bounds.getNorth() / 16);
-  const maxChunkZ = Math.floor(-bounds.getSouth() / 16);
+  const {top, bottom} = margins(0);
+  const minChunkZ = Math.floor((relief ? (-bounds.getNorth() - bottom) / DEPTH : -bounds.getNorth()) / 16);
+  const maxChunkZ = Math.floor((relief ? (-bounds.getSouth() + top) / DEPTH : -bounds.getSouth()) / 16);
   if (maxChunkX - minChunkX >= 4096 || maxChunkZ - minChunkZ >= 4096) return;
   const lod = lodForLeafletZoom(map.getZoom());
   const bytes = new Uint8Array(20);
@@ -638,11 +827,11 @@ function updatePlayers(players) {
     visible.add(player.id);
     let marker = playerMarkers.get(player.id);
     if (!marker) {
-      marker = L.marker([-player.z, player.x], {icon: playerIcon(player)})
+      marker = L.marker(markerPosition(player), {icon: playerIcon(player)})
         .bindTooltip(safeTooltip(player.name)).addTo(map);
       playerMarkers.set(player.id, marker);
     } else {
-      animatePlayerMarker(marker, [-player.z, player.x]);
+      animatePlayerMarker(marker, markerPosition(player));
       marker.getElement()?.querySelector('.web-player')
         ?.classList.toggle('translucent', player.translucent);
     }
@@ -694,7 +883,7 @@ function updateWaypoints(waypoints) {
   for (const waypoint of waypoints) {
     if (waypoint.dimension !== Number(dimension.value)) continue;
     visible.add(waypoint.id);
-    const target = [-waypoint.z, waypoint.x];
+    const target = markerPosition(waypoint);
     let marker = waypointMarkers.get(waypoint.id);
     if (!marker) {
       marker = L.marker(target, {icon: waypointIcon(waypoint)})
@@ -718,7 +907,7 @@ function focusLocation(location) {
     syncModeAvailability();
     refresh();
   }
-  map.setView([-location.z, location.x], map.getZoom());
+  map.setView(markerPosition(location), map.getZoom());
 }
 
 function dimensionName(index) {
@@ -771,6 +960,7 @@ function animatePlayerMarker(marker, target, duration = PLAYER_MOVE_DURATION_MS)
       start.lng + deltaLng * progress
     ]);
     marker.playerMoveFrame = progress < 1 ? requestAnimationFrame(frame) : null;
+    if (relief && progress === 1) scheduleReliefMarkers();
   };
   marker.playerMoveFrame = requestAnimationFrame(frame);
 }
@@ -975,8 +1165,7 @@ function updateScaleLabel() {
   });
 }
 function updateCenterCoordinates() {
-  const {lat, lng} = map.getCenter();
-  const label = message('centerCoordinates', {x: Math.floor(lng), z: Math.floor(-lat)});
+  const label = message('centerCoordinates', {x: Math.floor(map.getCenter().lng), z: Math.floor(centerZ())});
   if (centerCoordinates.textContent !== label) centerCoordinates.textContent = label;
 }
 function applyDefaultMode(value) {

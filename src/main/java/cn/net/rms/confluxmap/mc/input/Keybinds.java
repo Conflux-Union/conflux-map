@@ -8,9 +8,7 @@ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.mc.world.LayerSelector;
 import java.util.EnumMap;
 import java.util.Map;
-//#if MC>=260300
-//$$ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
-//#endif
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 //#if MC>=260100
 //$$ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -82,10 +80,17 @@ public final class Keybinds {
             ConfluxMapMod.LOGGER.info("MaliLib detected; Conflux Map hotkeys are registered with MaliLib");
         } else {
             for (final KeybindAction action : KeybindAction.values()) {
-                // Registering duplicate WASD bindings would shadow gameplay movement on older versions.
-                if (action.mapOnly()) continue;
+                // Keep map-only movement and dimension cycling out of vanilla keybinding competition;
+                // rotation stays registered so players can rebind Q/E on the vanilla backend.
+                if (action.mapOnly() && action != KeybindAction.TURN_LEFT && action != KeybindAction.TURN_RIGHT) {
+                    continue;
+                }
                 vanillaBindings.put(action, registerTranslation(action.translationKey(), action.vanillaDefaultKey()));
             }
+            //#if MC<12109
+            // Constructors also populate the single-binding gameplay index, before options load.
+            KeyBinding.updateKeysByCode();
+            //#endif
             actionHandler = new KeybindActionHandler(
                 config,
                 configIo,
@@ -95,9 +100,14 @@ public final class Keybinds {
             maliLibHint = null;
         }
         ClientTickEvents.END_CLIENT_TICK.register(client -> poll());
-        //#if MC>=260300
-        //$$ ClientLifecycleEvents.CLIENT_STARTED.register(this::repairNegativeKeyMappings);
-        //#endif
+        ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+            if (maliLibBackend == null && config.legacyMapHotkeys != null) {
+                migrateMapKeys(client, config, configIo);
+            }
+            //#if MC>=260300
+            //$$ repairNegativeKeyMappings(client);
+            //#endif
+        });
     }
 
     private static KeyBinding register(final String name, final int key) {
@@ -206,6 +216,9 @@ public final class Keybinds {
                 continue;
             }
             final KeyBinding binding = mapBinding(action);
+            if (binding == null) {
+                continue;
+            }
             //#if MC>=12109
             //$$ if (binding.matchesKey(input)) return action;
             //#else
@@ -333,6 +346,46 @@ public final class Keybinds {
         };
     }
 
+    // Only vanilla needs GUI forwarding. MaLiLib has already processed this event before Screen.keyPressed.
+    public boolean handleVanillaMapInput(final java.util.function.Predicate<KeyBinding> matches) {
+        if (maliLibBackend != null) return false;
+        for (var entry : vanillaBindings.entrySet()) {
+            if (entry.getKey().mapOnly()) continue;
+            if (!entry.getValue().isUnbound() && matches.test(entry.getValue())) {
+                return actionHandler.triggerShortcut(entry.getKey());
+            }
+        }
+        return false;
+    }
+
+    private void migrateMapKeys(final MinecraftClient client, final ConfluxConfig config, final ConfigIo io) {
+        for (var entry : vanillaBindings.entrySet()) {
+            var action = entry.getKey();
+            var binding = entry.getValue();
+            if (!action.mapOnly() || !binding.isDefault()) continue;
+            String old = config.legacyMapHotkeys.get(action.configName());
+            if (old == null || old.isBlank() || hasNegativeKeyboardBinding(old)) continue;
+            try {
+                binding.setBoundKey(InputUtil.fromTranslationKey(old));
+            } catch (IllegalArgumentException invalid) {
+                ConfluxMapMod.LOGGER.warn("Invalid legacy binding for {}: {}", action.configName(), old);
+            }
+        }
+        if (ConfluxConfig.DEFAULT_MAP_DIMENSION_KEY.equals(config.mapDimensionKey)) {
+            String oldDimension = config.legacyMapHotkeys.get(KeybindAction.MAP_DIMENSION.configName());
+            if (oldDimension == null) {
+                oldDimension = config.legacyMapHotkeys.get("cycleDimension");
+            }
+            if (oldDimension != null && !oldDimension.isBlank() && !hasNegativeKeyboardBinding(oldDimension)) {
+                config.mapDimensionKey = oldDimension;
+            }
+        }
+        KeyBinding.updateKeysByCode();
+        client.options.write();
+        config.legacyMapHotkeys = null;
+        io.save(config);
+    }
+
     private void poll() {
         //#if MC>=260300
         //$$ repairNegativeKeyMappingsOnce(Minecraft.getInstance());
@@ -350,10 +403,13 @@ public final class Keybinds {
             return;
         }
         for (final KeybindAction action : KeybindAction.values()) {
-            if (action.mapOnly()) continue;
             final KeyBinding binding = vanillaBindings.get(action);
+            if (binding == null) continue;
             while (binding.wasPressed()) {
-                actionHandler.trigger(action);
+                // Drain every click, including Q/E in gameplay. Never replay a queued click in a newly opened screen.
+                if (MinecraftAccess.screen(MinecraftClient.getInstance()) == null && !action.mapOnly()) {
+                    actionHandler.triggerShortcut(action);
+                }
             }
         }
     }

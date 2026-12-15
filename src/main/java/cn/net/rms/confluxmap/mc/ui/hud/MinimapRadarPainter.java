@@ -25,6 +25,7 @@ import net.minecraft.util.math.MathHelper;
  * {@link RadarEntry} in the scanner's latest snapshot.
  */
 final class MinimapRadarPainter {
+    cn.net.rms.confluxmap.core.tile.ReliefMap.Camera relief;
     private final MinecraftClient client;
     private final ConfluxConfig config;
     private final GameBridge gameBridge;
@@ -60,11 +61,11 @@ final class MinimapRadarPainter {
      * Radar scans exactly what this frame's minimap will show: the circle's radius, or
      * the square's half-diagonal (so a corner-cropped mob is still caught by the scan).
      */
-    void updateViewRange(final int contentSize, final float blocksPerPixel, final boolean circle) {
+    void updateViewRange(final int contentSize, final float blocksPerPixel, final boolean circle, final boolean angled) {
         final double visibleRadius = contentSize / 2.0
             * blocksPerPixel
             * (circle ? 1.0 : Math.sqrt(2));
-        radarViewRange.set(visibleRadius);
+        radarViewRange.set(angled ? visibleRadius / cn.net.rms.confluxmap.core.tile.ReliefMap.Z_SCALE : visibleRadius);
     }
 
     /**
@@ -139,7 +140,9 @@ final class MinimapRadarPainter {
             }
 
             final float dirX = (float) ((ex - player.x()) * pxPerBlock);
-            final float dirY = (float) ((ez - player.z()) * pxPerBlock);
+            double dz = relief == null ? ez - player.z() : relief.screenY(ez, live == null
+                ? player.y() + yDelta : MathHelper.lerp(tickDelta, live.prevY, live.getY()));
+            final float dirY = (float) (dz * pxPerBlock);
             float screenX = dirX * cos - dirY * sin;
             float screenY = dirX * sin + dirY * cos;
             final boolean highlighted = entry.playerId() != null

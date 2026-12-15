@@ -13,6 +13,7 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -71,6 +72,9 @@ public final class RegionDiskCache {
     @FunctionalInterface
     interface RegionInputOpener {
         InputStream open(Path file) throws IOException;
+    }
+
+    private record RegionSnapshot(RegionFileCodec.RegionData data, int version) {
     }
 
     private final Path baseDir;
@@ -632,6 +636,27 @@ public final class RegionDiskCache {
     }
 
     private int writeRegion(final RegionColumns region, final MapLayer.Type type) {
+        final RegionSnapshot snapshot = capture(region);
+        final Path file = regionFile(type, region.regionX, region.regionZ);
+        final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
+        synchronized (RegionFileWriter.lockFor(file)) {
+            if (!regionMergedFromDisk.contains(slot)
+                && !mergeMissingChunksFromDisk(file, type, snapshot.data())) {
+                return -1;
+            }
+            return RegionFileWriter.writeAtomic(file, snapshot.data(), type.ordinal(), logger)
+                ? snapshot.version() : -1;
+        }
+    }
+
+    /** Encode an export-only CFR without writing to the cache or advancing its flushed version. */
+    public static byte[] encodeSnapshot(final RegionColumns region, final MapLayer.Type type) throws IOException {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        RegionFileCodec.encode(bytes, type.ordinal(), capture(region).data());
+        return bytes.toByteArray();
+    }
+
+    private static RegionSnapshot capture(final RegionColumns region) {
         final int size = RegionColumns.SIZE;
         final short[] surfaceY = new short[size * size];
         final String[] biomeId = new String[size * size];
@@ -662,21 +687,13 @@ public final class RegionDiskCache {
             chunkSourceRevision
         );
 
-        final Path file = regionFile(type, region.regionX, region.regionZ);
-        final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
         final RegionFileCodec.RegionData data = new RegionFileCodec.RegionData(
             region.regionX, region.regionZ, System.currentTimeMillis(),
             chunkSource, chunkUpdateSeconds, chunkSourceRevision,
             surfaceY, fluidDepth, kind, biomeId,
             baseArgb, xaeroBaseArgb, tintArgb, overlayArgb, xaeroOverlayArgb, light
         );
-        synchronized (RegionFileWriter.lockFor(file)) {
-            if (!regionMergedFromDisk.contains(slot)
-                && !mergeMissingChunksFromDisk(file, type, data)) {
-                return -1;
-            }
-            return RegionFileWriter.writeAtomic(file, data, type.ordinal(), logger) ? copiedVersion : -1;
-        }
+        return new RegionSnapshot(data, copiedVersion);
     }
 
     /**
@@ -734,6 +751,20 @@ public final class RegionDiskCache {
         } catch (final IOException e) {
             logger.warn("cache: could not quarantine {} ({})", file, e.toString());
         }
+    }
+
+    /** Queue a checkpoint behind earlier disk operations without evicting live map data. */
+    public CompletableFuture<Void> checkpoint(final MapWorld world) {
+        return CompletableFuture.runAsync(() -> {
+            if (world.session().token() != token || mapWorlds.current() != world) throw new IllegalStateException("Inactive map cache");
+            for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
+                for (var region : world.store(new MapLayer(type, 0)).allRegions()) {
+                    if (flushIfDirty(region, type).diskVersion() < 0) {
+                        throw new IllegalStateException("Failed to flush " + type + " region " + region.regionX + "," + region.regionZ);
+                    }
+                }
+            }
+        }, io);
     }
 
     private Path regionFile(final MapLayer.Type type, final int regionX, final int regionZ) {

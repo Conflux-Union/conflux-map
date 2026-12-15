@@ -4,6 +4,8 @@ import cn.net.rms.confluxmap.compat.Keys;
 
 /** One user action shared by the vanilla and optional MaliLib keybind backends. */
 public enum KeybindAction {
+    TURN_LEFT("turn_left", "turnLeft", Keys.Q, "Q"),
+    TURN_RIGHT("turn_right", "turnRight", Keys.E, "E"),
     TOGGLE_MINIMAP("toggle_minimap", "toggleMinimap", Keys.H, "H"),
     CYCLE_ZOOM("zoom_in", "zoomIn", Keys.RIGHT_BRACKET, "RIGHT_BRACKET"),
     OPEN_MAP("open_map", "openMap", Keys.M, "M"),
@@ -25,7 +27,8 @@ public enum KeybindAction {
 
     public boolean mapOnly() {
         return switch (this) {
-            case MAP_UP, MAP_DOWN, MAP_LEFT, MAP_RIGHT, MAP_ZOOM_OUT, MAP_ZOOM_IN, MAP_DIMENSION -> true;
+            case MAP_UP, MAP_DOWN, MAP_LEFT, MAP_RIGHT, MAP_ZOOM_OUT, MAP_ZOOM_IN, MAP_DIMENSION,
+                TURN_LEFT, TURN_RIGHT -> true;
             default -> false;
         };
     }
@@ -47,7 +50,11 @@ public enum KeybindAction {
         this.maliLibDefaultKeys = maliLibDefaultKeys;
     }
 
-    String translationKey() {
+    boolean acceptsShortcut(boolean inGame, boolean activeMap) {
+        return activeMap || (inGame && !mapOnly());
+    }
+
+    public String translationKey() {
         return "key.confluxmap." + translationSuffix;
     }
 

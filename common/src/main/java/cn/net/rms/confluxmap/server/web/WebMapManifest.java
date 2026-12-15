@@ -20,13 +20,20 @@ public record WebMapManifest(
     Presentation presentation
 ) {
     public record Presentation(String serverInstanceId, String serverDisplayName,
-        WebMapConfig.DefaultMode defaultMode, boolean allowPlayerSearch, boolean allowWaypointSearch) {
+        WebMapConfig.DefaultMode defaultMode, boolean allowPlayerSearch, boolean allowWaypointSearch,
+        boolean allowRelief) {
+        public Presentation(String serverInstanceId, String serverDisplayName,
+                WebMapConfig.DefaultMode mode, boolean players, boolean waypoints) {
+            this(serverInstanceId, serverDisplayName, mode, players, waypoints, false);
+        }
+
         public static final Presentation DEFAULT = new Presentation("legacy", "", WebMapConfig.DefaultMode.AUTO, false, true);
         String toJson() {
             return "{\"serverInstanceId\":\"" + json(serverInstanceId) + "\",\"serverDisplayName\":\""
                 + json(serverDisplayName) + "\",\"defaultMode\":\"" + defaultMode.name()
                 + "\",\"allowPlayerSearch\":" + allowPlayerSearch
-                + ",\"allowWaypointSearch\":" + allowWaypointSearch + "}";
+                + ",\"allowWaypointSearch\":" + allowWaypointSearch
+                + ",\"allowRelief\":" + allowRelief + "}";
         }
     }
 

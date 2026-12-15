@@ -248,11 +248,28 @@ public final class MinimapHudRenderer {
         // While fading out under an open fullscreen map, FullscreenMapScreen owns
         // radarViewRange (same rule as the settled-hidden path), so leave its range alone;
         // the disappearing icons draw from the scanner's last snapshot instead.
-        if (!fullscreenOpen) {
-            radarPainter.updateViewRange(contentSize, minimapBlocksPerPixel, circle);
+        boolean angled = false;
+        var views = cn.net.rms.confluxmap.ConfluxMapClient.get().fullscreenMapViewState();
+        if (views.minimapRelief(gameBridge.session().dimension(), config.minimapFollowRelief,
+                config.minimapRelief, config.reliefDefaultView)) {
+            //#if MC>=12000
+            //$$ angled = cn.net.rms.confluxmap.relief.ReliefSession.drawHud(draw.context(), viewport.x(), viewport.y(),
+            //#else
+            angled = cn.net.rms.confluxmap.relief.ReliefSession.drawHud(draw, viewport.x(), viewport.y(),
+            //#endif
+                contentSize, player.x(), player.y(), player.z(), minimapBlocksPerPixel, circle, mapAngle, fadeAlpha, config);
         }
-
-        if (circle) {
+        if (!fullscreenOpen) {
+            radarPainter.updateViewRange(contentSize, minimapBlocksPerPixel, circle, angled);
+        }
+        var projection = angled ? new cn.net.rms.confluxmap.core.tile.ReliefMap.Camera(
+            player.x(), player.z(), player.y(), 1, 0, 0) : null;
+        markerPainter.relief = projection;
+        radarPainter.relief = projection;
+        if (angled) {
+            tilePainter.reliefViewport(player, contentSize, minimapBlocksPerPixel, circle, mapAngle);
+            chromePainter.drawFrame(matrices, x0, y0, size, circle, minimapFrame, fadeAlpha);
+        } else if (circle) {
             // Real geometric clipping: render the square map into an off-screen canvas,
             // then sample it back as a textured disk. Unlike destination-alpha masking
             // this cannot leak outside the circle regardless of framebuffer state.

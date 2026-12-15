@@ -75,8 +75,8 @@ final class MapLoadStateOverlay {
     }
 
     void addLoadStateDetailControl() {
-        loadStateDetailButton = null;
         if (!screen.loadStateMode()) {
+            loadStateDetailButton = null;
             return;
         }
         final int buttonWidth = Math.min(150, Math.max(76, (screen.width - 2 * (MARGIN + 48) - 4) / 2));
@@ -161,16 +161,16 @@ final class MapLoadStateOverlay {
     private void drawLevels(final GuiDraw draw) {
         final MatrixStack matrices = draw.matrices();
         final int minChunkX = TileMath.blockToChunk(
-            (int) Math.floor(screen.centerX - screen.width / 2.0 * screen.scale)
+            (int) Math.floor(screen.centerX - screen.groundWidth() / 2.0 * screen.scale)
         );
         final int maxChunkX = TileMath.blockToChunk(
-            (int) Math.ceil(screen.centerX + screen.width / 2.0 * screen.scale)
+            (int) Math.ceil(screen.centerX + screen.groundWidth() / 2.0 * screen.scale)
         );
         final int minChunkZ = TileMath.blockToChunk(
-            (int) Math.floor(screen.centerZ - screen.height / 2.0 * screen.scale)
+            (int) Math.floor(screen.centerZ - screen.groundHeight() / 2.0 * screen.scale)
         );
         final int maxChunkZ = TileMath.blockToChunk(
-            (int) Math.ceil(screen.centerZ + screen.height / 2.0 * screen.scale)
+            (int) Math.ceil(screen.centerZ + screen.groundHeight() / 2.0 * screen.scale)
         );
         screen.chunkLoadStates.reportViewport(
             screen.gameBridge.session().dimension(), minChunkX, maxChunkX, minChunkZ, maxChunkZ
@@ -273,8 +273,8 @@ final class MapLoadStateOverlay {
         ).getString();
     }
     String chunkLoadStateCursorText(final int mouseX, final int mouseY) {
-        final int blockX = (int) Math.floor(screen.centerX + (mouseX - screen.width / 2.0) * screen.scale);
-        final int blockZ = (int) Math.floor(screen.centerZ + (mouseY - screen.height / 2.0) * screen.scale);
+        final int blockX = (int) Math.floor(screen.flatX(mouseX, mouseY));
+        final int blockZ = (int) Math.floor(screen.flatZ(mouseX, mouseY));
         final int chunkX = TileMath.blockToChunk(blockX);
         final int chunkZ = TileMath.blockToChunk(blockZ);
         final Optional<LoadStateDeltaS2C.Entry> state = screen.chunkLoadStates.snapshot().get(chunkX, chunkZ);

@@ -3,6 +3,7 @@
   "mapControls": "Map controls",
   "dimension": "Dimension",
   "mode": "Mode",
+  "relief": "2.5D view",
   "modeAll": "All regions",
   "modeGenerated": "Generated regions",
   "language": "Language",
