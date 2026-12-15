@@ -31,10 +31,13 @@ final class FullscreenMapLocationMenu {
 
     /** Digit shortcuts for the open menu, one per button in list order. */
     private static final int[] HOTKEY_KEYS = {
-        Keys.DIGIT_1, Keys.DIGIT_2, Keys.DIGIT_3, Keys.DIGIT_4, Keys.DIGIT_5, Keys.DIGIT_6
+        Keys.DIGIT_1, Keys.DIGIT_2, Keys.DIGIT_3, Keys.DIGIT_4, Keys.DIGIT_5, Keys.DIGIT_6, Keys.DIGIT_7
     };
 
     enum Action {
+        ADD_NODE("confluxmap.travel.add"),
+        NAVIGATE("confluxmap.travel.start"),
+        CANCEL_NAVIGATION("confluxmap.travel.cancel"),
         SET_WAYPOINT("confluxmap.map.location_menu.set_waypoint"),
         EDIT_WAYPOINT("confluxmap.map.location_menu.edit_waypoint"),
         DELETE_WAYPOINT("confluxmap.map.location_menu.delete_waypoint"),

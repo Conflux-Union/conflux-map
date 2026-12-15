@@ -334,6 +334,30 @@ public final class CorrectionStore {
             );
     }
 
+    /**
+     * Crops fresh outer borders from {@code slice} when its tile matches the active sync source.
+     * Returns {@code null} when every chunk in {@code slice} is already fresh.
+     */
+    public synchronized ChunkRegionSlice trimFreshRegionSlice(
+        final String dimension,
+        final int lod,
+        final ChunkRegionSlice slice,
+        final long nowMillis,
+        final long ttlMillis,
+        final int expectedPatchMode,
+        final String expectedBaselineProfile,
+        final CorrectionProfile correctionProfile
+    ) {
+        final RegionTarget target = regionTarget(dimension, lod, slice);
+        final CorrectionTile tile = get(target.key());
+        if (!tile.matchesSource(expectedPatchMode, expectedBaselineProfile, correctionProfile)) {
+            return slice;
+        }
+        return tile.trimFreshBorders(
+            target.minTileChunkX(), target.minTileChunkZ(), slice, nowMillis, ttlMillis
+        );
+    }
+
     public synchronized boolean invalidateRegionSlice(
         final String dimension, final int lod, final ChunkRegionSlice slice
     ) {

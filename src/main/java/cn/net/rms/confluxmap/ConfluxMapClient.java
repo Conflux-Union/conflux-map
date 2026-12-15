@@ -64,9 +64,11 @@ import cn.net.rms.confluxmap.mc.input.Keybinds;
 import cn.net.rms.confluxmap.mc.net.ClientNetworking;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import cn.net.rms.confluxmap.mc.net.ChunkLoadStateClient;
+import cn.net.rms.confluxmap.mc.net.ChunkTimingClient;
 import cn.net.rms.confluxmap.mc.net.MapSyncClient;
 import cn.net.rms.confluxmap.mc.net.shared.SharedWaypointClient;
 import cn.net.rms.confluxmap.mc.platform.UnsupportedPlatformWarningNotifier;
+import cn.net.rms.confluxmap.mc.navigation.NavigationClient;
 import cn.net.rms.confluxmap.mc.portal.PortalScanHandler;
 import cn.net.rms.confluxmap.mc.portal.PortalScanService;
 import cn.net.rms.confluxmap.mc.predict.PredictionBootstrap;
@@ -161,6 +163,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
     private LocalWaypointListModel localWaypointListModel;
     private SharedWaypointListModel sharedWaypointListModel;
     private DeathWatcher deathWatcher;
+    private NavigationClient navigation;
     private PortalService portalService;
     private PortalScanService portalScanService;
     private WaypointWorldRenderer waypointWorldRenderer;
@@ -185,6 +188,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
     private CorrectionStore correctionStore;
     private MapSyncClient mapSyncClient;
     private ChunkLoadStateClient chunkLoadStateClient;
+    private ChunkTimingClient chunkTimingClient;
     private UpdateCheckService updateCheck;
     private UpdateNotifier updateNotifier;
     private SurveyReminderNotifier surveyReminderNotifier;
@@ -288,6 +292,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         );
         final Path waypointRoot = confluxRoot.resolve("waypoints");
         final Path waypointLibraryRoot = confluxRoot.resolve("waypoint-library");
+        final Path travelRoot = confluxRoot.resolve("travel");
         final Path portalRoot = confluxRoot.resolve("portals");
         final Path annotationRoot = confluxRoot.resolve("annotations");
         final ServerAliasIo serverAliasIo = new ServerAliasIo(
@@ -312,9 +317,11 @@ public final class ConfluxMapClient implements ClientModInitializer {
         // player's map looks erased on the first reconnect after the server upgrades.
         final List<NamespaceAdoption.Store> adoptableStores = List.of(
             new NamespaceAdoption.Store(cacheRoot, ""),
+            new NamespaceAdoption.Store(confluxRoot.resolve("snapshots"), ""),
             new NamespaceAdoption.Store(cacheRoot.resolve("prediction"), ""),
             new NamespaceAdoption.Store(waypointRoot, ".json"),
             new NamespaceAdoption.Store(waypointLibraryRoot, ".json"),
+            new NamespaceAdoption.Store(travelRoot, ".json"),
             new NamespaceAdoption.Store(portalRoot, ".json")
         );
         sessionTracker.bindNamespaceAdopter(identity -> {
@@ -369,6 +376,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
             config, syncedMaterialResolver::register
         );
         chunkLoadStateClient = new ChunkLoadStateClient(companionSession, clientNetworking);
+        chunkTimingClient = new ChunkTimingClient(companionSession, clientNetworking);
         serverPlayerRadar = new ServerPlayerRadarState();
         mapExportService = new MapExportService(
             confluxRoot.resolve("exports"),
@@ -392,6 +400,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         );
         clientNetworking.bindMapSync(mapSyncClient);
         clientNetworking.bindChunkLoadStates(chunkLoadStateClient);
+        clientNetworking.bindChunkTimings(chunkTimingClient);
         clientNetworking.bindPlayerRadar(serverPlayerRadar);
         clientNetworking.register();
         sharedWaypoints = new SharedWaypointClient(client, config, configIo);
@@ -453,9 +462,10 @@ public final class ConfluxMapClient implements ClientModInitializer {
             waypointRoot, clientWorldProfiles, config,
             () -> configIo.save(config), ConfluxMapMod.LOGGER
         );
+        navigation = new NavigationClient(this, travelRoot);
         waypointRenderCatalog = new WaypointRenderCatalog(
             waypointService, sharedWaypoints::list, crossWorldWaypoints::siblings, config,
-            companionSession::waypointsAllowed
+            companionSession::waypointsAllowed, navigation::guidance
         );
         localWaypointListModel = new LocalWaypointListModel(
             waypointService::current,
@@ -514,6 +524,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         sessionTracker.addListener(fullscreenMapViewState::onSessionChanged);
         sessionTracker.addListener(waypointService::onSessionChanged);
         sessionTracker.addListener(waypointLibraryService::onSessionChanged);
+        sessionTracker.addListener(navigation::onSessionChanged);
         sessionTracker.addListener(portalService::onSessionChanged);
         sessionTracker.addListener(portalScanService::onSessionChanged);
         sessionTracker.addListener(session -> crossWorldWaypoints.update(
@@ -527,6 +538,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         sessionTracker.addListener(session -> mapSyncClient.reset());
         sessionTracker.addListener(datapackBiomeNames::onSessionChanged);
         sessionTracker.addListener(session -> chunkLoadStateClient.reset());
+        sessionTracker.addListener(session -> chunkTimingClient.reset());
         sessionTracker.addListener(predictionBootstrap::onSessionChanged);
         sessionTracker.addListener(predictionPaletteBuilder::onSessionChanged);
         sessionTracker.addListener(predictionTileService::onSessionChanged);
@@ -536,6 +548,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         sessionTracker.addListener(session -> gameBridge.runOnRenderThread(tileTextureManager::releaseAll));
         clientMultiworldService.register();
         sessionTracker.register();
+        ClientTickEvents.END_CLIENT_TICK.register(navigation::tick);
 
         chunkCapture.register();
         portalScanService.register();
@@ -827,6 +840,10 @@ public final class ConfluxMapClient implements ClientModInitializer {
         return waypointMediaService;
     }
 
+    public NavigationClient navigation() {
+        return navigation;
+    }
+
     public PortalService portalService() {
         return portalService;
     }
@@ -901,6 +918,10 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
     public ChunkLoadStateClient chunkLoadStateClient() {
         return chunkLoadStateClient;
+    }
+
+    public ChunkTimingClient chunkTimingClient() {
+        return chunkTimingClient;
     }
 
     public LocalWaypointListModel localWaypointListModel() {

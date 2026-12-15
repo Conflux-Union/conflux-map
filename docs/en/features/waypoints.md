@@ -12,6 +12,17 @@ Waypoints mark important coordinates in the world and on the map. Press `B` to c
 - **Death Points**: Automatically recorded per dimension (5 by default, adjustable from `0` to `50`).
 - **In-World Rendering**: Shown as beams, labels, and distances in the world; off-screen waypoints appear as screen-edge indicators with a configurable distance limit.
 
+## Nether travel navigation
+
+1. Right-click an empty spot on the fullscreen map and select **Add travel node**, or click **Add travel node** at the bottom of `U → Travel nodes` to prefill your current position. Check the name, dimension and X/Y/Z coordinates. Click the type button to switch between **Nether portal** and **Bedrock hole**. Holes are only available in the Nether.
+2. Travel through a registered, unpaired portal. When the client detects the exit portal, it pairs the entrance with the existing exit or records a new exit. Ordinary portal markers never join the network automatically.
+3. Press `U` and open **Travel nodes**. Search by name or coordinates, filter by dimension, or scroll through the list. Use **Locate** to center the map on a node. You can edit or delete a node from its row. Click the pairing button to cycle through available portals in the opposite dimension. Save **Unpaired** to release both ends. Deleting a portal keeps its partner. Automatic pairing skips ambiguous exits and never takes a portal from another pair.
+4. Right-click a local or shared waypoint on the map and choose **Navigate here**. The next stop appears in the world and on the minimap, while the fullscreen map renders recorded travel nodes and the planned route legs. Right-click anywhere on the map to **Cancel navigation**. Navigation ends automatically with a chat notice once you reach within 12 horizontal blocks on the same layer and in the same dimension as the destination.
+
+The planner compares direct travel and shortcuts across the Overworld, the Nether below bedrock (Y < 128) and the Nether roof (Y ≥ 128). Only recorded holes connect the two Nether layers directly. Only paired portals connect dimensions. Distances use horizontal straight lines in each dimension (the exit coordinates already account for the 8:1 scale), plus a small transfer penalty per portal (32 blocks) or bedrock hole (12 blocks) so tiny detours do not suggest unnecessary transfers. Ties favor fewer transfers. Guidance updates as you move, change layers or edit nodes.
+
+Routes ignore terrain obstacles, travel speeds and waiting times. Travel nodes stay on your device, separate for each world, even when navigating to a shared waypoint.
+
 ## Cross-Dimension & Same-Seed Sharing
 
 - **Overworld ↔ Nether 1:8 Ratio**: Overworld and Nether waypoints are shown in both dimensions using the `1:8` portal coordinate ratio by default (configurable in settings); End waypoints appear only in the End.

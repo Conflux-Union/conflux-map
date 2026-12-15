@@ -60,18 +60,29 @@ public final class MapSyncProtocol {
         final String serverModVersion,
         final String serverPredictorVersion
     ) {
+        return acceptClient(hello, serverModVersion, serverPredictorVersion, false);
+    }
+
+    public static ServerHandshake acceptClient(
+        final HelloC2S hello,
+        final String serverModVersion,
+        final String serverPredictorVersion,
+        final boolean allowChunkTimings
+    ) {
         if (hello == null || serverPredictorVersion == null) {
             return disabledServerHandshake();
         }
         final Offer offer = parseOffer(hello.predictorVersion());
         if (offer.caps2()) {
+            final Map<MapSyncCapability, Integer> selected = commonCapabilities(offer.capabilities());
+            if (!allowChunkTimings) selected.remove(MapSyncCapability.CHUNK_TIMINGS);
             final CorrectionProfile profile = highestCommon(offer.correctionProfiles());
             if (profile == null) {
                 final NegotiatedMapSync session = NegotiatedMapSync.server(
                     CorrectionProfile.SOURCE_LIGHT_V2,
                     NegotiatedMapSync.CorrectionMode.DISABLED,
                     "",
-                    commonCapabilities(offer.capabilities())
+                    selected
                 );
                 return new ServerHandshake(
                     session,
@@ -85,7 +96,7 @@ public final class MapSyncProtocol {
                     ? NegotiatedMapSync.CorrectionMode.RESIDUAL
                     : NegotiatedMapSync.CorrectionMode.ABSOLUTE,
                 sameBaseline ? serverPredictorVersion : "",
-                commonCapabilities(offer.capabilities())
+                selected
             );
             return new ServerHandshake(
                 session,
@@ -179,7 +190,7 @@ public final class MapSyncProtocol {
                     : selectedMode(legacy.correctionMode(), policy.flags().correctionsEnabled()),
                 validResidual && legacy.correctionMode() == MapCompatibilityS2C.MODE_RESIDUAL
                     ? legacy.serverPredictorVersion() : "",
-                MapSyncCapability.all()
+                legacyCapabilities(true)
             );
         }
         final boolean released = policy.flags().correctionsEnabled()
@@ -204,6 +215,7 @@ public final class MapSyncProtocol {
             || typeId == Proto.MSG_ERROR_S2C
             || typeId == Proto.MSG_FLAT_BASELINE_S2C
             || typeId == Proto.MSG_FEATURE_RESTRICTIONS_S2C
+            || typeId == Proto.MSG_TIMING_SNAPSHOT_S2C
             || typeId == Proto.MSG_LOAD_STATE_DELTA_S2C
             || typeId == Proto.MSG_MAP_INVALIDATE_S2C
             || typeId == Proto.MSG_MAP_REGION_PATCH_S2C
@@ -351,20 +363,28 @@ public final class MapSyncProtocol {
         );
     }
 
+    private static Map<MapSyncCapability, Integer> withoutTimings() {
+        final Map<MapSyncCapability, Integer> capabilities = MapSyncCapability.all();
+        capabilities.remove(MapSyncCapability.CHUNK_TIMINGS);
+        return capabilities;
+    }
+
     private static Map<MapSyncCapability, Integer> legacyCapabilities(
         final boolean serverViewDistance
     ) {
-        final EnumMap<MapSyncCapability, Integer> capabilities =
-            new EnumMap<>(MapSyncCapability.all());
-        if (!serverViewDistance) {
-            capabilities.remove(MapSyncCapability.SERVER_VIEW_DISTANCE);
-        }
         // Predictor tokens are frozen at the shapes released peers already speak, so any
-        // capability added after them can only be negotiated through caps2. Granting one here
-        // would send a legacy client a message id its codec rejects outright.
-        capabilities.remove(MapSyncCapability.SERVER_INSTANCE);
-        capabilities.remove(MapSyncCapability.PLAYER_POSITIONS);
-        capabilities.remove(MapSyncCapability.QUADRA_LAYOUT);
+        // capability added after them can only be negotiated through caps2. Enumerate the
+        // legacy allow-list explicitly so future capabilities never leak to legacy peers.
+        final EnumMap<MapSyncCapability, Integer> capabilities =
+            new EnumMap<>(MapSyncCapability.class);
+        capabilities.put(MapSyncCapability.FLAT_BASELINE, 1);
+        capabilities.put(MapSyncCapability.LOAD_STATE, 1);
+        capabilities.put(MapSyncCapability.MAP_INVALIDATION, 1);
+        capabilities.put(MapSyncCapability.REGION_CORRECTION, 1);
+        capabilities.put(MapSyncCapability.REGION_INVALIDATION, 1);
+        if (serverViewDistance) {
+            capabilities.put(MapSyncCapability.SERVER_VIEW_DISTANCE, 1);
+        }
         return capabilities;
     }
 

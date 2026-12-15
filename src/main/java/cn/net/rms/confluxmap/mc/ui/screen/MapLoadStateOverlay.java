@@ -2,6 +2,9 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.compat.Texts;
+import cn.net.rms.confluxmap.core.loadstate.ChunkLoadDisplay;
+import cn.net.rms.confluxmap.core.loadstate.RenderDistanceOutline;
+import cn.net.rms.confluxmap.compat.MinecraftAccess;
 import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.core.loadstate.ChunkLoadDetailMode;
 import cn.net.rms.confluxmap.core.loadstate.ChunkLoadOverlayStyle;
@@ -11,6 +14,8 @@ import cn.net.rms.confluxmap.core.net.LoadStateDeltaS2C;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import net.minecraft.client.MinecraftClient;
 //#if MC>=12000
@@ -49,9 +54,24 @@ final class MapLoadStateOverlay {
     }
 
     private ButtonWidget loadStateDetailButton;
+    private RenderDistanceOutline outline;
 
     boolean hasDetailButton() {
         return loadStateDetailButton != null;
+    }
+
+    private ChunkLoadDisplay display() {
+        return screen.chunkLoadStates.available() ? screen.config.chunkLoadDisplay : ChunkLoadDisplay.DISTANCE;
+    }
+
+    boolean showLevels() {
+        return screen.loadStateMode() && display() != ChunkLoadDisplay.DISTANCE;
+    }
+
+    private Text displayLabel() {
+        final String value = display().name().toLowerCase(java.util.Locale.ROOT);
+        return Texts.translatable("confluxmap.map.load_state.display",
+            Texts.translatable("confluxmap.map.load_state." + value).getString());
     }
 
     void addLoadStateDetailControl() {
@@ -59,8 +79,8 @@ final class MapLoadStateOverlay {
             loadStateDetailButton = null;
             return;
         }
-        final int buttonWidth = Math.min(180, Math.max(90, screen.width - 2 * (MARGIN + 80)));
-        final int x = (screen.width - buttonWidth) / 2;
+        final int buttonWidth = Math.min(150, Math.max(76, (screen.width - 2 * (MARGIN + 48) - 4) / 2));
+        final int x = screen.width / 2 - buttonWidth - 2;
         loadStateDetailButton = screen.addWidget(Widgets.button(
             x,
             MARGIN,
@@ -75,7 +95,19 @@ final class MapLoadStateOverlay {
                 loadStateDetailButton.setMessage(loadStateDetailLabel());
             }
         ));
+        loadStateDetailButton.active = showLevels();
+        final ButtonWidget displayButton = screen.addWidget(Widgets.button(
+            x + buttonWidth + 4, MARGIN, buttonWidth, 20, displayLabel(), button -> {
+                screen.config.chunkLoadDisplay = display().next();
+                ConfluxMapClient.get().configIo().save(screen.config);
+                button.setMessage(displayLabel());
+                loadStateDetailButton.active = showLevels();
+                if (!showLevels()) screen.chunkLoadStates.deactivate();
+            }
+        ));
+        displayButton.active = screen.chunkLoadStates.available();
     }
+
     private Text loadStateDetailLabel() {
         final String valueKey = screen.config.chunkLoadDetailMode == ChunkLoadDetailMode.EXACT
             ? "confluxmap.map.load_state.detail.exact"
@@ -85,7 +117,48 @@ final class MapLoadStateOverlay {
             Texts.translatable(valueKey).getString()
         );
     }
+
     void drawChunkLoadStateOverlay(final GuiDraw draw) {
+        if (showLevels()) drawLevels(draw);
+        if (display() != ChunkLoadDisplay.LEVELS) drawDistance(draw);
+    }
+
+    private void drawDistance(final GuiDraw draw) {
+        final MinecraftClient client = MinecraftClient.getInstance();
+        if (client.player == null) return;
+        final BlockPos pos = client.player.getBlockPos();
+        final int radius = MinecraftAccess.effectiveRenderDistance(client, screen.companion.serverViewDistance());
+        final ChunkScreenRect center = ChunkScreenRect.forChunk(pos.getX() >> 4, pos.getZ() >> 4,
+            screen.centerX, screen.centerZ, screen.width, screen.height, screen.scale);
+        final float size = (float) center.size();
+        final int color = 0xFF4DE8FF;
+        final int r = Math.max(1, Math.min(256, radius));
+        if (outline == null || outline.radius() != r) {
+            //#if MC>=11800
+            //$$ outline = new RenderDistanceOutline(r, true);
+            //#else
+            outline = new RenderDistanceOutline(r, false);
+            //#endif
+        }
+        final float x = (float) center.x();
+        final float y = (float) center.y();
+        final List<GuiShapes.ColoredRect> segments = new ArrayList<>();
+        // Merge consecutive straight segments, including all four sides on 1.17.
+        for (int start = -r; start <= r;) {
+            final int extent = outline.extent(start);
+            int end = start + 1;
+            while (end <= r && outline.extent(end) == extent) end++;
+            final float length = (end - start) * size;
+            segments.add(new GuiShapes.ColoredRect(x + start * size - 1, y - extent * size - 1, length + 2, 2, color));
+            segments.add(new GuiShapes.ColoredRect(x + start * size - 1, y + (extent + 1) * size - 1, length + 2, 2, color));
+            segments.add(new GuiShapes.ColoredRect(x - extent * size - 1, y + start * size - 1, 2, length + 2, color));
+            segments.add(new GuiShapes.ColoredRect(x + (extent + 1) * size - 1, y + start * size - 1, 2, length + 2, color));
+            start = end;
+        }
+        GuiShapes.fillRects(draw.matrices(), segments);
+    }
+
+    private void drawLevels(final GuiDraw draw) {
         final MatrixStack matrices = draw.matrices();
         final int minChunkX = TileMath.blockToChunk(
             (int) Math.floor(screen.centerX - screen.groundWidth() / 2.0 * screen.scale)

@@ -205,7 +205,7 @@ final class MinimapMarkerPainter {
         final boolean circleFrame = config.minimapShape == ConfluxConfig.Shape.CIRCLE;
         final DimensionId currentDimension = gameBridge.session().dimension();
 
-        for (final WaypointRenderEntry waypoint : waypointRenderCatalog.snapshot(currentDimension)) {
+        for (final WaypointRenderEntry waypoint : waypointRenderCatalog.hudSnapshot(currentDimension)) {
             final WaypointMarkerOffset offset = waypointMarkerOffset(
                 waypoint.x() - player.x(),
                 relief == null ? waypoint.z() - player.z() : relief.screenY(waypoint.z(), waypoint.y()),

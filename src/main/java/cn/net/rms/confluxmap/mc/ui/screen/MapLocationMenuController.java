@@ -8,6 +8,9 @@ import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.api.ConfluxMapEvents;
 import cn.net.rms.confluxmap.core.api.ConfluxMapApiImpl;
 import cn.net.rms.confluxmap.core.annotation.AnnotationTool;
+import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.navigation.RoutePlanner;
+import cn.net.rms.confluxmap.core.navigation.TravelNode;
 import cn.net.rms.confluxmap.core.predict.StructureIndex;
 import cn.net.rms.confluxmap.core.radar.ServerPlayerRadarState;
 import cn.net.rms.confluxmap.core.store.ColumnStore;
@@ -196,7 +199,7 @@ final class MapLocationMenuController {
                 case SHARE_LOCATION -> shareLocationButton = button;
                 case TELEPORT -> teleportLocationButton = button;
                 case EDIT_WAYPOINT, DELETE_WAYPOINT, SHARE_WAYPOINT, HIGHLIGHT, HIGHLIGHT_WAYPOINT,
-                     CLEAR_HIGHLIGHT, HIGHLIGHT_PLAYER, CLEAR_PLAYER_HIGHLIGHT, LOOT, EXPORT_PNG -> {
+                     CLEAR_HIGHLIGHT, HIGHLIGHT_PLAYER, CLEAR_PLAYER_HIGHLIGHT, LOOT, EXPORT_PNG, ADD_NODE, NAVIGATE, CANCEL_NAVIGATION -> {
                 }
             }
         }
@@ -237,25 +240,9 @@ final class MapLocationMenuController {
         final String waypointDeleteUnavailableKey = existingWaypoint
             ? waypointDeleteUnavailableKey(waypoint) : null;
         final boolean waypointDeletable = existingWaypoint && waypointDeleteUnavailableKey == null;
-        final List<FullscreenMapLocationMenu.Action> actions = new ArrayList<>(
-            FullscreenMapLocationMenu.actions(
-                existingWaypoint,
-                locationMenuTargetHighlighted(waypoint, target, playerId),
-                playerId != null,
-                FullscreenMapLocationMenu.lootEntryShown(
-                    structure, screen.structureMarkers::lootSupported
-                )
-            )
+        final List<FullscreenMapLocationMenu.Action> actions = menuActions(
+            waypoint, playerId, structure, locationMenuTargetHighlighted(waypoint, target, playerId)
         );
-        // A seed-sibling waypoint belongs to another world namespace: teleport and highlight
-        // still make sense (same seed, same terrain), but editing, deleting, and publishing
-        // must go through its owning session.
-        if (existingWaypoint && waypoint.sibling()) {
-            actions.removeIf(action -> action == FullscreenMapLocationMenu.Action.EDIT_WAYPOINT
-                || action == FullscreenMapLocationMenu.Action.DELETE_WAYPOINT
-                || action == FullscreenMapLocationMenu.Action.SHARE_WAYPOINT);
-        }
-        if (selectedBounds != null) actions.add(0, FullscreenMapLocationMenu.Action.EXPORT_PNG);
         final List<FullscreenMapLocationMenu.ButtonSpec> specs = new ArrayList<>(actions.size());
         for (final FullscreenMapLocationMenu.Action action : actions) {
             boolean active = FullscreenMapLocationMenu.actionEnabled(
@@ -296,6 +283,72 @@ final class MapLocationMenuController {
             ));
         }
         return specs;
+    }
+
+    private List<FullscreenMapLocationMenu.Action> menuActions(
+        final WaypointRenderEntry waypoint, final UUID playerId,
+        final StructureIndex.Marker structure, final boolean highlighted
+    ) {
+        final boolean existingWaypoint = playerId == null && FullscreenMapLocationMenu.isSavedWaypoint(waypoint);
+        final List<FullscreenMapLocationMenu.Action> actions = new ArrayList<>(
+            FullscreenMapLocationMenu.actions(
+                existingWaypoint,
+                highlighted,
+                playerId != null,
+                FullscreenMapLocationMenu.lootEntryShown(
+                    structure, screen.structureMarkers::lootSupported
+                )
+            )
+        );
+        // A seed-sibling waypoint belongs to another world namespace: teleport and highlight
+        // still make sense (same seed, same terrain), but editing, deleting, and publishing
+        // must go through its owning session.
+        if (existingWaypoint && waypoint.sibling()) {
+            actions.removeIf(action -> action == FullscreenMapLocationMenu.Action.EDIT_WAYPOINT
+                || action == FullscreenMapLocationMenu.Action.DELETE_WAYPOINT
+                || action == FullscreenMapLocationMenu.Action.SHARE_WAYPOINT);
+        }
+        final var app = ConfluxMapClient.get();
+        if (playerId == null && screen.viewingLiveWorld() && app.companionSession().waypointsAllowed()
+            && TravelNode.supported(screen.viewSession().dimension())) {
+            if (!existingWaypoint && app.navigation().store().writable()) {
+                actions.add(FullscreenMapLocationMenu.Action.ADD_NODE);
+            } else if (existingWaypoint && !waypoint.sibling() && TravelNode.supported(waypoint.dimensionId())
+                && TravelNode.supported(screen.gameBridge.session().dimension())) {
+                actions.add(app.navigation().navigatingTo(waypoint)
+                    ? FullscreenMapLocationMenu.Action.CANCEL_NAVIGATION : FullscreenMapLocationMenu.Action.NAVIGATE);
+            }
+        }
+        if (app.navigation().isActive() && !actions.contains(FullscreenMapLocationMenu.Action.CANCEL_NAVIGATION)) {
+            actions.add(FullscreenMapLocationMenu.Action.CANCEL_NAVIGATION);
+        }
+        if (selectedBounds != null) actions.add(0, FullscreenMapLocationMenu.Action.EXPORT_PNG);
+        return actions;
+    }
+
+    // The generic teleport target uses the roof surface even while viewing a lower floor.
+    private int travelNodeY(final FullscreenMapLocationMenu.Target target, final int playerY) {
+        final MapLayer layer = screen.viewLayer();
+        final int candidateY;
+        if (layer.type().isNetherFloor()) {
+            final var world = screen.viewMapWorlds().current();
+            final int fallback = layer.type() == MapLayer.Type.NETHER_SLICE ? layer.param() : playerY;
+            final int y = world == null ? fallback : world.store(layer)
+                .surfaceAt(target.blockX(), target.blockZ()).surfaceY().orElse(fallback - 1) + 1;
+            candidateY = Math.min(RoutePlanner.ROOF_Y - 1, y);
+        } else {
+            final int y = target.placementY(playerY);
+            candidateY = layer.equals(MapLayer.NETHER_CEILING) ? Math.max(RoutePlanner.ROOF_Y, y) : y;
+        }
+        if (screen.viewingLiveSession()) {
+            final Integer portalY = cn.net.rms.confluxmap.mc.navigation.PortalContact.findPortalBaseY(
+                MinecraftClient.getInstance().world, target.blockX(), candidateY, target.blockZ()
+            );
+            if (portalY != null) {
+                return portalY;
+            }
+        }
+        return candidateY;
     }
 
     private boolean locationMenuTargetHighlighted(
@@ -379,22 +432,9 @@ final class MapLocationMenuController {
         final int blockX = point.blockX();
         final int blockZ = point.blockZ();
         final WaypointRenderEntry waypoint = playerTarget == null ? screen.hoveredWaypoint : null;
-        final boolean existingWaypoint = FullscreenMapLocationMenu.isSavedWaypoint(waypoint);
-        // Sizing only: HIGHLIGHT and CLEAR_HIGHLIGHT swap 1:1, and the real state is resolved
-        // when the buttons are built (locationMenuButtonSpecs).
         final FullscreenMapLocationMenu.Bounds bounds = FullscreenMapLocationMenu.place(
-            (int) Math.floor(mouseX),
-            (int) Math.floor(mouseY),
-            viewportWidth,
-            viewportHeight,
-            FullscreenMapLocationMenu.actions(
-                existingWaypoint,
-                false,
-                playerTarget != null,
-                FullscreenMapLocationMenu.lootEntryShown(
-                    structure, screen.structureMarkers::lootSupported
-                )
-            ).size() + (selectedBounds == null ? 0 : 1)
+            (int) Math.floor(mouseX), (int) Math.floor(mouseY), viewportWidth, viewportHeight,
+            menuActions(waypoint, playerTarget == null ? null : playerTarget.playerId(), structure, false).size()
         );
         final FullscreenMapLocationMenu.Target target = FullscreenMapLocationMenu.targetAt(
             blockX,
@@ -476,12 +516,28 @@ final class MapLocationMenuController {
                 }
             }
             case CLEAR_PLAYER_HIGHLIGHT -> screen.serverPlayerRadar.clearHighlight();
+            case NAVIGATE -> {
+                if (screen.viewingLiveWorld()) {
+                    ConfluxMapClient.get().navigation().start(waypoint);
+                }
+            }
+            case CANCEL_NAVIGATION -> ConfluxMapClient.get().navigation().cancel();
+            case ADD_NODE -> {
+                if (screen.viewingLiveWorld()) {
+                    screen.gameBridge.player().ifPresent(player -> screen.openChildScreen(
+                        new TravelNodeEditScreen(returnTo, new TravelNode(
+                            UUID.randomUUID(), Texts.translatable("confluxmap.travel.portal").getString(),
+                            TravelNode.Kind.PORTAL, screen.viewSession().dimension(), target.blockX(),
+                            travelNodeY(target, player.blockY()), target.blockZ()
+                        ))
+                    ));
+                }
+            }
             case SET_WAYPOINT -> {
                 if (!ConfluxMapClient.get().companionSession().waypointsAllowed()) {
                     return;
                 }
-                screen.gameBridge.player().ifPresent(player -> MinecraftAccess.setScreen(
-                    MinecraftClient.getInstance(),
+                screen.gameBridge.player().ifPresent(player -> screen.openChildScreen(
                     WaypointEditScreen.forCreate(
                         returnTo,
                         screen.viewSession().dimension(),
@@ -524,8 +580,7 @@ final class MapLocationMenuController {
             }
             case LOOT -> {
                 if (structure != null) {
-                    MinecraftAccess.setScreen(
-                        MinecraftClient.getInstance(),
+                    screen.openChildScreen(
                         StructureLootScreen.create(structure, screen.structureMarkers)
                     );
                 }
@@ -594,9 +649,8 @@ final class MapLocationMenuController {
             case CLEAR_HIGHLIGHT -> ConfluxMapEvents.LocationAction.CLEAR_HIGHLIGHT;
             case HIGHLIGHT_PLAYER -> ConfluxMapEvents.LocationAction.HIGHLIGHT_PLAYER;
             case CLEAR_PLAYER_HIGHLIGHT -> ConfluxMapEvents.LocationAction.CLEAR_PLAYER_HIGHLIGHT;
-            // Loot is a read-only preview: nothing about the location changes, so the public
-            // LocationAction vocabulary stays untouched and no event is reported.
-            case LOOT, EXPORT_PNG -> null;
+            // Client-only actions without a public LocationAction counterpart.
+            case LOOT, EXPORT_PNG, ADD_NODE, NAVIGATE, CANCEL_NAVIGATION -> null;
         };
         if (mapped == null) {
             return;
@@ -635,19 +689,17 @@ final class MapLocationMenuController {
             Waypoint.Type.NORMAL,
             System.currentTimeMillis()
         );
-        MinecraftAccess.setScreen(client, new WaypointShareConfirmScreen(
+        screen.openChildScreen(new WaypointShareConfirmScreen(
             returnTo, temporary, WaypointShareConfirmScreen.Target.CHAT
         ));
     }
 
     private void shareWaypoint(final WaypointRenderEntry waypoint, final Screen returnTo) {
-        final MinecraftClient client = MinecraftClient.getInstance();
         if (waypoint.local()) {
             screen.viewWaypointService().list().stream()
                 .filter(local -> local.id.equals(waypoint.id()))
                 .findFirst()
-                .ifPresent(local -> MinecraftAccess.setScreen(
-                    client,
+                .ifPresent(local -> screen.openChildScreen(
                     new WaypointShareConfirmScreen(
                         returnTo, local, WaypointShareConfirmScreen.Target.CHAT
                     )
@@ -655,8 +707,7 @@ final class MapLocationMenuController {
             return;
         }
         screen.sharedWaypoints.find(waypoint.id()).ifPresent(shared ->
-            MinecraftAccess.setScreen(
-                client,
+            screen.openChildScreen(
                 WaypointShareConfirmScreen.forSharedWaypoint(
                     returnTo,
                     shared
@@ -717,8 +768,8 @@ final class MapLocationMenuController {
             screen.viewWaypointService().list().stream()
                 .filter(local -> local.id.equals(waypoint.id()))
                 .findFirst()
-                .ifPresent(local -> MinecraftAccess.setScreen(
-                    MinecraftClient.getInstance(), WaypointEditScreen.forEdit(
+                .ifPresent(local -> screen.openChildScreen(
+                    WaypointEditScreen.forEdit(
                         returnTo, local, screen::viewWaypointStore
                     )
                 ));
@@ -726,8 +777,8 @@ final class MapLocationMenuController {
         }
         screen.sharedWaypoints.find(waypoint.id())
             .filter(screen.sharedWaypoints::canUpdate)
-            .ifPresent(shared -> MinecraftAccess.setScreen(
-                MinecraftClient.getInstance(), WaypointEditScreen.forPublicEdit(returnTo, shared)
+            .ifPresent(shared -> screen.openChildScreen(
+                WaypointEditScreen.forPublicEdit(returnTo, shared)
             ));
     }
 
@@ -787,6 +838,9 @@ final class MapLocationMenuController {
             case CLEAR_PLAYER_HIGHLIGHT -> "confluxmap.map.location_menu.clear_player_highlight.tooltip";
             case EXPORT_PNG -> "confluxmap.map.location_menu.export_png.tooltip";
             case LOOT -> "confluxmap.map.location_menu.loot.tooltip";
+            case ADD_NODE -> "confluxmap.travel.add.tooltip";
+            case NAVIGATE -> "confluxmap.travel.start.tooltip";
+            case CANCEL_NAVIGATION -> "confluxmap.travel.cancel.tooltip";
         };
     }
     boolean locationActionHeightUnavailable() {

@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.mc.net;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
+import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.net.CorrectionProfile;
 import cn.net.rms.confluxmap.core.net.FeatureRestrictionsS2C;
@@ -21,6 +22,7 @@ import cn.net.rms.confluxmap.core.net.QuadraLayoutS2C;
 import cn.net.rms.confluxmap.core.predict.FlatBaseline;
 import cn.net.rms.confluxmap.core.predict.QuadrantLayout;
 import cn.net.rms.confluxmap.nativepredict.PredictorVersion;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -216,6 +218,22 @@ public final class CompanionSession {
         return state.get() == State.ACTIVE;
     }
 
+    /** Returns the negotiated server dimension index for {@code dimension}, or {@code -1} if absent. */
+    public int dimensionIndex(final DimensionId dimension) {
+        final HelloPolicyS2C current = policy;
+        if (current == null || dimension == null) {
+            return -1;
+        }
+        final List<HelloPolicyS2C.DimDescriptor> dims = current.dims();
+        final String target = dimension.toString();
+        for (int i = 0; i < dims.size(); i++) {
+            if (dims.get(i).dimId().equals(target)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     /**
      * Resolves a multiplayer cache identity only when the companion capability is known. While a
      * HELLO is outstanding, returning empty prevents the client from briefly opening the shared
@@ -379,6 +397,11 @@ public final class CompanionSession {
     public boolean supportsServer(final MapSyncCapability capability) {
         final NegotiatedMapSync negotiated = negotiatedMapSync;
         return negotiated != null && negotiated.supports(capability);
+    }
+
+    public boolean supportsServer(final MapSyncCapability capability, final int minVersion) {
+        final NegotiatedMapSync negotiated = negotiatedMapSync;
+        return negotiated != null && negotiated.capabilityVersion(capability) >= minVersion;
     }
 
     byte[] encodeOutbound(final Message message) throws ProtoException {

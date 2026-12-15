@@ -173,78 +173,37 @@ public record TileUpdate(
             return newer;
         }
         final int[] pixels = new int[256 * 256];
-        copyRects(older, pixels);
-        copyRects(newer, pixels);
+        final Relight light = newer.relight;
+        final boolean sameLighting = light != null && older.relight != null
+            && older.relight.composedDaylight == light.composedDaylight
+            && older.relight.composedGamma == light.composedGamma
+            && older.relight.style == light.style;
+        // Only matching light planes can be merged. Otherwise keep the newer plane,
+        // expanding a packed patch to the same stride as the merged pixels.
+        final byte[] levels = sameLighting || (light != null && newer.payloadBounds != null)
+            ? new byte[pixels.length] : null;
+        older.copyInto(pixels, sameLighting ? levels : null);
+        newer.copyInto(pixels, levels);
+        final Relight mergedLight = levels == null ? light
+            : new Relight(light.composedDaylight, light.composedGamma, levels, light.style);
+
         final List<Rect> changed = new ArrayList<>(older.changed.size() + newer.changed.size());
         changed.addAll(older.changed);
         changed.addAll(newer.changed);
         return new TileUpdate(
-            older.key, pixels, List.copyOf(changed), mergeRelight(older, newer), null,
+            older.key, pixels, List.copyOf(changed), mergedLight, null,
             older.fullComposition || newer.fullComposition
         );
     }
 
-    private static Relight mergeRelight(final TileUpdate older, final TileUpdate newer) {
-        if (older.relight == null || newer.relight == null
-            || older.relight.composedDaylight != newer.relight.composedDaylight
-            || older.relight.composedGamma != newer.relight.composedGamma
-            || older.relight.style != newer.relight.style) {
-            return expandedRelight(newer);
-        }
-        final byte[] levels = new byte[256 * 256];
-        copyLightRects(older, levels);
-        copyLightRects(newer, levels);
-        return new Relight(
-            newer.relight.composedDaylight,
-            newer.relight.composedGamma,
-            levels,
-            newer.relight.style
-        );
-    }
-
-    private static Relight expandedRelight(final TileUpdate update) {
-        if (update.relight == null || update.payloadBounds == null) {
-            return update.relight;
-        }
-        final byte[] levels = new byte[256 * 256];
-        copyLightRects(update, levels);
-        return new Relight(
-            update.relight.composedDaylight,
-            update.relight.composedGamma,
-            levels,
-            update.relight.style
-        );
-    }
-
-    private static void copyRects(final TileUpdate source, final int[] target) {
-        for (final Rect rect : source.changed) {
+    private void copyInto(final int[] pixels, final byte[] levels) {
+        for (final Rect rect : changed) {
             for (int row = 0; row < rect.height; row++) {
-                final int targetOffset = (rect.y + row) * 256 + rect.x;
-                if (source.payloadBounds == null) {
-                    System.arraycopy(source.argbPixels, targetOffset, target, targetOffset, rect.width);
-                } else {
-                    final int sourceOffset = (rect.y + row - source.payloadBounds.y)
-                        * source.payloadBounds.width + rect.x - source.payloadBounds.x;
-                    System.arraycopy(source.argbPixels, sourceOffset, target, targetOffset, rect.width);
-                }
-            }
-        }
-    }
-
-    private static void copyLightRects(final TileUpdate source, final byte[] target) {
-        for (final Rect rect : source.changed) {
-            for (int row = 0; row < rect.height; row++) {
-                final int targetOffset = (rect.y + row) * 256 + rect.x;
-                if (source.payloadBounds == null) {
-                    System.arraycopy(
-                        source.relight.lightLevels, targetOffset, target, targetOffset, rect.width
-                    );
-                } else {
-                    final int sourceOffset = (rect.y + row - source.payloadBounds.y)
-                        * source.payloadBounds.width + rect.x - source.payloadBounds.x;
-                    System.arraycopy(
-                        source.relight.lightLevels, sourceOffset, target, targetOffset, rect.width
-                    );
+                final int from = sourceIndex(rect.x, rect.y + row);
+                final int to = (rect.y + row) * 256 + rect.x;
+                System.arraycopy(argbPixels, from, pixels, to, rect.width);
+                if (levels != null) {
+                    System.arraycopy(relight.lightLevels, from, levels, to, rect.width);
                 }
             }
         }

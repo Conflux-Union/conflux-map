@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 final class KeybindActionTest {
     @Test
     void sharedRegistryContainsEveryExistingActionWithUniqueBackendKeys() {
-        assertEquals(14, KeybindAction.values().length);
+        assertEquals(20, KeybindAction.values().length);
         assertEquals(
             Set.of(
                 "toggle_minimap",
@@ -39,7 +39,13 @@ final class KeybindActionTest {
                 "cycle_prediction",
                 "turn_left",
                 "turn_right",
-                "cycle_dimension",
+                "map_up",
+                "map_down",
+                "map_left",
+                "map_right",
+                "map_zoom_out",
+                "map_zoom_in",
+                "map_dimension",
                 "reload_prediction"
             ),
             Arrays.stream(KeybindAction.values())
@@ -56,10 +62,10 @@ final class KeybindActionTest {
     void maliLibDefaultsPreserveVanillaDefaults() {
         assertEquals(Keys.Q, KeybindAction.TURN_LEFT.vanillaDefaultKey());
         assertEquals(Keys.E, KeybindAction.TURN_RIGHT.vanillaDefaultKey());
-        assertEquals(Keys.R, KeybindAction.CYCLE_DIMENSION.vanillaDefaultKey());
+        assertEquals(Keys.R, KeybindAction.MAP_DIMENSION.vanillaDefaultKey());
         assertEquals("Q", KeybindAction.TURN_LEFT.maliLibDefaultKeys());
         assertEquals("E", KeybindAction.TURN_RIGHT.maliLibDefaultKeys());
-        assertEquals("R", KeybindAction.CYCLE_DIMENSION.maliLibDefaultKeys());
+        assertEquals("R", KeybindAction.MAP_DIMENSION.maliLibDefaultKeys());
         assertEquals("H", KeybindAction.TOGGLE_MINIMAP.maliLibDefaultKeys());
         assertEquals("RIGHT_BRACKET", KeybindAction.CYCLE_ZOOM.maliLibDefaultKeys());
         assertEquals("M", KeybindAction.OPEN_MAP.maliLibDefaultKeys());
@@ -124,7 +130,8 @@ final class KeybindActionTest {
     void theSameBindingsAreRestrictedToTheGameAndTheActiveMap() {
         for (KeybindAction action : KeybindAction.values()) {
             boolean onlyMap = switch (action) {
-                case TURN_LEFT, TURN_RIGHT, CYCLE_DIMENSION -> true;
+                case TURN_LEFT, TURN_RIGHT, MAP_DIMENSION, MAP_UP, MAP_DOWN, MAP_LEFT, MAP_RIGHT,
+                    MAP_ZOOM_OUT, MAP_ZOOM_IN -> true;
                 default -> false;
             };
             assertEquals(!onlyMap, action.acceptsShortcut(true, false), action.name());
@@ -150,6 +157,25 @@ final class KeybindActionTest {
         assertTrue(MaliLibKeybindBackend.shouldDeferToVanillaDebugShortcut(true, false));
         assertFalse(MaliLibKeybindBackend.shouldDeferToVanillaDebugShortcut(true, true));
         assertFalse(MaliLibKeybindBackend.shouldDeferToVanillaDebugShortcut(false, false));
+    }
+
+    @Test
+    void vanillaMapActionsRespectRemappedModifiersAndDebugKey() {
+        // Default bindings: Ctrl+W / Alt+W / F3+W yield to modifier shortcuts.
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, true, false, false, Keys.F3, false, false));
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, false, true, false, Keys.F3, false, false));
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, false, false, true, Keys.F3, false, false));
+
+        // Sneak rebound to Left Control: pressing Left Control or panning while holding Left Control works.
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.LEFT_CONTROL, true, false, false, Keys.F3, true, false));
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.W, true, false, false, Keys.F3, true, false));
+
+        // Action bound directly to Alt or the debug modifier key still fires when pressed itself.
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.LEFT_ALT, false, true, false, Keys.F3, false, true));
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.F3, false, false, true, Keys.F3, false, false));
+        // Custom debug modifier key (1.21.11+) blocks non-matching keys while held.
+        assertFalse(Keybinds.allowVanillaMapAction(Keys.W, false, false, true, Keys.F8, false, false));
+        assertTrue(Keybinds.allowVanillaMapAction(Keys.F8, false, false, true, Keys.F8, false, false));
     }
 
     @Test

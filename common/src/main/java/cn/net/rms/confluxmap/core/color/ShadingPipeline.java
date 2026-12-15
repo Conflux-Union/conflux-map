@@ -269,7 +269,7 @@ public final class ShadingPipeline {
         return (argb & 0xFF000000) | r << 16 | g << 8 | b;
     }
 
-    private static int shadeChannel(final int c, final double shade) {
+    public static int shadeChannel(final int c, final double shade) {
         final double shaded = shade > 0 ? c + shade * (255 - c) : c - (-shade) * c;
         return clampChannel((int) Math.round(shaded));
     }

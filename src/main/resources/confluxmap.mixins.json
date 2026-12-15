@@ -4,6 +4,8 @@
   "compatibilityLevel": "JAVA_$java_version",
   "mixins": [
     "VanillaLayeredBiomeSourceAccessor",
+    "BlockEntityTimingMixin",
+    "ServerWorldTimingMixin",
     "WorldChunkMixin"
   ],
   "client": [

@@ -21,6 +21,10 @@ import java.util.function.Supplier;
  * renderers cannot accidentally write public data into {@link WaypointStore}.
  */
 public final class WaypointRenderCatalog {
+    public record Guidance(UUID destination, boolean shared, WaypointRenderEntry marker) {
+    }
+
+    private final Supplier<Guidance> guidance;
     private final WaypointService localWaypoints;
     private final Supplier<List<SharedWaypoint>> sharedWaypoints;
     private final Supplier<List<SiblingWaypoint>> siblingWaypoints;
@@ -51,6 +55,18 @@ public final class WaypointRenderCatalog {
         final ConfluxConfig config,
         final BooleanSupplier serverPolicyAllowsWaypoints
     ) {
+        this(localWaypoints, sharedWaypoints, siblingWaypoints, config, serverPolicyAllowsWaypoints, () -> null);
+    }
+
+    public WaypointRenderCatalog(
+        final WaypointService localWaypoints,
+        final Supplier<List<SharedWaypoint>> sharedWaypoints,
+        final Supplier<List<SiblingWaypoint>> siblingWaypoints,
+        final ConfluxConfig config,
+        final BooleanSupplier serverPolicyAllowsWaypoints,
+        final Supplier<Guidance> guidance
+    ) {
+        this.guidance = Objects.requireNonNull(guidance);
         this.localWaypoints = Objects.requireNonNull(localWaypoints, "localWaypoints");
         this.sharedWaypoints = Objects.requireNonNull(sharedWaypoints, "sharedWaypoints");
         this.siblingWaypoints = Objects.requireNonNull(siblingWaypoints, "siblingWaypoints");
@@ -88,6 +104,18 @@ public final class WaypointRenderCatalog {
         return visibleFrom(uncollapsedSnapshot(), dimension);
     }
 
+    /** Leave the original map entry actionable while the HUD points only to the next stop. */
+    public List<WaypointRenderEntry> hudSnapshot(final DimensionId dimension) {
+        final Guidance next = guidance.get();
+        if (next == null || !next.marker().dimensionId().equals(dimension)) {
+            return snapshot(dimension);
+        }
+        if (!serverPolicyAllowsWaypoints.getAsBoolean()) {
+            return List.of();
+        }
+        return visibleFrom(uncollapsedSnapshot(), dimension, next);
+    }
+
     private List<WaypointRenderEntry> uncollapsedSnapshot() {
         if (!serverPolicyAllowsWaypoints.getAsBoolean()) {
             return List.of();
@@ -117,10 +145,24 @@ public final class WaypointRenderCatalog {
         final List<WaypointRenderEntry> entries,
         final DimensionId dimension
     ) {
+        return visibleFrom(entries, dimension, null);
+    }
+
+    private static List<WaypointRenderEntry> visibleFrom(
+        final List<WaypointRenderEntry> entries, final DimensionId dimension, final Guidance next
+    ) {
         Objects.requireNonNull(entries, "entries");
         Objects.requireNonNull(dimension, "dimension");
-        final List<WaypointRenderEntry> matching = new ArrayList<>(entries.size());
+        final List<WaypointRenderEntry> matching = new ArrayList<>(entries.size() + (next == null ? 0 : 1));
+        if (next != null) {
+            // Give the next stop priority over a waypoint at the same rendered block.
+            matching.add(next.marker());
+        }
         for (final WaypointRenderEntry entry : entries) {
+            if (next != null && !entry.sibling() && entry.shared() == next.shared()
+                && entry.id().equals(next.destination())) {
+                continue;
+            }
             if (entry.dimensionId().equals(dimension)) {
                 matching.add(entry);
                 continue;

@@ -646,8 +646,8 @@ public abstract class ConfluxScreen extends Screen {
     public void setFocused(final Element element) {
         final Element previous = getFocused();
         super.setFocused(element);
-        if (previous != element && previous instanceof TextFieldWidget field) {
-            Widgets.unfocus(field);
+        if (previous != element && previous instanceof ClickableWidget widget) {
+            Widgets.unfocus(widget);
         }
     }
     //#endif
@@ -676,6 +676,24 @@ public abstract class ConfluxScreen extends Screen {
         final int mouseY,
         final float tickDelta
     ) {
+    }
+
+    /** Mark clipped labels so partial names or coordinates cannot be mistaken for complete values. */
+    protected final String trimWithEllipsis(final String text, final int maxWidth) {
+        if (this.textRenderer.getWidth(text) <= maxWidth) {
+            return text;
+        }
+        final String ellipsis = "...";
+        final int budget = maxWidth - this.textRenderer.getWidth(ellipsis);
+        if (budget < 0) {
+            return "";
+        }
+        //#if MC>=260100
+        //$$ final String trimmed = this.font.plainSubstrByWidth(text, budget);
+        //#else
+        final String trimmed = this.textRenderer.trimToWidth(text, budget);
+        //#endif
+        return trimmed + ellipsis;
     }
 
     /** Draws a stable monochrome scrollbar for a row-based viewport. */

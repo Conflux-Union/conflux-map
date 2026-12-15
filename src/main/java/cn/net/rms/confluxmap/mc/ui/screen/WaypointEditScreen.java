@@ -964,24 +964,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
         if (name.isEmpty()) {
             return Texts.translatable("confluxmap.screen.waypoint.set_default");
         }
-        return Text.of(trimToSetButtonWidth(name));
-    }
-
-    /** Names wider than the split cycler would render into the toggle; trim with an ellipsis. */
-    private String trimToSetButtonWidth(final String name) {
-        final int maxWidth = WaypointEditLayout.SET_SELECTOR_WIDTH - 8;
-        if (this.textRenderer.getWidth(name) <= maxWidth) {
-            return name;
-        }
-        final String ellipsis = "...";
-        // Plain locals on both sides of the seam: injected //$$ lines are not name-mapped.
-        final int budget = maxWidth - this.textRenderer.getWidth(ellipsis);
-        //#if MC>=260100
-        //$$ final String trimmed = this.font.plainSubstrByWidth(name, budget);
-        //#else
-        final String trimmed = this.textRenderer.trimToWidth(name, budget);
-        //#endif
-        return trimmed + ellipsis;
+        return Text.of(trimWithEllipsis(name, WaypointEditLayout.SET_SELECTOR_WIDTH - 8));
     }
 
     private void selectNextSharedGroup() {

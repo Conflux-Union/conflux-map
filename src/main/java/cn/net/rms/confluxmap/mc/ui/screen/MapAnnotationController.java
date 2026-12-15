@@ -127,6 +127,9 @@ final class MapAnnotationController {
     }
 
     private final Map<AnnotationTool, ButtonWidget> annotationToolButtons = new EnumMap<>(AnnotationTool.class);
+    private final Set<ButtonWidget> annotationColorMenuButtons = java.util.Collections.newSetFromMap(
+        new java.util.IdentityHashMap<>()
+    );
     private FullscreenMapScreen.MapIconButton annotationPersistenceButton;
     private FullscreenMapScreen.MapIconButton annotationEraserButton;
     private ButtonWidget annotationLabelButton;
@@ -161,6 +164,10 @@ final class MapAnnotationController {
         return annotationColorMenuOpen;
     }
 
+    boolean ownsColorMenuWidget(final net.minecraft.client.gui.widget.ClickableWidget widget) {
+        return annotationColorMenuButtons.contains(widget);
+    }
+
     void closeColorMenu() {
         annotationColorMenuOpen = false;
     }
@@ -172,6 +179,7 @@ final class MapAnnotationController {
     void clearControls() {
         screen.annotationTooltips.clear();
         annotationToolButtons.clear();
+        annotationColorMenuButtons.clear();
         annotationPersistenceButton = null;
         annotationEraserButton = null;
         annotationLabelButton = null;
@@ -373,12 +381,12 @@ final class MapAnnotationController {
         );
         screen.annotationColorMenuBounds = new AnnotationToolbarBounds(left, top, menuWidth, menuHeight);
         for (int index = 0; index < ANNOTATION_COLORS.length; index++) {
-            addColorButton(
+            annotationColorMenuButtons.add(addColorButton(
                 left + index % ANNOTATION_COLOR_MENU_COLUMNS * stride,
                 top + index / ANNOTATION_COLOR_MENU_COLUMNS * stride,
                 ANNOTATION_COLORS[index],
                 false
-            );
+            ));
         }
     }
 
@@ -540,9 +548,12 @@ final class MapAnnotationController {
             draw.matrices(), x + inset, y + inset, swatchSize, swatchSize,
             Argb.scaleAlpha(displayedColor | 0xFF000000, alpha)
         );
-        if (opensMenu ? annotationColorMenuOpen : color == selectedAnnotationColor()) {
-            final int border = Argb.scaleAlpha(0xFFFFFFFF, alpha);
-            final int borderWidth = screen.uiTheme.useVanillaButtonStyle() ? 1 : 2;
+        final boolean selected = opensMenu ? annotationColorMenuOpen : color == selectedAnnotationColor();
+        final boolean focusedOrHovered = !screen.uiTheme.useVanillaButtonStyle()
+            && Widgets.isHoveredOrFocused(button);
+        if (selected || focusedOrHovered) {
+            final int border = Argb.scaleAlpha(selected ? 0xFFFFFFFF : 0xCCFFFFFF, alpha);
+            final int borderWidth = screen.uiTheme.useVanillaButtonStyle() ? 1 : (selected ? 2 : 1);
             GuiShapes.fillRect(
                 draw.matrices(), x + inset, y + inset, swatchSize, borderWidth, border
             );
@@ -648,7 +659,7 @@ final class MapAnnotationController {
         screen.rebuildWaypointControls();
         if (openEraserSettings) {
             lastEraserButtonClickMs = Long.MIN_VALUE;
-            MinecraftAccess.setScreen(MinecraftClient.getInstance(), new AnnotationEraserSettingsScreen(screen, screen.config));
+            screen.openChildScreen(new AnnotationEraserSettingsScreen(screen, screen.config));
         }
     }
 
@@ -739,7 +750,7 @@ final class MapAnnotationController {
         if (store == null) {
             return;
         }
-        selectedAnnotation().ifPresent(annotation -> MinecraftAccess.setScreen(MinecraftClient.getInstance(),
+        selectedAnnotation().ifPresent(annotation -> screen.openChildScreen(
             new AnnotationLabelScreen(screen, store, annotation)
         ));
     }

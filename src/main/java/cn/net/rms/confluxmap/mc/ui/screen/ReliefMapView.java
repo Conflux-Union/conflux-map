@@ -34,8 +34,7 @@ final class ReliefMapView implements AutoCloseable {
     }
     void export(FullscreenMapScreen parent, MapExportBounds bounds) {
         var request = viewport.exportRequest();
-        if (request != null) cn.net.rms.confluxmap.compat.MinecraftAccess.setScreen(
-            net.minecraft.client.MinecraftClient.getInstance(), new ReliefExportScreen(parent, request, bounds));
+        if (request != null) parent.openChildScreen(new ReliefExportScreen(parent, request, bounds));
     }
 
     @Override public void close() {

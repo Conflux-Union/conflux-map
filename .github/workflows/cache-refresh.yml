@@ -44,22 +44,42 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-unified-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '!**/.gradle/**', '!**/build/**') }}
           restore-keys: |
             ${{ runner.os }}-gradle-unified-
             ${{ runner.os }}-gradle-
+      - name: Clean stale Gradle and Loom lock files
+        run: find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
       - name: Refresh cache for every Minecraft version
         env:
           VERSIONS: ${{ needs.Get-Versions.outputs.versions }}
         run: |
+          cat <<'EOF' > /tmp/warm-artifacts.gradle
+          allprojects {
+              tasks.register('resolveWarmupArtifacts') {
+                  doLast {
+                      configurations.findAll {
+                          it.canBeResolved &&
+                          !it.name.endsWith('DecompilerClasspath') &&
+                          !it.name.startsWith('preprocess-incoming-')
+                      }.each { cfg ->
+                          cfg.resolve()
+                      }
+                  }
+              }
+          }
+          EOF
+          ./gradlew -I /tmp/warm-artifacts.gradle :common:resolveWarmupArtifacts :api:resolveWarmupArtifacts
           for version in $(echo "$VERSIONS" | jq -r '.[]'); do
-            ./gradlew ":$version:dependencies" ":$version:downloadAssets"
+            ./gradlew -I /tmp/warm-artifacts.gradle ":$version:resolveWarmupArtifacts" ":$version:downloadAssets"
           done
       - name: Stop Gradle daemon
         if: always()
-        run: ./gradlew --stop
+        run: |
+          ./gradlew --stop
+          find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
 
   Refresh-Paper:
     runs-on: ubuntu-24.04
@@ -81,14 +101,33 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-paper-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-paper-${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '!**/.gradle/**', '!**/build/**') }}
           restore-keys: |
             ${{ runner.os }}-gradle-paper-
             ${{ runner.os }}-gradle-
+      - name: Clean stale Gradle and Loom lock files
+        run: find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
       - name: Refresh Paper cache
-        run: ./gradlew :paper:dependencies
+        run: |
+          cat <<'EOF' > /tmp/warm-artifacts.gradle
+          allprojects {
+              tasks.register('resolveWarmupArtifacts') {
+                  doLast {
+                      ['compileClasspath', 'runtimeClasspath', 'testCompileClasspath', 'testRuntimeClasspath', 'webMapAssets'].each { cfgName ->
+                          def cfg = configurations.findByName(cfgName)
+                          if (cfg != null && cfg.canBeResolved) {
+                              cfg.resolve()
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+          ./gradlew -I /tmp/warm-artifacts.gradle :paper:resolveWarmupArtifacts :common:resolveWarmupArtifacts :api:resolveWarmupArtifacts
       - name: Stop Gradle daemon
         if: always()
-        run: ./gradlew --stop
+        run: |
+          ./gradlew --stop
+          find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true

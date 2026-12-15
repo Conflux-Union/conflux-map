@@ -100,7 +100,9 @@ public final class Proto {
     /** First valid message id; used to range-check the type byte. */
     public static final int MSG_MIN = MSG_HELLO_C2S;
     /** Last valid message id for this proto major version. */
-    public static final int MSG_MAX = MSG_FEATURE_RESTRICTIONS_S2C;
+    public static final int MSG_TIMING_SUBSCRIBE_C2S = 0x1A;
+    public static final int MSG_TIMING_SNAPSHOT_S2C = 0x1B;
+    public static final int MSG_MAX = MSG_TIMING_SNAPSHOT_S2C;
 
     // ---- Hard caps (enforced everywhere untrusted bytes cross a boundary) ----
 

@@ -59,7 +59,7 @@ final class KeybindActionHandler {
         switch (action) {
             case TURN_LEFT:
             case TURN_RIGHT:
-            case CYCLE_DIMENSION:
+            case MAP_DIMENSION:
                 return map != null && map.handleMapShortcut(action);
             case TOGGLE_MINIMAP:
                 if (!minimapAllowed()) {
@@ -195,7 +195,11 @@ final class KeybindActionHandler {
         if (client.player == null || MinecraftAccess.screen(client) != map) {
             return false;
         }
-        MinecraftAccess.setScreen(client, screen);
+        if (map != null) {
+            map.openChildScreen(screen);
+        } else {
+            MinecraftAccess.setScreen(client, screen);
+        }
         return true;
     }
 
@@ -209,14 +213,9 @@ final class KeybindActionHandler {
             return false;
         }
         final PlayerView camera = viewpoint.get();
-        MinecraftAccess.setScreen(client, map != null
+        return openScreen(map != null
             ? WaypointEditScreen.forCreate(map, camera.dimension(), camera.blockX(), camera.blockY(), camera.blockZ())
-            : WaypointEditScreen.forHotkeyCreate(
-            camera.dimension(),
-            camera.blockX(),
-            camera.blockY(),
-            camera.blockZ()
-        ));
-        return true;
+            : WaypointEditScreen.forHotkeyCreate(camera.dimension(), camera.blockX(), camera.blockY(), camera.blockZ()),
+            map);
     }
 }

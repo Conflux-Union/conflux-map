@@ -248,7 +248,7 @@ public final class WaypointWorldRenderer {
     }
 
     private List<WaypointRenderEntry> waypointsForRender(final DimensionId dimension) {
-        final List<WaypointRenderEntry> base = waypointRenderCatalog.snapshot(dimension);
+        final List<WaypointRenderEntry> base = waypointRenderCatalog.hudSnapshot(dimension);
         final Optional<ServerPlayerRadarState.HighlightView> playerTarget =
             serverPlayerRadar.highlightedIn(
                 dimension,
@@ -281,7 +281,8 @@ public final class WaypointWorldRenderer {
         final WaypointRenderEntry waypoint,
         final DimensionId dimension
     ) {
-        return waypointHighlightState.matchesEntry(waypoint, dimension)
+        return waypoint.id().equals(WaypointRenderEntry.NAVIGATION_ID)
+            || waypointHighlightState.matchesEntry(waypoint, dimension)
             || serverPlayerRadar.isHighlighted(waypoint.id());
     }
 
@@ -370,10 +371,11 @@ public final class WaypointWorldRenderer {
             final double playerDz = waypoint.z() - playerZ;
             final double playerDistanceSquared =
                 playerDx * playerDx + playerDy * playerDy + playerDz * playerDz;
-            final boolean selected = waypointHighlightState.matchesEntry(
+            final boolean highlighted = waypointHighlightState.matchesEntry(
                 waypoint, currentDimension
             ) || waypoint.id().equals(highlightedPlayerId);
-            hasHighlight |= selected;
+            hasHighlight |= highlighted;
+            final boolean selected = highlighted || waypoint.id().equals(WaypointRenderEntry.NAVIGATION_ID);
             // The configured cutoff hides a label entirely, even when aimed at; only a
             // selected/highlighted waypoint renders regardless of distance.
             if (playerDistanceSquared > maxDistanceSquared && !selected) {

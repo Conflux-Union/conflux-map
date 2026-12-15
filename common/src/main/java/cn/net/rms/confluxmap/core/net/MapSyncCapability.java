@@ -10,7 +10,8 @@ public enum MapSyncCapability {
     LOAD_STATE(2, 1),
     MAP_INVALIDATION(3, 1),
     REGION_CORRECTION(4, 1),
-    REGION_INVALIDATION(5, 1),
+    /** Version 2 tracks slice-accurate invalidation acknowledgement for cropped {@code MAP_REGION_VIEW_REQ} requests. */
+    REGION_INVALIDATION(5, 2),
     SERVER_VIEW_DISTANCE(6, 1),
     SERVER_INSTANCE(7, 1),
     PLAYER_POSITIONS(8, 1),
@@ -19,7 +20,8 @@ public enum MapSyncCapability {
     /** Datapack biome display names served from the world's packs (0x16/0x17). */
     DATAPACK_BIOME_LANGS(10, 1),
     /** Server-initiated full map sync manifest pages (0x18). */
-    FULL_SYNC(11, 1);
+    FULL_SYNC(11, 1),
+    CHUNK_TIMINGS(12, 1);
 
     private final int id;
     private final int version;

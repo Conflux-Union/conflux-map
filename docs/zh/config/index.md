@@ -46,6 +46,8 @@ title: 配置参考
 | 地图图片 | `confluxmap.config.map.photos` | — |
 | 地图画质等级 | `confluxmap.config.map.quality` | — |
 | 地图对应位置显示截图 | `confluxmap.config.map.screenshots` | — |
+| 选框边线颜色 | `confluxmap.config.map.selection_border` | — |
+| 选框填充颜色 | `confluxmap.config.map.selection_fill` | — |
 | 预测及空白区域亮度 | `confluxmap.config.map.unloaded_brightness` | 100% 为原亮度，0% 为全暗。真实地形保持原亮度。 |
 | 虚空颜色 | `confluxmap.config.map.void_color` | — |
 | 对应路径点显示图片 | `confluxmap.config.map.waypoint_photos` | — |
@@ -57,8 +59,11 @@ title: 配置参考
 | 显示小地图标注 | `confluxmap.config.minimap.annotations` | — |
 | 背景不透明度 | `confluxmap.config.minimap.background_opacity` | — |
 | 小地图 | `confluxmap.config.minimap.enabled` | — |
+| 跟随大地图的 2.5D 视图 | `confluxmap.config.minimap.follow_relief` | — |
 | 自动避让 HUD | `confluxmap.config.minimap.hud_avoidance` | — |
+| 2.5D 小地图画质 | `confluxmap.config.minimap.light_rotation` | — |
 | 调整小地图位置…… | `confluxmap.config.minimap.position` | — |
+| 小地图使用 2.5D 视图 | `confluxmap.config.minimap.relief` | — |
 | 跟随视角旋转 | `confluxmap.config.minimap.rotate` | — |
 | 形状 | `confluxmap.config.minimap.shape` | 可选值：圆形、方形。 |
 | 显示生物群系 | `confluxmap.config.minimap.show_biome` | — |
@@ -143,6 +148,27 @@ title: 配置参考
 | 显示友善生物 | `confluxmap.config.radar.show_passive` | — |
 | 显示玩家名称 | `confluxmap.config.radar.show_player_names` | — |
 | 显示玩家 | `confluxmap.config.radar.show_players` | — |
+
+## relief
+
+| Option | Key | Description |
+| --- | --- | --- |
+| 高清范围随窗口调整 | `confluxmap.config.relief.auto_range` | — |
+| 跟随玩家高度显示洞穴 | `confluxmap.config.relief.caves` | — |
+| 默认用 2.5D 打开地图 | `confluxmap.config.relief.default` | — |
+| 单人存档全图高清（已生成地形） | `confluxmap.config.relief.fill_from_save` | — |
+| 未知区域迷雾 | `confluxmap.config.relief.fog` | — |
+| 只显示亲眼探索过的洞穴 | `confluxmap.config.relief.fog_of_war` | — |
+| GPU 瓦片烘焙 | `confluxmap.config.relief.gpu` | — |
+| 地形轮廓线 | `confluxmap.config.relief.outlines` | — |
+| 地图画质 | `confluxmap.config.relief.quality` | — |
+| 手动高清半径（区块） | `confluxmap.config.relief.radius` | 可选值：关闭自动范围后，可设置固定区块半径。。 |
+| 旋转时渲染光影 | `confluxmap.config.relief.rotation_lighting` | — |
+| 圆滑探索边缘 | `confluxmap.config.relief.rounded_fog` | — |
+| 保存正东高清缓存 | `confluxmap.config.relief.save_east` | — |
+| 保存正北高清缓存 | `confluxmap.config.relief.save_north` | — |
+| 保存正南高清缓存 | `confluxmap.config.relief.save_south` | — |
+| 保存正西高清缓存 | `confluxmap.config.relief.save_west` | — |
 
 ## waypoints
 

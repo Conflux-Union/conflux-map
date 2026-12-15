@@ -68,22 +68,16 @@ import net.minecraft.util.Identifier;
  * {@link WaypointListModel}, so the two sides keep parity by construction and
  * differ only in the model each tab binds.
  */
-public final class WaypointListScreen extends ConfluxScreen {
+public final class WaypointListScreen extends WaypointTabScreen {
     public enum Tab { LOCAL, PUBLIC }
 
-    private static final int ROW_HEIGHT = 28;
-    private static final int SEARCH_Y = 52;
     private static final int LOCAL_IDLE_LIST_TOP = 128;
     private static final int LOCAL_LIST_TOP = 152;
-    private static final int BOTTOM_MARGIN = 34;
     private static final int MIN_SIDE_MARGIN = 16;
     private static final int MAX_CONTENT_WIDTH = 880;
     private static final int HEADER_CONTROL_MAX_WIDTH = 280;
-    private static final int ROW_PADDING = 6;
-    private static final int MARKER_SIZE = 14;
     private static final int CHECK_WIDTH = 20;
     private static final int STAR_WIDTH = 18;
-    private static final int ROW_ACTION_MAX_WIDTH = 48;
     private static final int ROW_ICON_ACTION_WIDTH = 20;
     /** Both tabs expose the same row actions: eye, share, edit, delete, locate, teleport. */
     private static final int[] ROW_ACTION_WIDTHS = {
@@ -101,8 +95,6 @@ public final class WaypointListScreen extends ConfluxScreen {
     );
     private static final int DIM_WIDTH = 66;
     private static final int DIST_WIDTH = 58;
-    private static final int GAP = 4;
-    private static final int DIMENSION_FILTER_Y = 76;
     private static final int TOOLBAR_Y = 100;
     private static final int TOOLBAR_HEIGHT = 20;
     private static final int NARROW_TOOLBAR_WIDTH = 248;
@@ -270,7 +262,6 @@ public final class WaypointListScreen extends ConfluxScreen {
         final Tab initialTab,
         final boolean openedFromHotkey
     ) {
-        super(Texts.translatable("confluxmap.screen.waypoints.title"));
         final ConfluxMapClient app = ConfluxMapClient.get();
         this.gameBridge = app.gameBridge();
         this.browsingWorld = gameBridge.session().world();
@@ -348,6 +339,11 @@ public final class WaypointListScreen extends ConfluxScreen {
 
     private WaypointListModel activeModel() {
         return tab == Tab.LOCAL ? localModel : sharedModel;
+    }
+
+    @Override
+    Screen closeTarget() {
+        return parent;
     }
 
     @Override
@@ -447,7 +443,7 @@ public final class WaypointListScreen extends ConfluxScreen {
         filteredOwnedIds = filteredOwnedRows.stream().map(WaypointRow::id).toList();
         selectedWaypointIds.retainAll(filteredOwnedIds);
 
-        addTabs();
+        addWaypointTabs(tab == Tab.PUBLIC ? Page.PUBLIC : Page.LOCAL, sharedWaypoints.availability());
         addDimensionFilter(knownDimensions, currentDimension);
         addGroupControls(model);
 
@@ -760,22 +756,6 @@ public final class WaypointListScreen extends ConfluxScreen {
         return reveal.fadeVisible(config.uiTransitionsEnabled);
     }
 
-    private String dimensionFilterLabel(
-        final WaypointDimensionFilter filter,
-        final DimensionId currentDimension
-    ) {
-        return switch (filter.mode()) {
-            case CURRENT -> Texts.translatable(
-                "confluxmap.screen.waypoints.dimension_current",
-                dimensionLabel(currentDimension)
-            ).getString();
-            case ALL -> Texts.translatable(
-                "confluxmap.screen.waypoints.dimension_all"
-            ).getString();
-            case ONLY -> dimensionLabel(filter.dimension());
-        };
-    }
-
     private void addBottomButtons(final WaypointListModel model) {
         final int createWidth = tab == Tab.LOCAL ? bottomActionWidth() : 116;
         final ButtonWidget create = addDrawableChild(Widgets.button(
@@ -829,31 +809,9 @@ public final class WaypointListScreen extends ConfluxScreen {
         lastDimension = gameBridge.session().dimension();
     }
 
-    private void addTabs() {
-        final SharedWaypointAvailability availability = sharedWaypoints.availability();
-        final List<Tab> tabs = availability.visible()
-            ? List.of(Tab.LOCAL, Tab.PUBLIC)
-            : List.of(Tab.LOCAL);
-        final int availableWidth = contentWidth() - GAP * (tabs.size() - 1);
-        final int tabWidth = Math.max(80, Math.min(140, availableWidth / tabs.size()));
-        final int totalWidth = tabWidth * tabs.size() + GAP * (tabs.size() - 1);
-        int x = width / 2 - totalWidth / 2;
-        for (final Tab candidate : tabs) {
-            final Text label = Texts.translatable(tabKey(candidate));
-            final ButtonWidget button = addDrawableChild(Widgets.button(
-                x,
-                28,
-                tabWidth,
-                20,
-                candidate == tab ? Texts.literal("[" + label.getString() + "]") : label,
-                ignored -> selectTab(candidate)
-            ));
-            button.active = candidate == Tab.LOCAL || availability.enabled();
-            if (candidate != Tab.LOCAL && availability.disabledByServer()) {
-                setDisabledTooltip(button, "confluxmap.shared_waypoints.disabled_by_server");
-            }
-            x += tabWidth + GAP;
-        }
+    @Override
+    void selectSource(final boolean shared) {
+        selectTab(shared ? Tab.PUBLIC : Tab.LOCAL);
     }
 
     private void addGroupControls(final WaypointListModel model) {
@@ -1979,14 +1937,7 @@ public final class WaypointListScreen extends ConfluxScreen {
                 continue;
             }
             final RowInfo info = row.waypoint();
-            GuiShapes.fillRect(
-                matrices,
-                contentLeft(),
-                info.y() + 1,
-                contentWidth(),
-                ROW_HEIGHT - 2,
-                hovered ? 0x55333333 : 0x33202020
-            );
+            drawRowBackground(draw, contentLeft(), info.y(), contentWidth(), hovered);
             final int markerLeft = markerX(row.indented());
             WaypointMarkerRenderer.draw(
                 draw,
@@ -2579,29 +2530,9 @@ public final class WaypointListScreen extends ConfluxScreen {
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
-    private static String tabKey(final Tab tab) {
-        return switch (tab) {
-            case LOCAL -> "confluxmap.screen.waypoints.tab.local";
-            case PUBLIC -> "confluxmap.screen.waypoints.tab.public";
-        };
-    }
-
     private static String formatDistance(final double distance) {
         return Double.isFinite(distance)
             ? Texts.translatable("confluxmap.value.blocks", Math.round(distance)).getString()
             : "-";
-    }
-
-    private static String dimensionLabel(final DimensionId dimension) {
-        if (dimension.equals(DimensionId.OVERWORLD)) {
-            return Texts.translatable("confluxmap.dimension.overworld").getString();
-        }
-        if (dimension.equals(DimensionId.NETHER)) {
-            return Texts.translatable("confluxmap.dimension.the_nether").getString();
-        }
-        if (dimension.equals(DimensionId.END)) {
-            return Texts.translatable("confluxmap.dimension.the_end").getString();
-        }
-        return dimension.path();
     }
 }

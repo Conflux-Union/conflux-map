@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CancellationException;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -184,10 +185,9 @@ public final class TileService {
     public void onSessionChanged(final SessionGuard.Session session) {
         pyramid.clearDemand(DemandRegistry.FULLSCREEN);
         pyramid.clearDemand(DemandRegistry.MINIMAP);
-        // The dead world's nodes stop existing: a compose of theirs can never land, so a
-        // surviving node would be re-dispatched on every demand refresh and hold the plane's
-        // idle judgment open forever.
-        pyramid.forgetWorldsOtherThan(session.world());
+        // Every session has its own tile identity (including timeline snapshots in the same world),
+        // so stale nodes, uploadQueued flags, and in-flight compose entries must not survive.
+        pyramid.clearAll();
         // The dead session's running compositions stop counting against admission at once;
         // their workers drop their results on the way out.
         scheduler.abandonRunning();
@@ -348,10 +348,6 @@ public final class TileService {
         final int chunkX,
         final int chunkZ
     ) {
-        final MapWorld world = mapWorlds.ifCurrent(token);
-        if (world == null) {
-            return;
-        }
         markChunksStored(
             token, dimensionId, layer, List.of(new RegionUnit(chunkX, chunkZ))
         );
@@ -381,23 +377,7 @@ public final class TileService {
         final MapLayer layer,
         final List<RegionUnit> chunks
     ) {
-        final MapWorld world = mapWorlds.ifCurrent(token);
-        if (world == null || chunks.isEmpty()) {
-            return;
-        }
-        final SessionGuard.Session session = world.session();
-        final Set<TileKey> coverage = new HashSet<>();
-        final Set<TileKey> affected = new HashSet<>();
-        for (final RegionUnit chunk : chunks) {
-            source.markChunkConsumers(
-                session, dimensionId, layer, chunk.x, chunk.z, token, coverage,
-                (key, work) -> parkForCapture(key, work, affected)
-            );
-        }
-        coverage.forEach(realCoverageListener);
-        for (final TileKey key : affected) {
-            pyramid.markStale(key);
-        }
+        markStored(token, dimensionId, layer, chunks, true);
     }
 
     /** Batch counterpart of {@link #markRegionStored}; all invalidations are merged per tile. */
@@ -407,38 +387,36 @@ public final class TileService {
         final MapLayer layer,
         final List<RegionUnit> regions
     ) {
+        markStored(token, dimensionId, layer, regions, false);
+    }
+
+    private void markStored(
+        final long token, final DimensionId dimension, final MapLayer layer,
+        final List<RegionUnit> units, final boolean chunks
+    ) {
         final MapWorld world = mapWorlds.ifCurrent(token);
-        if (world == null || regions.isEmpty()) {
+        if (world == null || units.isEmpty()) {
             return;
         }
         final SessionGuard.Session session = world.session();
         final Set<TileKey> coverage = new HashSet<>();
         final Set<TileKey> affected = new HashSet<>();
-        for (final RegionUnit region : regions) {
-            source.markRegionConsumers(
-                session, dimensionId, layer, region.x, region.z, token, coverage,
-                (key, work) -> parkForCapture(key, work, affected)
-            );
+        final BiConsumer<TileKey, DirtyWork> park = (key, work) -> {
+            if (pyramid.hasNode(key)) {
+                source.parkIncremental(key, work);
+                affected.add(key);
+            }
+        };
+        for (final RegionUnit unit : units) {
+            if (chunks) {
+                source.markChunkConsumers(session, dimension, layer, unit.x, unit.z, token, coverage, park);
+            } else {
+                source.markRegionConsumers(session, dimension, layer, unit.x, unit.z, token, coverage, park);
+            }
         }
+        // Schedule only after the batch has merged so one compose sees all of its changes.
         coverage.forEach(realCoverageListener);
-        for (final TileKey key : affected) {
-            pyramid.markStale(key);
-        }
-    }
-
-    /**
-     * One capture event's effect on a single tile, parked for the batch's closing pass: a key
-     * with no node has no texture to keep fresh (the pyramid's {@code markStale} never creates
-     * nodes either), a served key parks its incremental payload. The stale marks go out only
-     * after the whole batch merged, so one compose sees every event's payload instead of one
-     * compose per event.
-     */
-    private void parkForCapture(final TileKey key, final DirtyWork work, final Set<TileKey> affected) {
-        if (!pyramid.hasNode(key)) {
-            return;
-        }
-        source.parkIncremental(key, work);
-        affected.add(key);
+        affected.forEach(pyramid::markStale);
     }
 
     /** Integer coordinate pair used by batch invalidation entry points. */
@@ -609,6 +587,11 @@ public final class TileService {
     /** Pending uploads waiting for the render thread to drain them. */
     public int pendingUploadCount() {
         return uploads.pending();
+    }
+
+    /** Whether any tile work is queued, composing, or awaiting upload. */
+    public boolean hasPendingWork() {
+        return pyramid.hasPendingWork();
     }
 
     /** Hard bound on the upload queue before enqueueing a new update evicts the oldest one. */

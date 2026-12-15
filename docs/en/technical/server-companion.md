@@ -14,6 +14,12 @@ Installing the server companion enables server-wide real-terrain corrections, a 
 !!! info "Independent Upgrades & Differential Sync"
     Client and server versions can be upgraded independently: matching prediction algorithms use compact differential updates, differing algorithms fall back to full-data updates, and older-protocol clients always retain the basic map service.
 
+## Chunk timing samples
+
+The Fabric companion offers [Chunk performance](../features/world-map.md) to players with permission level 2 or higher at login and checks permission during the subscription. Paper does not provide timings.
+
+Each viewer subscribes to up to 64 × 64 chunks near the map center. Viewers in one dimension share samples. Profiling never loads chunks and stops when the last viewer leaves. Samples cover chunk, entity and block entity ticks. Passengers count toward their vehicle’s chunk. Global scheduling, networking and saving are outside these measurements, so the sum will differ from server MSPT.
+
 ## Special World Generators
 
 Servers running [quadra-gen](https://github.com/Fallen-Breath/quadra-gen) are detected automatically: with the companion installed, the predicted map follows its four per-quadrant world styles (natural terrain, flat glass, biome void, and empty void) instead of drawing natural terrain everywhere. The same applies in singleplayer when `quadra-gen` manages the world.
@@ -67,7 +73,7 @@ The companion serves a standalone HTTP web map showing explored terrain, predict
 | Option | Default | Behavior |
 |---|---|---|
 | `enableChat` | Off | Shows the web chat panel |
-| `allowRelief` | Off | On 26.3, lets visitors select 2.5D. Disabling it returns connected browsers to the flat map |
+| `allowRelief` | Off | On Fabric, lets visitors select 2.5D. Disabling it returns connected browsers to the flat map |
 | `showGameChat` | On | Relays game chat into the web panel |
 | `allowWebChat` | Off | Allows browsers to send messages to the game |
 | `allowPlayerSearch` | Off | Player search in the browser |
@@ -78,7 +84,7 @@ The companion serves a standalone HTTP web map showing explored terrain, predict
 
 ### In-Game Server Configuration
 
-In 26.3, the singleplayer host can edit **Settings → Server** with cheats off. Multiplayer operators need `webMap.allowOperatorClientConfig` enabled on the server. Turn on **Web map → Allow 2.5D web view** to give visitors a view switch. The web service has a separate on/off setting.
+On Fabric, the singleplayer host can edit **Settings → Server** with cheats off. Multiplayer operators need `webMap.allowOperatorClientConfig` enabled on the server. Turn on **Web map → Allow 2.5D web view** to give visitors a view switch. The web service has a separate on/off setting.
 
 Settings that require a restart have their own groups. File-only rows show the key in `config/confluxmap/server.json` and the server keeps those values private. The game and web request intervals are stored separately as `minRequestIntervalMs` and `webMap.minRequestIntervalMs`. Browser requests use the longer interval.
 
