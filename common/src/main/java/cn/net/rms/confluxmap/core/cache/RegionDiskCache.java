@@ -501,7 +501,8 @@ public final class RegionDiskCache {
     }
 
     private void sweep(final int playerRegionX, final int playerRegionZ) {
-        if (!regionLoadFailures.isEmpty()) {
+        final boolean allowRetry = !regionLoadFailures.isEmpty();
+        if (allowRetry) {
             final List<RegionSlot> failed = new ArrayList<>(regionLoadFailures);
             regionLoadFailures.removeAll(failed);
             for (final RegionSlot slot : failed) {
@@ -536,8 +537,10 @@ public final class RegionDiskCache {
         if (flushed > 0) {
             logger.info("cache: flushed {} regions", flushed);
         }
-        if (evicted > 0) {
+        if (evicted > 0 || allowRetry) {
             evictionEpoch.incrementAndGet();
+        }
+        if (evicted > 0) {
             logger.info("cache: evicted {} regions from memory (kept on disk)", evicted);
         }
     }

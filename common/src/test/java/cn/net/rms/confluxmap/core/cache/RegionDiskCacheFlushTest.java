@@ -15,6 +15,7 @@ import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
@@ -32,6 +33,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -543,6 +545,63 @@ class RegionDiskCacheFlushTest {
             .resolve("r.0.0.cfr");
     }
 
+
+    @Test
+    void prefetchRetriesFailedRegionAfterSweepWithOneExtraRead() throws Exception {
+        final var logger = LogManager.getLogger("prefetch-retry-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final Path worldDir = tempDir.resolve("prefetch-retry");
+        final Path region = worldDir.resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.0.cfr");
+        Files.createDirectories(region.getParent());
+        final byte[] source = new byte[RegionFileCodec.CHUNK_TABLE_ENTRIES];
+        source[0] = (byte) SampleSource.REAL_CACHED.ordinal();
+        final short[] surfaceY = new short[RegionFileCodec.COLUMN_COUNT];
+        final byte[] kind = new byte[RegionFileCodec.COLUMN_COUNT];
+        Arrays.fill(kind, (byte) SurfaceKind.LAND.ordinal());
+        final RegionFileCodec.RegionData data = new RegionFileCodec.RegionData(
+            0, 0, 1L, source, new int[RegionFileCodec.CHUNK_TABLE_ENTRIES],
+            new long[RegionFileCodec.CHUNK_TABLE_ENTRIES], surfaceY,
+            new byte[RegionFileCodec.COLUMN_COUNT], kind,
+            new String[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new int[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new int[RegionFileCodec.COLUMN_COUNT],
+            new int[RegionFileCodec.COLUMN_COUNT], new byte[RegionFileCodec.COLUMN_COUNT]
+        );
+        try (var out = Files.newOutputStream(region)) {
+            RegionFileCodec.encode(out, MapLayer.Type.SURFACE.ordinal(), data);
+        }
+        final AtomicBoolean failRead = new AtomicBoolean(true);
+        final AtomicInteger reads = new AtomicInteger();
+        final RegionDiskCache cache = new RegionDiskCache(
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            file -> {
+                reads.incrementAndGet();
+                if (failRead.get()) {
+                    throw new IOException("simulated first prefetch read failure");
+                }
+                return Files.newInputStream(file);
+            }
+        );
+        final ViewportRegionPrefetch prefetch = new ViewportRegionPrefetch(() -> cache);
+        final ViewportRegionPrefetch.LayerViewportRect viewport =
+            new ViewportRegionPrefetch.LayerViewportRect(
+                MapLayer.Type.SURFACE, 1, 0, 0, 0, 0
+            );
+
+        prefetch.offer(viewport);
+        executors.io().submit(() -> { }).get();
+        assertEquals(1, reads.get());
+        assertFalse(mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
+
+        failRead.set(false);
+        cache.sweepForTest(0, 0);
+        prefetch.offer(viewport);
+        executors.io().submit(() -> { }).get();
+
+        assertTrue(mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
+        assertEquals(2, reads.get(), "the same viewport must cause exactly one retry read");
+    }
     @Test
     void ordinaryLoadFailureIsRetriedAfterSweepAndRecoversInTheSameCache() throws Exception {
         final var logger = LogManager.getLogger("load-region-retry-test");
