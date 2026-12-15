@@ -243,9 +243,99 @@ class MapSyncRegionRegressionTest {
             final MapRegionViewReqC2S fullSync = onlyRegionRequest(fixture.sent);
             fixture.client.clearViewport();
             sendAbsoluteRegionPatch(fixture, fullSync, fullSync.regions().get(0));
-            assertFalse(fixture.corrections.get(new CorrectionStore.Key(
+            assertTrue(fixture.corrections.get(new CorrectionStore.Key(
                 DIM.toString(), 0, 0, 0
-            )).hasCommittedState(), "a late full-sync response after leaving must be dropped");
+            )).hasCommittedState(), "full sync must survive viewport close");
+            assertFalse(fullSyncRunning(fixture.client));
+        }
+    }
+
+    @Test
+    void unrelatedViewportPanDoesNotSupersedeInFlightFullSyncResponse(
+        @TempDir final Path tempDir
+    ) {
+        final long[] now = {1_000L};
+        try (Fixture fixture = fixture(tempDir, 8, now)) {
+            final ChunkViewport viewport = new ChunkViewport(0, 0, 0, 0);
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            now[0] += 150L;
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            fixture.sent.clear();
+
+            fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
+                1, 0, 0, 0, 1, false,
+                List.of(new MapFullSyncManifestS2C.RegionCoord(20, 20))
+            ));
+            final MapRegionViewReqC2S fullSync = onlyRegionRequest(fixture.sent);
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, new ChunkViewport(1, 1, 1, 1));
+            sendAbsoluteRegionPatch(fixture, fullSync, fullSync.regions().get(0));
+            assertTrue(fixture.corrections.get(new CorrectionStore.Key(
+                DIM.toString(), 0, 20, 20
+            )).hasCommittedState());
+            assertFalse(fullSyncRunning(fixture.client),
+                "panning an unrelated viewport must not invalidate full-sync responses");
+        }
+    }
+
+    @Test
+    void fullSyncAdvancesAcrossBatchesWithoutAnOpenMap(@TempDir final Path tempDir) {
+        final long[] now = {1_000L};
+        try (Fixture fixture = fixture(tempDir, 1, now)) {
+            fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
+                1, 0, 0, 0, 1, false,
+                List.of(
+                    new MapFullSyncManifestS2C.RegionCoord(0, 0),
+                    new MapFullSyncManifestS2C.RegionCoord(1, 0)
+                )
+            ));
+            final MapRegionViewReqC2S first = onlyRegionRequest(fixture.sent);
+            sendAbsoluteRegionPatch(fixture, first, first.regions().get(0));
+
+            fixture.sent.clear();
+            now[0] += 150L;
+            fixture.client.tick();
+            final MapRegionViewReqC2S second = onlyRegionRequest(fixture.sent);
+            assertNotEquals(first.reqId(), second.reqId());
+            sendAbsoluteRegionPatch(fixture, second, second.regions().get(0));
+            assertFalse(fullSyncRunning(fixture.client));
+        }
+    }
+
+    @Test
+    void repeatedClearViewportDoesNotConsumeFullSyncRetries(@TempDir final Path tempDir) {
+        final long[] now = {1_000L};
+        try (Fixture fixture = fixture(tempDir, 8, now)) {
+            fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
+                1, 0, 0, 0, 1, false,
+                List.of(new MapFullSyncManifestS2C.RegionCoord(0, 0))
+            ));
+            final MapRegionViewReqC2S request = onlyRegionRequest(fixture.sent);
+            for (int i = 0; i < 5; i++) {
+                fixture.client.clearViewport();
+            }
+            sendAbsoluteRegionPatch(fixture, request, request.regions().get(0));
+            assertTrue(fixture.corrections.get(new CorrectionStore.Key(
+                DIM.toString(), 0, 0, 0
+            )).hasCommittedState());
+            assertFalse(fullSyncRunning(fixture.client));
+        }
+    }
+
+    @Test
+    void fullSyncTimeoutRetriesExhaustAndFinish(@TempDir final Path tempDir) {
+        final long[] now = {1_000L};
+        try (Fixture fixture = fixture(tempDir, 8, now)) {
+            fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
+                1, 0, 0, 0, 1, false,
+                List.of(new MapFullSyncManifestS2C.RegionCoord(0, 0))
+            ));
+            assertTrue(fullSyncRunning(fixture.client));
+            for (int attempt = 0; attempt < 4; attempt++) {
+                now[0] += 10_100L;
+                fixture.client.tick();
+            }
+            assertFalse(fullSyncRunning(fixture.client),
+                "full-sync timeout retries must be bounded and finish");
         }
     }
 

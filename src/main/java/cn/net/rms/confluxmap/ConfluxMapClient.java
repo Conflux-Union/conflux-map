@@ -337,15 +337,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
                 waypointMediaService.adoptNamespaceAsync(identity, legacyWorldId, ConfluxMapMod.LOGGER);
             final java.util.concurrent.CompletableFuture<Void> screenshotMove =
                 mapScreenshotIndex.adoptNamespaceAsync(identity, legacyWorldId);
-            return java.util.concurrent.CompletableFuture.allOf(cacheMove, mediaMove, screenshotMove)
-                .handle((ignored, error) -> {
-                    if (error != null) {
-                        ConfluxMapMod.LOGGER.warn(
-                            "Could not complete namespace adoption for {}; starting session anyway", identity, error
-                        );
-                    }
-                    return null;
-                });
+            return java.util.concurrent.CompletableFuture.allOf(cacheMove, mediaMove, screenshotMove);
         });
         mapWorlds = new MapWorldService();
         daylightModel = new DaylightModel();
@@ -566,6 +558,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         clientMultiworldService.register();
         sessionTracker.register();
         ClientTickEvents.END_CLIENT_TICK.register(navigation::tick);
+        ClientTickEvents.END_CLIENT_TICK.register(ignored -> mapSyncClient.tick());
 
         chunkCapture.register();
         portalScanService.register();
