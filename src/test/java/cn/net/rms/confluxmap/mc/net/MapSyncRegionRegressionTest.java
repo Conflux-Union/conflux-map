@@ -322,6 +322,45 @@ class MapSyncRegionRegressionTest {
     }
 
     @Test
+    void ordinaryViewportRequestTimeoutRetriesOnNextReport(@TempDir final Path tempDir) {
+        final long[] now = {1_000L};
+        try (Fixture fixture = fixture(tempDir, 8, now)) {
+            final ChunkViewport viewport = new ChunkViewport(0, 0, 0, 0);
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            now[0] += 150L;
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            final MapRegionViewReqC2S first = onlyRegionRequest(fixture.sent);
+
+            fixture.sent.clear();
+            now[0] += 10_100L;
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            final MapRegionViewReqC2S retry = onlyRegionRequest(fixture.sent);
+            assertNotEquals(first.reqId(), retry.reqId());
+            assertEquals(first.regions().get(0).slice(), retry.regions().get(0).slice());
+        }
+    }
+
+    @Test
+    void tickDoesNotExpireOrdinaryViewportRequest(@TempDir final Path tempDir) {
+        final long[] now = {1_000L};
+        try (Fixture fixture = fixture(tempDir, 8, now)) {
+            final ChunkViewport viewport = new ChunkViewport(0, 0, 0, 0);
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            now[0] += 150L;
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            final MapRegionViewReqC2S request = onlyRegionRequest(fixture.sent);
+
+            now[0] += 10_100L;
+            fixture.client.tick();
+            assertEquals(1, regionRequests(fixture.sent).size());
+            sendAbsoluteRegionPatch(fixture, request, request.regions().get(0));
+            assertTrue(fixture.corrections.get(new CorrectionStore.Key(
+                DIM.toString(), 0, 0, 0
+            )).hasCommittedState());
+        }
+    }
+
+    @Test
     void fullSyncTimeoutRetriesExhaustAndFinish(@TempDir final Path tempDir) {
         final long[] now = {1_000L};
         try (Fixture fixture = fixture(tempDir, 8, now)) {

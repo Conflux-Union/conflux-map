@@ -111,6 +111,9 @@ final class MapSnapshots {
                     final Path target = staging.resolve(relative);
                     Files.createDirectories(target.getParent());
                     synchronized (RegionFileWriter.lockFor(entry)) {
+                        if (Files.notExists(entry, LinkOption.NOFOLLOW_LINKS)) {
+                            continue;
+                        }
                         final BasicFileAttributes attrs = Files.readAttributes(
                             entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS
                         );

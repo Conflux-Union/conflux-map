@@ -415,7 +415,7 @@ public final class MapSyncClient {
         }
         final long now = millisClock.getAsLong();
         corrections.flushIfDue(now);
-        expireStalledRegionRequests(now, true);
+        expireStalledRegionRequests(now);
         pumpFullSync(now);
         final String dimensionId = dimension.toString();
         final boolean changed = !dimensionId.equals(lastDimension)
