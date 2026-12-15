@@ -8,10 +8,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -81,22 +77,13 @@ public final class MsgCodec {
             } else if (msg instanceof final FlatBaselineS2C m) {
                 encodeFlatBaselineS2C(out, m, carriesTopMaterial(negotiated, MapSyncCapability.FLAT_BASELINE));
             } else if (msg instanceof final TimingSubscribeC2S m) {
-                validateTimingViewport(m.viewport());
-                encodeLoadStateSubscribeC2S(out, m.viewport());
+                LoadStateCodec.encodeTimingSubscribeC2S(out, m);
             } else if (msg instanceof final TimingSnapshotS2C m) {
-                validateTimingCount(m.entries().size());
-                out.writeInt(m.subscriptionId());
-                out.writeShort(m.entries().size());
-                for (final TimingSnapshotS2C.Entry entry : m.entries()) {
-                    out.writeInt(entry.chunkX());
-                    out.writeInt(entry.chunkZ());
-                    if (entry.nanosPerTick() < 0) throw new ProtoException("negative chunk timing");
-                    out.writeInt(entry.nanosPerTick());
-                }
+                LoadStateCodec.encodeTimingSnapshot(out, m);
             } else if (msg instanceof final LoadStateSubscribeC2S m) {
-                encodeLoadStateSubscribeC2S(out, m);
+                LoadStateCodec.encodeLoadStateSubscribeC2S(out, m);
             } else if (msg instanceof final LoadStateDeltaS2C m) {
-                encodeLoadStateDeltaS2C(out, m);
+                LoadStateCodec.encodeLoadStateDeltaS2C(out, m);
             } else if (msg instanceof final MapSyncSubscribeC2S m) {
                 encodeMapSyncSubscribeC2S(out, m);
             } else if (msg instanceof final MapInvalidateS2C m) {
@@ -116,13 +103,13 @@ public final class MsgCodec {
             } else if (msg instanceof final MapCapabilitiesS2C m) {
                 encodeMapCapabilitiesS2C(out, m);
             } else if (msg instanceof final ServerInstanceS2C m) {
-                writeUtf(out, m.instanceId());
+                WireIo.writeUtf(out, m.instanceId());
             } else if (msg instanceof final PlayerPositionsS2C m) {
                 encodePlayerPositionsS2C(out, m);
             } else if (msg instanceof final QuadraLayoutS2C m) {
                 encodeQuadraLayoutS2C(out, m, carriesTopMaterial(negotiated, MapSyncCapability.QUADRA_LAYOUT));
             } else if (msg instanceof final BiomeLangReqC2S m) {
-                writeUtf(out, m.locale());
+                WireIo.writeUtf(out, m.locale());
             } else if (msg instanceof final BiomeLangS2C m) {
                 encodeBiomeLangS2C(out, m);
             } else if (msg instanceof final MapFullSyncManifestS2C m) {
@@ -130,7 +117,7 @@ public final class MsgCodec {
             } else if (msg instanceof final FeatureRestrictionsS2C m) {
                 out.writeByte(restrictionBits(m));
                 if (!m.message().isEmpty()) {
-                    writeUtf(out, m.message());
+                    WireIo.writeUtf(out, m.message());
                 }
             } else {
                 throw new ProtoException("unknown message type: " + msg.getClass().getName());
@@ -158,8 +145,8 @@ public final class MsgCodec {
     }
 
     private static void encodeHelloC2S(final DataOutputStream out, final HelloC2S m) throws IOException, ProtoException {
-        writeUtf(out, m.modVersion());
-        writeUtf(out, m.predictorVersion());
+        WireIo.writeUtf(out, m.modVersion());
+        WireIo.writeUtf(out, m.predictorVersion());
     }
 
     private static void encodeBiomeLangS2C(final DataOutputStream out, final BiomeLangS2C m)
@@ -171,8 +158,8 @@ public final class MsgCodec {
         }
         out.writeShort(m.names().size());
         for (final Map.Entry<String, String> entry : m.names().entrySet()) {
-            writeUtf(out, entry.getKey());
-            writeUtf(out, entry.getValue());
+            WireIo.writeUtf(out, entry.getKey());
+            WireIo.writeUtf(out, entry.getValue());
         }
     }
 
@@ -185,7 +172,7 @@ public final class MsgCodec {
         }
         final Map<String, String> names = new LinkedHashMap<>();
         for (int i = 0; i < count; i++) {
-            names.put(readUtf(in), readUtf(in));
+            names.put(WireIo.readUtf(in), WireIo.readUtf(in));
         }
         return new BiomeLangS2C(names);
     }
@@ -205,8 +192,8 @@ public final class MsgCodec {
             validatePlayerPosition(entry);
             out.writeLong(entry.playerId().getMostSignificantBits());
             out.writeLong(entry.playerId().getLeastSignificantBits());
-            writeUtf(out, entry.name());
-            writeUtf(out, entry.dimensionId());
+            WireIo.writeUtf(out, entry.name());
+            WireIo.writeUtf(out, entry.dimensionId());
             out.writeDouble(entry.x());
             out.writeDouble(entry.y());
             out.writeDouble(entry.z());
@@ -223,20 +210,20 @@ public final class MsgCodec {
             || m.reasonCode() > MapCompatibilityS2C.REASON_NO_COMMON_WIRE) {
             throw new ProtoException("invalid map compatibility selection");
         }
-        requireUnsignedByte("negotiation version", m.negotiationVersion());
-        requireUnsignedShort("protocol major", m.protocolMajor());
-        requireUnsignedShort("protocol minor", m.protocolMinor());
-        requireUnsignedByte("patch codec version", m.patchCodecVersion());
-        requireUnsignedByte("region codec version", m.regionCodecVersion());
-        requireUnsignedByte("correction mode", m.correctionMode());
-        requireUnsignedByte("compatibility reason", m.reasonCode());
+        WireIo.requireUnsignedByte("negotiation version", m.negotiationVersion());
+        WireIo.requireUnsignedShort("protocol major", m.protocolMajor());
+        WireIo.requireUnsignedShort("protocol minor", m.protocolMinor());
+        WireIo.requireUnsignedByte("patch codec version", m.patchCodecVersion());
+        WireIo.requireUnsignedByte("region codec version", m.regionCodecVersion());
+        WireIo.requireUnsignedByte("correction mode", m.correctionMode());
+        WireIo.requireUnsignedByte("compatibility reason", m.reasonCode());
         out.writeByte(m.negotiationVersion());
-        writeUtf(out, m.serverModVersion());
+        WireIo.writeUtf(out, m.serverModVersion());
         out.writeShort(m.protocolMajor());
         out.writeShort(m.protocolMinor());
         out.writeByte(m.patchCodecVersion());
         out.writeByte(m.regionCodecVersion());
-        writeUtf(out, m.serverPredictorVersion());
+        WireIo.writeUtf(out, m.serverPredictorVersion());
         out.writeByte(m.correctionMode());
         out.writeByte(m.reasonCode());
     }
@@ -244,8 +231,8 @@ public final class MsgCodec {
     private static void encodeMapCapabilitiesS2C(
         final DataOutputStream out, final MapCapabilitiesS2C m
     ) throws IOException, ProtoException {
-        requireUnsignedByte("negotiation version", m.negotiationVersion());
-        requireUnsignedByte("correction profile", m.correctionProfileId());
+        WireIo.requireUnsignedByte("negotiation version", m.negotiationVersion());
+        WireIo.requireUnsignedByte("correction profile", m.correctionProfileId());
         if (m.correctionMode() < MapCompatibilityS2C.MODE_RESIDUAL
             || m.correctionMode() > MapCompatibilityS2C.MODE_DISABLED
             || m.reasonCode() < MapCompatibilityS2C.REASON_NONE
@@ -256,16 +243,16 @@ public final class MsgCodec {
             throw new ProtoException("too many selected map-sync capabilities");
         }
         out.writeByte(m.negotiationVersion());
-        writeUtf(out, m.serverModVersion());
-        writeUtf(out, m.serverPredictorVersion());
+        WireIo.writeUtf(out, m.serverModVersion());
+        WireIo.writeUtf(out, m.serverPredictorVersion());
         out.writeByte(m.correctionMode());
         out.writeByte(m.reasonCode());
         out.writeByte(m.correctionProfileId());
         out.writeByte(m.capabilities().size());
         final boolean[] seen = new boolean[256];
         for (final MapCapabilitiesS2C.Entry entry : m.capabilities()) {
-            requireUnsignedByte("capability id", entry.capabilityId());
-            requireUnsignedByte("capability version", entry.version());
+            WireIo.requireUnsignedByte("capability id", entry.capabilityId());
+            WireIo.requireUnsignedByte("capability version", entry.version());
             if (entry.version() == 0 || seen[entry.capabilityId()]) {
                 throw new ProtoException("invalid or duplicate map-sync capability");
             }
@@ -303,8 +290,8 @@ public final class MsgCodec {
             flagBits |= 128;
         }
         out.writeByte(flagBits);
-        writeUtf(out, m.worldId());
-        writeUtf(out, m.worldgenVersion());
+        WireIo.writeUtf(out, m.worldId());
+        WireIo.writeUtf(out, m.worldgenVersion());
         final HelloPolicyS2C.Budgets b = m.budgets();
         out.writeInt(b.maxBytesPerSec());
         out.writeShort(b.maxTilesPerReq());
@@ -316,8 +303,8 @@ public final class MsgCodec {
         }
         out.writeByte(dims.size());
         for (final HelloPolicyS2C.DimDescriptor d : dims) {
-            writeUtf(out, d.dimId());
-            writeUtf(out, d.dimType());
+            WireIo.writeUtf(out, d.dimId());
+            WireIo.writeUtf(out, d.dimType());
             int dimBits = 0;
             if (d.predictable()) {
                 dimBits |= 1;
@@ -390,7 +377,7 @@ public final class MsgCodec {
             out.writeInt(entry.blockZ());
             out.writeByte(entry.state());
         }
-        writeBoundedBytes(out, m.body(), PatchCodec.MAX_COMPRESSED_BYTES);
+        WireIo.writeBoundedBytes(out, m.body(), PatchCodec.MAX_COMPRESSED_BYTES);
     }
 
     private static void encodePolicyUpdateS2C(final DataOutputStream out, final PolicyUpdateS2C m) throws IOException {
@@ -430,7 +417,7 @@ public final class MsgCodec {
 
     private static void encodeErrorS2C(final DataOutputStream out, final ErrorS2C m) throws IOException, ProtoException {
         out.writeByte(m.code());
-        writeUtf(out, m.detail());
+        WireIo.writeUtf(out, m.detail());
     }
 
     /** Whether the negotiated shape of one layout message carries the flat top material id. */
@@ -460,7 +447,7 @@ public final class MsgCodec {
             out.writeByte(b.mapColorId());
             out.writeByte(b.fluidDepth());
             if (topMaterial) {
-                writeUtf(out, b.topMaterialId());
+                WireIo.writeUtf(out, b.topMaterialId());
             }
         }
     }
@@ -492,52 +479,9 @@ public final class MsgCodec {
                 out.writeByte(flat.mapColorId());
                 out.writeByte(flat.fluidDepth());
                 if (topMaterial) {
-                    writeUtf(out, flat.topMaterialId());
+                    WireIo.writeUtf(out, flat.topMaterialId());
                 }
             }
-        }
-    }
-
-    private static void encodeLoadStateSubscribeC2S(
-        final DataOutputStream out,
-        final LoadStateSubscribeC2S m
-    ) throws IOException, ProtoException {
-        if (m.dimIndex() < 0 || m.dimIndex() > 0xFF) {
-            throw new ProtoException("load-state dim index out of range: " + m.dimIndex());
-        }
-        validateLoadStateBounds(m);
-        out.writeInt(m.subscriptionId());
-        out.writeByte(m.dimIndex());
-        out.writeByte(m.active() ? 1 : 0);
-        out.writeInt(m.minChunkX());
-        out.writeInt(m.minChunkZ());
-        out.writeInt(m.maxChunkX());
-        out.writeInt(m.maxChunkZ());
-    }
-
-    private static void encodeLoadStateDeltaS2C(
-        final DataOutputStream out,
-        final LoadStateDeltaS2C m
-    ) throws IOException, ProtoException {
-        if (m.entries().size() > Proto.MAX_LOAD_STATE_ENTRIES) {
-            throw new ProtoException("too many load-state entries: " + m.entries().size());
-        }
-        out.writeInt(m.subscriptionId());
-        int flags = 0;
-        if (m.reset()) {
-            flags |= 1;
-        }
-        if (m.complete()) {
-            flags |= 2;
-        }
-        out.writeByte(flags);
-        out.writeShort(m.entries().size());
-        for (final LoadStateDeltaS2C.Entry entry : m.entries()) {
-            validateLoadStateEntry(entry);
-            out.writeInt(entry.chunkX());
-            out.writeInt(entry.chunkZ());
-            out.writeByte(entry.level());
-            out.writeByte(entry.band().wireId());
         }
     }
 
@@ -581,7 +525,7 @@ public final class MsgCodec {
     private static void encodeMapRegionViewReqC2S(
         final DataOutputStream out, final MapRegionViewReqC2S m
     ) throws IOException, ProtoException {
-        validateRegionHeader(m.dimIndex(), m.lod(), "region page request");
+        WireIo.validateRegionHeader(m.dimIndex(), m.lod(), "region page request");
         out.writeInt(m.reqId());
         out.writeByte(m.dimIndex());
         out.writeByte(m.lod());
@@ -608,7 +552,7 @@ public final class MsgCodec {
         final DataOutputStream out, final MapRegionPatchS2C m
     ) throws IOException, ProtoException {
         m.slice();
-        validateRegionHeader(m.dimIndex(), m.lod(), "region patch");
+        WireIo.validateRegionHeader(m.dimIndex(), m.lod(), "region patch");
         final byte[] body = m.body();
         validateRegionPatchBody(m.mode(), body);
         out.writeInt(m.reqId());
@@ -622,7 +566,7 @@ public final class MsgCodec {
         out.writeByte(m.maxLocalChunkZ());
         out.writeByte(m.mode());
         out.writeLong(m.regionRevision());
-        writeBoundedBytes(out, body, ChunkPatchCodec.MAX_COMPRESSED_BYTES);
+        WireIo.writeBoundedBytes(out, body, ChunkPatchCodec.MAX_COMPRESSED_BYTES);
     }
 
     private static void encodeMapRegionSyncSubscribeC2S(
@@ -641,7 +585,7 @@ public final class MsgCodec {
     private static void encodeMapRegionInvalidateS2C(
         final DataOutputStream out, final MapRegionInvalidateS2C m
     ) throws IOException, ProtoException {
-        validateRegionHeader(m.dimIndex(), m.lod(), "region invalidation");
+        WireIo.validateRegionHeader(m.dimIndex(), m.lod(), "region invalidation");
         if (m.regions().isEmpty() || m.regions().size() > Proto.MAX_REGION_INVALIDATIONS) {
             throw new ProtoException("region invalidation count out of range: " + m.regions().size());
         }
@@ -680,7 +624,7 @@ public final class MsgCodec {
         if (typeId < Proto.MSG_MIN || typeId > Proto.MSG_MAX) {
             throw new ProtoException("unknown message type id: 0x" + Integer.toHexString(typeId));
         }
-        requireLen(payload.length, capForType(typeId));
+        WireIo.requireLen(payload.length, capForType(typeId));
         final DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload, 1, payload.length - 1));
         try {
             final Message message = switch (typeId) {
@@ -692,14 +636,10 @@ public final class MsgCodec {
                 case Proto.MSG_ERROR_S2C -> decodeErrorS2C(in);
                 case Proto.MSG_FLAT_BASELINE_S2C -> decodeFlatBaselineS2C(
                     in, carriesTopMaterial(negotiated, MapSyncCapability.FLAT_BASELINE));
-                case Proto.MSG_TIMING_SUBSCRIBE_C2S -> {
-                    final LoadStateSubscribeC2S viewport = decodeLoadStateSubscribeC2S(in);
-                    validateTimingViewport(viewport);
-                    yield new TimingSubscribeC2S(viewport);
-                }
-                case Proto.MSG_TIMING_SNAPSHOT_S2C -> decodeTimingSnapshot(in);
-                case Proto.MSG_LOAD_STATE_SUBSCRIBE_C2S -> decodeLoadStateSubscribeC2S(in);
-                case Proto.MSG_LOAD_STATE_DELTA_S2C -> decodeLoadStateDeltaS2C(in);
+                case Proto.MSG_TIMING_SUBSCRIBE_C2S -> LoadStateCodec.decodeTimingSubscribeC2S(in);
+                case Proto.MSG_TIMING_SNAPSHOT_S2C -> LoadStateCodec.decodeTimingSnapshot(in);
+                case Proto.MSG_LOAD_STATE_SUBSCRIBE_C2S -> LoadStateCodec.decodeLoadStateSubscribeC2S(in);
+                case Proto.MSG_LOAD_STATE_DELTA_S2C -> LoadStateCodec.decodeLoadStateDeltaS2C(in);
                 case Proto.MSG_MAP_SYNC_SUBSCRIBE_C2S -> decodeMapSyncSubscribeC2S(in);
                 case Proto.MSG_MAP_INVALIDATE_S2C -> decodeMapInvalidateS2C(in);
                 case Proto.MSG_MAP_REGION_VIEW_REQ_C2S -> decodeMapRegionViewReqC2S(in);
@@ -709,11 +649,11 @@ public final class MsgCodec {
                 case Proto.MSG_MAP_COMPATIBILITY_S2C -> decodeMapCompatibilityS2C(in);
                 case Proto.MSG_SERVER_VIEW_DISTANCE_S2C -> decodeServerViewDistanceS2C(in);
                 case Proto.MSG_MAP_CAPABILITIES_S2C -> decodeMapCapabilitiesS2C(in);
-                case Proto.MSG_SERVER_INSTANCE_S2C -> new ServerInstanceS2C(readUtf(in));
+                case Proto.MSG_SERVER_INSTANCE_S2C -> new ServerInstanceS2C(WireIo.readUtf(in));
                 case Proto.MSG_PLAYER_POSITIONS_S2C -> decodePlayerPositionsS2C(in);
                 case Proto.MSG_QUADRA_LAYOUT_S2C -> decodeQuadraLayoutS2C(
                     in, carriesTopMaterial(negotiated, MapSyncCapability.QUADRA_LAYOUT));
-                case Proto.MSG_BIOME_LANG_REQ_C2S -> new BiomeLangReqC2S(readUtf(in));
+                case Proto.MSG_BIOME_LANG_REQ_C2S -> new BiomeLangReqC2S(WireIo.readUtf(in));
                 case Proto.MSG_BIOME_LANG_S2C -> decodeBiomeLangS2C(in);
                 case Proto.MSG_MAP_FULL_SYNC_MANIFEST_S2C -> decodeMapFullSyncManifestS2C(in);
                 case Proto.MSG_FEATURE_RESTRICTIONS_S2C -> {
@@ -723,7 +663,7 @@ public final class MsgCodec {
                         (bits & 2) != 0,
                         (bits & 4) != 0,
                         (bits & 8) != 0,
-                        in.available() == 0 ? "" : readUtf(in)
+                        in.available() == 0 ? "" : WireIo.readUtf(in)
                     );
                 }
                 default -> throw new ProtoException("unhandled message type id: 0x" + Integer.toHexString(typeId));
@@ -742,8 +682,8 @@ public final class MsgCodec {
     }
 
     private static HelloC2S decodeHelloC2S(final DataInputStream in) throws IOException, ProtoException {
-        final String modVersion = readUtf(in);
-        final String predictorVersion = readUtf(in);
+        final String modVersion = WireIo.readUtf(in);
+        final String predictorVersion = WireIo.readUtf(in);
         return new HelloC2S(modVersion, predictorVersion);
     }
 
@@ -770,8 +710,8 @@ public final class MsgCodec {
         final List<PlayerPositionsS2C.Entry> entries = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             final UUID playerId = new UUID(in.readLong(), in.readLong());
-            final String name = readUtf(in);
-            final String dimensionId = readUtf(in);
+            final String name = WireIo.readUtf(in);
+            final String dimensionId = WireIo.readUtf(in);
             final double x = in.readDouble();
             final double y = in.readDouble();
             final double z = in.readDouble();
@@ -806,12 +746,12 @@ public final class MsgCodec {
     ) throws IOException, ProtoException {
         final MapCompatibilityS2C message = new MapCompatibilityS2C(
             in.readUnsignedByte(),
-            readUtf(in),
+            WireIo.readUtf(in),
             in.readUnsignedShort(),
             in.readUnsignedShort(),
             in.readUnsignedByte(),
             in.readUnsignedByte(),
-            readUtf(in),
+            WireIo.readUtf(in),
             in.readUnsignedByte(),
             in.readUnsignedByte()
         );
@@ -828,8 +768,8 @@ public final class MsgCodec {
         final DataInputStream in
     ) throws IOException, ProtoException {
         final int negotiationVersion = in.readUnsignedByte();
-        final String serverModVersion = readUtf(in);
-        final String serverPredictorVersion = readUtf(in);
+        final String serverModVersion = WireIo.readUtf(in);
+        final String serverPredictorVersion = WireIo.readUtf(in);
         final int correctionMode = in.readUnsignedByte();
         final int reasonCode = in.readUnsignedByte();
         final int correctionProfileId = in.readUnsignedByte();
@@ -877,8 +817,8 @@ public final class MsgCodec {
             (flagBits & 64) != 0,
             (flagBits & 128) != 0
         );
-        final String worldId = readUtf(in);
-        final String worldgenVersion = readUtf(in);
+        final String worldId = WireIo.readUtf(in);
+        final String worldgenVersion = WireIo.readUtf(in);
         final int maxBytesPerSec = in.readInt();
         final int maxTilesPerReq = in.readUnsignedShort();
         final int minReqIntervalMs = in.readUnsignedShort();
@@ -890,8 +830,8 @@ public final class MsgCodec {
         }
         final List<HelloPolicyS2C.DimDescriptor> dims = new ArrayList<>(dimCount);
         for (int i = 0; i < dimCount; i++) {
-            final String dimId = readUtf(in);
-            final String dimType = readUtf(in);
+            final String dimId = WireIo.readUtf(in);
+            final String dimType = WireIo.readUtf(in);
             final int dimBits = in.readUnsignedByte();
             final long seed = in.readLong();
             dims.add(new HelloPolicyS2C.DimDescriptor(
@@ -909,7 +849,7 @@ public final class MsgCodec {
         final int reqId = in.readInt();
         final int dimIndex = in.readUnsignedByte();
         final int lod = in.readUnsignedByte();
-        validateRegionHeader(dimIndex, lod, "region page request");
+        WireIo.validateRegionHeader(dimIndex, lod, "region page request");
         final int tileCount = in.readUnsignedByte();
         if (tileCount > Proto.MAX_TILES_PER_REQ) {
             throw new ProtoException("tile count " + tileCount + " above cap " + Proto.MAX_TILES_PER_REQ);
@@ -939,7 +879,7 @@ public final class MsgCodec {
         for (int i = 0; i < structCount; i++) {
             structures.add(new MapPatchS2C.StructureEntry(in.readUnsignedByte(), in.readInt(), in.readInt(), in.readUnsignedByte()));
         }
-        final byte[] body = readBoundedBytes(in, PatchCodec.MAX_COMPRESSED_BYTES);
+        final byte[] body = WireIo.readBoundedBytes(in, PatchCodec.MAX_COMPRESSED_BYTES);
         return new MapPatchS2C(reqId, dimIndex, lod, tileX, tileZ, mode, tileRevision, presence, body, structures);
     }
 
@@ -964,7 +904,7 @@ public final class MsgCodec {
 
     private static ErrorS2C decodeErrorS2C(final DataInputStream in) throws IOException, ProtoException {
         final int code = in.readUnsignedByte();
-        final String detail = readUtf(in);
+        final String detail = WireIo.readUtf(in);
         return new ErrorS2C(code, detail);
     }
 
@@ -984,7 +924,7 @@ public final class MsgCodec {
             final int kind = in.readUnsignedByte();
             final int mapColorId = in.readUnsignedByte();
             final int fluidDepth = in.readUnsignedByte();
-            final String topMaterialId = topMaterial ? readUtf(in) : "";
+            final String topMaterialId = topMaterial ? WireIo.readUtf(in) : "";
             entries.add(new FlatBaselineS2C.Entry(
                 dimIndex, new FlatBaseline(biomeId, surfaceY, kind, mapColorId, fluidDepth, topMaterialId)
             ));
@@ -1022,7 +962,7 @@ public final class MsgCodec {
                     in.readUnsignedByte(),
                     in.readUnsignedByte(),
                     in.readUnsignedByte(),
-                    topMaterial ? readUtf(in) : ""
+                    topMaterial ? WireIo.readUtf(in) : ""
                 );
             }
             entries.add(new QuadraLayoutS2C.Entry(dimIndex, new QuadrantLayout(
@@ -1030,91 +970,6 @@ public final class MsgCodec {
             )));
         }
         return new QuadraLayoutS2C(entries);
-    }
-
-    private static void validateTimingViewport(final LoadStateSubscribeC2S viewport) throws ProtoException {
-        if (!viewport.active()) {
-            return;
-        }
-        if ((long) viewport.maxChunkX() - viewport.minChunkX() >= TimingSubscribeC2S.MAX_SIDE
-            || (long) viewport.maxChunkZ() - viewport.minChunkZ() >= TimingSubscribeC2S.MAX_SIDE) {
-            throw new ProtoException("timing viewport too large");
-        }
-    }
-
-    private static void validateTimingCount(final int count) throws ProtoException {
-        if (count > TimingSubscribeC2S.MAX_SIDE * TimingSubscribeC2S.MAX_SIDE) {
-            throw new ProtoException("too many chunk timings");
-        }
-    }
-
-    private static TimingSnapshotS2C decodeTimingSnapshot(final DataInputStream in)
-        throws IOException, ProtoException {
-        final int id = in.readInt();
-        final int count = in.readUnsignedShort();
-        validateTimingCount(count);
-        final List<TimingSnapshotS2C.Entry> entries = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
-            final TimingSnapshotS2C.Entry entry = new TimingSnapshotS2C.Entry(
-                in.readInt(), in.readInt(), in.readInt()
-            );
-            if (entry.nanosPerTick() < 0) throw new ProtoException("negative chunk timing");
-            entries.add(entry);
-        }
-        return new TimingSnapshotS2C(id, entries);
-    }
-
-    private static LoadStateSubscribeC2S decodeLoadStateSubscribeC2S(
-        final DataInputStream in
-    ) throws IOException, ProtoException {
-        final int subscriptionId = in.readInt();
-        final int dimIndex = in.readUnsignedByte();
-        final int activeByte = in.readUnsignedByte();
-        if (activeByte > 1) {
-            throw new ProtoException("invalid load-state active flag: " + activeByte);
-        }
-        final LoadStateSubscribeC2S message = new LoadStateSubscribeC2S(
-            subscriptionId,
-            dimIndex,
-            activeByte == 1,
-            in.readInt(),
-            in.readInt(),
-            in.readInt(),
-            in.readInt()
-        );
-        validateLoadStateBounds(message);
-        return message;
-    }
-
-    private static LoadStateDeltaS2C decodeLoadStateDeltaS2C(
-        final DataInputStream in
-    ) throws IOException, ProtoException {
-        final int subscriptionId = in.readInt();
-        final int flags = in.readUnsignedByte();
-        if ((flags & ~3) != 0) {
-            throw new ProtoException("unknown load-state delta flags: " + flags);
-        }
-        final int count = in.readUnsignedShort();
-        if (count > Proto.MAX_LOAD_STATE_ENTRIES) {
-            throw new ProtoException("load-state entry count " + count + " above cap " + Proto.MAX_LOAD_STATE_ENTRIES);
-        }
-        final List<LoadStateDeltaS2C.Entry> entries = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
-            final LoadStateDeltaS2C.Entry entry = new LoadStateDeltaS2C.Entry(
-                in.readInt(),
-                in.readInt(),
-                in.readUnsignedByte(),
-                ChunkLoadBand.fromWireId(in.readUnsignedByte())
-            );
-            validateLoadStateEntry(entry);
-            entries.add(entry);
-        }
-        return new LoadStateDeltaS2C(
-            subscriptionId,
-            (flags & 1) != 0,
-            (flags & 2) != 0,
-            entries
-        );
     }
 
     private static MapSyncSubscribeC2S decodeMapSyncSubscribeC2S(
@@ -1162,7 +1017,7 @@ public final class MsgCodec {
         final int reqId = in.readInt();
         final int dimIndex = in.readUnsignedByte();
         final int lod = in.readUnsignedByte();
-        validateRegionHeader(dimIndex, lod, "region page request");
+        WireIo.validateRegionHeader(dimIndex, lod, "region page request");
         final int count = in.readUnsignedByte();
         if (count == 0 || count > Proto.MAX_REGION_PAGES_PER_REQ) {
             throw new ProtoException("region page request count out of range: " + count);
@@ -1193,9 +1048,9 @@ public final class MsgCodec {
                 in.readUnsignedByte(), in.readUnsignedByte(),
                 in.readUnsignedByte(), in.readUnsignedByte(),
                 in.readUnsignedByte(), in.readLong(),
-                readBoundedBytes(in, ChunkPatchCodec.MAX_COMPRESSED_BYTES)
+                WireIo.readBoundedBytes(in, ChunkPatchCodec.MAX_COMPRESSED_BYTES)
             );
-            validateRegionHeader(message.dimIndex(), message.lod(), "region patch");
+            WireIo.validateRegionHeader(message.dimIndex(), message.lod(), "region patch");
             validateRegionPatchBody(message.mode(), message.body());
             return message;
         } catch (final IllegalArgumentException e) {
@@ -1238,36 +1093,6 @@ public final class MsgCodec {
             regions.add(new MapRegionInvalidateS2C.Region(in.readInt(), in.readInt()));
         }
         return new MapRegionInvalidateS2C(dimIndex, lod, regions);
-    }
-
-    private static void validateLoadStateBounds(final LoadStateSubscribeC2S m) throws ProtoException {
-        if (!m.active()) {
-            return;
-        }
-        if (m.minChunkX() > m.maxChunkX() || m.minChunkZ() > m.maxChunkZ()) {
-            throw new ProtoException("load-state viewport bounds are inverted");
-        }
-        final long width = (long) m.maxChunkX() - m.minChunkX() + 1L;
-        final long height = (long) m.maxChunkZ() - m.minChunkZ() + 1L;
-        if (width > Proto.MAX_LOAD_STATE_SPAN || height > Proto.MAX_LOAD_STATE_SPAN) {
-            throw new ProtoException("load-state viewport exceeds " + Proto.MAX_LOAD_STATE_SPAN + " chunks per axis");
-        }
-    }
-
-    private static void validateLoadStateEntry(final LoadStateDeltaS2C.Entry entry) throws ProtoException {
-        if (entry.band() == null) {
-            throw new ProtoException("null chunk load band");
-        }
-        if (entry.level() < 0 || entry.level() > 0xFF) {
-            throw new ProtoException("chunk ticket level out of range: " + entry.level());
-        }
-        final boolean unloaded = entry.band() == ChunkLoadBand.UNLOADED;
-        if (unloaded != (entry.level() == Proto.LOAD_STATE_UNLOADED_LEVEL)) {
-            throw new ProtoException("unloaded band and level sentinel disagree");
-        }
-        if (!unloaded && ChunkLoadBand.fromTicketLevel(entry.level()) != entry.band()) {
-            throw new ProtoException("chunk ticket level and load band disagree");
-        }
     }
 
     private static void validateMapSyncSubscription(final MapSyncSubscribeC2S m) throws ProtoException {
@@ -1317,17 +1142,6 @@ public final class MsgCodec {
         }
     }
 
-    private static void validateRegionHeader(
-        final int dimIndex, final int lod, final String label
-    ) throws ProtoException {
-        if (dimIndex < 0 || dimIndex >= Proto.MAX_DIM_ENTRIES) {
-            throw new ProtoException(label + " dimension out of range: " + dimIndex);
-        }
-        if (lod < 0 || lod > cn.net.rms.confluxmap.core.util.TileMath.MAX_LOD) {
-            throw new ProtoException(label + " LOD out of range: " + lod);
-        }
-    }
-
     private static void validateRegionPatchBody(
         final int mode, final byte[] body
     ) throws ProtoException {
@@ -1343,81 +1157,6 @@ public final class MsgCodec {
         }
         if (length <= 0) {
             throw new ProtoException("region correction patch body is empty");
-        }
-    }
-
-    // ---- Low-level helpers (shared by encode and decode) ----
-
-    /**
-     * Writes a string as {@code u16 byteLength} + UTF-8 bytes. Refuses strings whose UTF-8 form
-     * exceeds {@value Proto#MAX_UTF8_BYTES} bytes before touching the stream.
-     */
-    private static void writeUtf(final DataOutputStream out, final String s) throws IOException, ProtoException {
-        if (s == null) {
-            throw new ProtoException("null utf-8 field");
-        }
-        final byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > Proto.MAX_UTF8_BYTES) {
-            throw new ProtoException("utf-8 field too long: " + bytes.length + " bytes");
-        }
-        out.writeShort(bytes.length);
-        out.write(bytes);
-    }
-
-    /** Reads a string written by {@link #writeUtf}; caps at {@value Proto#MAX_UTF8_BYTES} bytes. */
-    private static String readUtf(final DataInputStream in) throws IOException, ProtoException {
-        final int len = in.readUnsignedShort();
-        if (len > Proto.MAX_UTF8_BYTES) {
-            throw new ProtoException("utf-8 length " + len + " above cap " + Proto.MAX_UTF8_BYTES);
-        }
-        final byte[] bytes = new byte[len];
-        in.readFully(bytes);
-        try {
-            return StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes))
-                .toString();
-        } catch (final CharacterCodingException e) {
-            throw new ProtoException("invalid utf-8", e);
-        }
-    }
-
-    /**
-     * Writes a byte blob as {@code u32 length} + bytes. The cap is the caller's responsibility:
-     * encode passes {@link Proto#MAX_S2C_PAYLOAD} (or a smaller per-message cap) as the hard ceiling.
-     */
-    private static void writeBoundedBytes(final DataOutputStream out, final byte[] bytes, final int cap) throws IOException, ProtoException {
-        if (bytes == null) {
-            throw new ProtoException("null byte blob");
-        }
-        if (bytes.length > cap) {
-            throw new ProtoException("byte blob too long: " + bytes.length + " bytes, cap " + cap);
-        }
-        out.writeInt(bytes.length);
-        out.write(bytes);
-    }
-
-    /** Reads a byte blob written by {@link #writeBoundedBytes}; caps allocation at {@code cap}. */
-    private static byte[] readBoundedBytes(final DataInputStream in, final int cap) throws IOException, ProtoException {
-        final int len = in.readInt();
-        if (len < 0 || len > cap) {
-            throw new ProtoException("byte blob length " + len + " out of range [0, " + cap + "]");
-        }
-        final byte[] bytes = new byte[len];
-        in.readFully(bytes);
-        return bytes;
-    }
-
-    private static void requireLen(final int payloadLen, final int cap) throws ProtoException {
-        if (payloadLen > cap) {
-            throw new ProtoException("payload of " + payloadLen + " bytes exceeds cap " + cap);
-        }
-    }
-
-    private static void requireUnsignedByte(final String field, final int value) throws ProtoException {
-        if (value < 0 || value > 0xFF) {
-            throw new ProtoException(field + " out of range: " + value);
         }
     }
 
@@ -1497,12 +1236,6 @@ public final class MsgCodec {
             if (coord == null) {
                 throw new ProtoException("null region coordinate in full sync manifest");
             }
-        }
-    }
-
-    private static void requireUnsignedShort(final String field, final int value) throws ProtoException {
-        if (value < 0 || value > 0xFFFF) {
-            throw new ProtoException(field + " out of range: " + value);
         }
     }
 }
