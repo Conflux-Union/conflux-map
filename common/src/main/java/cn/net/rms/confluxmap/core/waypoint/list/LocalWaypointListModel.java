@@ -345,10 +345,19 @@ public final class LocalWaypointListModel implements WaypointListModel {
     }
 
     private Permission writable() {
-        final WaypointStore store = storeSupplier.get();
-        return store != null && store.persistenceWritable()
-            ? Permission.allow()
-            : Permission.denied(KEY_READ_ONLY);
+        return writePermission(storeSupplier.get());
+    }
+
+    public static Permission writePermission(final WaypointStore store) {
+        if (store == null) {
+            return Permission.denied("confluxmap.screen.waypoints.local_unavailable");
+        }
+        if (store.persistenceWritable()) {
+            return Permission.allow();
+        }
+        return Permission.denied(store.skippedRecordCount() > 0
+            ? "confluxmap.screen.waypoints.partially_recovered_action"
+            : KEY_READ_ONLY);
     }
 
     private Permission ownedWritable(final WaypointRow row) {

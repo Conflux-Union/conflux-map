@@ -17,6 +17,7 @@ import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.core.waypoint.WaypointStore;
+import cn.net.rms.confluxmap.core.waypoint.list.LocalWaypointListModel;
 import cn.net.rms.confluxmap.mc.teleport.TeleportCommandAccess;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.ui.anim.PopupReveal;
@@ -719,9 +720,7 @@ final class MapLocationMenuController {
             return "confluxmap.screen.waypoints.cross_world_read_only";
         }
         if (waypoint.local()) {
-            final WaypointStore store = screen.viewWaypointStore();
-            return store != null && store.persistenceWritable()
-                ? null : "confluxmap.screen.waypoints.read_only";
+            return LocalWaypointListModel.writePermission(screen.viewWaypointStore()).reasonKey();
         }
         final var shared = screen.sharedWaypoints.find(waypoint.id());
         return shared.isPresent()
