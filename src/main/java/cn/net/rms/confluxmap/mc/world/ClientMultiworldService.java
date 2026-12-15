@@ -263,15 +263,6 @@ public final class ClientMultiworldService {
         return seedHash;
     }
 
-    /** Returns the server-owned world identity currently controlling map storage, if any. */
-    public Optional<WorldIdentity> companionWorldIdentity() {
-        if (!companionWorldIdentityAuthoritative()) {
-            return Optional.empty();
-        }
-        ensureAddressObserved();
-        return address == null ? Optional.empty() : companion.resolveWorldIdentity(address);
-    }
-
     /**
      * Name the player gave the world the companion is currently serving. Empty when unnamed, when
      * no companion is active, or when there is no server connection; callers fall back to the
@@ -342,18 +333,6 @@ public final class ClientMultiworldService {
     /** Session writes stay suspended while an explicit cache migration drains the old cache. */
     public boolean migrationInProgress() {
         return migrationInProgress;
-    }
-
-    /** Whether this profile was recorded on the seed observed for the current server world. */
-    public boolean profileMatchesCurrentSeed(final String profileId) {
-        if (seedHash.isEmpty()) {
-            return false;
-        }
-        return profiles().stream()
-            .filter(profile -> profile.id().equals(profileId))
-            .findFirst()
-            .map(profile -> profile.matchesSeed(seedHash.getAsLong()))
-            .orElse(false);
     }
 
     public enum ProfileMigrationStatus {
@@ -627,13 +606,7 @@ public final class ClientMultiworldService {
 
     private Map<String, String> collectSignals() {
         final Map<String, String> observed = new LinkedHashMap<>();
-        //#if MC>=260100
-        //$$ final String brand = client.getConnection().serverBrand();
-        //#elseif MC>=12002
-        //$$ final String brand = client.getNetworkHandler().getBrand();
-        //#else
-        final String brand = client.player.getServerBrand();
-        //#endif
+        final String brand = serverBrand();
         if (brand != null && !brand.isBlank()) {
             observed.put("brand", ClientWorldSignalHasher.hash(brand));
         }
@@ -933,14 +906,18 @@ public final class ClientMultiworldService {
         if (client == null || client.player == null || client.getNetworkHandler() == null) {
             return false;
         }
-        //#if MC>=260100
-        //$$ final String brand = client.getConnection().serverBrand();
-        //#elseif MC>=12002
-        //$$ final String brand = client.getNetworkHandler().getBrand();
-        //#else
-        final String brand = client.player.getServerBrand();
-        //#endif
+        final String brand = serverBrand();
         final boolean hasServerCommand = MinecraftAccess.canSendCommand(client, "server");
         return brand != null && brand.toLowerCase(Locale.ROOT).contains("velocity") && hasServerCommand;
+    }
+
+    private String serverBrand() {
+        //#if MC>=260100
+        //$$ return client.getConnection().serverBrand();
+        //#elseif MC>=12002
+        //$$ return client.getNetworkHandler().getBrand();
+        //#else
+        return client.player.getServerBrand();
+        //#endif
     }
 }
