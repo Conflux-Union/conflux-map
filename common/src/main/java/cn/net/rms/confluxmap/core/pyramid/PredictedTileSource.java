@@ -1409,20 +1409,27 @@ public final class PredictedTileSource implements TileSource {
     public boolean invalidateRegionCorrection(
         final String dimension, final int lod, final ChunkRegionSlice slice
     ) {
+        return invalidateRegionCorrections(dimension, lod, List.of(slice));
+    }
+
+    public boolean invalidateRegionCorrections(
+        final String dimension, final int lod, final List<ChunkRegionSlice> slices
+    ) {
         final CorrectionStore store = state.manualSeed() ? null : correctionStore;
-        if (store == null || !store.invalidateRegionSlice(dimension, lod, slice)) {
+        if (store == null || slices == null || slices.isEmpty()
+            || !store.invalidateRegionSlices(dimension, lod, slices)) {
             return false;
         }
-        final CorrectionStore.Key key = regionKey(dimension, lod, slice);
         final SessionGuard.Session session = sessionGuard.current();
-        final TileKey tile = correctionTile(session, key);
-        if (tile == null) {
-            return true;
-        }
         synchronized (this) {
             lowerCoverageGeneration++;
             missingLowerCoverage.clear();
-            mipCache.removeCoverage(tile);
+            for (final ChunkRegionSlice slice : slices) {
+                final TileKey tile = correctionTile(session, regionKey(dimension, lod, slice));
+                if (tile != null) {
+                    mipCache.removeCoverage(tile);
+                }
+            }
         }
         return true;
     }

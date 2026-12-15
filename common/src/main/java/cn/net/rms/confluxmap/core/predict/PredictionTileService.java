@@ -472,6 +472,12 @@ public final class PredictionTileService {
         return source.invalidateRegionCorrection(dimension, lod, slice);
     }
 
+    public boolean invalidateRegionCorrections(
+        final String dimension, final int lod, final List<ChunkRegionSlice> slices
+    ) {
+        return source.invalidateRegionCorrections(dimension, lod, slices);
+    }
+
     public boolean applyCorrection(
         final CorrectionStore.Key key,
         final long revision,

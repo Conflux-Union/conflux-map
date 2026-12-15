@@ -315,4 +315,46 @@ class CorrectionStoreTest {
             .resolve("minecraft_overworld").resolve("pred").resolve("0")
             .resolve("t." + tileX + "." + tileZ + ".cfp");
     }
+
+    @Test
+    void batchRegionInvalidationPersistsAndTransientInvalidationSurvivesReload(@TempDir final Path tempDir) {
+        final WorldIdentity world = WorldIdentity.singleplayer("batch-invalidation");
+        final String dimension = "minecraft:overworld";
+        final ChunkRegionSlice slice = new ChunkRegionSlice(0, 0, 0, 0, 15, 0);
+        final ChunkPatchCodec.Patch patch = new ChunkPatchCodec.Patch(
+            16, 1, 16, new byte[ChunkPatchCodec.maskBytes(16)],
+            new byte[ChunkPatchCodec.maskBytes(16 * 16 * 16)], List.of()
+        );
+        final CorrectionStore writer = new CorrectionStore(tempDir);
+        writer.setNamespace(world);
+        writer.applyRegionSlice(
+            dimension, 0, slice, patch, Proto.PATCH_MODE_RESIDUAL, "baseline", 10_000L
+        );
+        assertTrue(writer.regionSliceFreshAt(
+            dimension, 0, slice, 10_500L, 1_000L,
+            Proto.PATCH_MODE_RESIDUAL, "baseline"
+        ));
+
+        assertTrue(writer.invalidateRegionSlices(dimension, 0, List.of(slice)));
+        final CorrectionStore reopened = new CorrectionStore(tempDir);
+        reopened.setNamespace(world);
+        assertFalse(reopened.regionSliceFreshAt(
+            dimension, 0, slice, 10_500L, 1_000L,
+            Proto.PATCH_MODE_RESIDUAL, "baseline"
+        ));
+
+        // Transient (viewport-leave) invalidation is persisted by the next flush.
+        final ChunkRegionSlice other = new ChunkRegionSlice(1, 0, 0, 0, 15, 0);
+        reopened.applyRegionSlice(
+            dimension, 0, other, patch, Proto.PATCH_MODE_RESIDUAL, "baseline", 20_000L
+        );
+        reopened.invalidateRegionSliceTransientBatch(dimension, 0, List.of(other));
+        reopened.flush();
+        final CorrectionStore afterRestart = new CorrectionStore(tempDir);
+        afterRestart.setNamespace(world);
+        assertFalse(afterRestart.regionSliceFreshAt(
+            dimension, 0, other, 20_500L, 1_000L,
+            Proto.PATCH_MODE_RESIDUAL, "baseline"
+        ), "transient invalidation must survive restart after flush");
+    }
 }
