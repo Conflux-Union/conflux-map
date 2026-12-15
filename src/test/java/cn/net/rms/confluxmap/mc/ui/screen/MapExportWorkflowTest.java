@@ -60,21 +60,6 @@ final class MapExportWorkflowTest {
     }
 
     @Test
-    void selectingOnTheActiveMapDoesNotReplaceItAndFinishingPreservesItsView() throws IOException {
-        final String source = source("src/main/java/cn/net/rms/confluxmap/mc/ui/screen/MapExportSelectionController.java");
-        final int begin = source.indexOf("void beginExportSelection(");
-        final int finish = source.indexOf("void finishExportSelection()");
-        assertTrue(begin >= 0 && finish > begin);
-        final String selection = source.substring(begin, finish);
-        assertTrue(selection.contains("if (returnsToForm) {\n            MinecraftAccess.setScreen("));
-        assertTrue(selection.contains("} else {\n            rebuildExportSelectionControls();"));
-
-        final String completion = source.substring(finish);
-        final int apply = completion.indexOf("form.applySelection(completed.get());");
-        assertTrue(apply >= 0 && completion.indexOf("screen.openChildScreen(form);") > apply);
-    }
-
-    @Test
     void rightClickCancelsTheEntireExportSelection() throws IOException {
         final String source = source("src/main/java/cn/net/rms/confluxmap/mc/ui/screen/FullscreenMapScreen.java");
         final int mouseClickedStart = source.indexOf("public boolean mouseClicked");

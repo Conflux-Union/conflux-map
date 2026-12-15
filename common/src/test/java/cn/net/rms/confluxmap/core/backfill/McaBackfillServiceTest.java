@@ -55,11 +55,7 @@ class McaBackfillServiceTest {
     private McaBackfillService service;
     private SessionGuard.Session session;
 
-    private final FakeBaker baker = new FakeBaker();
-
     private static final class FakeBaker implements McaColumnBaker {
-        volatile boolean failNext;
-
         @Override
         public Baked bake(
             final SummaryCodec.Column column,
@@ -67,10 +63,6 @@ class McaBackfillServiceTest {
             final int worldZ,
             final int cubiomesBiomeId
         ) {
-            if (failNext) {
-                failNext = false;
-                throw new IllegalStateException("simulated conversion failure");
-            }
             return new Baked(0xFF112233, 0xFF112233, 0xFFFFFFFF, 0, 0);
         }
     }
@@ -148,7 +140,7 @@ class McaBackfillServiceTest {
             executors,
             config,
             scanner,
-            baker,
+            new FakeBaker(),
             LogManager.getLogger("McaBackfillServiceTest"),
             clock::get
         );
@@ -473,32 +465,5 @@ class McaBackfillServiceTest {
         ));
         chunks[0] = new SummaryCodec.SampledChunk(true, 0L, 1, columns);
         return new SummaryCodec.SampledRegion(0, 0, mtime, 1, chunks);
-    }
-
-    @Test
-    void conversionFailureAllowsRetryWithoutChangingTheSave() throws Exception {
-        config.reliefFillFromSave = true;
-        baker.failNext = true;
-        assertTrue(!service.offerSavedRegion(SESSION_TOKEN, 0, 0));
-        awaitByPushing(() -> chunkSource(mapWorlds.current(), 0, 0, 0, 0) == SampleSource.REAL_SCAN);
-        assertEquals(2, scanner.scanCount.get());
-        assertEquals(MTIME, scanner.mtime.get());
-    }
-
-    @Test
-    void savedTerrainOnlyScansTheCurrentSingleplayerSession() throws Exception {
-        assertTrue(service.offerSavedRegion(SESSION_TOKEN+1,0,0));
-        config.reliefFillFromSave = false;
-        assertTrue(service.offerSavedRegion(SESSION_TOKEN,0,0));
-        assertEquals(0,scanner.mtimeProbes.get());
-        config.reliefFillFromSave = true;
-        assertTrue(!service.offerSavedRegion(SESSION_TOKEN,0,0));
-        awaitChunkSource(mapWorlds.current(),0,0,SampleSource.REAL_SCAN);
-        awaitByPushing(() -> service.offerSavedRegion(SESSION_TOKEN,0,0));
-        assertEquals(1,scanner.scanCount.get());
-        service.onSessionChanged(new SessionGuard.Session(7L, WorldIdentity.multiplayer("example.org"), DimensionId.OVERWORLD));
-        int probes = scanner.mtimeProbes.get();
-        assertTrue(service.offerSavedRegion(7L,0,0));
-        assertEquals(probes,scanner.mtimeProbes.get());
     }
 }

@@ -149,38 +149,18 @@ public final class McaBackfillService {
         offerRegions(current, layer, rect);
     }
 
-    /** Offer a background save region without displacing the foreground viewport or its cursor.
-     * Returns false while the caller should retain this region for a later tick. */
-    public synchronized boolean offerSavedRegion(long token, int x, int z) {
-        var current = session;
-        if (!current.active() || current.token() != token || !current.world().isSingleplayer()
-            || !config.reliefFillFromSave) return true;
-        MapLayer layer = PredictionDimensions.layer(current.dimension());
-        if (layer == null) return true;
-        Slot slot = new Slot(layer, x, z);
-        if (inFlight.contains(slot)) return false;
-        long mtime = scanner.mtimeMs(current.dimension(), x, z);
-        if (mtime == 0L || doneRegions.getOrDefault(slot, 0L) == mtime) return true;
-        if (pendingScans.get() >= MAX_PENDING_SCANS - 1 || clock.getAsLong() < cooldownUntil.getOrDefault(slot, 0L))
-            return false;
-        if (inMemorySatisfied(current, layer, x, z, mtime)) {
-            doneRegions.put(slot, mtime);
-            return true;
-        }
-        submit(current, layer, slot, mtime);
-        return false;
-    }
-
     /** View is gone (screen closed): keep state but stop offering until the next push. */
     public synchronized void clearViewport() {
         viewport = null;
     }
 
     /** Session boundary: drop every queue and ledger; in-flight writes are token-checked anyway. */
-    public synchronized void onSessionChanged(final SessionGuard.Session newSession) {
-        session = newSession;
-        viewport = null;
-        lastPatrolAtMs = 0L;
+    public void onSessionChanged(final SessionGuard.Session newSession) {
+        synchronized (this) {
+            session = newSession;
+            viewport = null;
+            lastPatrolAtMs = 0L;
+        }
         inFlight.clear();
         doneRegions.clear();
         cooldownUntil.clear();
@@ -287,11 +267,10 @@ public final class McaBackfillService {
         // Scans read whole MCA files and bake colors for seconds per region; the scan
         // pool keeps them from queueing ahead of tile composition behind a zoom.
         load.thenRunAsync(() -> scanAndStore(session, layer, slot, mtime), executors.scans())
-            .whenComplete((ignored, error) -> {
-                release(session, slot, error != null);
-                if (error != null) {
-                    logger.warn("mca-backfill: region {},{} failed", slot.regionX(), slot.regionZ(), error);
-                }
+            .exceptionally(error -> {
+                logger.warn("mca-backfill: region {},{} failed", slot.regionX(), slot.regionZ(), error);
+                release(slot);
+                return null;
             });
     }
 
@@ -302,79 +281,84 @@ public final class McaBackfillService {
         final Slot slot,
         final long mtime
     ) {
-        final long scanStartedAt = clock.getAsLong();
-        if (mapWorlds.ifCurrent(session.token()) == null) {
-            return;
-        }
-        final long now = clock.getAsLong();
-        final Long cooling = cooldownUntil.get(slot);
-        if (cooling != null && now < cooling) {
-            return;
-        }
-        final DimensionId dimension = session.dimension();
-        final int regionX = slot.regionX();
-        final int regionZ = slot.regionZ();
-        if (inMemorySatisfied(session, layer, regionX, regionZ, mtime)) {
-            markDone(session, slot, mtime);
-            return; // the awaited disk load already brought fresh data
-        }
-        final SummaryCodec.SampledRegion scanned = scanner.scanRegion(dimension, regionX, regionZ, mtime);
-        if (scanned == null || scanner.mtimeMs(dimension, regionX, regionZ) != mtime) {
-            // Unreadable, or the file changed mid-scan. Cooldown like an accepted scan:
-            // a mutating file is mid-save (an immediate retry discards again), and the
-            // release would otherwise let the same patrol resubmit within one push.
-            coolDown(session, slot, scanStartedAt);
-            return;
-        }
-        final MapWorld world = mapWorlds.ifCurrent(session.token());
-        if (world == null) {
-            return;
-        }
-        final List<ChunkSnapshot> snapshots =
-            McaSnapshotConverter.toSnapshots(scanned, session.token(), baker);
-        int accepted = 0;
-        final RegionColumns region = world.store(layer).region(regionX, regionZ);
-        final List<TileService.RegionUnit> units = new ArrayList<>(snapshots.size());
-        for (final ChunkSnapshot snapshot : snapshots) {
-            // A rescan re-offers identical data; re-accepting it bumps the region
-            // version and invalidates tiles for nothing, and the priority gate cannot
-            // see this (REAL_SCAN overrides itself), so (source, revision) gates the put.
-            final int localX = snapshot.chunkX & (RegionColumns.CHUNKS - 1);
-            final int localZ = snapshot.chunkZ & (RegionColumns.CHUNKS - 1);
-            if (region != null
-                && region.chunkSource(localX, localZ) == SampleSource.REAL_SCAN
-                && region.chunkSourceRevision(localX, localZ) == mtime) {
-                continue;
+        try {
+            final long scanStartedAt = clock.getAsLong();
+            if (mapWorlds.ifCurrent(session.token()) == null) {
+                return;
             }
-            if (world.put(layer, snapshot, SampleSource.REAL_SCAN)) {
-                accepted++;
-                units.add(new TileService.RegionUnit(snapshot.chunkX, snapshot.chunkZ));
+            final long now = clock.getAsLong();
+            final Long cooling = cooldownUntil.get(slot);
+            if (cooling != null && now < cooling) {
+                return;
             }
-        }
-        if (accepted > 0 && this.session.token() == session.token()) {
-            tiles.markChunksStored(session.token(), dimension, layer, units);
-            final RegionDiskCache disk = regionCaches.current();
-            if (disk != null) {
-                disk.flushRegionIfDirty(layer.type(), regionX, regionZ);
+            final DimensionId dimension = session.dimension();
+            final int regionX = slot.regionX();
+            final int regionZ = slot.regionZ();
+            if (inMemorySatisfied(session, layer, regionX, regionZ, mtime)) {
+                return; // the awaited disk load already brought fresh data
             }
+            final SummaryCodec.SampledRegion scanned = scanner.scanRegion(dimension, regionX, regionZ, mtime);
+            if (scanned == null || scanner.mtimeMs(dimension, regionX, regionZ) != mtime) {
+                // Unreadable, or the file changed mid-scan. Cooldown like an accepted scan:
+                // a mutating file is mid-save (an immediate retry discards again), and the
+                // release would otherwise let the same patrol resubmit within one push.
+                if (this.session.token() == session.token()) {
+                    cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
+                }
+                return;
+            }
+            final MapWorld world = mapWorlds.ifCurrent(session.token());
+            if (world == null) {
+                return;
+            }
+            // Contents fully absorbed (or declined by higher-priority sources); ungenerated
+            // chunks cannot appear without another file change, so even a partially covered
+            // region is done for this mtime — otherwise it rescans every cooldown forever.
+            if (this.session.token() == session.token()) {
+                doneRegions.put(slot, mtime);
+            }
+            final List<ChunkSnapshot> snapshots =
+                McaSnapshotConverter.toSnapshots(scanned, session.token(), baker);
+            int accepted = 0;
+            final RegionColumns region = world.store(layer).region(regionX, regionZ);
+            final List<TileService.RegionUnit> units = new ArrayList<>(snapshots.size());
+            for (final ChunkSnapshot snapshot : snapshots) {
+                // A rescan re-offers identical data; re-accepting it bumps the region
+                // version and invalidates tiles for nothing, and the priority gate cannot
+                // see this (REAL_SCAN overrides itself), so (source, revision) gates the put.
+                final int localX = snapshot.chunkX & (RegionColumns.CHUNKS - 1);
+                final int localZ = snapshot.chunkZ & (RegionColumns.CHUNKS - 1);
+                if (region != null
+                    && region.chunkSource(localX, localZ) == SampleSource.REAL_SCAN
+                    && region.chunkSourceRevision(localX, localZ) == mtime) {
+                    continue;
+                }
+                if (world.put(layer, snapshot, SampleSource.REAL_SCAN)) {
+                    accepted++;
+                    units.add(new TileService.RegionUnit(snapshot.chunkX, snapshot.chunkZ));
+                }
+            }
+            if (accepted > 0) {
+                tiles.markChunksStored(session.token(), dimension, layer, units);
+                final RegionDiskCache disk = regionCaches.current();
+                if (disk != null) {
+                    disk.flushRegionIfDirty(layer.type(), regionX, regionZ);
+                }
+            }
+            // The cooldown runs from the scan start, not the write, so a slow tail
+            // cannot stretch the throttle window; it also only guards this session's
+            // cadence — a write landing after the session swap must not throttle
+            // the new session's offers.
+            if (this.session.token() == session.token()) {
+                cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
+            }
+        } finally {
+            release(slot);
         }
-        // Partial regions can only gain chunks when the file changes. Record completion
-        // after baking and storing so a failed conversion can be retried at the same mtime.
-        markDone(session, slot, mtime);
-        coolDown(session, slot, scanStartedAt);
     }
 
-    private synchronized void markDone(SessionGuard.Session owner, Slot slot, long mtime) {
-        if (owner.token() == session.token()) doneRegions.put(slot, mtime);
-    }
-
-    private synchronized void coolDown(SessionGuard.Session owner, Slot slot, long startedAt) {
-        if (owner.token() == session.token()) cooldownUntil.put(slot, startedAt + RESCAN_COOLDOWN_MS);
-    }
-
-    private synchronized void release(SessionGuard.Session owner, Slot slot, boolean failed) {
-        if (owner.token() != session.token() || !inFlight.remove(slot)) return;
-        if (failed) coolDown(owner, slot, clock.getAsLong());
+    private void release(final Slot slot) {
+        inFlight.remove(slot);
         pendingScans.decrementAndGet();
     }
 }

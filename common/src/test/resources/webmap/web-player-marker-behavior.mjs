@@ -99,7 +99,7 @@ if (!animationSource) {
   const performance = {now: () => 0};
   const animate = new Function(
     'requestAnimationFrame', 'cancelAnimationFrame', 'performance',
-    `const relief = false; ${animationSource}; return animatePlayerMarker;`
+    `${animationSource}; return animatePlayerMarker;`
   )(requestAnimationFrame, cancelAnimationFrame, performance);
   const marker = {
     point: {lat: 0, lng: 0},

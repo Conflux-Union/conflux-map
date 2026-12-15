@@ -53,10 +53,6 @@ final class MapExportSelectionController {
         return exportSelectionScreen != null;
     }
 
-    boolean selectingRelief() {
-        return selecting() && exportSelectionScreen.angled();
-    }
-
     boolean selectionComplete() {
         return exportSelection.bounds().isPresent();
     }
@@ -114,18 +110,12 @@ final class MapExportSelectionController {
         final MapExportScreen form,
         final boolean returnsToForm
     ) {
-        if (!form.angled()) screen.rotation.setEnabled(false);
         exportSelectionScreen = form;
         exportSelectionReturnsToForm = returnsToForm;
         exportSelection.reset();
         this.screen.mapPointerPress = false;
         this.screen.annotations.cancelPointer();
-        // Replacing the map with itself would call removed() and release the active view.
-        if (returnsToForm) {
-            MinecraftAccess.setScreen(MinecraftClient.getInstance(), screen);
-        } else {
-            rebuildExportSelectionControls();
-        }
+        MinecraftAccess.setScreen(MinecraftClient.getInstance(), this.screen);
     }
 
     MapExportRequest createExportRequest(
@@ -174,9 +164,13 @@ final class MapExportSelectionController {
     }
 
     void selectExportCorner(final double mouseX, final double mouseY) {
-        var point = screen.selectionPoint(mouseX, mouseY);
-        if (point == null) return;
-        exportSelection.select(point.x(), point.z());
+        final int blockX = (int) Math.floor(screen.centerX + (mouseX - screen.width / 2.0) * screen.scale);
+        final int blockZ = (int) Math.floor(screen.centerZ + (mouseY - screen.height / 2.0) * screen.scale);
+        final Optional<MapExportBounds> completed = exportSelection.select(blockX, blockZ);
+        if (completed.isEmpty()) {
+            rebuildExportSelectionControls();
+            return;
+        }
         rebuildExportSelectionControls();
     }
 
@@ -192,14 +186,6 @@ final class MapExportSelectionController {
         form.applySelection(completed.get());
         screen.openChildScreen(form);
     }
-    MapExportBounds preview(double mouseX, double mouseY) {
-        if (exportSelection.bounds().isPresent()) return exportSelection.bounds().get();
-        var first = exportSelection.first().orElse(null);
-        if (first == null) return null;
-        var cursor = screen.selectionPoint(mouseX, mouseY);
-        return cursor == null ? null : MapExportBounds.between(first.x(), first.z(), cursor.x(), cursor.z());
-    }
-
     void drawExportSelection(final GuiDraw draw, final int mouseX, final int mouseY) {
         if (exportSelectionScreen == null) {
             return;
@@ -218,9 +204,15 @@ final class MapExportSelectionController {
             MARGIN,
             TEXT_COLOR
         );
-        if (selectingRelief()) return; // Projected by the terrain renderer alongside its hit grid.
-        final MapExportBounds preview = preview(mouseX, mouseY);
-        if (preview == null) return;
+        final Optional<MapExportSelection.Point> first = exportSelection.first();
+        if (first.isEmpty()) {
+            return;
+        }
+        final int cursorX = (int) Math.floor(screen.centerX + (mouseX - screen.width / 2.0) * screen.scale);
+        final int cursorZ = (int) Math.floor(screen.centerZ + (mouseY - screen.height / 2.0) * screen.scale);
+        final MapExportBounds preview = exportSelection.bounds().orElseGet(() -> MapExportBounds.between(
+            first.get().x(), first.get().z(), cursorX, cursorZ
+        ));
         final int minX = preview.minX();
         final int minZ = preview.minZ();
         final int maxX = preview.maxX();
@@ -230,10 +222,10 @@ final class MapExportSelectionController {
         final float right = (float) (screen.width / 2.0 + ((long) maxX + 1L - screen.centerX) / screen.scale);
         final float bottom = (float) (screen.height / 2.0 + ((long) maxZ + 1L - screen.centerZ) / screen.scale);
         final MatrixStack matrices = draw.matrices();
-        GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, screen.config.regionFill());
-        GuiShapes.fillRect(matrices, left, top, right - left, 1f, screen.config.regionBorder());
-        GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, screen.config.regionBorder());
-        GuiShapes.fillRect(matrices, left, top, 1f, bottom - top, screen.config.regionBorder());
-        GuiShapes.fillRect(matrices, right - 1f, top, 1f, bottom - top, screen.config.regionBorder());
+        GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, 0x303399FF);
+        GuiShapes.fillRect(matrices, left, top, right - left, 1f, 0xFF66CCFF);
+        GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, 0xFF66CCFF);
+        GuiShapes.fillRect(matrices, left, top, 1f, bottom - top, 0xFF66CCFF);
+        GuiShapes.fillRect(matrices, right - 1f, top, 1f, bottom - top, 0xFF66CCFF);
     }
 }

@@ -83,22 +83,12 @@ public final class McDaylightTracker {
         if (!config.dynamicLighting || world == null || !world.getDimension().hasSkyLight()) {
             return 1f;
         }
-        //#if MC==260300
-        //$$ // Resource and mod attributes may vary spatially, including the visual sun angle.
-        //$$ final var camera = client.getCameraEntity();
-        //$$ final var observer = camera != null && camera.level() == world ? camera : client.player;
-        //$$ if (observer == null || observer.level() != world) return 1f;
-        //$$ return daylightFactor(world.environmentAttributes().getValue(
-        //$$     EnvironmentAttributes.SUN_ANGLE, observer.position()
-        //$$ ));
-        //#else
         //#if MC>=12111
         //$$ return daylightFactor(world.getEnvironmentAttributes().getAttributeValue(
         //$$     EnvironmentAttributes.SUN_ANGLE_VISUAL
         //$$ ));
         //#else
         return daylightFactor(world.getSkyAngleRadians(1.0f));
-        //#endif
         //#endif
     }
 

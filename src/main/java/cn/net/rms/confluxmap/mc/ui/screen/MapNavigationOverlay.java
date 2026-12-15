@@ -62,6 +62,7 @@ final class MapNavigationOverlay {
         final var nav = ConfluxMapClient.get().navigation();
         final DimensionId viewed = screen.viewSession().dimension();
         final MapLayer viewedLayer = screen.viewLayer();
+        final double pxPerBlock = 1.0 / screen.scale;
 
         final var legs = nav.activeRoute();
         for (int i = 0; i < legs.size(); i++) {
@@ -69,10 +70,10 @@ final class MapNavigationOverlay {
             if (!viewed.equals(leg.dimension())) {
                 continue;
             }
-            final double x0 = screen.markerX(leg.fromX(), leg.fromZ());
-            final double y0 = screen.markerY(leg.fromX(), leg.fromZ());
-            final double x1 = screen.markerX(leg.toX(), leg.toZ());
-            final double y1 = screen.markerY(leg.toX(), leg.toZ());
+            final double x0 = screen.width / 2.0 + (leg.fromX() - screen.centerX) * pxPerBlock;
+            final double y0 = screen.height / 2.0 + (leg.fromZ() - screen.centerZ) * pxPerBlock;
+            final double x1 = screen.width / 2.0 + (leg.toX() - screen.centerX) * pxPerBlock;
+            final double y1 = screen.height / 2.0 + (leg.toZ() - screen.centerZ) * pxPerBlock;
             final double[] clipped = clipSegment(
                 x0, y0, x1, y1,
                 -VIEWPORT_MARGIN_PX, -VIEWPORT_MARGIN_PX,
@@ -97,8 +98,8 @@ final class MapNavigationOverlay {
             if (!viewed.equals(node.dimension())) {
                 continue;
             }
-            final float sx = screen.markerX(node.x() + 0.5, node.z() + 0.5);
-            final float sy = screen.markerY(node.x() + 0.5, node.z() + 0.5);
+            final float sx = (float) (screen.width / 2.0 + (node.x() + 0.5 - screen.centerX) * pxPerBlock);
+            final float sy = (float) (screen.height / 2.0 + (node.z() + 0.5 - screen.centerZ) * pxPerBlock);
             if (sx < -16f || sx > screen.width + 16f || sy < -16f || sy > screen.height + 16f) {
                 continue;
             }

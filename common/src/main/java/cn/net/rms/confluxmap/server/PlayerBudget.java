@@ -12,7 +12,7 @@ public final class PlayerBudget {
     static final int MAX_PATCH_WIRE_BYTES = PatchCodec.MAX_COMPRESSED_BYTES + 64;
 
     private final TokenBucket bytes;
-    private volatile int minRequestIntervalMs;
+    private final int minRequestIntervalMs;
     private long lastRequestNanos = Long.MIN_VALUE;
 
     public PlayerBudget(final int bytesPerSecond, final int minRequestIntervalMs) {
@@ -21,11 +21,6 @@ public final class PlayerBudget {
         // larger than one second's allowance can never leave the FIFO, regardless of wait time.
         this.bytes = new TokenBucket(Math.max(refillRate, MAX_PATCH_WIRE_BYTES), refillRate);
         this.minRequestIntervalMs = minRequestIntervalMs;
-    }
-
-    public void applySettings(final int rate, final int interval) {
-        bytes.resize(Math.max(rate, MAX_PATCH_WIRE_BYTES), rate, System.nanoTime());
-        minRequestIntervalMs = interval;
     }
 
     public boolean beginRequest(final long nowNanos) {

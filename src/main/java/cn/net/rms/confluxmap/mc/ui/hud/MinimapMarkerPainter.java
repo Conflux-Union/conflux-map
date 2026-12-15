@@ -35,7 +35,6 @@ import net.minecraft.client.util.math.MatrixStack;
  * glyph itself is drawn upright.
  */
 final class MinimapMarkerPainter {
-    cn.net.rms.confluxmap.core.tile.ReliefMap.Camera relief;
     private static final int PLAYER_MARKER_COLOR = 0xFFFFFFFF;
     private static final float PLAYER_MARKER_BOUNDING_RADIUS = (float) Math.hypot(8f, 8f);
     /** Half of the ~7px-across VoxelMap-style diamond/cross marker (deliverable B). */
@@ -112,8 +111,7 @@ final class MinimapMarkerPainter {
         }
         final PlayerView player = localPlayer.get();
         final float dx = (float) ((player.x() - viewpoint.x()) / blocksPerPixel);
-        final float dz = (float) ((relief == null ? player.z() - viewpoint.z()
-            : relief.screenY(player.z(), player.y())) / blocksPerPixel);
+        final float dz = (float) ((player.z() - viewpoint.z()) / blocksPerPixel);
         final float mapAngle = rotate ? 180f - viewpoint.yawDegrees() : 0f;
         final double radians = Math.toRadians(mapAngle);
         final float cos = (float) Math.cos(radians);
@@ -208,7 +206,7 @@ final class MinimapMarkerPainter {
         for (final WaypointRenderEntry waypoint : waypointRenderCatalog.hudSnapshot(currentDimension)) {
             final WaypointMarkerOffset offset = waypointMarkerOffset(
                 waypoint.x() - player.x(),
-                relief == null ? waypoint.z() - player.z() : relief.screenY(waypoint.z(), waypoint.y()),
+                waypoint.z() - player.z(),
                 pxPerBlock,
                 cos,
                 sin,
@@ -336,8 +334,7 @@ final class MinimapMarkerPainter {
         final boolean circleFrame = config.minimapShape == ConfluxConfig.Shape.CIRCLE;
         for (final PortalMarker marker : markers) {
             final float rawX = (float) ((marker.anchorX() + 0.5 - player.x()) * pxPerBlock);
-            final float rawY = (float) ((relief == null ? marker.anchorZ() + 0.5 - player.z()
-                : relief.screenY(marker.anchorZ() + 0.5, player.y())) * pxPerBlock);
+            final float rawY = (float) ((marker.anchorZ() + 0.5 - player.z()) * pxPerBlock);
             final float screenOffX = rawX * cos - rawY * sin;
             final float screenOffY = rawX * sin + rawY * cos;
             final boolean inFrame = circleFrame
@@ -385,8 +382,7 @@ final class MinimapMarkerPainter {
 
         for (final WaypointRenderEntry marker : entries) {
             final float rawX = (float) ((marker.x() - player.x()) * pxPerBlock);
-            final float rawY = (float) ((relief == null ? marker.z() - player.z()
-                : relief.screenY(marker.z(), marker.y())) * pxPerBlock);
+            final float rawY = (float) ((marker.z() - player.z()) * pxPerBlock);
             final float screenOffX = rawX * cos - rawY * sin;
             final float screenOffY = rawX * sin + rawY * cos;
             if (Math.hypot(screenOffX, screenOffY) > limit) {

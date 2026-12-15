@@ -18,8 +18,6 @@ Global mod bindings can be customized in Minecraft's controls screen under **Opt
 | `M` | World map | Open the fullscreen world map |
 | `W` / `S` / `A` / `D` | World map | Pan up, down, left or right, including diagonally *(uses Minecraft movement binds unless MaliLib is installed)* |
 | `Space` / `Shift` | World map | Zoom out or in around the center *(uses Jump / Sneak binds unless MaliLib is installed)* |
-| `V` | World map | Toggle the 2.5D view on the live Overworld surface map |
-| `Q` / `E` | World map | Rotate 90° left or right |
 | `R` | World map | Cycle dimensions *(configured in Settings → Map → Map Controls)* |
 | `Tab` / `Shift + Tab` | World map | Focus the next or previous button or dropdown option *(fixed)* |
 | `Enter` | World map | Activate the focused item *(fixed)* |

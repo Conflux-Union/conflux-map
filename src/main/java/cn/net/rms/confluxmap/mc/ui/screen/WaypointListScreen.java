@@ -250,11 +250,7 @@ public final class WaypointListScreen extends WaypointTabScreen {
     }
 
     public static WaypointListScreen openedFromHotkey() {
-        return openedFromHotkey(null);
-    }
-
-    public static WaypointListScreen openedFromHotkey(final Screen parent) {
-        return new WaypointListScreen(parent, Tab.LOCAL, true);
+        return new WaypointListScreen(null, Tab.LOCAL, true);
     }
 
     private WaypointListScreen(

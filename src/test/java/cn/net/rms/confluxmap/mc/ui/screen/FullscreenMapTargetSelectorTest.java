@@ -27,12 +27,12 @@ final class FullscreenMapTargetSelectorTest {
         );
 
         assertTrue(
-            controls.contains("if (relief == null && displayMode() == FullscreenDisplayMode.TERRAIN) {\n"
+            controls.contains("if (displayMode() == FullscreenDisplayMode.TERRAIN) {\n"
                 + "            selectors.addTargetSelectors();\n"
                 + "        } else {\n"
                 + "            selectors.closeDropdown();\n"
                 + "        }"),
-            "temporary world and dimension selectors belong to the flat terrain view"
+            "temporary world and dimension selectors must be hidden outside terrain mode"
         );
         assertTrue(
             source().contains("openTargetSelector = null;\n"

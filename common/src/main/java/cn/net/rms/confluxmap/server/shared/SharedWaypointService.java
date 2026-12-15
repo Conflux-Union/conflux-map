@@ -69,18 +69,7 @@ public final class SharedWaypointService {
     }
 
     public synchronized void applySettings(final int maxPerPlayer, final AccessPolicy accessPolicy) {
-        applySettings(new Limits(limits.maxPerWorld(), maxPerPlayer, limits.mutationsPerMinute()), accessPolicy);
-    }
-
-    public synchronized void applySettings(final Limits next, final AccessPolicy accessPolicy) {
-        if (limits.mutationsPerMinute() != next.mutationsPerMinute()) {
-            long now = clock.millis();
-            for (PlayerState state : players.values()) {
-                state.bucket.refill(now);
-                state.bucket.refillPerMillisecond = next.mutationsPerMinute() / 60_000d;
-            }
-        }
-        this.limits = next;
+        this.maxPerPlayer = maxPerPlayer;
         this.accessPolicy = Objects.requireNonNull(accessPolicy, "accessPolicy");
     }
 
@@ -345,7 +334,7 @@ public final class SharedWaypointService {
 
     private static final class MutationTokenBucket {
         private final double capacity;
-        private double refillPerMillisecond;
+        private final double refillPerMillisecond;
         private double tokens;
         private long lastEpochMs;
 
@@ -356,15 +345,11 @@ public final class SharedWaypointService {
             lastEpochMs = nowEpochMs;
         }
 
-        private void refill(final long nowEpochMs) {
+        private boolean tryConsume(final long nowEpochMs) {
             if (nowEpochMs > lastEpochMs) {
                 tokens = Math.min(capacity, tokens + (nowEpochMs - lastEpochMs) * refillPerMillisecond);
                 lastEpochMs = nowEpochMs;
             }
-        }
-
-        private boolean tryConsume(final long nowEpochMs) {
-            refill(nowEpochMs);
             if (tokens < 1d) {
                 return false;
             }
@@ -378,7 +363,8 @@ public final class SharedWaypointService {
     private final SharedWaypointValidator validator;
     private final Clock clock;
     private final Supplier<UUID> idSupplier;
-    private Limits limits;
+    private final Limits limits;
+    private int maxPerPlayer;
     private volatile AccessPolicy accessPolicy;
     private final AuditSink auditSink;
     private final Logger logger;
@@ -406,6 +392,7 @@ public final class SharedWaypointService {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.idSupplier = Objects.requireNonNull(idSupplier, "idSupplier");
         this.limits = Objects.requireNonNull(limits, "limits");
+        this.maxPerPlayer = limits.maxPerPlayer();
         this.accessPolicy = Objects.requireNonNull(accessPolicy, "accessPolicy");
         this.auditSink = Objects.requireNonNull(auditSink, "auditSink");
         this.logger = Objects.requireNonNull(logger, "logger");
@@ -520,7 +507,7 @@ public final class SharedWaypointService {
             return finish(player, request, actor, request.operationId(), Action.CREATE, null,
                 rejected(request.operationId(), MutationError.WORLD_QUOTA_EXCEEDED), now);
         }
-        if (store.countPublishedBy(actor.playerId()) >= limits.maxPerPlayer()) {
+        if (store.countPublishedBy(actor.playerId()) >= maxPerPlayer) {
             return finish(player, request, actor, request.operationId(), Action.CREATE, null,
                 rejected(request.operationId(), MutationError.PLAYER_QUOTA_EXCEEDED), now);
         }

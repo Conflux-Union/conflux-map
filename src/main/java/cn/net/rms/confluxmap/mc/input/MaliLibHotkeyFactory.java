@@ -23,8 +23,11 @@ final class MaliLibHotkeyFactory {
     }
 
     static KeybindSettings settingsFor(final KeybindAction action) {
-        // MaLiLib matches the binding once. CM then narrows GUI to the active world map.
-        return pressSettings(action.mapOnly() ? KeybindSettings.Context.GUI : KeybindSettings.Context.ANY);
+        if (action.mapOnly()) return pressSettings(KeybindSettings.Context.GUI);
+        return pressSettings(action == KeybindAction.OPEN_MAP
+            ? KeybindSettings.Context.ANY
+            : KeybindSettings.Context.INGAME
+        );
     }
 
     static KeybindSettings configScreenSettings() {

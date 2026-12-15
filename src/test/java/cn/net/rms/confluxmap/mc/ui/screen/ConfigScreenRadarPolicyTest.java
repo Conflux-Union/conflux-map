@@ -49,8 +49,7 @@ class ConfigScreenRadarPolicyTest {
 
         assertTrue(screen.contains("confluxmap.config.radar.display_mode"));
         assertTrue(screen.contains("ConfluxConfig.RadarDisplayMode.values()"));
-        assertTrue(screen.contains("() -> source().radarDisplayMode"));
-        assertTrue(screen.contains("v -> config.radarDisplayMode = v"));
+        assertTrue(screen.contains("() -> config.radarDisplayMode"));
     }
 
     private static Path findProjectRoot() {

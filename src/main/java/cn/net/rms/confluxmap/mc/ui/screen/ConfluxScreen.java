@@ -814,12 +814,6 @@ public abstract class ConfluxScreen extends Screen {
         setDynamicHoverTooltip(widget, translationKey == null ? null : () -> Texts.translatable(translationKey));
     }
 
-    final void appendSettingTooltip(ClickableWidget widget, Supplier<Text> extra) {
-        final Supplier<Text> original = hoverTooltips.get(widget);
-        setDynamicHoverTooltip(widget, original == null ? extra : () ->
-            Texts.literal(original.get().getString() + "\n" + extra.get().getString()));
-    }
-
     protected final void setDynamicHoverTooltip(final ClickableWidget widget, final Supplier<Text> tooltip) {
         if (tooltip == null) {
             hoverTooltips.remove(widget);
@@ -838,16 +832,18 @@ public abstract class ConfluxScreen extends Screen {
         init();
     }
 
-    protected void drawHoverTooltip(final GuiDraw draw, final Text tooltip, final int mouseX, final int mouseY) {
-        draw.drawTooltip(this, this.textRenderer, tooltip, mouseX, mouseY);
-    }
-
     private void renderLocationMenuTooltip(final GuiDraw draw, final int mouseX, final int mouseY) {
         hoverTooltips.entrySet().removeIf(entry -> !children().contains(entry.getKey()));
         for (final Map.Entry<ClickableWidget, Supplier<Text>> entry : hoverTooltips.entrySet()) {
             final ClickableWidget widget = entry.getKey();
             if (Widgets.isVisible(widget) && pointerOver(widget, mouseX, mouseY)) {
-                drawHoverTooltip(draw, entry.getValue().get(), mouseX, mouseY);
+                draw.drawTooltip(
+                    this,
+                    this.textRenderer,
+                    entry.getValue().get(),
+                    mouseX,
+                    mouseY
+                );
                 return;
             }
         }

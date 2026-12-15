@@ -21,6 +21,7 @@ import net.minecraft.client.util.InputUtil;
  */
 public final class Keys {
     //#if MC>=260300
+    //$$ public static final int R = InputConstants.KEY_R;
     //$$ public static final int TAB = InputConstants.KEY_TAB;
     //$$ public static final int SPACE = InputConstants.KEY_SPACE;
     //$$ public static final int A = InputConstants.KEY_A;
@@ -47,7 +48,6 @@ public final class Keys {
     //$$ public static final int DIGIT_8 = InputConstants.KEY_8;
     //$$ public static final int DIGIT_9 = InputConstants.KEY_9;
     //$$ public static final int DOWN = InputConstants.KEY_DOWN;
-    //$$ public static final int E = InputConstants.KEY_E;
     //$$ public static final int ENTER = InputConstants.KEY_RETURN;
     //$$ public static final int ESCAPE = InputConstants.KEY_ESCAPE;
     //$$ public static final int F3 = InputConstants.KEY_F3;
@@ -59,12 +59,9 @@ public final class Keys {
     //$$ public static final int LEFT = InputConstants.KEY_LEFT;
     //$$ public static final int M = InputConstants.KEY_M;
     //$$ public static final int P = InputConstants.KEY_P;
-    //$$ public static final int Q = InputConstants.KEY_Q;
-    //$$ public static final int R = InputConstants.KEY_R;
     //$$ public static final int RIGHT = InputConstants.KEY_RIGHT;
     //$$ public static final int RIGHT_BRACKET = InputConstants.KEY_RBRACKET;
     //$$ public static final int U = InputConstants.KEY_U;
-    //$$ public static final int V = InputConstants.KEY_V;
     //$$ public static final int UP = InputConstants.KEY_UP;
     //$$ public static final int Y = InputConstants.KEY_Y;
     //$$ public static final int Z = InputConstants.KEY_Z;
@@ -74,6 +71,7 @@ public final class Keys {
     //$$ public static final int MOD_ALT = InputConstants.MOD_ALT;
     //$$ public static final int MOD_SUPER = InputConstants.MOD_SUPER;
     //#else
+    public static final int R = org.lwjgl.glfw.GLFW.GLFW_KEY_R;
     public static final int TAB = org.lwjgl.glfw.GLFW.GLFW_KEY_TAB;
     public static final int SPACE = org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE;
     public static final int A = org.lwjgl.glfw.GLFW.GLFW_KEY_A;
@@ -100,7 +98,6 @@ public final class Keys {
     public static final int DIGIT_8 = org.lwjgl.glfw.GLFW.GLFW_KEY_8;
     public static final int DIGIT_9 = org.lwjgl.glfw.GLFW.GLFW_KEY_9;
     public static final int DOWN = org.lwjgl.glfw.GLFW.GLFW_KEY_DOWN;
-    public static final int E = org.lwjgl.glfw.GLFW.GLFW_KEY_E;
     public static final int ENTER = org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER;
     public static final int ESCAPE = org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE;
     public static final int F3 = org.lwjgl.glfw.GLFW.GLFW_KEY_F3;
@@ -112,12 +109,9 @@ public final class Keys {
     public static final int LEFT = org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT;
     public static final int M = org.lwjgl.glfw.GLFW.GLFW_KEY_M;
     public static final int P = org.lwjgl.glfw.GLFW.GLFW_KEY_P;
-    public static final int Q = org.lwjgl.glfw.GLFW.GLFW_KEY_Q;
-    public static final int R = org.lwjgl.glfw.GLFW.GLFW_KEY_R;
     public static final int RIGHT = org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT;
     public static final int RIGHT_BRACKET = org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT_BRACKET;
     public static final int U = org.lwjgl.glfw.GLFW.GLFW_KEY_U;
-    public static final int V = org.lwjgl.glfw.GLFW.GLFW_KEY_V;
     public static final int UP = org.lwjgl.glfw.GLFW.GLFW_KEY_UP;
     public static final int Y = org.lwjgl.glfw.GLFW.GLFW_KEY_Y;
     public static final int Z = org.lwjgl.glfw.GLFW.GLFW_KEY_Z;

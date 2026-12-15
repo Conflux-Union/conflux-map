@@ -5,67 +5,28 @@ import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 
 /** Game-channel settings which remain available when the HTTP map is disabled. */
 public final class ServerConfigControl {
     private static final Gson JSON = new Gson();
-    public static final List<String> WEB_SETTINGS = keys(true);
-    public static final List<String> SERVER_SETTINGS = keys(false);
+    private static final String[] WEB_SETTINGS = {
+        "sharePlayers", "allowPlayerSearch", "allowWaypointSearch", "showWaypointImages",
+        "waypointImageMode", "enableChat", "showGameChat", "allowWebChat", "defaultMode"
+    };
 
-    private static List<String> keys(boolean web) {
-        return ServerSetting.GROUPS.stream().filter(group -> group.web() == web)
-            .flatMap(group -> group.settings().stream()).map(ServerSetting::key).toList();
-    }
+    private static final String[] SERVER_SETTINGS = {
+        "shareChunkLoadState", "allowBiomeMap", "allowStructureSearch", "allowEntityRadar",
+        "allowNonOperatorSharedWaypointManagement", "maxTilesPerRequest", "minRequestIntervalMs",
+        "maxSharedWaypointsPerPlayer"
+    };
 
     private ServerConfigControl() {}
-
-    public enum Actor {
-        OWNER, OPERATOR, PLAYER;
-
-        /** Both IDs come from the server session, never from the request. */
-        public static Actor of(UUID integratedOwner, UUID sender, boolean operator) {
-            if (integratedOwner != null && integratedOwner.equals(sender)) return OWNER;
-            return operator ? OPERATOR : PLAYER;
-        }
-
-        private String denial(ServerConfig config, boolean live) {
-            if (this == OWNER) return null;
-            if (this != OPERATOR) return "not_operator";
-            if (!config.enabled && !live) return "disabled";
-            return config.webMap.allowOperatorClientConfig ? null : "operator_disabled";
-        }
-    }
 
     public static boolean handle(
         byte[] payload, ServerConfig config, boolean operator, BooleanSupplier save,
         Runnable settingsChanged, Consumer<byte[]> reply
-    ) {
-        return handle(payload, config, operator ? Actor.OPERATOR : Actor.PLAYER, save, settingsChanged, reply);
-    }
-
-    public static boolean handle(
-        byte[] payload, ServerConfig config, Actor actor, BooleanSupplier save,
-        Runnable settingsChanged, Consumer<byte[]> reply
-    ) {
-        return dispatch(payload, config, actor, false, key -> save.getAsBoolean(), key -> settingsChanged.run(), reply);
-    }
-
-    /** Only platforms implementing the runtime transitions may expose the three master controls. */
-    public static boolean handleLive(
-        byte[] payload, ServerConfig config, Actor actor, Predicate<String> save,
-        Consumer<String> settingsChanged, Consumer<byte[]> reply
-    ) {
-        return dispatch(payload, config, actor, true, save, settingsChanged, reply);
-    }
-
-    private static boolean dispatch(
-        byte[] payload, ServerConfig config, Actor actor, boolean live, Predicate<String> save,
-        Consumer<String> settingsChanged, Consumer<byte[]> reply
     ) {
         final JsonObject request;
         final String type;
@@ -76,19 +37,14 @@ public final class ServerConfigControl {
             return false;
         }
         if (!type.equals("admin-status") && !type.equals("admin-set")) return false;
-        final String denial = actor.denial(config, live);
-        final boolean allowed = denial == null;
+        final boolean allowed = operator && config.enabled && config.webMap.allowOperatorClientConfig;
         if (type.equals("admin-set")) {
             String message = "Forbidden";
             if (allowed) {
-                if (primitive(request, "key") && primitive(request, "value")) {
-                    String key = request.get("key").getAsString();
-                    if (actor == Actor.OWNER || config.enabled || key.equals("enabled")) {
-                        message = update(config, key, request.get("value").getAsString(), live,
-                            primitive(request, "confirmed") && request.getAsJsonPrimitive("confirmed").isBoolean()
-                                && request.get("confirmed").getAsBoolean(), save, settingsChanged);
-                    }
-                } else {
+                try {
+                    message = update(config, field(request, "key").getAsString(),
+                        field(request, "value").getAsString(), save, settingsChanged);
+                } catch (IllegalArgumentException | IllegalStateException invalid) {
                     message = "Invalid setting";
                 }
             }
@@ -101,51 +57,69 @@ public final class ServerConfigControl {
         status.addProperty("type", "admin-status");
         status.addProperty("allowed", allowed);
         if (allowed) {
-            if (live) status.addProperty("liveSettings", true);
-            // File-only options are absent from the wire schema in both directions.
-            for (var group : ServerSetting.GROUPS) {
-                for (var setting : group.settings()) {
-                    if (!live && setting.requiresConfirmation()) continue;
-                    if (actor != Actor.OWNER && !config.enabled && !setting.key().equals("enabled")) continue;
-                    String value = setting.value(config);
-                    status.addProperty(setting.key(), value.length() > 256 ? value.substring(0, 256) : value);
-                }
-            }
-        } else {
-            status.addProperty("reason", denial);
+            for (String key : WEB_SETTINGS) status.addProperty(key, value(config.webMap, key));
+            for (String key : SERVER_SETTINGS) status.addProperty(key, value(config, key));
+            status.addProperty("maxSharedWaypointsPerWorld", config.maxSharedWaypointsPerWorld);
         }
         reply.accept(encode(status));
         return true;
     }
 
-    private static boolean primitive(JsonObject request, String name) {
+    private static JsonElement field(JsonObject request, String name) {
         final JsonElement element = request.get(name);
-        return element != null && element.isJsonPrimitive();
+        if (element == null) throw new IllegalArgumentException("Missing field " + name);
+        return element;
     }
 
     private static String update(ServerConfig config, String key, String next,
-                                 boolean live, boolean confirmed, Predicate<String> save,
-                                 Consumer<String> settingsChanged) {
-        final ServerSetting setting = ServerSetting.find(key);
-        if (setting == null || (!live && setting.requiresConfirmation())) return "Unknown setting";
-        if (setting.requiresConfirmation() && !confirmed) return "Confirmation required";
-        if (setting.kind() == ServerSetting.Kind.TEXT) {
-            next = next.strip();
-            if (!setting.validText(next)) return "Invalid setting";
-        }
-        final String previous = setting.value(config);
+                                 BooleanSupplier save, Runnable settingsChanged) {
+        final String previous = value(config, key);
+        if (previous == null) return "Unknown setting";
         if (previous.equals(next)) return "Saved";
-        try {
-            setting.write().accept(config, next);
-        } catch (IllegalArgumentException invalid) {
-            return "Invalid setting";
-        }
-        if (!save.test(key)) {
-            setting.write().accept(config, previous);
+        set(config, key, next);
+        if (!save.getAsBoolean()) {
+            set(config, key, previous);
             return "Save failed";
         }
-        settingsChanged.accept(key);
+        settingsChanged.run();
         return "Saved";
+    }
+
+    private static String value(final ServerConfig config, final String key) {
+        return switch (key) {
+            case "shareChunkLoadState" -> Boolean.toString(config.shareChunkLoadState);
+            case "allowBiomeMap" -> Boolean.toString(config.allowBiomeMap);
+            case "allowStructureSearch" -> Boolean.toString(config.allowStructureSearch);
+            case "allowEntityRadar" -> Boolean.toString(config.allowEntityRadar);
+            case "allowNonOperatorSharedWaypointManagement" ->
+                Boolean.toString(config.allowNonOperatorSharedWaypointManagement);
+            case "maxTilesPerRequest" -> Integer.toString(config.maxTilesPerRequest);
+            case "minRequestIntervalMs" -> Integer.toString(config.minRequestIntervalMs);
+            case "maxSharedWaypointsPerPlayer" -> Integer.toString(config.maxSharedWaypointsPerPlayer);
+            default -> value(config.webMap, key);
+        };
+    }
+
+    private static void set(final ServerConfig config, final String key, final String value) {
+        switch (key) {
+            case "shareChunkLoadState" -> config.shareChunkLoadState = booleanValue(value);
+            case "allowBiomeMap" -> config.allowBiomeMap = booleanValue(value);
+            case "allowStructureSearch" -> config.allowStructureSearch = booleanValue(value);
+            case "allowEntityRadar" -> config.allowEntityRadar = booleanValue(value);
+            case "allowNonOperatorSharedWaypointManagement" ->
+                config.allowNonOperatorSharedWaypointManagement = booleanValue(value);
+            case "maxTilesPerRequest" -> config.maxTilesPerRequest = boundedInt(value, 1, 255);
+            case "minRequestIntervalMs" -> config.minRequestIntervalMs = boundedInt(value, 0, 60_000);
+            case "maxSharedWaypointsPerPlayer" -> config.maxSharedWaypointsPerPlayer =
+                boundedInt(value, 1, config.maxSharedWaypointsPerWorld);
+            default -> set(config.webMap, key, value);
+        }
+    }
+
+    private static int boundedInt(final String value, final int min, final int max) {
+        final int number = Integer.parseInt(value);
+        if (number < min || number > max) throw new IllegalArgumentException();
+        return number;
     }
 
     private static boolean booleanValue(final String value) {

@@ -211,12 +211,8 @@ public final class SummaryDiskCache {
         return value == Long.MIN_VALUE ? Long.MAX_VALUE : Math.abs(value);
     }
 
-    Path directory(final String dimension) {
-        return root.resolve(sanitize(dimension));
-    }
-
     private Path pathFor(final String dimension, final int x, final int z) {
-        return directory(dimension).resolve("r." + x + "." + z + ".cfs");
+        return root.resolve(sanitize(dimension)).resolve("r." + x + "." + z + ".cfs");
     }
 
     private static String sanitize(final String value) {

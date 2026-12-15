@@ -23,11 +23,6 @@ public final class MaterialDetailProfile {
         return FLAT;
     }
 
-    /** A cell in the original sprite grid, before the flat map's per-column randomisation. */
-    public float contrast(int cell) {
-        return (float)(1.0 + offsets[cell]);
-    }
-
     /**
      * Builds a mean-preserving profile from sixteen equal-area luminance samples. Contrast is
      * centered after clamping, then uniformly reduced if centering would exceed {@code maxOffset}.

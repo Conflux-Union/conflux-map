@@ -31,25 +31,6 @@ final class WebMapFeaturesTest {
     @TempDir Path directory;
 
     @Test
-    void webPolicyAndManifestReflectTheReliefSwitch() {
-        WebMapConfig config = new WebMapConfig();
-        try (var features = new WebMapFeatures(config, directory, id -> true, () -> true,
-                Runnable::run, message -> {})) {
-            assertFalse(JsonParser.parseString(WebMapManifest.Presentation.DEFAULT.toJson())
-                .getAsJsonObject().get("allowRelief").getAsBoolean());
-            for (boolean allowed : new boolean[] {false, true, false}) {
-                config.allowRelief = allowed;
-                var policy = JsonParser.parseString(features.policyJson(WebMapManifest.Limits.DEFAULT)).getAsJsonObject();
-                assertEquals(allowed, policy.get("allowRelief").getAsBoolean());
-                var presentation = new WebMapManifest.Presentation("id", "name", config.defaultMode,
-                    false, true, config.allowRelief);
-                assertEquals(allowed, JsonParser.parseString(presentation.toJson())
-                    .getAsJsonObject().get("allowRelief").getAsBoolean());
-            }
-        }
-    }
-
-    @Test
     void revokedOperatorsCannotWriteAndFailedSavesRollBack() {
         final WebMapConfig config = new WebMapConfig();
         config.allowOperatorClientConfig = true;
@@ -209,30 +190,6 @@ final class WebMapFeaturesTest {
             replies.clear();
             send(features, owner, new AtomicBoolean(false), start, replies);
             assertTrue(replies.isEmpty());
-        }
-    }
-
-    @Test
-    void titleAndPredictionChangesInvalidateCachedPolicyWithoutPublishingSeed() {
-        WebMapConfig config = new WebMapConfig();
-        var limits = WebMapManifest.Limits.DEFAULT;
-        try (var features = new WebMapFeatures(config, directory, id -> false, () -> true, Runnable::run, text -> {})) {
-            features.setPresentation(new WebMapManifest("world", "26.3", null, -1, List.of()));
-            var old = features.featureSnapshot(limits);
-            config.title = "Live map";
-            var rename = features.featureSnapshot(limits);
-            assertTrue(rename.policyRevision() > old.policyRevision());
-            assertTrue(rename.policyJson().contains("Live map"));
-            var presentation = new WebMapManifest.Presentation("id", "New name",
-                WebMapConfig.DefaultMode.AUTO, false, true);
-            features.setPresentation(new WebMapManifest("world", "26.3", 123456789L, 35, List.of(),
-                limits, presentation));
-            var changed = features.featureSnapshot(limits);
-            assertTrue(changed.policyRevision() > rename.policyRevision());
-            assertTrue(changed.policyJson().contains("New name"));
-            assertTrue(changed.policyJson().contains("\"predictionAvailable\":true"));
-            assertFalse(changed.policyJson().contains("123456789"));
-            assertEquals(changed.policyRevision(), features.featureSnapshot(limits).policyRevision());
         }
     }
 
