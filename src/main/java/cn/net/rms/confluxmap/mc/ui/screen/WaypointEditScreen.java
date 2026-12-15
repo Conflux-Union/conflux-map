@@ -524,14 +524,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
             CUSTOM_COLOR_WIDTH,
             FIELD_HEIGHT,
             Texts.translatable("confluxmap.screen.waypoint.color_custom"),
-            button -> MinecraftAccess.setScreen(
-                MinecraftClient.getInstance(),
-                new WaypointColorPickerScreen(
-                    this,
-                    colorSelection.custom(),
-                    colorSelection::updateCustom
-                )
-            )
+            button -> openColorPicker()
         ));
 
         if (fullForm) {
@@ -1017,12 +1010,18 @@ public final class WaypointEditScreen extends ConfluxScreen {
         Widgets.setVisible(clearIconButton, showMarkerStyle && !textMode && inForm(clearIconButton));
     }
 
+    private void openColorPicker() {
+        openChild(() -> new WaypointColorPickerScreen(this, colorSelection.custom(), colorSelection::updateCustom));
+    }
+
     private void openIconPicker() {
+        openChild(() -> new WaypointIconPickerScreen(this, itemId -> selectedIconItemId = itemId));
+    }
+
+    private void openChild(final Supplier<Screen> child) {
+        // Returning from a child reinitializes the edit form from its draft.
         captureDraft();
-        MinecraftAccess.setScreen(
-            MinecraftClient.getInstance(),
-            new WaypointIconPickerScreen(this, itemId -> selectedIconItemId = itemId)
-        );
+        MinecraftAccess.setScreen(MinecraftClient.getInstance(), child.get());
     }
 
     private void updateCrossDimensionYVisibility() {
@@ -1063,27 +1062,26 @@ public final class WaypointEditScreen extends ConfluxScreen {
     }
 
     private void openWebPhotoSelection() {
-        captureDraft();
-        var album = new cn.net.rms.confluxmap.core.waypoint.library.WaypointMediaService.Key(
-            metadataWorld, true, metadataId
-        );
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WebMapImageScreen(this, album, List.of(),
-            selected -> WebMapClient.upload(editingId, album, selected), true
-        ));
+        openChild(() -> {
+            var album = new cn.net.rms.confluxmap.core.waypoint.library.WaypointMediaService.Key(
+                metadataWorld, true, metadataId
+            );
+            return new WebMapImageScreen(this, album, List.of(),
+                selected -> WebMapClient.upload(editingId, album, selected), true
+            );
+        });
     }
 
     private void openImages() {
         if (editingId == null || !metadataAvailable() || !ConfluxMapClient.get().waypointListMemory().options().images) return;
-        captureDraft();
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointImagesScreen(this,
+        openChild(() -> new WaypointImagesScreen(this,
             new cn.net.rms.confluxmap.core.waypoint.library.WaypointMediaService.Key(
                 metadataWorld, createTarget == CreateTarget.PUBLIC, metadataId), this::metadataAvailable));
     }
 
     private void openDetails() {
         if (!detailsSupported() || !metadataAvailable()) return;
-        captureDraft();
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointDetailsEditorScreen(
+        openChild(() -> new WaypointDetailsEditorScreen(
             this, metadataDraft, this::metadataAvailable, next -> {
                 metadataDraft = next;
                 metadataDirty = true;
@@ -1094,8 +1092,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
 
     private void openProductPicker() {
         if (!detailsSupported() || !metadataAvailable()) return;
-        captureDraft();
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), WaypointIconPickerScreen.forResources(this, item -> {
+        openChild(() -> WaypointIconPickerScreen.forResources(this, item -> {
             if (!metadataAvailable()) return;
             var items = new LinkedHashSet<>(metadataDraft.resourceItems());
             if (items.add(item)) setProducts(items, metadataDraft.resourceAmounts());
@@ -1106,8 +1103,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
 
     private void openProductAmount(String item) {
         if (!detailsSupported() || !metadataAvailable() || !metadataDraft.resourceItems().contains(item)) return;
-        captureDraft();
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointProductAmountScreen(this, item,
+        openChild(() -> new WaypointProductAmountScreen(this, item,
             metadataDraft.resourceAmounts().get(item), amount -> {
                 if (!metadataAvailable() || !metadataDraft.resourceItems().contains(item)) return;
                 var amounts = new LinkedHashMap<>(metadataDraft.resourceAmounts());
