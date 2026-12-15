@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.net.LoadStateSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
-import cn.net.rms.confluxmap.server.ChunkTimingService;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -42,7 +41,7 @@ final class ChunkTimingClientTest {
         assertSame(valid, client.snapshot());
 
         // Server revocation sentinel clears snapshot and marks timings unavailable until reconnect.
-        client.accept(new TimingSnapshotS2C(ChunkTimingService.REVOKED_SUBSCRIPTION_ID, List.of()));
+        client.accept(new TimingSnapshotS2C(TimingSnapshotS2C.REVOKED_SUBSCRIPTION_ID, List.of()));
         assertNull(client.snapshot());
         assertFalse(client.available());
 
@@ -72,7 +71,7 @@ final class ChunkTimingClientTest {
 
         client.update(DimensionId.OVERWORLD, 10, 20);
         final int secondId = sent.get(2).subscriptionId();
-        client.accept(new TimingSnapshotS2C(ChunkTimingService.REVOKED_SUBSCRIPTION_ID, List.of()));
+        client.accept(new TimingSnapshotS2C(TimingSnapshotS2C.REVOKED_SUBSCRIPTION_ID, List.of()));
         assertFalse(client.available());
         client.onSessionChanged();
         assertTrue(client.available());
@@ -94,7 +93,7 @@ final class ChunkTimingClientTest {
                 return true;
             }
         );
-        client.accept(new TimingSnapshotS2C(ChunkTimingService.REVOKED_SUBSCRIPTION_ID, List.of()));
+        client.accept(new TimingSnapshotS2C(TimingSnapshotS2C.REVOKED_SUBSCRIPTION_ID, List.of()));
         assertTrue(client.available());
     }
 

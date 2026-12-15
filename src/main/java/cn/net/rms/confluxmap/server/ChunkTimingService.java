@@ -19,10 +19,8 @@ import net.minecraft.server.world.ServerWorld;
 public final class ChunkTimingService {
     static final int WINDOW = 20;
     private static final int MAX_CHUNKS = 16_384;
-    /** Sentinel subscription id sent to a viewer whose permission was revoked mid-session. */
-    public static final int REVOKED_SUBSCRIPTION_ID = 0;
     private static final TimingSnapshotS2C REVOKED_NOTICE =
-        new TimingSnapshotS2C(REVOKED_SUBSCRIPTION_ID, java.util.List.of());
+        new TimingSnapshotS2C(TimingSnapshotS2C.REVOKED_SUBSCRIPTION_ID, java.util.List.of());
     private static final LoadStateSubscribeC2S[] EMPTY_REGIONS = new LoadStateSubscribeC2S[0];
     private static ChunkTimingService active;
 

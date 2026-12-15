@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
@@ -482,6 +483,26 @@ public final class TilePyramid {
             }
             for (final TileNode node : nodes.values()) {
                 if (node.work != TileNode.Work.IDLE || node.uploadQueued) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /** Whether the specified dimension/viewport range has any queued, composing or upload work. */
+    public boolean hasPendingWorkIn(
+        final DimensionId dimension,
+        final ViewportRect rect
+    ) {
+        if (rect == null) {
+            return false;
+        }
+        synchronized (this) {
+            for (final TileNode node : nodes.values()) {
+                if (node.key.dimension().equals(dimension) && rect.contains(node.key)
+                    && (node.work != TileNode.Work.IDLE || node.uploadQueued
+                        || composing.containsKey(node))) {
                     return true;
                 }
             }

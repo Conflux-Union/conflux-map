@@ -1524,7 +1524,7 @@ class PredictionTileServiceTest {
         try {
             predictionTiles.setViewport(DIM, 0, 5, 5, 5, 5);
             predictionTiles.preloadViewportPaddedRing();
-            final Set<TileKey> pending = predictionTiles.queuedOrInFlightKeysForTest();
+            final Set<TileKey> pending = predictionTiles.workKeysForTest();
             // A 1x1 viewport (5, 5) has a 1-padded 3x3 ring with 8 outer ring tiles:
             // (4..6, 4..6) excluding (5, 5)
             for (int z = 4; z <= 6; z++) {
@@ -1633,7 +1633,7 @@ class PredictionTileServiceTest {
             predictionTiles.requestTile(key);
             predictionTiles.reloadAll();
             assertTrue(
-                predictionTiles.queuedOrInFlightKeysForTest().contains(key),
+                predictionTiles.workKeysForTest().contains(key),
                 "a reload must keep the queued tile pending - its recompose is the only one"
             );
             release.countDown();
@@ -1700,7 +1700,7 @@ class PredictionTileServiceTest {
             // reduction caches hold nothing for it.
             predictionTiles.setViewport(DIM, 1, 0, 0, 0, 0);
             assertTrue(
-                predictionTiles.queuedOrInFlightKeysForTest().contains(key),
+                predictionTiles.workKeysForTest().contains(key),
                 "the demand refresh must requeue the stale resident tile"
             );
             awaitIdle(predictionTiles);
@@ -1713,7 +1713,7 @@ class PredictionTileServiceTest {
             final PredictionTileService fresh = newService(sessionGuard, executors, uploads);
             fresh.setViewport(DIM, 1, -1, 0, -1, 0);
             assertTrue(
-                fresh.queuedOrInFlightKeysForTest().isEmpty(),
+                fresh.workKeysForTest().isEmpty(),
                 "plain viewport moves must stay cache-gated"
             );
         } finally {
@@ -2260,7 +2260,7 @@ class PredictionTileServiceTest {
             predictionTiles.requestTile(key);
             predictionTiles.setViewMode(PredictionViewMode.GENERATED_ONLY);
             assertTrue(
-                predictionTiles.queuedOrInFlightKeysForTest().contains(key),
+                predictionTiles.workKeysForTest().contains(key),
                 "the admitted tile waits behind the blocked pool while the mode changes"
             );
             release.countDown();
@@ -2592,7 +2592,7 @@ class PredictionTileServiceTest {
             }
             service.preloadViewportPaddedRing();
             assertTrue(
-                service.queuedOrInFlightKeysForTest().isEmpty(),
+                service.workKeysForTest().isEmpty(),
                 "padded ring preload must back off when the upload queue is already under load"
             );
         } finally {

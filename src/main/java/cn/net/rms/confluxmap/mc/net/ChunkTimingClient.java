@@ -7,7 +7,6 @@ import cn.net.rms.confluxmap.core.net.LoadStateSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.MapSyncCapability;
 import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
 import cn.net.rms.confluxmap.core.net.TimingSubscribeC2S;
-import cn.net.rms.confluxmap.server.ChunkTimingService;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
@@ -139,7 +138,7 @@ public final class ChunkTimingClient {
     }
 
     void accept(final TimingSnapshotS2C result) {
-        if (result.subscriptionId() == ChunkTimingService.REVOKED_SUBSCRIPTION_ID) {
+        if (result.subscriptionId() == TimingSnapshotS2C.REVOKED_SUBSCRIPTION_ID) {
             if (current != null) {
                 revoked = true;
                 reset();

@@ -88,6 +88,12 @@ public final class PredictionState {
         this.palette = palette;
     }
 
+    /** Prediction tile-timing diagnostics switch; shared by the facade and pyramid source. */
+    public static boolean debugTimingEnabled() {
+        return Boolean.getBoolean("confluxmap.debugPredictionTiming")
+            || "1".equals(System.getenv("CONFLUXMAP_DEBUG_TIMING"));
+    }
+
     public boolean seedKnown() {
         return seedKnown;
     }
