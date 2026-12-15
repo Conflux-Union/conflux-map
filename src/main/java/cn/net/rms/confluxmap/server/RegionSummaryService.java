@@ -121,6 +121,14 @@ public final class RegionSummaryService {
         new LinkedHashMap<>(64, 0.75f, true);
     private final LinkedHashMap<RegionBaselineKey, RegionBaselineTask> regionBaselineTasks =
         new LinkedHashMap<>(8, 0.75f, true);
+    private final BoundedTaskCache<RegionPageTask> regionPageCache = new BoundedTaskCache<>(
+        regionPageTasks, REGION_PAGE_CACHE_LIMIT, ProgressivePolicy.IDLE_TTL_NANOS,
+        task -> task.future, task -> task.lastRequestedAtNanos
+    );
+    private final BoundedTaskCache<RegionBaselineTask> regionBaselineCache = new BoundedTaskCache<>(
+        regionBaselineTasks, REGION_BASELINE_CACHE_LIMIT, ProgressivePolicy.IDLE_TTL_NANOS,
+        task -> task.future, task -> task.lastRequestedAtNanos
+    );
     private final AnvilMcaScanner regionMcaScanner = new AnvilMcaScanner();
     private ProgressiveKey activeProgressiveKey;
     private Path diskRoot;
@@ -556,8 +564,12 @@ public final class RegionSummaryService {
         final long now = System.nanoTime();
         drainChangedRegions(server);
         tickProgressive(server, now);
-        evictRegionPageTasks(now);
-        evictRegionBaselineTasks(now);
+        synchronized (regionPageTasks) {
+            regionPageCache.evict(now);
+        }
+        synchronized (regionBaselineTasks) {
+            regionBaselineCache.evict(now);
+        }
         for (final Map.Entry<UUID, PlayerChannel> entry : channels.entrySet()) {
             final PlayerChannel channel = entry.getValue();
             final MapInvalidateS2C invalidation = invalidations.poll(entry.getKey());
@@ -778,8 +790,7 @@ public final class RegionSummaryService {
         synchronized (regionPageTasks) {
             RegionPageTask existing = regionPageTasks.get(key);
             if (existing == null) {
-                makeRegionPageCapacity(nowNanos);
-                if (regionPageTasks.size() >= REGION_PAGE_CACHE_LIMIT) {
+                if (!regionPageCache.makeCapacity(nowNanos)) {
                     return null;
                 }
                 final RegionBaselineTask baseline = regionBaseline(
@@ -990,8 +1001,7 @@ public final class RegionSummaryService {
         synchronized (regionBaselineTasks) {
             RegionBaselineTask existing = regionBaselineTasks.get(key);
             if (existing == null) {
-                makeRegionBaselineCapacity(nowNanos);
-                if (regionBaselineTasks.size() >= REGION_BASELINE_CACHE_LIMIT) {
+                if (!regionBaselineCache.makeCapacity(nowNanos)) {
                     return new RegionBaselineTask(
                         CompletableFuture.completedFuture(
                             PatchBuilder.PreparedBaseline.absoluteOnly()
@@ -1553,76 +1563,6 @@ public final class RegionSummaryService {
                         && Math.floorDiv(changedRegionX, 1 << key.lod()) == key.tileX()
                         && Math.floorDiv(changedRegionZ, 1 << key.lod()) == key.tileZ());
                 }
-            }
-        }
-    }
-
-    private void evictRegionPageTasks(final long nowNanos) {
-        synchronized (regionPageTasks) {
-            final Iterator<Map.Entry<RegionPageKey, RegionPageTask>> iterator =
-                regionPageTasks.entrySet().iterator();
-            while (iterator.hasNext()) {
-                final RegionPageTask task = iterator.next().getValue();
-                final boolean expired = nowNanos - task.lastRequestedAtNanos
-                    > ProgressivePolicy.IDLE_TTL_NANOS;
-                final boolean overLimit = regionPageTasks.size() > REGION_PAGE_CACHE_LIMIT
-                    && task.future.isDone();
-                if (expired || overLimit) {
-                    task.future.cancel(false);
-                    iterator.remove();
-                }
-                if (regionPageTasks.size() <= REGION_PAGE_CACHE_LIMIT && !expired) {
-                    break;
-                }
-            }
-        }
-    }
-
-    private void makeRegionPageCapacity(final long nowNanos) {
-        final Iterator<Map.Entry<RegionPageKey, RegionPageTask>> iterator =
-            regionPageTasks.entrySet().iterator();
-        while (regionPageTasks.size() >= REGION_PAGE_CACHE_LIMIT && iterator.hasNext()) {
-            final RegionPageTask task = iterator.next().getValue();
-            final boolean expired = nowNanos - task.lastRequestedAtNanos
-                > ProgressivePolicy.IDLE_TTL_NANOS;
-            if (expired || task.future.isDone()) {
-                task.future.cancel(false);
-                iterator.remove();
-            }
-        }
-    }
-
-    private void evictRegionBaselineTasks(final long nowNanos) {
-        synchronized (regionBaselineTasks) {
-            final Iterator<Map.Entry<RegionBaselineKey, RegionBaselineTask>> iterator =
-                regionBaselineTasks.entrySet().iterator();
-            while (iterator.hasNext()) {
-                final RegionBaselineTask task = iterator.next().getValue();
-                final boolean expired = nowNanos - task.lastRequestedAtNanos
-                    > ProgressivePolicy.IDLE_TTL_NANOS;
-                final boolean overLimit = regionBaselineTasks.size() > REGION_BASELINE_CACHE_LIMIT
-                    && task.future.isDone();
-                if (expired || overLimit) {
-                    task.future.cancel(false);
-                    iterator.remove();
-                }
-                if (regionBaselineTasks.size() <= REGION_BASELINE_CACHE_LIMIT && !expired) {
-                    break;
-                }
-            }
-        }
-    }
-
-    private void makeRegionBaselineCapacity(final long nowNanos) {
-        final Iterator<Map.Entry<RegionBaselineKey, RegionBaselineTask>> iterator =
-            regionBaselineTasks.entrySet().iterator();
-        while (regionBaselineTasks.size() >= REGION_BASELINE_CACHE_LIMIT && iterator.hasNext()) {
-            final RegionBaselineTask task = iterator.next().getValue();
-            final boolean expired = nowNanos - task.lastRequestedAtNanos
-                > ProgressivePolicy.IDLE_TTL_NANOS;
-            if (expired || task.future.isDone()) {
-                task.future.cancel(false);
-                iterator.remove();
             }
         }
     }
