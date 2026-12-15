@@ -82,7 +82,7 @@ public final class RegionCacheService {
         if (waitForEndingFlush) {
             // Wait for the previous session's flush before moving namespaces, and keep new
             // session IO work behind the move so it cannot recreate the old namespace first.
-            final CompletableFuture<Void> migration = enqueueSnapshotTask(() ->
+            final CompletableFuture<Void> migration = enqueueSnapshot(() ->
                 endingFlush.thenCompose(ignored -> runOn(executors.snapshots(), () -> {
                     WorldStorageMigration.directory(root, session.world(), logger);
                     WorldStorageMigration.directory(
@@ -102,7 +102,7 @@ public final class RegionCacheService {
                 // Executors are shutting down.
             }
         } else if (!readOnly && session.active()) {
-            enqueueSnapshotTask(() -> runOn(executors.snapshots(), () ->
+            enqueueSnapshot(() -> runOn(executors.snapshots(), () ->
                 WorldStorageMigration.directory(
                     root.resolveSibling("snapshots"), session.world(), logger
                 )
@@ -123,7 +123,7 @@ public final class RegionCacheService {
 
     public CompletableFuture<List<Long>> snapshots(final WorldIdentity world) {
         requireLiveCache();
-        return enqueueSnapshot(() -> supplyOn(
+        return enqueueSnapshot(() -> submit(
             executors.snapshots(), () -> listSnapshots(world)
         ));
     }
@@ -142,7 +142,7 @@ public final class RegionCacheService {
                 }
             })
             : CompletableFuture.completedFuture(null);
-        return enqueueSnapshot(() -> flush.thenCompose(ignored -> supplyOn(
+        return enqueueSnapshot(() -> flush.thenCompose(ignored -> submit(
             executors.snapshots(), () -> {
                 final MapSnapshots snapshots = new MapSnapshots(root, world, logger);
                 try {
@@ -179,7 +179,7 @@ public final class RegionCacheService {
 
     public CompletableFuture<List<Long>> deleteSnapshot(final WorldIdentity world, final long timestamp) {
         requireLiveCache();
-        return enqueueSnapshot(() -> supplyOn(executors.snapshots(), () -> {
+        return enqueueSnapshot(() -> submit(executors.snapshots(), () -> {
             final MapSnapshots snapshots = new MapSnapshots(root, world, logger);
             try {
                 snapshots.delete(timestamp);
@@ -191,23 +191,13 @@ public final class RegionCacheService {
     }
 
     private static CompletableFuture<Void> runOn(final java.util.concurrent.Executor executor, final Runnable task) {
-        final CompletableFuture<Void> result = new CompletableFuture<>();
-        try {
-            executor.execute(() -> {
-                try {
-                    task.run();
-                    result.complete(null);
-                } catch (final Throwable failure) {
-                    result.completeExceptionally(failure);
-                }
-            });
-        } catch (final RuntimeException rejected) {
-            result.completeExceptionally(rejected);
-        }
-        return result;
+        return submit(executor, () -> {
+            task.run();
+            return null;
+        });
     }
 
-    private static <T> CompletableFuture<T> supplyOn(
+    private static <T> CompletableFuture<T> submit(
         final java.util.concurrent.Executor executor, final Supplier<T> task
     ) {
         final CompletableFuture<T> result = new CompletableFuture<>();
@@ -253,12 +243,6 @@ public final class RegionCacheService {
             snapshotTail = next.handle((ignored, error) -> null);
             return next;
         }
-    }
-
-    private CompletableFuture<Void> enqueueSnapshotTask(
-        final Supplier<CompletableFuture<Void>> task
-    ) {
-        return enqueueSnapshot(task);
     }
 
     private static boolean migrationMustFollowEndingFlush(

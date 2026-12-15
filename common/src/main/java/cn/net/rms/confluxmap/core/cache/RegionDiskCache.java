@@ -83,8 +83,6 @@ public final class RegionDiskCache {
     private final boolean quarantineCorruptFiles;
     private final RegionInputOpener openRegionInput;
 
-    /** Regions {@link #ensureRegionLoaded} has already claimed, per (layer, region), this session. */
-    private final Set<RegionSlot> regionLoadTouched = ConcurrentHashMap.newKeySet();
     /** Regions whose on-disk chunks have actually been merged into the live {@link MapWorld}. */
     private final Set<RegionSlot> regionMergedFromDisk = ConcurrentHashMap.newKeySet();
     /** Completion handles for callers, such as export, that must compose after the disk merge. */
@@ -206,7 +204,6 @@ public final class RegionDiskCache {
             return null;
         }
         final CompletableFuture<Void> completion = new CompletableFuture<>();
-        regionLoadTouched.add(slot);
         regionLoadCompletions.put(slot, completion);
         pendingRegionLoads.incrementAndGet();
         queuedRegionLoads.addLast(slot);
@@ -221,7 +218,6 @@ public final class RegionDiskCache {
             regionLoadDrainScheduled = false;
             queuedRegionLoads.removeLastOccurrence(slot);
             pendingRegionLoads.decrementAndGet();
-            regionLoadTouched.remove(slot);
             regionLoadCompletions.remove(slot);
             completion.completeExceptionally(e);
             return null;
@@ -507,8 +503,7 @@ public final class RegionDiskCache {
             regionLoadFailures.removeAll(failed);
             for (final RegionSlot slot : failed) {
                 regionLoadCompletions.remove(slot);
-                regionLoadTouched.remove(slot);
-            }
+                }
         }
         final MapWorld world = mapWorlds.ifCurrent(token);
         if (world == null) {
@@ -527,8 +522,7 @@ public final class RegionDiskCache {
                     && result.diskVersion() >= 0 && store.evictIfUnchanged(region, result.diskVersion())) {
                     final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
                     flushedVersion.remove(slot);
-                    regionLoadTouched.remove(slot);
-                    regionMergedFromDisk.remove(slot);
+                            regionMergedFromDisk.remove(slot);
                     regionLoadCompletions.remove(slot);
                     evicted++;
                 }
@@ -571,7 +565,7 @@ public final class RegionDiskCache {
     }
 
     /**
-     * Runs in the same IO task as the snapshot copy, using the {@link MapWorld} captured
+     * Runs on the IO executor before the snapshot copy, using the {@link MapWorld} captured
      * when the save was requested so a subsequent session rotation queued behind this task
      * cannot skip flushing the dirty regions.
      */

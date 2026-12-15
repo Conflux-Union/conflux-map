@@ -46,7 +46,6 @@ public final class WorldSessionTracker {
     private Function<WorldIdentity, CompletableFuture<Void>> namespaceAdopter =
         identity -> CompletableFuture.completedFuture(null);
     private WorldIdentity pendingAdoptionWorld;
-    private DimensionId pendingAdoptionDimension;
     private CompletableFuture<Void> pendingAdoption;
 
     public WorldSessionTracker(final SessionGuard guard, final CompanionSession companion) {
@@ -86,19 +85,6 @@ public final class WorldSessionTracker {
         listeners.add(listener);
     }
 
-    /**
-     * Runs once per identity, immediately before its session opens, so stored data can be carried
-     * into a namespace whose key changed. It has to precede the session: the region cache binds
-     * its directory the moment the session begins.
-     */
-    public void bindNamespaceAdopter(final Consumer<WorldIdentity> adopter) {
-        Objects.requireNonNull(adopter, "adopter");
-        this.namespaceAdopter = identity -> {
-            adopter.accept(identity);
-            return CompletableFuture.completedFuture(null);
-        };
-    }
-
     /** Async variant: the new session starts only after the returned future completes. */
     public void bindAsyncNamespaceAdopter(final Function<WorldIdentity, CompletableFuture<Void>> adopter) {
         this.namespaceAdopter = Objects.requireNonNull(adopter, "adopter");
@@ -136,9 +122,7 @@ public final class WorldSessionTracker {
     void updateSession(final Optional<WorldIdentity> resolved, final DimensionId dimension) {
         final SessionGuard.Session current = guard.current();
         if (resolved.isEmpty()) {
-            pendingAdoption = null;
-            pendingAdoptionWorld = null;
-            pendingAdoptionDimension = null;
+            clearPendingAdoption();
             if (current.active()) {
                 endSession();
                 ConfluxMapMod.LOGGER.info(
@@ -151,21 +135,13 @@ public final class WorldSessionTracker {
         final WorldIdentity fresh = resolved.get();
         if (pendingAdoption != null) {
             if (!fresh.equals(pendingAdoptionWorld)) {
-                pendingAdoption = null;
-                pendingAdoptionWorld = null;
-                pendingAdoptionDimension = null;
+                clearPendingAdoption();
             } else if (!pendingAdoption.isDone()) {
-                pendingAdoptionDimension = dimension;
                 return;
             } else {
                 final CompletableFuture<Void> completed = pendingAdoption;
-                pendingAdoption = null;
-                pendingAdoptionWorld = null;
-                pendingAdoptionDimension = null;
-                completed.exceptionally(error -> {
-                    ConfluxMapMod.LOGGER.warn("Namespace adoption failed; starting session anyway", error);
-                    return null;
-                });
+                clearPendingAdoption();
+                logAdoptionFailure(completed);
                 beginNotifiedSession(fresh, dimension, false);
                 return;
             }
@@ -200,18 +176,30 @@ public final class WorldSessionTracker {
             return;
         }
         if (adoption == null || adoption.isDone()) {
-            if (adoption != null) {
-                adoption.exceptionally(error -> {
-                    ConfluxMapMod.LOGGER.warn("Namespace adoption failed; starting session anyway", error);
-                    return null;
-                });
-            }
+            logAdoptionFailure(adoption);
             beginNotifiedSession(fresh, dimension, identityChange);
             return;
         }
         pendingAdoption = adoption;
         pendingAdoptionWorld = fresh;
-        pendingAdoptionDimension = dimension;
+    }
+
+    private void clearPendingAdoption() {
+        pendingAdoption = null;
+        pendingAdoptionWorld = null;
+    }
+
+    private static void logAdoptionFailure(final CompletableFuture<Void> adoption) {
+        if (adoption == null || !adoption.isCompletedExceptionally()) {
+            return;
+        }
+        adoption.whenComplete((ignored, error) -> {
+            if (error != null) {
+                ConfluxMapMod.LOGGER.warn(
+                    "Namespace adoption failed; starting session anyway", error
+                );
+            }
+        });
     }
 
     private void beginNotifiedSession(

@@ -99,7 +99,10 @@ class WorldSessionTrackerTest {
         final SessionGuard guard = new SessionGuard();
         final WorldSessionTracker tracker = new WorldSessionTracker(guard, new CompanionSession());
         final List<String> order = new ArrayList<>();
-        tracker.bindNamespaceAdopter(identity -> order.add("adopt:" + identity.worldId()));
+        tracker.bindAsyncNamespaceAdopter(identity -> {
+            order.add("adopt:" + identity.worldId());
+            return CompletableFuture.completedFuture(null);
+        });
         tracker.addListener(session -> order.add("session:" + session.world().worldId()));
 
         tracker.updateSession(
@@ -115,7 +118,10 @@ class WorldSessionTrackerTest {
         final WorldSessionTracker tracker =
             new WorldSessionTracker(new SessionGuard(), new CompanionSession());
         final List<String> adopted = new ArrayList<>();
-        tracker.bindNamespaceAdopter(identity -> adopted.add(identity.worldId()));
+        tracker.bindAsyncNamespaceAdopter(identity -> {
+            adopted.add(identity.worldId());
+            return CompletableFuture.completedFuture(null);
+        });
         final WorldIdentity world = WorldIdentity.multiplayer("example.net", "survival");
 
         tracker.updateSession(Optional.of(world), DimensionId.OVERWORLD);
