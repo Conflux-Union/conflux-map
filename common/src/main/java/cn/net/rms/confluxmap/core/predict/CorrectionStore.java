@@ -31,6 +31,7 @@ import org.apache.logging.log4j.Logger;
 /** Session-scoped correction store with optional persistent tile files. */
 public final class CorrectionStore {
     private static final Logger LOGGER = LogManager.getLogger("ConfluxMap/CorrectionStore");
+    public static final long CORRECTION_REUSE_TTL_MS = 30L * 60L * 1_000L;
     private static final int INVALIDATION_FORMAT_VERSION = 2;
     private static final int MAX_INVALIDATIONS = 65_536;
 
@@ -378,26 +379,7 @@ public final class CorrectionStore {
     public synchronized boolean invalidateRegionSlices(
         final String dimension, final int lod, final java.util.Collection<ChunkRegionSlice> slices
     ) {
-        if (slices == null || slices.isEmpty()) {
-            return false;
-        }
-        final java.util.List<ChunkRegionSlice> valid = new java.util.ArrayList<>(slices.size());
-        for (final ChunkRegionSlice slice : slices) {
-            if (slice != null) {
-                regionTarget(dimension, lod, slice);
-                valid.add(slice);
-            }
-        }
-        if (valid.isEmpty()) {
-            return false;
-        }
-        final long now = System.currentTimeMillis();
-        final boolean changed = invalidateResidentRegionSlices(dimension, valid);
-        for (final ChunkRegionSlice slice : valid) {
-            recordRegionInvalidationAreas(dimension, slice, now);
-        }
-        persistInvalidations();
-        return changed;
+        return invalidateRegionBatch(dimension, lod, slices, true);
     }
 
     /**
@@ -414,10 +396,19 @@ public final class CorrectionStore {
     public synchronized boolean invalidateRegionSliceTransientBatch(
         final String dimension, final int lod, final java.util.Collection<ChunkRegionSlice> slices
     ) {
+        return invalidateRegionBatch(dimension, lod, slices, false);
+    }
+
+    private boolean invalidateRegionBatch(
+        final String dimension,
+        final int lod,
+        final Collection<ChunkRegionSlice> slices,
+        final boolean persistNow
+    ) {
         if (slices == null || slices.isEmpty()) {
             return false;
         }
-        final java.util.List<ChunkRegionSlice> valid = new java.util.ArrayList<>(slices.size());
+        final List<ChunkRegionSlice> valid = new java.util.ArrayList<>(slices.size());
         for (final ChunkRegionSlice slice : slices) {
             if (slice != null) {
                 regionTarget(dimension, lod, slice);
@@ -432,22 +423,12 @@ public final class CorrectionStore {
         for (final ChunkRegionSlice slice : valid) {
             recordRegionInvalidationAreas(dimension, slice, now);
         }
-        invalidationJournalDirty = true;
+        if (persistNow) {
+            persistInvalidations();
+        } else {
+            invalidationJournalDirty = true;
+        }
         return changed;
-    }
-
-    /** Invalidates only already-loaded tiles; used when a viewport leaves a region. */
-    public synchronized boolean invalidateResidentRegionSlice(
-        final String dimension, final int lod, final ChunkRegionSlice slice
-    ) {
-        regionTarget(dimension, lod, slice);
-        return invalidateResidentRegionTiles(dimension, slice);
-    }
-
-    private boolean invalidateResidentRegionTiles(
-        final String dimension, final ChunkRegionSlice slice
-    ) {
-        return invalidateResidentRegionSlices(dimension, List.of(slice));
     }
 
     /** One pass over resident tiles for a whole network invalidation batch. */
@@ -718,7 +699,7 @@ public final class CorrectionStore {
     }
 
     private void pruneInvalidations(final long nowMillis) {
-        final long oldestUseful = nowMillis - PredictionTileService.CORRECTION_REUSE_TTL_MS;
+        final long oldestUseful = nowMillis - CORRECTION_REUSE_TTL_MS;
         invalidations.entrySet().removeIf(entry -> entry.getValue() < oldestUseful);
         if (invalidations.size() <= MAX_INVALIDATIONS) {
             return;
