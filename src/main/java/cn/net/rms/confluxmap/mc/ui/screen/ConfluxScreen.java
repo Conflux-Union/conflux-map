@@ -332,9 +332,7 @@ public abstract class ConfluxScreen extends Screen {
     //$$         } finally {
     //$$             renderingVanillaWidgets = false;
     //$$         }
-    //$$         renderAfterWidgets(draw, mouseX, mouseY, tickDelta);
-    //$$         renderDisabledTooltip(draw, mouseX, mouseY);
-    //$$         renderLocationMenuTooltip(draw, mouseX, mouseY);
+    //$$         renderForegroundOverlays(draw, mouseX, mouseY, tickDelta);
     //$$     } finally {
     //$$         if (revealFrame) {
     //$$             endRevealFrame(draw);
@@ -378,9 +376,7 @@ public abstract class ConfluxScreen extends Screen {
     //$$         } finally {
     //$$             renderingVanillaWidgets = false;
     //$$         }
-    //$$         renderAfterWidgets(draw, mouseX, mouseY, tickDelta);
-    //$$         renderDisabledTooltip(draw, mouseX, mouseY);
-    //$$         renderLocationMenuTooltip(draw, mouseX, mouseY);
+    //$$         renderForegroundOverlays(draw, mouseX, mouseY, tickDelta);
     //$$     } finally {
     //$$         if (revealFrame) {
     //$$             endRevealFrame(draw);
@@ -428,9 +424,7 @@ public abstract class ConfluxScreen extends Screen {
     //$$         } finally {
     //$$             renderingVanillaWidgets = false;
     //$$         }
-    //$$         renderAfterWidgets(draw, mouseX, mouseY, tickDelta);
-    //$$         renderDisabledTooltip(draw, mouseX, mouseY);
-    //$$         renderLocationMenuTooltip(draw, mouseX, mouseY);
+    //$$         renderForegroundOverlays(draw, mouseX, mouseY, tickDelta);
     //$$     } finally {
     //$$         if (revealFrame) {
     //$$             endRevealFrame(draw);
@@ -485,9 +479,7 @@ public abstract class ConfluxScreen extends Screen {
         try {
             renderContents(draw, mouseX, mouseY, tickDelta);
             super.render(matrices, mouseX, mouseY, tickDelta);
-            renderAfterWidgets(draw, mouseX, mouseY, tickDelta);
-            renderDisabledTooltip(draw, mouseX, mouseY);
-            renderLocationMenuTooltip(draw, mouseX, mouseY);
+            renderForegroundOverlays(draw, mouseX, mouseY, tickDelta);
         } finally {
             if (revealFrame) {
                 endRevealFrame(draw);
@@ -668,6 +660,17 @@ public abstract class ConfluxScreen extends Screen {
      */
     void clearFocusForOpenMenu() {
         setFocused(null);
+    }
+
+    private void renderForegroundOverlays(
+        final GuiDraw draw,
+        final int mouseX,
+        final int mouseY,
+        final float tickDelta
+    ) {
+        renderAfterWidgets(draw, mouseX, mouseY, tickDelta);
+        renderDisabledTooltip(draw, mouseX, mouseY);
+        renderLocationMenuTooltip(draw, mouseX, mouseY);
     }
 
     protected void renderAfterWidgets(
