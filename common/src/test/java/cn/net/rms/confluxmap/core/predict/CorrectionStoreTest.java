@@ -12,6 +12,8 @@ import cn.net.rms.confluxmap.core.net.PatchCodec;
 import cn.net.rms.confluxmap.core.net.Proto;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.util.ChunkRegionSlice;
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -356,5 +358,113 @@ class CorrectionStoreTest {
             dimension, 0, other, 20_500L, 1_000L,
             Proto.PATCH_MODE_RESIDUAL, "baseline"
         ), "transient invalidation must survive restart after flush");
+    }
+
+    @Test
+    void invalidationJournalNeverExceedsCapacityAcrossRepeatedPersistAndRestart(
+        @TempDir final Path tempDir
+    ) throws IOException {
+        final WorldIdentity world = WorldIdentity.singleplayer("journal-capacity");
+        final String dimension = "minecraft:overworld";
+        final CorrectionStore store = new CorrectionStore(tempDir);
+        store.setNamespace(world);
+        final CorrectionStore.Key key = new CorrectionStore.Key(dimension, 0, 0, 0);
+        store.apply(
+            key, 1L, new byte[Proto.PATCH_PRESENCE_BYTES], new PatchCodec.Patch(List.of()), 10_000L
+        );
+        store.flush();
+        store.invalidateCoverages(invalidationKeys(65_536));
+        final Path journal = journalFile(tempDir, world);
+        assertEquals(65_536, journalHeader(journal)[1]);
+
+        store.invalidateCoverage(new CorrectionStore.Key(dimension, 0, 70_000, 70_000));
+
+        assertTrue(journalHeader(journal)[1] <= 65_536,
+            "persisted invalidation count must stay bounded after pruning");
+        final CorrectionStore reopened = new CorrectionStore(tempDir);
+        reopened.setNamespace(world);
+        assertEquals(0L, reopened.get(key).validatedAtMillis(),
+            "existing invalidation protection must survive pruning and restart");
+    }
+
+    @Test
+    void failedInvalidationJournalWriteKeepsDirtyAndRetriesOnFlush(@TempDir final Path tempDir)
+        throws IOException {
+        final WorldIdentity world = WorldIdentity.singleplayer("journal-retry");
+        final String dimension = "minecraft:overworld";
+        final CorrectionStore store = new CorrectionStore(tempDir);
+        store.setNamespace(world);
+        final CorrectionStore.Key key = new CorrectionStore.Key(dimension, 0, 0, 0);
+        store.apply(
+            key, 1L, new byte[Proto.PATCH_PRESENCE_BYTES], new PatchCodec.Patch(List.of()), 10_000L
+        );
+        store.flush();
+        final Path journal = journalFile(tempDir, world);
+        Files.createDirectories(journal);
+        Files.writeString(journal.resolve("blocked"), "x");
+
+        store.invalidateCoverage(key);
+        assertFalse(Files.isRegularFile(journal));
+
+        Files.delete(journal.resolve("blocked"));
+        Files.delete(journal);
+        store.flush();
+
+        assertTrue(Files.isRegularFile(journal));
+        assertEquals(1, journalHeader(journal)[1]);
+        final CorrectionStore reopened = new CorrectionStore(tempDir);
+        reopened.setNamespace(world);
+        assertEquals(0L, reopened.get(key).validatedAtMillis());
+    }
+
+    @Test
+    void batchEvictionUpdatesFloorForUnrelatedValidation(@TempDir final Path tempDir)
+        throws IOException {
+        final WorldIdentity world = WorldIdentity.singleplayer("journal-floor");
+        final String dimension = "minecraft:overworld";
+        final CorrectionStore store = new CorrectionStore(tempDir);
+        store.setNamespace(world);
+        final CorrectionStore.Key farKey = new CorrectionStore.Key(dimension, 0, 500, 500);
+        store.apply(
+            farKey, 1L, new byte[Proto.PATCH_PRESENCE_BYTES], new PatchCodec.Patch(List.of()), 10_000L
+        );
+        store.flush();
+
+        store.invalidateCoverages(invalidationKeys(65_536));
+        store.invalidateCoverage(new CorrectionStore.Key(dimension, 0, 70_000, 70_000));
+
+        final long[] header = journalHeader(journalFile(tempDir, world));
+        assertTrue(header[0] > 0L, "batch eviction must persist a conservative floor");
+        assertTrue(header[1] <= 65_536);
+        final CorrectionStore reopened = new CorrectionStore(tempDir);
+        reopened.setNamespace(world);
+        assertEquals(0L, reopened.get(farKey).validatedAtMillis(),
+            "floor protection must invalidate old validations outside evicted entries");
+    }
+
+    private static java.util.List<CorrectionStore.Key> invalidationKeys(final int count) {
+        final java.util.List<CorrectionStore.Key> keys = new java.util.ArrayList<>(count);
+        for (int index = 0; index < count; index++) {
+            keys.add(new CorrectionStore.Key(
+                "minecraft:overworld", 0, index % 256, index / 256
+            ));
+        }
+        return keys;
+    }
+
+    private static Path journalFile(final Path root, final WorldIdentity world) {
+        return root.resolve(world.serverId()).resolve(world.worldId())
+            .resolve("correction-invalidations.cfi");
+    }
+
+    /** Returns {floorMillis, entryCount} from the v2 journal header. */
+    private static long[] journalHeader(final Path journal) throws IOException {
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(journal)))) {
+            assertEquals(0x43464956, in.readInt());
+            assertEquals(2, in.readUnsignedByte());
+            final long floor = in.readLong();
+            final int count = in.readInt();
+            return new long[] {floor, count};
+        }
     }
 }

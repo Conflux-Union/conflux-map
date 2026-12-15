@@ -21,7 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Collection;
-import java.util.Comparator;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -396,9 +396,7 @@ public final class CorrectionStore {
         for (final ChunkRegionSlice slice : valid) {
             recordRegionInvalidationAreas(dimension, slice, now);
         }
-        pruneInvalidations(now);
         persistInvalidations();
-        invalidationJournalDirty = false;
         return changed;
     }
 
@@ -619,9 +617,7 @@ public final class CorrectionStore {
         for (final Key area : valid) {
             invalidations.put(area, now);
         }
-        pruneInvalidations(now);
         persistInvalidations();
-        invalidationJournalDirty = false;
         return true;
     }
 
@@ -642,7 +638,6 @@ public final class CorrectionStore {
         }
         if (invalidationJournalDirty) {
             persistInvalidations();
-            invalidationJournalDirty = false;
         }
         lastFlushMillis = System.currentTimeMillis();
     }
@@ -725,18 +720,18 @@ public final class CorrectionStore {
     private void pruneInvalidations(final long nowMillis) {
         final long oldestUseful = nowMillis - PredictionTileService.CORRECTION_REUSE_TTL_MS;
         invalidations.entrySet().removeIf(entry -> entry.getValue() < oldestUseful);
-        while (invalidations.size() > MAX_INVALIDATIONS) {
-            final Map.Entry<Key, Long> oldest = invalidations.entrySet().stream()
-                .min(Comparator.comparingLong(Map.Entry::getValue))
-                .orElse(null);
-            if (oldest == null) {
-                break;
-            }
-            // Evicting an entry still inside the reuse TTL must stay conservative: remember a
-            // floor so validations old enough to have been covered by it cannot look fresh.
-            invalidationFloorMillis = Math.max(invalidationFloorMillis, oldest.getValue());
-            invalidations.remove(oldest.getKey());
+        if (invalidations.size() <= MAX_INVALIDATIONS) {
+            return;
         }
+        final long[] timestamps = new long[invalidations.size()];
+        int index = 0;
+        for (final Long value : invalidations.values()) {
+            timestamps[index++] = value;
+        }
+        Arrays.sort(timestamps);
+        final long cutoff = timestamps[invalidations.size() - MAX_INVALIDATIONS - 1];
+        invalidationFloorMillis = Math.max(invalidationFloorMillis, cutoff);
+        invalidations.entrySet().removeIf(entry -> entry.getValue() <= cutoff);
     }
 
     private Path invalidationPath() {
@@ -780,6 +775,7 @@ public final class CorrectionStore {
         final Path path = invalidationPath();
         final Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
         try {
+            pruneInvalidations(System.currentTimeMillis());
             Files.createDirectories(path.getParent());
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
                 out.writeInt(0x43464956);
@@ -799,7 +795,9 @@ public final class CorrectionStore {
             } catch (final java.nio.file.AtomicMoveNotSupportedException e) {
                 Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
             }
+            invalidationJournalDirty = false;
         } catch (final IOException e) {
+            invalidationJournalDirty = true;
             try {
                 Files.deleteIfExists(tmp);
             } catch (final IOException ignored) {
