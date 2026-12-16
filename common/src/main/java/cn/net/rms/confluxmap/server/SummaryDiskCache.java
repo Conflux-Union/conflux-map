@@ -13,31 +13,43 @@ import java.util.Map;
 
 /** Persistent region-summary cache; corrupt entries are quarantined and treated as cold. */
 public final class SummaryDiskCache {
+    private static final int LOCK_STRIPES = 64;
+
     private final Path root;
+    private final Object[] pathLocks = new Object[LOCK_STRIPES];
 
     public SummaryDiskCache(final Path worldFolder) {
         this.root = worldFolder.resolve("confluxmap").resolve("summary");
+        for (int i = 0; i < pathLocks.length; i++) {
+            pathLocks[i] = new Object();
+        }
     }
 
-    public synchronized SummaryCodec.Region load(final String dimension, final int regionX, final int regionZ) {
+    Object lockFor(final Path path) {
+        return pathLocks[(path.toAbsolutePath().normalize().hashCode() & 0x7fffffff) % pathLocks.length];
+    }
+
+    public SummaryCodec.Region load(final String dimension, final int regionX, final int regionZ) {
         final Path path = pathFor(dimension, regionX, regionZ);
-        if (!Files.isRegularFile(path)) {
-            return null;
-        }
-        try {
-            final SummaryCodec.Region region = SummaryCodec.decode(Files.readAllBytes(path));
-            if (region.rx() != regionX || region.rz() != regionZ) {
-                throw new ProtoException("summary coordinates do not match file name");
+        synchronized (lockFor(path)) {
+            if (!Files.isRegularFile(path)) {
+                return null;
             }
-            return region;
-        } catch (IOException | ProtoException e) {
-            quarantine(path);
-            return null;
+            try {
+                final SummaryCodec.Region region = SummaryCodec.decode(Files.readAllBytes(path));
+                if (region.rx() != regionX || region.rz() != regionZ) {
+                    throw new ProtoException("summary coordinates do not match file name");
+                }
+                return region;
+            } catch (IOException | ProtoException e) {
+                quarantine(path);
+                return null;
+            }
         }
     }
 
     /** Loads a full or partial summary only when it describes the current region file version. */
-    public synchronized SummaryCodec.Region loadCurrent(
+    public SummaryCodec.Region loadCurrent(
         final String dimension,
         final int regionX,
         final int regionZ,
@@ -56,7 +68,7 @@ public final class SummaryDiskCache {
      * Loads only the centered columns consumed by the requested LOD when the cache still matches
      * the source region. This avoids materializing every fine column for a coarse tile.
      */
-    public synchronized SummaryCodec.SampledRegion loadCurrentSampled(
+    public SummaryCodec.SampledRegion loadCurrentSampled(
         final String dimension,
         final int regionX,
         final int regionZ,
@@ -70,18 +82,20 @@ public final class SummaryDiskCache {
             throw new IllegalArgumentException("unsupported summary LOD " + lod);
         }
         final Path path = pathFor(dimension, regionX, regionZ);
-        if (!Files.isRegularFile(path)) {
-            return null;
-        }
-        try (InputStream in = new BufferedInputStream(Files.newInputStream(path))) {
-            final SummaryCodec.SampledRegion region = SummaryCodec.decodeSampled(in, 1 << lod);
-            if (region.rx() != regionX || region.rz() != regionZ) {
-                throw new ProtoException("summary coordinates do not match file name");
+        synchronized (lockFor(path)) {
+            if (!Files.isRegularFile(path)) {
+                return null;
             }
-            return absoluteMtime(region.sourceMcaMtimeMs()) == sourceMcaMtimeMs ? region : null;
-        } catch (IOException | ProtoException e) {
-            quarantine(path);
-            return null;
+            try (InputStream in = new BufferedInputStream(Files.newInputStream(path))) {
+                final SummaryCodec.SampledRegion region = SummaryCodec.decodeSampled(in, 1 << lod);
+                if (region.rx() != regionX || region.rz() != regionZ) {
+                    throw new ProtoException("summary coordinates do not match file name");
+                }
+                return absoluteMtime(region.sourceMcaMtimeMs()) == sourceMcaMtimeMs ? region : null;
+            } catch (IOException | ProtoException e) {
+                quarantine(path);
+                return null;
+            }
         }
     }
 
@@ -90,7 +104,7 @@ public final class SummaryDiskCache {
      * Callers that treat empty slots as authoritative {@code generated=false} must use this form;
      * a partial live summary requires an Anvil fallback for its unresolved slots.
      */
-    public synchronized SummaryCodec.SampledRegion loadCurrentCompleteSampled(
+    public SummaryCodec.SampledRegion loadCurrentCompleteSampled(
         final String dimension,
         final int regionX,
         final int regionZ,
@@ -103,15 +117,17 @@ public final class SummaryDiskCache {
         return region != null && region.sourceMcaMtimeMs() > 0L ? region : null;
     }
 
-    public synchronized void save(final String dimension, final SummaryCodec.Region region) throws IOException {
+    public void save(final String dimension, final SummaryCodec.Region region) throws IOException {
         final Path path = pathFor(dimension, region.rx(), region.rz());
-        Files.createDirectories(path.getParent());
-        final Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
-        Files.write(tmp, SummaryCodec.encode(region));
-        try {
-            Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+        synchronized (lockFor(path)) {
+            Files.createDirectories(path.getParent());
+            final Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
+            Files.write(tmp, SummaryCodec.encode(region));
+            try {
+                Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            }
         }
     }
 
@@ -122,7 +138,7 @@ public final class SummaryDiskCache {
      * only while they describe the same underlying {@code .mca} file version; a changed mtime
      * conservatively drops them. {@link RegionSummaryService} fills empty partial slots from NBT.
      */
-    public synchronized void saveLiveChunk(
+    public void saveLiveChunk(
         final String dimension,
         final int chunkX,
         final int chunkZ,
@@ -146,7 +162,7 @@ public final class SummaryDiskCache {
     }
 
     /** Atomically merges several live chunk slots belonging to one level-0 region. */
-    public synchronized void saveLiveChunks(
+    public void saveLiveChunks(
         final String dimension,
         final int regionX,
         final int regionZ,
@@ -156,29 +172,39 @@ public final class SummaryDiskCache {
         if (sourceMcaMtimeMs <= 0L || updates == null || updates.isEmpty()) {
             return;
         }
-        final SummaryCodec.Region existing = load(dimension, regionX, regionZ);
-        final SummaryCodec.Chunk[] chunks = new SummaryCodec.Chunk[SummaryCodec.CHUNKS];
-        final long existingMtime = existing == null ? 0L : absoluteMtime(existing.sourceMcaMtimeMs());
-        if (existing != null && existingMtime == sourceMcaMtimeMs) {
-            System.arraycopy(existing.chunks(), 0, chunks, 0, chunks.length);
-        } else {
-            Arrays.fill(chunks, SummaryCodec.Chunk.empty());
-        }
-        for (final Map.Entry<Integer, SummaryCodec.Chunk> update : updates.entrySet()) {
-            final int index = update.getKey();
-            final SummaryCodec.Chunk chunk = update.getValue();
-            if (index >= 0 && index < chunks.length && chunk != null && chunk.generated()) {
-                chunks[index] = chunk;
+        final Path path = pathFor(dimension, regionX, regionZ);
+        synchronized (lockFor(path)) {
+            final SummaryCodec.Region existing = load(dimension, regionX, regionZ);
+            final SummaryCodec.Chunk[] chunks = new SummaryCodec.Chunk[SummaryCodec.CHUNKS];
+            final long existingMtime = existing == null ? 0L : absoluteMtime(existing.sourceMcaMtimeMs());
+            if (existing != null && existingMtime == sourceMcaMtimeMs) {
+                System.arraycopy(existing.chunks(), 0, chunks, 0, chunks.length);
+            } else {
+                Arrays.fill(chunks, SummaryCodec.Chunk.empty());
             }
+            for (final Map.Entry<Integer, SummaryCodec.Chunk> update : updates.entrySet()) {
+                final int index = update.getKey();
+                final SummaryCodec.Chunk chunk = update.getValue();
+                if (index >= 0 && index < chunks.length && chunk != null && chunk.generated()) {
+                    chunks[index] = chunk;
+                }
+            }
+            save(dimension, new SummaryCodec.Region(regionX, regionZ, -sourceMcaMtimeMs, chunks));
         }
-        save(dimension, new SummaryCodec.Region(regionX, regionZ, -sourceMcaMtimeMs, chunks));
+    }
+
+    public boolean isStale(final String dimension, final int regionX, final int regionZ, final long sourceMcaMtimeMs) {
+        final SummaryCodec.Region region = load(dimension, regionX, regionZ);
+        return sourceMcaMtimeMs <= 0L || region == null
+            || region.sourceMcaMtimeMs() <= 0L
+            || sourceMcaMtimeMs != region.sourceMcaMtimeMs();
     }
 
     private static long absoluteMtime(final long value) {
         return value == Long.MIN_VALUE ? Long.MAX_VALUE : Math.abs(value);
     }
 
-    private Path pathFor(final String dimension, final int x, final int z) {
+    Path pathFor(final String dimension, final int x, final int z) {
         return root.resolve(sanitize(dimension)).resolve("r." + x + "." + z + ".cfs");
     }
 
