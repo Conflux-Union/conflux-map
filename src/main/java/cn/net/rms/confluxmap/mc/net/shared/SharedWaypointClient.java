@@ -167,10 +167,6 @@ public final class SharedWaypointClient implements SharedWaypointMutations {
         return stateMachine.view().groups();
     }
 
-    public boolean isOperator() {
-        return stateMachine.view().operator();
-    }
-
     public long revision() {
         return stateMachine.view().revision();
     }
@@ -185,10 +181,6 @@ public final class SharedWaypointClient implements SharedWaypointMutations {
 
     public String worldId() {
         return stateMachine.view().worldId();
-    }
-
-    public boolean isSynchronized() {
-        return stateMachine.view().synchronizedSnapshot();
     }
 
     /** One internally consistent state snapshot; the unified list model reads from this. */

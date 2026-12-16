@@ -275,10 +275,6 @@ public final class ChunkCaptureService {
         return storedSnapshots.get();
     }
 
-    public int pendingDirtyChunks() {
-        return dirtyChunks.size();
-    }
-
     /**
      * Main-thread, read-only terrain probe used only while the normal map session is suspended.
      * Captured snapshots are never queued or stored, so an ambiguous upstream cannot contaminate
@@ -683,10 +679,6 @@ public final class ChunkCaptureService {
 
     public boolean liveTerrainPaused() {
         return terrainWorker.paused();
-    }
-
-    public String liveTerrainFault() {
-        return terrainWorker.fault();
     }
 
     public void close() {
