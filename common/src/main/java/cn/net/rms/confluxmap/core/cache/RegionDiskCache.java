@@ -52,6 +52,7 @@ import org.apache.logging.log4j.Logger;
  */
 public final class RegionDiskCache {
     private static final long FLUSH_INTERVAL_MS = 30_000L;
+    private static final long READ_ONLY_SWEEP_INTERVAL_MS = 2_000L;
     private static final int EVICT_DISTANCE_REGIONS = 6;
     static final int MAX_PENDING_REGION_LOADS = 64;
     /** Decoded regions per tile-invalidation flush: first tiles compose while the batch tail still decodes. */
@@ -81,6 +82,7 @@ public final class RegionDiskCache {
     private final TileService tiles;
     private final Logger logger;
     private final boolean quarantineCorruptFiles;
+    private final boolean readOnly;
     private final RegionInputOpener openRegionInput;
 
     /** Regions whose on-disk chunks have actually been merged into the live {@link MapWorld}. */
@@ -132,10 +134,23 @@ public final class RegionDiskCache {
         final Logger logger,
         final boolean migrateLegacyStorage
     ) {
+        this(root, session, mapWorlds, io, tiles, logger, migrateLegacyStorage, false);
+    }
+
+    RegionDiskCache(
+        final Path root,
+        final SessionGuard.Session session,
+        final MapWorldService mapWorlds,
+        final Executor io,
+        final TileService tiles,
+        final Logger logger,
+        final boolean migrateLegacyStorage,
+        final boolean readOnly
+    ) {
         this(session, migrateLegacyStorage
             ? WorldStorageMigration.directory(root, session.world(), logger)
             : root.resolve(session.world().serverId()).resolve(session.world().worldId()),
-            mapWorlds, io, tiles, logger);
+            mapWorlds, io, tiles, logger, !readOnly, readOnly, Files::newInputStream);
     }
 
     RegionDiskCache(
@@ -150,13 +165,21 @@ public final class RegionDiskCache {
         final Executor io, final TileService tiles, final Logger logger,
         final boolean quarantineCorruptFiles
     ) {
-        this(session, worldDir, mapWorlds, io, tiles, logger, quarantineCorruptFiles, Files::newInputStream);
+        this(session, worldDir, mapWorlds, io, tiles, logger, quarantineCorruptFiles, false, Files::newInputStream);
     }
 
     RegionDiskCache(
         final SessionGuard.Session session, final Path worldDir, final MapWorldService mapWorlds,
         final Executor io, final TileService tiles, final Logger logger,
         final boolean quarantineCorruptFiles, final RegionInputOpener openRegionInput
+    ) {
+        this(session, worldDir, mapWorlds, io, tiles, logger, quarantineCorruptFiles, false, openRegionInput);
+    }
+
+    RegionDiskCache(
+        final SessionGuard.Session session, final Path worldDir, final MapWorldService mapWorlds,
+        final Executor io, final TileService tiles, final Logger logger,
+        final boolean quarantineCorruptFiles, final boolean readOnly, final RegionInputOpener openRegionInput
     ) {
         this.baseDir = worldDir.resolve(session.dimension().fileName());
         this.token = session.token();
@@ -166,6 +189,7 @@ public final class RegionDiskCache {
         this.tiles = tiles;
         this.logger = logger;
         this.quarantineCorruptFiles = quarantineCorruptFiles;
+        this.readOnly = readOnly;
         this.openRegionInput = openRegionInput;
     }
 
@@ -475,7 +499,8 @@ public final class RegionDiskCache {
      */
     public void tick(final int playerRegionX, final int playerRegionZ) {
         final long now = System.currentTimeMillis();
-        if (now - lastSweepAtMs < FLUSH_INTERVAL_MS) {
+        final long interval = readOnly ? READ_ONLY_SWEEP_INTERVAL_MS : FLUSH_INTERVAL_MS;
+        if (now - lastSweepAtMs < interval) {
             return;
         }
         lastSweepAtMs = now;
@@ -514,15 +539,24 @@ public final class RegionDiskCache {
         for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
             final ColumnStore store = world.store(new MapLayer(type, 0));
             for (final RegionColumns region : store.allRegions()) {
-                final FlushResult result = flushIfDirty(region, type);
-                flushed += result.written() ? 1 : 0;
                 final boolean farAway = chebyshev(region.regionX, region.regionZ, playerRegionX, playerRegionZ) > EVICT_DISTANCE_REGIONS;
                 final boolean pinnedByViewport = tiles.isRegionInActiveViewport(type, region.regionX, region.regionZ);
+                if (readOnly) {
+                    if (farAway && !pinnedByViewport && store.evictIfUnchanged(region, region.version())) {
+                        final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
+                        regionMergedFromDisk.remove(slot);
+                        regionLoadCompletions.remove(slot);
+                        evicted++;
+                    }
+                    continue;
+                }
+                final FlushResult result = flushIfDirty(region, type);
+                flushed += result.written() ? 1 : 0;
                 if (farAway && !pinnedByViewport
                     && result.diskVersion() >= 0 && store.evictIfUnchanged(region, result.diskVersion())) {
                     final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
                     flushedVersion.remove(slot);
-                            regionMergedFromDisk.remove(slot);
+                    regionMergedFromDisk.remove(slot);
                     regionLoadCompletions.remove(slot);
                     evicted++;
                 }
@@ -545,6 +579,9 @@ public final class RegionDiskCache {
      * race the sweep and session-end flush on the target file.
      */
     public void flushRegionIfDirty(final MapLayer.Type layerType, final int regionX, final int regionZ) {
+        if (readOnly) {
+            return;
+        }
         try {
             io.execute(() -> {
                 final MapWorld world = mapWorlds.ifCurrent(token);

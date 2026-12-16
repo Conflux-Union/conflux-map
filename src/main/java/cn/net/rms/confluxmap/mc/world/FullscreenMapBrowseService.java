@@ -117,6 +117,16 @@ public final class FullscreenMapBrowseService {
             || tiles.pendingUploadCount() > 0);
     }
 
+    public void tick(final int viewRegionX, final int viewRegionZ) {
+        if (!session.active()) {
+            return;
+        }
+        final var disk = cache.current();
+        if (disk != null) {
+            disk.tick(viewRegionX, viewRegionZ);
+        }
+    }
+
     public boolean browsing() {
         return session.active();
     }

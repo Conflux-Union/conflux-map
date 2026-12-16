@@ -1178,6 +1178,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (applyServerRestriction()) {
             return;
         }
+        mapBrowser.tick(
+            TileMath.blockToTile((int) Math.floor(centerX)),
+            TileMath.blockToTile((int) Math.floor(centerZ))
+        );
         if (timeline != null) {
             if (timeline.sessionChanged()) {
                 exitTimeline();

@@ -685,4 +685,69 @@ class RegionDiskCacheFlushTest {
         assertTrue(Files.exists(corrupt.resolveSibling("r.0.1.cfr.bad")),
             "a genuinely corrupt region file is quarantined");
     }
+
+    @Test
+    void readOnlyBrowserEvictsOffscreenRegionsWithoutWritingSnapshotAndReloadsOnReturn() throws Exception {
+        final Path root = tempDir.resolve("cache-readonly-evict");
+        final var logger = LogManager.getLogger("readonly-evict-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+
+        // Save a snapshot containing two distant regions: (0,0) and (20,0).
+        putChunk(0, 0, session.token(), (short) 64);
+        putChunk(320, 0, session.token(), (short) 88);
+        final long snapshotTs = cache.saveSnapshot(session.world()).join().get(0);
+
+        final Path snapshotDir = new MapSnapshots(root, session.world()).at(snapshotTs);
+        final Path snapRegion0 = snapshotDir
+            .resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId())
+            .resolve("r.0.0.cfr");
+        final Path snapRegion20 = snapshotDir
+            .resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId())
+            .resolve("r.20.0.cfr");
+        final byte[] bytes0Before = Files.readAllBytes(snapRegion0);
+        final byte[] bytes20Before = Files.readAllBytes(snapRegion20);
+        // Set deterministic past mtimes so any accidental disk rewrite is immediately observable.
+        final var fixedMtime = java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L);
+        Files.setLastModifiedTime(snapRegion0, fixedMtime);
+        Files.setLastModifiedTime(snapRegion20, fixedMtime);
+
+        final var archive = new MapWorldService();
+        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
+        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        browser.browseSnapshot(new SessionGuard.Session(TOKEN + 1, session.world(), DimensionId.OVERWORLD), snapshotTs);
+
+        // Load both regions into the read-only browser, then pan viewport to (20,0).
+        browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 20, 0).join();
+        assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
+        assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(320, 0));
+
+        archivedTiles.setViewport(MapLayer.SURFACE, 0, 20, 20, 0, 0);
+        final long epochBefore = browser.current().evictionEpoch();
+        browser.current().sweepForTest(20, 0);
+
+        // Off-screen (0,0) must be evicted; visible (20,0) must remain pinned; snapshot files must be untouched.
+        assertNull(archive.current().store(MapLayer.SURFACE).region(0, 0),
+            "off-screen region (0,0) must be evicted in read-only mode");
+        assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(320, 0),
+            "viewport-pinned region (20,0) must stay resident");
+        assertTrue(browser.current().evictionEpoch() > epochBefore,
+            "eviction epoch must advance so prefetch can reload on return");
+        assertEquals(fixedMtime, Files.getLastModifiedTime(snapRegion0),
+            "read-only eviction must never rewrite snapshot region (0,0)");
+        assertEquals(fixedMtime, Files.getLastModifiedTime(snapRegion20),
+            "read-only eviction must never rewrite snapshot region (20,0)");
+        assertArrayEquals(bytes0Before, Files.readAllBytes(snapRegion0));
+        assertArrayEquals(bytes20Before, Files.readAllBytes(snapRegion20));
+
+        // Panning back to (0,0) must cleanly reload it from the snapshot.
+        archivedTiles.setViewport(MapLayer.SURFACE, 0, 0, 0, 0, 0);
+        browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertEquals((short) 64, archive.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0),
+            "returning to an evicted read-only region must reload it from disk");
+    }
 }

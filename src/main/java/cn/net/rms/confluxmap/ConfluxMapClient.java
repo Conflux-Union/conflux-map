@@ -303,7 +303,8 @@ public final class ConfluxMapClient implements ClientModInitializer {
         serverAliasResolver = new ServerAliasResolver(
             serverAliases,
             storageId -> Files.isDirectory(cacheRoot.resolve(storageId))
-                || Files.isDirectory(waypointRoot.resolve(storageId)),
+                || Files.isDirectory(waypointRoot.resolve(storageId))
+                || Files.isDirectory(annotationRoot.resolve(storageId)),
             () -> serverAliasIo.save(serverAliases)
         );
         clientMultiworldService = new ClientMultiworldService(
@@ -315,15 +316,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         // A server that starts advertising an instance id changes the key its data is stored
         // under. Carry the old namespace over before the session binds its directories, or the
         // player's map looks erased on the first reconnect after the server upgrades.
-        final List<NamespaceAdoption.Store> adoptableStores = List.of(
-            new NamespaceAdoption.Store(cacheRoot, ""),
-            new NamespaceAdoption.Store(confluxRoot.resolve("snapshots"), ""),
-            new NamespaceAdoption.Store(cacheRoot.resolve("prediction"), ""),
-            new NamespaceAdoption.Store(waypointRoot, ".json"),
-            new NamespaceAdoption.Store(waypointLibraryRoot, ".json"),
-            new NamespaceAdoption.Store(travelRoot, ".json"),
-            new NamespaceAdoption.Store(portalRoot, ".json")
-        );
+        final List<NamespaceAdoption.Store> adoptableStores = adoptableStores(confluxRoot, cacheRoot);
         sessionTracker.bindAsyncNamespaceAdopter(identity -> {
             final String legacyWorldId = companionSession.companionWorldId();
             if (legacyWorldId == null || legacyWorldId.equals(identity.worldId())) {
@@ -758,6 +751,19 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
     public TileTextureManager tileTextureManager() {
         return tileTextureManager;
+    }
+
+    static List<NamespaceAdoption.Store> adoptableStores(final Path confluxRoot, final Path cacheRoot) {
+        return List.of(
+            new NamespaceAdoption.Store(cacheRoot, ""),
+            new NamespaceAdoption.Store(confluxRoot.resolve("snapshots"), ""),
+            new NamespaceAdoption.Store(cacheRoot.resolve("prediction"), ""),
+            new NamespaceAdoption.Store(confluxRoot.resolve("waypoints"), ".json"),
+            new NamespaceAdoption.Store(confluxRoot.resolve("waypoint-library"), ".json"),
+            new NamespaceAdoption.Store(confluxRoot.resolve("travel"), ".json"),
+            new NamespaceAdoption.Store(confluxRoot.resolve("portals"), ".json"),
+            new NamespaceAdoption.Store(confluxRoot.resolve("annotations"), ".json")
+        );
     }
 
     public FullscreenMapBrowseService fullscreenMapBrowseService() {

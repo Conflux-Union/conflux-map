@@ -76,7 +76,7 @@ public final class RegionCacheService {
         final RegionDiskCache next = session.active()
             ? new RegionDiskCache(
                 root, session, mapWorlds, executors.io(), tiles, logger,
-                !readOnly && !waitForEndingFlush
+                !readOnly && !waitForEndingFlush, readOnly
             )
             : null;
         if (waitForEndingFlush) {
@@ -117,7 +117,7 @@ public final class RegionCacheService {
         if (!readOnly) throw new IllegalStateException("Cannot replace the live cache");
         mapWorlds.switchSession(session);
         current = new RegionDiskCache(session, new MapSnapshots(root, session.world()).at(timestamp),
-            mapWorlds, executors.io(), tiles, logger, false);
+            mapWorlds, executors.io(), tiles, logger, false, true, java.nio.file.Files::newInputStream);
         currentSession = session;
     }
 
