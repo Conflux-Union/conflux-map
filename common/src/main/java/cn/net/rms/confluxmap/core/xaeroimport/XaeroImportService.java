@@ -197,9 +197,9 @@ public final class XaeroImportService {
         String failure = null;
         try {
             final boolean liveDimension = boundSession.dimension().equals(plan.dimension());
-            final Path boundWorldDir = !liveDimension && isSessionCurrent(boundSession)
-                ? WorldStorageMigration.directory(cacheRoot, boundSession.world(), logger)
-                : null;
+            final Path boundWorldDir = liveDimension
+                ? null
+                : WorldStorageMigration.directory(cacheRoot, boundSession.world(), logger);
             final List<XaeroRegionFile> regions = XaeroWorldMapLayout.surfaceRegions(plan.layerFolder());
             for (final XaeroRegionFile region : regions) {
                 if (cancelRequested || !isSessionCurrent(boundSession)) {
@@ -242,15 +242,12 @@ public final class XaeroImportService {
         final boolean liveDimension,
         final Path boundWorldDir
     ) throws IOException {
-        if (cancelRequested || !isSessionCurrent(boundSession)) {
-            return new RegionOutcome(0, 0, true);
-        }
         // One Xaero region covers four cache regions (512x512 vs 256x256 columns); route
         // tiles into per-cache-region buckets and then take the live or disk path.
         final RegionBuilder[] buckets = new RegionBuilder[4];
         final int[] importedByBucket = new int[4];
         if (liveDimension) {
-            prefetchLiveRegions(plan, region, boundSession);
+            prefetchLiveRegions(plan, region);
         }
         final int importedTotal;
         try (InputStream stream = region.open()) {
@@ -280,9 +277,6 @@ public final class XaeroImportService {
             if (buckets[i] == null) {
                 continue;
             }
-            if (cancelRequested || !isSessionCurrent(boundSession)) {
-                return new RegionOutcome(importedTotal, keptTotal, true);
-            }
             final int keptChunks;
             if (liveDimension) {
                 keptChunks = storeLive(buckets[i], plan, boundSession);
@@ -311,12 +305,7 @@ public final class XaeroImportService {
     }
 
     /** Loads the disk copies of the cache regions this Xaero region feeds, before any import write. */
-    private void prefetchLiveRegions(
-        final DimensionPlan plan, final XaeroRegionFile region, final SessionGuard.Session boundSession
-    ) {
-        if (!isSessionCurrent(boundSession)) {
-            return;
-        }
+    private void prefetchLiveRegions(final DimensionPlan plan, final XaeroRegionFile region) {
         final RegionDiskCache disk = regionCaches.current();
         if (disk == null) {
             return;
@@ -325,9 +314,6 @@ public final class XaeroImportService {
         final int baseZ = region.regionZ() * 2;
         for (int dx = 0; dx < 2; dx++) {
             for (int dz = 0; dz < 2; dz++) {
-                if (cancelRequested || !isSessionCurrent(boundSession)) {
-                    return;
-                }
                 disk.awaitRegionLoaded(plan.layer().type(), baseX + dx, baseZ + dz);
             }
         }
@@ -335,8 +321,8 @@ public final class XaeroImportService {
 
     /** Live-session path: priority-gated puts, then immediate flush + tile invalidation. Returns -1 if aborted. */
     private int storeLive(final RegionBuilder bucket, final DimensionPlan plan, final SessionGuard.Session boundSession) {
-        final MapWorld world = mapWorlds.ifCurrent(boundSession.token());
-        if (world == null || !isSessionCurrent(boundSession)) {
+        final MapWorld world = cancelRequested ? null : mapWorlds.ifCurrent(boundSession.token());
+        if (world == null) {
             return -1;
         }
         int accepted = 0;
@@ -349,9 +335,6 @@ public final class XaeroImportService {
             tiles.markChunksStored(
                 boundSession.token(), boundSession.dimension(), plan.layer(), bucket.units()
             );
-        }
-        if (!isSessionCurrent(boundSession)) {
-            return -1;
         }
         final RegionDiskCache disk = regionCaches.current();
         if (disk != null) {
@@ -367,65 +350,60 @@ public final class XaeroImportService {
         final Path worldDir,
         final SessionGuard.Session boundSession
     ) throws IOException {
-        if (worldDir == null || cancelRequested || !isSessionCurrent(boundSession)) {
-            return -1;
-        }
         final RegionFileCodec.RegionData imported = bucket.toRegionData();
         final Path file = worldDir.resolve(plan.dimension().fileName())
             .resolve(plan.layer().cacheId())
             .resolve(String.format("r.%d.%d.cfr", bucket.regionX(), bucket.regionZ()));
         synchronized (RegionFileWriter.lockFor(file)) {
-            if (cancelRequested || !isSessionCurrent(boundSession)) {
-                return -1;
-            }
             final RegionFileCodec.RegionData existing = readExisting(file, plan, bucket);
+            final RegionFileCodec.RegionData toWrite;
+            final int chunksToReport;
             if (existing == null) {
-                if (cancelRequested || !isSessionCurrent(boundSession)) {
-                    return -1;
+                toWrite = imported;
+                chunksToReport = countImportedChunks(imported);
+            } else {
+                int importedChunks = 0;
+                final byte[] chunkSource = existing.chunkSourceOrdinal().clone();
+                final int[] chunkUpdateSeconds = existing.chunkUpdateEpochSeconds().clone();
+                final long[] chunkSourceRevision = existing.chunkSourceRevision().clone();
+                final short[] surfaceY = existing.surfaceY().clone();
+                final byte[] fluidDepth = existing.fluidDepth().clone();
+                final byte[] kind = existing.kind().clone();
+                final String[] biomeId = existing.biomeId().clone();
+                final int[] baseArgb = existing.baseArgb().clone();
+                final int[] xaeroBaseArgb = existing.xaeroBaseArgb().clone();
+                final int[] biomeTint = existing.biomeTint().clone();
+                final int[] overlayArgb = existing.overlayArgb().clone();
+                final int[] xaeroOverlayArgb = existing.xaeroOverlayArgb().clone();
+                final byte[] light = existing.light().clone();
+                for (int chunkIndex = 0; chunkIndex < chunkSource.length; chunkIndex++) {
+                    if (SampleSource.byOrdinal(chunkSource[chunkIndex]).isExplored()
+                        || SampleSource.byOrdinal(imported.chunkSourceOrdinal()[chunkIndex]) != SampleSource.IMPORTED) {
+                        continue;
+                    }
+                    copyChunk(chunkIndex, imported, surfaceY, fluidDepth, kind, biomeId, baseArgb,
+                        xaeroBaseArgb, biomeTint, overlayArgb, xaeroOverlayArgb, light);
+                    chunkSource[chunkIndex] = imported.chunkSourceOrdinal()[chunkIndex];
+                    chunkUpdateSeconds[chunkIndex] = imported.chunkUpdateEpochSeconds()[chunkIndex];
+                    chunkSourceRevision[chunkIndex] = imported.chunkSourceRevision()[chunkIndex];
+                    importedChunks++;
                 }
-                return RegionFileWriter.writeAtomic(file, imported, plan.layer().type().ordinal(), logger)
-                    ? countImportedChunks(imported) : 0;
-            }
-            int importedChunks = 0;
-            final byte[] chunkSource = existing.chunkSourceOrdinal().clone();
-            final int[] chunkUpdateSeconds = existing.chunkUpdateEpochSeconds().clone();
-            final long[] chunkSourceRevision = existing.chunkSourceRevision().clone();
-            final short[] surfaceY = existing.surfaceY().clone();
-            final byte[] fluidDepth = existing.fluidDepth().clone();
-            final byte[] kind = existing.kind().clone();
-            final String[] biomeId = existing.biomeId().clone();
-            final int[] baseArgb = existing.baseArgb().clone();
-            final int[] xaeroBaseArgb = existing.xaeroBaseArgb().clone();
-            final int[] biomeTint = existing.biomeTint().clone();
-            final int[] overlayArgb = existing.overlayArgb().clone();
-            final int[] xaeroOverlayArgb = existing.xaeroOverlayArgb().clone();
-            final byte[] light = existing.light().clone();
-            for (int chunkIndex = 0; chunkIndex < chunkSource.length; chunkIndex++) {
-                if (SampleSource.byOrdinal(chunkSource[chunkIndex]).isExplored()
-                    || SampleSource.byOrdinal(imported.chunkSourceOrdinal()[chunkIndex]) != SampleSource.IMPORTED) {
-                    continue;
+                if (importedChunks == 0) {
+                    return 0;
                 }
-                copyChunk(chunkIndex, imported, surfaceY, fluidDepth, kind, biomeId, baseArgb,
-                    xaeroBaseArgb, biomeTint, overlayArgb, xaeroOverlayArgb, light);
-                chunkSource[chunkIndex] = imported.chunkSourceOrdinal()[chunkIndex];
-                chunkUpdateSeconds[chunkIndex] = imported.chunkUpdateEpochSeconds()[chunkIndex];
-                chunkSourceRevision[chunkIndex] = imported.chunkSourceRevision()[chunkIndex];
-                importedChunks++;
-            }
-            if (importedChunks == 0) {
-                return 0;
+                toWrite = new RegionFileCodec.RegionData(
+                    imported.rx(), imported.rz(), System.currentTimeMillis(),
+                    chunkSource, chunkUpdateSeconds, chunkSourceRevision,
+                    surfaceY, fluidDepth, kind, biomeId, baseArgb, xaeroBaseArgb,
+                    biomeTint, overlayArgb, xaeroOverlayArgb, light
+                );
+                chunksToReport = importedChunks;
             }
             if (cancelRequested || !isSessionCurrent(boundSession)) {
                 return -1;
             }
-            final RegionFileCodec.RegionData merged = new RegionFileCodec.RegionData(
-                imported.rx(), imported.rz(), System.currentTimeMillis(),
-                chunkSource, chunkUpdateSeconds, chunkSourceRevision,
-                surfaceY, fluidDepth, kind, biomeId, baseArgb, xaeroBaseArgb,
-                biomeTint, overlayArgb, xaeroOverlayArgb, light
-            );
-            return RegionFileWriter.writeAtomic(file, merged, plan.layer().type().ordinal(), logger)
-                ? importedChunks : 0;
+            return RegionFileWriter.writeAtomic(file, toWrite, plan.layer().type().ordinal(), logger)
+                ? chunksToReport : 0;
         }
     }
 
@@ -490,10 +468,7 @@ public final class XaeroImportService {
     }
 
     private boolean isSessionCurrent(final SessionGuard.Session boundSession) {
-        final MapWorld world = mapWorlds.ifCurrent(boundSession.token());
-        return world != null
-            && world.session().world().equals(boundSession.world())
-            && world.session().dimension().equals(boundSession.dimension());
+        return mapWorlds.ifCurrent(boundSession.token()) != null;
     }
 
     /**
