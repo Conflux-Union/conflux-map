@@ -57,6 +57,42 @@ public final class RegionColumns {
         if (!source.overrides(existing)) {
             return false;
         }
+        return writeChunk(chunkLocalX, chunkLocalZ, chunkIndex, snapshot, source, existing);
+    }
+
+    /**
+     * Merges a chunk loaded from the on-disk region cache. Higher-priority disk data still wins
+     * over lower-priority in-memory data, while same-priority disk data only replaces the live
+     * session's chunk when both sides carry comparable revisions and the disk copy is strictly
+     * newer.
+     */
+    synchronized boolean putChunkFromDisk(final ChunkSnapshot snapshot, final SampleSource source) {
+        final int chunkLocalX = snapshot.chunkX & (CHUNKS - 1);
+        final int chunkLocalZ = snapshot.chunkZ & (CHUNKS - 1);
+        final int chunkIndex = chunkLocalZ * CHUNKS + chunkLocalX;
+        final SampleSource existing = SampleSource.byOrdinal(chunkSource[chunkIndex]);
+        if (source.priority() < existing.priority()) {
+            return false;
+        }
+        if (source.priority() == existing.priority()) {
+            final long existingRevision = chunkSourceRevision[chunkIndex];
+            if (snapshot.sourceRevision == Long.MIN_VALUE
+                || existingRevision == Long.MIN_VALUE
+                || snapshot.sourceRevision <= existingRevision) {
+                return false;
+            }
+        }
+        return writeChunk(chunkLocalX, chunkLocalZ, chunkIndex, snapshot, source, existing);
+    }
+
+    private boolean writeChunk(
+        final int chunkLocalX,
+        final int chunkLocalZ,
+        final int chunkIndex,
+        final ChunkSnapshot snapshot,
+        final SampleSource source,
+        final SampleSource existing
+    ) {
         final int baseX = chunkLocalX * 16;
         final int baseZ = chunkLocalZ * 16;
         if (existing == source && chunkContentMatches(baseX, baseZ, snapshot)) {

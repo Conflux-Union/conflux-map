@@ -132,16 +132,24 @@ public final class RegionCacheService {
         requireLiveCache();
         final RegionDiskCache cache = current;
         final MapWorld live = mapWorlds.current();
-        final CompletableFuture<Void> flush = cache != null && live != null
-            && live.session().world().equals(world)
-            ? runOn(executors.io(), () -> {
-                try {
-                    cache.flushForSnapshot(live);
-                } catch (final IOException e) {
-                    throw new CompletionException(e);
-                }
-            })
-            : CompletableFuture.completedFuture(null);
+        final CompletableFuture<Void> flush;
+        if (live != null && live.session().world().equals(world)) {
+            if (cache == null || cache.token() != live.session().token()) {
+                flush = CompletableFuture.failedFuture(new CompletionException(
+                    new IOException("Session changed before region cache could flush for snapshot")
+                ));
+            } else {
+                flush = runOn(executors.io(), () -> {
+                    try {
+                        cache.flushForSnapshot(live);
+                    } catch (final IOException e) {
+                        throw new CompletionException(e);
+                    }
+                });
+            }
+        } else {
+            flush = CompletableFuture.completedFuture(null);
+        }
         return enqueueSnapshot(() -> flush.thenCompose(ignored -> submit(
             executors.snapshots(), () -> {
                 final MapSnapshots snapshots = new MapSnapshots(root, world, logger);

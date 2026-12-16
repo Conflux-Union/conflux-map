@@ -51,6 +51,24 @@ public final class ColumnStore {
         }
     }
 
+    /**
+     * Merge a disk-backfilled chunk snapshot using {@link RegionColumns#putChunkFromDisk}.
+     */
+    boolean putFromDisk(final ChunkSnapshot snapshot, final SampleSource source) {
+        lifecycle.readLock().lock();
+        try {
+            final int regionX = snapshot.chunkX >> 4;
+            final int regionZ = snapshot.chunkZ >> 4;
+            final RegionColumns region = regions.computeIfAbsent(
+                key(regionX, regionZ),
+                ignored -> new RegionColumns(regionX, regionZ)
+            );
+            return region.putChunkFromDisk(snapshot, source);
+        } finally {
+            lifecycle.readLock().unlock();
+        }
+    }
+
     /** The region backing the LOD-0 tile at (regionX, regionZ), or null if untouched. */
     public RegionColumns region(final int regionX, final int regionZ) {
         return regions.get(key(regionX, regionZ));
