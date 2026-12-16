@@ -79,6 +79,11 @@ abstract class SplitMapScreen extends ConfluxScreen {
     }
 
     @Override
+    protected void embeddedMenuHotkeyReleased(final int keyCode) {
+        mapPane.menuHotkeyReleased(keyCode);
+    }
+
+    @Override
     protected void renderAfterWidgets(
         final GuiDraw draw,
         final int mouseX,

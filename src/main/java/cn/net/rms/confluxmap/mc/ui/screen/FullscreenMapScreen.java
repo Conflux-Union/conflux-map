@@ -1546,6 +1546,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     private boolean releaseMapKey(final int key) {
+        locationMenu.hotkeyReleased(key);
         final var bindings = ConfluxMapClient.get().keybinds();
         return keyboard.release(key, action -> bindings.mapChordContains(action, key));
     }
@@ -1559,6 +1560,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private void updateKeyboard() {
         if (!MinecraftClient.getInstance().isWindowFocused()) {
             keyboard.reset();
+            locationMenu.onFocusLost();
             mapPointerPress = false;
             regionSelectPress = false;
             regionSelectDragging = false;
@@ -1776,6 +1778,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     @Override
     protected boolean embeddedMenuHotkeyPressed(final int keyCode) {
         return locationMenu.hotkeyPressed(keyCode);
+    }
+
+    @Override
+    protected void embeddedMenuHotkeyReleased(final int keyCode) {
+        locationMenu.hotkeyReleased(keyCode);
     }
 
 
