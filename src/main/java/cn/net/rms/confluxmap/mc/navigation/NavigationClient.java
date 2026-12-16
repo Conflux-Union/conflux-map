@@ -267,14 +267,14 @@ public final class NavigationClient {
             sendChat(client, Texts.translatable("confluxmap.travel.arrived", arrivedName));
             return;
         }
-        final var route = planner.from(position);
-        if (route == null) {
+        final List<RoutePlanner.Leg> path = planner.pathFrom(position);
+        if (path.isEmpty()) {
             cancel();
             sendChat(client, Texts.translatable("confluxmap.travel.unreachable"));
             return;
         }
-        activeRoute = planner.pathFrom(position);
-        final TravelNode next = route.entry();
+        activeRoute = path;
+        final TravelNode next = path.get(0).nextNode();
         nextStop = next;
         final String name = next == null ? destination.name : stopLabel(next);
         final double markerY = next == null ? destination.y
