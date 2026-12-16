@@ -185,6 +185,17 @@ public final class RegionFileCodec {
             );
         }
 
+        /** Returns a deep array copy with {@code newLastWriteEpochMs} ready for in-place chunk merges. */
+        public RegionData copy(final long newLastWriteEpochMs) {
+            return new RegionData(
+                rx, rz, newLastWriteEpochMs,
+                chunkSourceOrdinal.clone(), chunkUpdateEpochSeconds.clone(), chunkSourceRevision.clone(),
+                surfaceY.clone(), fluidDepth.clone(), kind.clone(), biomeId.clone(),
+                baseArgb.clone(), xaeroBaseArgb.clone(), biomeTint.clone(),
+                overlayArgb.clone(), xaeroOverlayArgb.clone(), light.clone()
+            );
+        }
+
         private static void requireLength(final String name, final int actual, final int expected) {
             if (actual != expected) {
                 throw new IllegalArgumentException(name + " must have " + expected + " entries, got " + actual);
