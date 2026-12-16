@@ -231,15 +231,7 @@ public final class RegionCacheService {
 
     private <T> CompletableFuture<T> enqueueSnapshot(final Supplier<CompletableFuture<T>> task) {
         synchronized (this) {
-            final CompletableFuture<T> next = snapshotTail
-                .handle((ignored, error) -> null)
-                .thenCompose(ignored -> {
-                    try {
-                        return task.get();
-                    } catch (final RuntimeException rejected) {
-                        return CompletableFuture.failedFuture(rejected);
-                    }
-                });
+            final CompletableFuture<T> next = snapshotTail.thenCompose(ignored -> task.get());
             snapshotTail = next.handle((ignored, error) -> null);
             return next;
         }

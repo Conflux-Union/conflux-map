@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Stream;
 import org.apache.logging.log4j.Logger;
 
@@ -68,7 +69,7 @@ final class MapSnapshots {
         Throwable primary = null;
         try {
             if (Files.exists(source)) {
-                copyRegionTree(source, staging);
+                copyDirectory(source, staging);
             }
             final long timestamp = nextSnapshotTimestamp(requestedTimestamp);
             AtomicFiles.moveAtomicOrPlain(staging, at(timestamp));
@@ -90,12 +91,8 @@ final class MapSnapshots {
     }
 
 
-    private void copyRegionTree(final Path source, final Path staging) throws IOException {
-        copyDirectory(source, source, staging);
-    }
-
     private void copyDirectory(
-        final Path root, final Path directory, final Path staging
+        final Path directory, final Path staging
     ) throws IOException {
         try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
             for (final Path entry : entries) {
@@ -106,19 +103,21 @@ final class MapSnapshots {
                 if (isTransientRegionName(name)) {
                     continue;
                 }
-                final Path relative = root.relativize(entry);
-                if (name.endsWith(".cfr") && relative.getNameCount() == 3) {
-                    final Path target = staging.resolve(relative);
-                    Files.createDirectories(target.getParent());
-                    synchronized (RegionFileWriter.lockFor(entry)) {
-                        if (Files.notExists(entry, LinkOption.NOFOLLOW_LINKS)) {
-                            continue;
-                        }
-                        final BasicFileAttributes attrs = Files.readAttributes(
-                            entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS
-                        );
-                        if (attrs.isRegularFile()) {
-                            Files.copy(entry, target);
+                final Path relative = source.relativize(entry);
+                if (relative.getNameCount() == 3) {
+                    if (name.endsWith(".cfr")) {
+                        final Path target = staging.resolve(relative);
+                        Files.createDirectories(target.getParent());
+                        synchronized (RegionFileWriter.lockFor(entry)) {
+                            if (Files.notExists(entry, LinkOption.NOFOLLOW_LINKS)) {
+                                continue;
+                            }
+                            final BasicFileAttributes attrs = Files.readAttributes(
+                                entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS
+                            );
+                            if (attrs.isRegularFile()) {
+                                Files.copy(entry, target);
+                            }
                         }
                     }
                     continue;
@@ -127,7 +126,7 @@ final class MapSnapshots {
                     entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS
                 );
                 if (attrs.isDirectory()) {
-                    copyDirectory(root, entry, staging);
+                    copyDirectory(entry, staging);
                 }
             }
         }
@@ -141,13 +140,7 @@ final class MapSnapshots {
         final List<Long> existing = timestampDirectories();
         long timestamp = Math.max(1L, requestedTimestamp);
         if (!existing.isEmpty()) {
-            final long newest = existing.get(existing.size() - 1);
-            if (newest >= timestamp) {
-                if (newest == Long.MAX_VALUE) {
-                    throw new IOException("snapshot timestamp space exhausted");
-                }
-                timestamp = newest + 1L;
-            }
+            timestamp = Math.max(timestamp, existing.get(existing.size() - 1));
         }
         while (Files.exists(at(timestamp))) {
             if (timestamp == Long.MAX_VALUE) {
@@ -182,8 +175,7 @@ final class MapSnapshots {
         }
         // Move first so the snapshot stops being listed atomically; cleanup of the retired copy
         // is best-effort and must not turn a completed delete into a reported failure.
-        final Path retired = Files.createTempDirectory(directory, ".deleting-");
-        Files.delete(retired);
+        final Path retired = directory.resolve(".deleting-" + UUID.randomUUID());
         AtomicFiles.moveAtomicOrPlain(target, retired);
         try {
             removeTree(retired);
