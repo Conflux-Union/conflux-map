@@ -393,7 +393,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
         final boolean showImages = ConfluxMapClient.get().waypointListMemory().options().images && supportsPrivateAttachments();
         detailsLayout = detailsSupported() ? WaypointEditLayout.detailsRows(height, showImages) : null;
         formScroll = detailsLayout == null ? 0 : Math.min(formScroll, detailsLayout.maxScroll());
-        rowLayout = detailsLayout == null ? WaypointEditLayout.rows(height, true, showImages) : detailsLayout.form(formScroll);
+        rowLayout = detailsLayout == null ? WaypointEditLayout.rows(height, showImages) : detailsLayout.form(formScroll);
         final WaypointEditLayout.Rows rows = rowLayout;
         productSlots.clear();
         hoveredProduct = null;
@@ -496,7 +496,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
         // One options row below the grid: the custom color button, then the cross-dimension
         // toggle with its Y override beside it. The Y field keeps a fixed slot (hidden while
         // the toggle is off) so flipping the toggle never reflows the form.
-        final int optionsLeft = centerX - WaypointEditLayout.optionsRowWidth(true) / 2;
+        final int optionsLeft = centerX - WaypointEditLayout.optionsRowWidth() / 2;
         addDrawableChild(Widgets.button(
             optionsLeft,
             rows.optionsY(),
