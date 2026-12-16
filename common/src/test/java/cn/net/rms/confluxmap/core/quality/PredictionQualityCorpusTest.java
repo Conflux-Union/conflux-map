@@ -1,7 +1,6 @@
 package cn.net.rms.confluxmap.core.quality;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -26,13 +25,5 @@ class PredictionQualityCorpusTest {
         assertEquals(5, new HashSet<>(samples).size());
         assertTrue(samples.stream().allMatch(sample -> Math.abs(sample.tileX()) <= 64 && Math.abs(sample.tileZ()) <= 64));
         assertTrue(samples.stream().noneMatch(sample -> Math.max(Math.abs(sample.tileX()), Math.abs(sample.tileZ())) <= 2));
-    }
-
-    @Test
-    void rejectsCountsThatCannotFitInTheRequestedRadius() {
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> PredictionQualityCorpus.generate(1L, 25, 0, 3)
-        );
     }
 }

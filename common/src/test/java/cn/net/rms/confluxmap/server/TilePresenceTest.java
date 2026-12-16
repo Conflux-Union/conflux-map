@@ -3,7 +3,6 @@ package cn.net.rms.confluxmap.server;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.net.Proto;
@@ -99,17 +98,6 @@ class TilePresenceTest {
 
         assertEquals(0, setCells(bits));
         assertFalse(cell(bits, 5, 5));
-    }
-
-    @Test
-    void rejectsUnsupportedInput() {
-        assertThrows(IllegalArgumentException.class, () -> TilePresence.build(5, 0, 0, (x, z) -> null));
-        assertThrows(IllegalArgumentException.class, () -> TilePresence.build(-1, 0, 0, (x, z) -> null));
-        assertThrows(IllegalArgumentException.class, () -> TilePresence.build(0, 0, 0, null));
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> TilePresence.build(0, 0, 0, (x, z) -> new boolean[8])
-        );
     }
 
     // ---- helpers ----

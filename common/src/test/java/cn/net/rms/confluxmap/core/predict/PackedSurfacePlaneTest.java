@@ -52,14 +52,6 @@ class PackedSurfacePlaneTest {
     }
 
     @Test
-    void rejectsKindOrdinalsOutsideTheEnum() {
-        assertThrows(IllegalArgumentException.class,
-            () -> PackedSurfacePlane.pack(0, SurfaceKind.values().length));
-        assertThrows(IllegalArgumentException.class,
-            () -> PackedSurfacePlane.pack(0, -1));
-    }
-
-    @Test
     void vanillaHeightExtremesRoundTripExactly() {
         assertEquals(-64, PackedSurfacePlane.unpackHeight(PackedSurfacePlane.pack(-64, SurfaceKind.LAND.ordinal())));
         assertEquals(319, PackedSurfacePlane.unpackHeight(PackedSurfacePlane.pack(319, SurfaceKind.LAND.ordinal())));

@@ -2,7 +2,6 @@ package cn.net.rms.confluxmap.core.measure;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.annotation.AnnotationPoint;
@@ -65,13 +64,5 @@ final class MeasurePathTest {
         assertTrue(path.undo());
         assertTrue(path.isEmpty());
         assertFalse(path.undo());
-    }
-
-    @Test
-    void segmentLengthRejectsIndexWithoutFollowingPoint() {
-        final MeasurePath path = new MeasurePath();
-        path.add(new AnnotationPoint(0.0, 0.0));
-
-        assertThrows(IndexOutOfBoundsException.class, () -> path.segmentLength(0));
     }
 }

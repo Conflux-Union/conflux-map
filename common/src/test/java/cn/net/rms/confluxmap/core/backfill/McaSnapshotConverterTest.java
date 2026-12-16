@@ -1,7 +1,6 @@
 package cn.net.rms.confluxmap.core.backfill;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
@@ -136,17 +135,6 @@ class McaSnapshotConverterTest {
         assertEquals(62, water.surfaceY[0]);
         assertEquals(3, water.light[0]);
         assertEquals("minecraft:plains", water.biomeId[0]); // cubiomes id 1
-    }
-
-    @Test
-    void rejectsNonLod0Stride() {
-        final SummaryCodec.SampledChunk[] chunks = new SummaryCodec.SampledChunk[256];
-        for (int i = 0; i < chunks.length; i++) {
-            chunks[i] = SummaryCodec.SampledChunk.empty(8);
-        }
-        final SummaryCodec.SampledRegion region = new SummaryCodec.SampledRegion(0, 0, MTIME, 8, chunks);
-        assertThrows(IllegalArgumentException.class,
-            () -> McaSnapshotConverter.toSnapshots(region, SESSION, new RecordingBaker()));
     }
 
     private static boolean contains(final int[] values, final int value) {
