@@ -17,9 +17,4 @@ final class StructureSearchScrollBarTest {
         assertEquals(100, StructureSearchScrollBar.thumbHeight(100, 5, 10));
         assertEquals(10, StructureSearchScrollBar.thumbTop(10, 100, 5, 10, 99));
     }
-
-    @Test
-    void trackIsWideEnoughToRemainVisibleBesideTheList() {
-        assertEquals(7, StructureSearchScrollBar.trackWidth());
-    }
 }

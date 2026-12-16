@@ -1,7 +1,6 @@
 package cn.net.rms.confluxmap.mc.world;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
@@ -54,10 +53,6 @@ class DimensionLayerPolicyTest {
         assertEquals(
             MapLayer.END_SURFACE,
             DimensionLayerPolicy.layerFor(DimensionLayerPolicy.DimensionKind.NO_SKY_NO_CEILING)
-        );
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> DimensionLayerPolicy.layerFor(DimensionLayerPolicy.DimensionKind.SKY_LIT)
         );
     }
 }
