@@ -270,6 +270,47 @@ class ProgressiveRegionPatchTest {
         assertTrue(patch.response(0L, 3L).mode() == Proto.PATCH_MODE_PARTIAL);
     }
 
+    @Test
+    void completedPatchServesNinthAndLaterDistinctRevisionsWithoutStickingOnPartial(
+        @TempDir final Path tempDir
+    ) {
+        final ChunkSummarizer summarizer = new ChunkSummarizer(new RegistryMapColors());
+        final ProgressiveRegionPatch patch = new ProgressiveRegionPatch(
+            "minecraft:overworld",
+            tempDir,
+            new SummaryDiskCache(tempDir),
+            new LiveChunkSummaryTracker(new ServerConfig(), summarizer, (dimension, x, z) -> { }),
+            summarizer,
+            new PatchBuilder(),
+            Runnable::run,
+            0,
+            0,
+            0,
+            ignored -> PatchBuilder.PreparedBaseline.absoluteOnly(),
+            ignored -> null,
+            1L
+        );
+
+        patch.tick(2_048, Long.MAX_VALUE, () -> 0L);
+        patch.tick(2_048, Long.MAX_VALUE, () -> 0L);
+        assertTrue(patch.complete());
+
+        final ProgressiveRegionPatch.Response full = patch.response(Long.MIN_VALUE, 2L);
+        assertEquals(Proto.PATCH_MODE_ABSOLUTE, full.mode());
+
+        for (long rev = 1L; rev <= 12L; rev++) {
+            final ProgressiveRegionPatch.Response resp = patch.response(rev, 10L + rev);
+            assertNotEquals(
+                Proto.PATCH_MODE_PARTIAL, resp.mode(),
+                "distinct sinceRevision #" + rev + " must not stay stuck on PARTIAL"
+            );
+        }
+        final ProgressiveRegionPatch.Response unchanged = patch.response(full.revision(), 100L);
+        assertEquals(Proto.PATCH_MODE_UNCHANGED, unchanged.mode());
+        assertEquals(0, unchanged.body().length);
+        assertEquals(Proto.PATCH_MODE_ABSOLUTE, patch.response(Long.MIN_VALUE, 101L).mode());
+    }
+
     private static int classifiedColumnsAfterOneColdChunk(final Path tempDir, final int lod) {
         final Path regionFile = tempDir.resolve("region").resolve("r.0.0.mca");
         try {

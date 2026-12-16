@@ -94,6 +94,20 @@ public final class PatchBuilder {
     }
 
     public record Result(int mode, long revision, byte[] presence, byte[] body, int recordCount) {
+        /**
+         * Derives the wire response for {@code sinceRevision} from one complete build without
+         * rebuilding the patch body per distinct client revision.
+         */
+        public Result forSinceRevision(final long sinceRevision) {
+            if (mode != Proto.PATCH_MODE_UNAVAILABLE
+                && mode != Proto.PATCH_MODE_PARTIAL
+                && mode != Proto.PATCH_MODE_UNCHANGED
+                && sinceRevision != Long.MIN_VALUE
+                && sinceRevision == revision) {
+                return new Result(Proto.PATCH_MODE_UNCHANGED, revision, presence, new byte[0], 0);
+            }
+            return this;
+        }
     }
 
     /** Builds a residual or absolute patch from a tile-wide summary grid. */

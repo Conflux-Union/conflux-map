@@ -186,4 +186,36 @@ class ChunkLoadStateClientTest {
         assertTrue(client.reportViewport(DimensionId.OVERWORLD, 0, 15, 0, 15));
         assertEquals(3, sent.size());
     }
+
+    @Test
+    void handshakeCancelsPendingExportInsteadOfLeavingItHanging() {
+        final CompanionSession companion = new CompanionSession();
+        companion.onPolicy(new HelloPolicyS2C(
+            new HelloPolicyS2C.Flags(false, true, false, true),
+            "world",
+            "1.17.1",
+            new HelloPolicyS2C.Budgets(65_536, 8, 300, 2),
+            List.of(new HelloPolicyS2C.DimDescriptor(
+                "minecraft:overworld", "overworld", true, false, 0L, WorldPreset.DEFAULT
+            ))
+        ));
+        final List<Message> sent = new ArrayList<>();
+        final ChunkLoadStateClient client = new ChunkLoadStateClient(companion, message -> {
+            sent.add(message);
+            return 1;
+        });
+        final TileKey tile = new TileKey(
+            new WorldIdentity("server", "world"), DimensionId.OVERWORLD,
+            MapLayer.SURFACE.cacheId(), 0, 0, 0
+        );
+
+        final var page = client.requestExportTile(tile);
+        assertFalse(page.isDone());
+
+        client.onHandshake();
+
+        assertTrue(page.isCompletedExceptionally(), "onHandshake must cancel pending export instead of hanging 30s");
+        assertTrue(client.reportViewport(DimensionId.OVERWORLD, 0, 15, 0, 15),
+            "viewport reporting must not stay blocked by a stale export after handshake");
+    }
 }

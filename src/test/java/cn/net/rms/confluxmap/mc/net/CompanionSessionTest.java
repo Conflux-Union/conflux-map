@@ -248,6 +248,38 @@ class CompanionSessionTest {
     }
 
     @Test
+    void lateHandshakeAfterTimeoutStillAppliesSelectionViewDistanceAndInstanceIdAndFreezesOnceActive() {
+        final CompanionSession session = new CompanionSession();
+        session.onHelloSent();
+        for (int i = 0; i < CompanionSession.TIMEOUT_TICKS; i++) {
+            session.tick();
+        }
+        assertEquals(CompanionSession.State.NO_COMPANION, session.state());
+
+        // Late handshake burst arrives after the 100-tick timeout.
+        session.onServerInstance(new ServerInstanceS2C(SURVIVAL_INSTANCE));
+        session.onServerViewDistance(new ServerViewDistanceS2C(14));
+        session.onSelection(compatibility(MapCompatibilityS2C.MODE_RESIDUAL));
+        session.onPolicy(policyWithCorrections(true));
+
+        assertEquals(CompanionSession.State.ACTIVE, session.state());
+        assertEquals(MapSyncCompatibility.ClientMode.OPTIMAL_RESIDUAL, session.mapSyncMode());
+        assertEquals(14, session.serverViewDistance());
+        assertEquals(SURVIVAL_INSTANCE, session.companionInstanceId());
+        assertEquals(
+            WorldIdentity.companionMultiplayer("example.net", SURVIVAL_INSTANCE, SHARED_WORLD),
+            session.resolveWorldIdentity("example.net").orElseThrow()
+        );
+
+        // Once ACTIVE, stray pre-policy handshake frames cannot overwrite instance id or view distance.
+        session.onServerInstance(new ServerInstanceS2C(MIRROR_INSTANCE));
+        session.onServerViewDistance(new ServerViewDistanceS2C(6));
+        assertEquals(SURVIVAL_INSTANCE, session.companionInstanceId());
+        assertEquals(14, session.serverViewDistance());
+        assertEquals(SHARED_WORLD, session.companionWorldId());
+    }
+
+    @Test
     void onlyAnActiveCompanionPolicyCanForbidEntityRadar() {
         final CompanionSession session = new CompanionSession();
         assertTrue(session.entityRadarAllowed());
