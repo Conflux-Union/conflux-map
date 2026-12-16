@@ -255,6 +255,36 @@ class TilePyramidTest {
     }
 
     @Test
+    void refreshWaitsForRunningComposeBeforeStartingOnAFreeWorker() throws Exception {
+        final Harness h = new Harness(2);
+        final CountDownLatch hold = new CountDownLatch(1);
+        try {
+            final TileKey a = key(0, 0, 0);
+            h.source.serve(a);
+            h.source.hold(a, hold);
+            h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
+            assertTrue(h.source.awaitAdmitted(1, 5000));
+
+            final TileNode node = h.pyramid.node(a);
+            h.pyramid.markStale(a);
+            h.scheduler.queueRefresh(node);
+            // A second worker and upload slots are free, but the running compose still owns the node.
+            h.scheduler.onUploadDrained();
+            h.executors.tiles().submit(() -> { }).get(5, TimeUnit.SECONDS);
+            assertEquals(TileNode.Work.QUEUED, node.work);
+            assertEquals(1, h.source.admittedCount());
+
+            hold.countDown();
+            assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
+            assertEquals(2, h.source.admittedCount());
+            assertTrue(h.pyramid.current(a));
+        } finally {
+            hold.countDown();
+            h.shutdown();
+        }
+    }
+
+    @Test
     void aRefreshBlockedByTheLastUploadCanStillBeCancelled() throws Exception {
         final Harness h = new Harness(1);
         final CountDownLatch hold = new CountDownLatch(1);
