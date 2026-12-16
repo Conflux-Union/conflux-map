@@ -161,20 +161,6 @@ public final class SummaryCodec {
     }
 
     /**
-     * One region's chunk-generation flags, read without inflating the column body.
-     *
-     * @param maxRevision highest revision among generated chunks, 0 when the region has none
-     */
-    public record Generated(int rx, int rz, long sourceMcaMtimeMs, boolean[] flags, long maxRevision) {
-        public Generated {
-            if (flags == null || flags.length != CHUNKS) {
-                throw new IllegalArgumentException("summary region must contain 256 chunk flags");
-            }
-            flags = flags.clone();
-        }
-    }
-
-    /**
      * The centered source columns that one output LOD can actually publish from a chunk.
      * A stride of 16 carries one column; a stride of 8 carries four.
      */
@@ -414,23 +400,6 @@ public final class SummaryCodec {
             }
         }
         return new SampledChunk(true, chunk.revision(), sampleStride, sampled);
-    }
-
-    /**
-     * Reads only the chunk-generation flags, leaving the deflated column body untouched.
-     *
-     * <p>A coarse presence bitmap needs nothing else, and one LOD-4 prediction tile spans 256
-     * regions: decoding their columns would allocate ~16 million records to produce 32 bytes.
-     */
-    public static Generated decodeGenerated(final InputStream source) throws IOException, ProtoException {
-        final Header header = readHeader(new DataInputStream(source));
-        long maxRevision = 0L;
-        for (int i = 0; i < CHUNKS; i++) {
-            if (header.generated()[i]) {
-                maxRevision = Math.max(maxRevision, header.revisions()[i]);
-            }
-        }
-        return new Generated(header.rx(), header.rz(), header.mtime(), header.generated(), maxRevision);
     }
 
     private static Column decodeColumn(
