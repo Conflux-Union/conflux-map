@@ -426,11 +426,6 @@ public final class OverworldStages {
         }
     }
 
-    /** Allocates the grid the staged overworld path composes into, supersampling identical to {@link LodSampling#sample}. */
-    static BaselineGrid newOverworldGrid(final int lod, final int tileOriginX, final int tileOriginZ) {
-        return new BaselineGrid(lod, tileOriginX, tileOriginZ, LodSampling.BIOME_SUB_PER_AXIS[lod]);
-    }
-
     /**
      * Fills {@code out} (dense {@code width}x{@code height} window layout) with the bilinear
      * reconstruction of {@link #solveOverviewLattice}'s anchors. Every odd pixel gets its

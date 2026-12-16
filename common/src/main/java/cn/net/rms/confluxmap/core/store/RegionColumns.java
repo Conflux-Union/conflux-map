@@ -128,17 +128,6 @@ public final class RegionColumns {
         return chunkSourceRevision[chunkLocalZ * CHUNKS + chunkLocalX];
     }
 
-    /** Count of chunks whose source priority is at least {@code min}. */
-    public synchronized int countChunksAtLeast(final SampleSource min) {
-        int n = 0;
-        for (final byte b : chunkSource) {
-            if (SampleSource.byOrdinal(b).priority() >= min.priority()) {
-                n++;
-            }
-        }
-        return n;
-    }
-
     /**
      * Copy {@code rows} consecutive column rows starting at {@code startRow}
      * into caller-owned arrays, all of length {@code rows * 256}. Used by tile
