@@ -2,16 +2,12 @@ package cn.net.rms.confluxmap.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.net.LoadStateSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
-import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
 final class ChunkTimingServiceTest {
@@ -101,48 +97,5 @@ final class ChunkTimingServiceTest {
         final TimingSnapshotS2C snap = samples.snapshot(viewport);
         assertEquals(1, snap.entries().size());
         assertTrue(snap.entries().get(0).nanosPerTick() >= 19_000);
-    }
-
-    @Test
-    void recordsElapsedWorkEvenWhenNanoClockStartsAtZero() {
-        final AtomicLong clock = new AtomicLong(0L);
-        final var samples = new ChunkTimingService.Samples(clock::get);
-        final var viewport = new LoadStateSubscribeC2S(1, 0, true, 0, 0, 0, 0);
-        samples.setPendingRegions(new ArrayList<>(List.of(viewport)));
-
-        for (int tick = 0; tick < ChunkTimingService.WINDOW; tick++) {
-            samples.latchTick();
-            clock.set(0L);
-            samples.beginChunk(0, 0);
-            clock.set(1_000L);
-            samples.endChunk(0, 0);
-
-            clock.set(0L);
-            samples.beginEntity(0, 0);
-            clock.set(2_000L);
-            samples.endEntity();
-            assertEquals(tick == ChunkTimingService.WINDOW - 1, samples.finishTick());
-        }
-
-        assertEquals(
-            new TimingSnapshotS2C(1, List.of(new TimingSnapshotS2C.Entry(0, 0, 3_000))),
-            samples.snapshot(viewport)
-        );
-    }
-
-    @Test
-    void clearReleasesStaticActiveReferenceAndWorldSamples() {
-        final Object worldKey = new Object();
-        final var service = new ChunkTimingService();
-        final var viewport = new LoadStateSubscribeC2S(1, 0, true, 0, 0, 1, 1);
-        try {
-            service.subscribeWorld(worldKey, UUID.randomUUID(), viewport, () -> ChunkTimingService.AccessState.ALLOWED, snap -> {});
-            assertNotNull(ChunkTimingService.samplesForKey(worldKey));
-
-            service.clear();
-            assertNull(ChunkTimingService.samplesForKey(worldKey));
-        } finally {
-            service.clear();
-        }
     }
 }

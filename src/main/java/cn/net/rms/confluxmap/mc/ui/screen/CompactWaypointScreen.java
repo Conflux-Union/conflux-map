@@ -164,10 +164,10 @@ final class CompactWaypointScreen extends WaypointTabScreen {
         if (!shared) addDrawableChild(Widgets.button(chrome.left() + chrome.createWidth() + 4, height - 24, chrome.createWidth(), 20,
             Texts.translatable("confluxmap.screen.waypoints.import_open"), b -> {
                 var store = app.waypointService().current(); if (store != null && store.persistenceWritable())
-                    MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new WaypointImportScreen(this, store));
+                    MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointImportScreen(this, store));
             }));
         addDrawableChild(Widgets.button(chrome.settingsX(), chrome.settingsY(), chrome.settingsWidth(), 20,
-            Texts.translatable("confluxmap.enhancements.settings"), b -> MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, ConfigScreen.waypointEnhancements(this))));
+            Texts.translatable("confluxmap.enhancements.settings"), b -> MinecraftAccess.setScreen(MinecraftClient.getInstance(), ConfigScreen.waypointEnhancements(this))));
         addDrawableChild(Widgets.button(chrome.right() - 80, height - 24, 80, 20,
             Texts.translatable("confluxmap.screen.waypoint.done"), b -> onClose()));
         localRevision = model(false).stateVersion(); publicRevision = model(true).stateVersion(); lastDimension = current;
@@ -199,7 +199,7 @@ final class CompactWaypointScreen extends WaypointTabScreen {
         boolean source = (filterGroup == null ? shared : filterShared) && app.sharedWaypoints().availability().enabled();
         if (!model(source).canCreateWaypoint().granted()) return;
         var p = app.gameBridge().player(); double x = p.map(v -> v.x()).orElse(0.0), y = p.map(v -> v.y()).orElse(64.0), z = p.map(v -> v.z()).orElse(0.0);
-        MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, source ? WaypointEditScreen.forPublicCreate(this, app.gameBridge().session().dimension(), x, y, z) : WaypointEditScreen.forCreate(this, app.gameBridge().session().dimension(), x, y, z, filterGroup == null ? GroupRef.UNGROUPED_KEY : filterGroup));
+        MinecraftAccess.setScreen(MinecraftClient.getInstance(), source ? WaypointEditScreen.forPublicCreate(this, app.gameBridge().session().dimension(), x, y, z) : WaypointEditScreen.forCreate(this, app.gameBridge().session().dimension(), x, y, z, filterGroup == null ? GroupRef.UNGROUPED_KEY : filterGroup));
     }
     private void moveSelection() {
         if (groups.isEmpty() || !valid()) return;
@@ -213,7 +213,7 @@ final class CompactWaypointScreen extends WaypointTabScreen {
         if (isClosing() || MinecraftAccess.screen(MinecraftClient.getInstance()) != this) return;
         if (!valid()) { requestClose(null); return; }
         if (!options.compact) {
-            MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, layoutAfterSettings()); return;
+            MinecraftAccess.setScreen(MinecraftClient.getInstance(), layoutAfterSettings()); return;
         }
         Widgets.tick(search);
         if (!query.equals(search.getText())) { query = search.getText(); reset(); }
@@ -349,7 +349,7 @@ final class CompactWaypointScreen extends WaypointTabScreen {
         action(3, "locate", true, () -> { Entry live = resolve(key); if (live != null) MinecraftAccess.setScreen(MinecraftClient.getInstance(), FullscreenMapScreen.focusedOnWaypoint(live.row.dimensionId(), live.row.x(), live.row.z())); });
         action(4, "teleport", teleportAllowed(entry), () -> teleport(key));
         if (options.images) action(5, 1, WaypointImagesScreen.label("title"), true,
-            () -> MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new WaypointImagesScreen(this, key, () -> resolve(key) != null)));
+            () -> MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointImagesScreen(this, key, () -> resolve(key) != null)));
         action(6, "share", true, () -> share(key));
         Waypoint local = entry.shared ? null : local(entry.row.id());
         boolean publish = options.quickPublish && local != null && app.sharedWaypoints().canCreate() && !app.sharedWaypoints().isLocationShared(local) && !app.sharedWaypoints().isCreatePending(local);
@@ -367,7 +367,7 @@ final class CompactWaypointScreen extends WaypointTabScreen {
                     final var client = MinecraftClient.getInstance();
                     if (MinecraftAccess.screen(client) != this || resolve(key) == null) return;
                     if (failure != null || !photos.isEmpty()) {
-                        MapChildLifecycle.openChild(client, this, new WaypointShareConfirmScreen(
+                        MinecraftAccess.setScreen(client, new WaypointShareConfirmScreen(
                             this, waypoint, WaypointShareConfirmScreen.Target.PUBLIC
                         ));
                     } else {
@@ -405,12 +405,12 @@ final class CompactWaypointScreen extends WaypointTabScreen {
     private void edit(WaypointMediaService.Key key) {
         Entry entry = resolve(key); if (entry == null || !model(entry.shared).canEditWaypoint(entry.row).granted()) return;
         Screen screen = entry.shared ? WaypointEditScreen.forPublicEdit(this, entry.row) : local(key.waypoint()) == null ? null : WaypointEditScreen.forEdit(this, local(key.waypoint()));
-        if (screen != null) MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, screen);
+        if (screen != null) MinecraftAccess.setScreen(MinecraftClient.getInstance(), screen);
     }
     private void share(WaypointMediaService.Key key) {
         Entry entry = resolve(key); if (entry == null) return;
-        if (entry.shared) MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, WaypointShareConfirmScreen.forSharedWaypoint(this, entry.row));
-        else { Waypoint waypoint = local(key.waypoint()); if (waypoint != null) MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new WaypointShareConfirmScreen(this, waypoint, WaypointShareConfirmScreen.Target.CHAT)); }
+        if (entry.shared) MinecraftAccess.setScreen(MinecraftClient.getInstance(), WaypointShareConfirmScreen.forSharedWaypoint(this, entry.row));
+        else { Waypoint waypoint = local(key.waypoint()); if (waypoint != null) MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointShareConfirmScreen(this, waypoint, WaypointShareConfirmScreen.Target.CHAT)); }
     }
     private boolean teleportAllowed(Entry entry) { return TeleportCommandAccess.evaluate(MinecraftClient.getInstance(), app.config().teleportCommand, app.gameBridge().session(), world, entry.row.dimensionId(), true).available(); }
     private void teleport(WaypointMediaService.Key key) { Entry entry = resolve(key); if (entry != null && teleportAllowed(entry)) app.groundTeleportService().teleportExact(entry.row.x(), entry.row.y(), entry.row.z(), entry.row.dimensionId(), world); }

@@ -138,7 +138,7 @@ public final class ServerAliasScreen extends ConfluxScreen {
 
     private void openAddressEditor() {
         clearMessage();
-        MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new ServerAliasAddScreen(
+        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new ServerAliasAddScreen(
             this, this::addAddress
         ));
     }

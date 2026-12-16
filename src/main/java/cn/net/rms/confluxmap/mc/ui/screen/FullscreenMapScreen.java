@@ -639,7 +639,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     private void openCoordinateJump() {
         coordinateJump = new MapCoordinateJumpScreen(this);
-        openChildScreen(coordinateJump);
+        MinecraftAccess.setScreen(MinecraftClient.getInstance(), coordinateJump);
     }
 
     void renderCoordinateJumpBackdrop(final GuiDraw draw, final int width, final int height, final float tickDelta) {

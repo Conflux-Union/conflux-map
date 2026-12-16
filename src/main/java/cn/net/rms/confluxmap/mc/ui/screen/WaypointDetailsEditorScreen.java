@@ -65,7 +65,7 @@ final class WaypointDetailsEditorScreen extends ConfluxScreen {
         final int w = formWidth();
         if (cn.net.rms.confluxmap.ConfluxMapClient.get().waypointListMemory().options().images) addDrawableChild(Widgets.button(x + w - 80, 8, 80, 20, WaypointImagesScreen.label("title"), button -> {
             note = noteField.getText();
-            MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new WaypointImagesScreen(this, mediaKey, validSession));
+            MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointImagesScreen(this, mediaKey, validSession));
         })).active = mediaKey != null;
         noteField = new TextFieldWidget(this.textRenderer, x, 44, w, 20, label("note"));
         noteField.setMaxLength(WaypointMetadata.NOTE_LIMIT);
@@ -87,7 +87,7 @@ final class WaypointDetailsEditorScreen extends ConfluxScreen {
         final boolean resource = tags.contains(WaypointTag.RESOURCE.id());
         addDrawableChild(Widgets.button(x, 130, w, 20, label("add_product"), button -> {
             note = noteField.getText();
-            MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, WaypointIconPickerScreen.forResources(this, item -> {
+            MinecraftAccess.setScreen(MinecraftClient.getInstance(), WaypointIconPickerScreen.forResources(this, item -> {
                 if (validSession.getAsBoolean()) {
                     products.add(item);
                 }

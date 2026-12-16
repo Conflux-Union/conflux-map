@@ -2,7 +2,6 @@ package cn.net.rms.confluxmap.mc.input;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.compat.Keys;
-import cn.net.rms.confluxmap.mc.ui.screen.MapChildLifecycle;
 import cn.net.rms.confluxmap.compat.MinecraftAccess;
 import cn.net.rms.confluxmap.compat.Texts;
 import com.google.gson.Gson;
@@ -30,7 +29,6 @@ import java.util.List;
 import java.util.Objects;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.option.KeyBinding;
 
 /** Loaded only after Fabric Loader confirms that MaliLib is present. */
@@ -170,11 +168,7 @@ final class MaliLibKeybindBackend implements IKeybindProvider, IConfigHandler {
     }
 
     void openHotkeyScreen() {
-        openHotkeyScreen(null);
-    }
-
-    void openHotkeyScreen(final Screen parent) {
-        MapChildLifecycle.openChild(MinecraftClient.getInstance(), parent, createHotkeyScreen());
+        MinecraftAccess.setScreen(MinecraftClient.getInstance(), createHotkeyScreen());
     }
 
     private MaliLibHotkeyScreen createHotkeyScreen() {

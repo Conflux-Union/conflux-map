@@ -160,7 +160,7 @@ final class TravelNodeListScreen extends WaypointTabScreen {
                 MinecraftClient.getInstance().world, player.blockX(), player.blockY(), player.blockZ()
             );
             final int y = portalY != null ? portalY : player.blockY();
-            MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new TravelNodeEditScreen(
+            MinecraftAccess.setScreen(MinecraftClient.getInstance(), new TravelNodeEditScreen(
                 this,
                 new TravelNode(
                     UUID.randomUUID(),
@@ -178,7 +178,7 @@ final class TravelNodeListScreen extends WaypointTabScreen {
     private void addRowActions(final TravelNode node, final int y) {
         addDrawableChild(Widgets.button(actions.x(0), y, actions.width(0), 20,
             Texts.translatable("confluxmap.screen.waypoints.edit"), button ->
-                MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new TravelNodeEditScreen(this, node))));
+                MinecraftAccess.setScreen(MinecraftClient.getInstance(), new TravelNodeEditScreen(this, node))));
         addDrawableChild(Widgets.button(actions.x(1), y, actions.width(1), 20, Texts.translatable(
             node == deleting ? "confluxmap.screen.waypoints.confirm" : "confluxmap.screen.waypoints.delete"
         ), button -> {

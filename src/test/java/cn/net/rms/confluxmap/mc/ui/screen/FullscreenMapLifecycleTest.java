@@ -36,7 +36,6 @@ final class FullscreenMapLifecycleTest {
         MapChildLifecycle.prepareChild(map, settings);
         MapChildLifecycle.screenChanged(settings);
         MapChildLifecycle.validateScreen(settings);
-        MapChildLifecycle.prepareChild(settings, keybinds);
         MapChildLifecycle.screenChanged(keybinds);
         MapChildLifecycle.validateScreen(keybinds);
         MapChildLifecycle.screenChanged(settings);
@@ -46,38 +45,6 @@ final class FullscreenMapLifecycleTest {
         MapChildLifecycle.validateScreen(map);
 
         assertEquals(0, released.get(), "normal nested returns must not release archive state");
-    }
-
-    @Test
-    void unmarkedScreenSwitchReleasesMapImmediately() throws Exception {
-        final Screen map = screen();
-        final Screen child = screen();
-        final Screen unmarked = screen();
-        final AtomicInteger released = new AtomicInteger();
-        MapChildLifecycle.mapShown(map, released::incrementAndGet);
-        MapChildLifecycle.prepareChild(map, child);
-        MapChildLifecycle.screenChanged(child);
-
-        // An unrelated screen opened via MinecraftAccess.setScreen without explicit prepareChild
-        // must release the map instead of being implicitly adopted.
-        MapChildLifecycle.screenChanged(unmarked);
-        MapChildLifecycle.validateScreen(unmarked);
-
-        assertEquals(1, released.get(), "unmarked screen transition must release map once");
-    }
-
-    @Test
-    void prepareChildFromUnownedParentDoesNotAdoptTarget() throws Exception {
-        final Screen map = screen();
-        final Screen unownedParent = screen();
-        final Screen target = screen();
-        final AtomicInteger released = new AtomicInteger();
-        MapChildLifecycle.mapShown(map, released::incrementAndGet);
-
-        MapChildLifecycle.prepareChild(unownedParent, target);
-        MapChildLifecycle.screenChanged(target);
-
-        assertEquals(1, released.get(), "only the active map or its owned children may adopt descendants");
     }
 
     @Test

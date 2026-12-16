@@ -353,7 +353,7 @@ final class ConfigRows {
                 y = addActionRow(
                     y,
                     "confluxmap.config.minimap.position",
-                    () -> MapChildLifecycle.openChild(MinecraftClient.getInstance(), screen, new MinimapPositionScreen(screen, config, configIo))
+                    () -> MinecraftAccess.setScreen(MinecraftClient.getInstance(), new MinimapPositionScreen(screen, config, configIo))
                 );
                 y = addToggleRow(
                     y,
@@ -633,9 +633,8 @@ final class ConfigRows {
                 y = addActionRow(
                     y,
                     "confluxmap.config.radar.entity_visibility",
-                    () -> MapChildLifecycle.openChild(
+                    () -> MinecraftAccess.setScreen(
                         MinecraftClient.getInstance(),
-                        screen,
                         new RadarEntityVisibilityScreen(screen, config, configIo)
                     ),
                     radarControlsActive,
@@ -687,9 +686,8 @@ final class ConfigRows {
                 y = addActionRow(
                     y,
                     "confluxmap.config.waypoints.teleport_command",
-                    () -> MapChildLifecycle.openChild(
+                    () -> MinecraftAccess.setScreen(
                         MinecraftClient.getInstance(),
-                        screen,
                         new TeleportCommandScreen(screen, config, configIo)
                     )
                 );
@@ -798,8 +796,8 @@ final class ConfigRows {
                 y = addActionRow(
                     y,
                     "confluxmap.config.prediction.manual_seed",
-                    () -> MapChildLifecycle.openChild(
-                        MinecraftClient.getInstance(), screen, new ManualSeedScreen(screen)
+                    () -> MinecraftAccess.setScreen(
+                        MinecraftClient.getInstance(), new ManualSeedScreen(screen)
                     ),
                     screen.manualSeedAvailable,
                     screen.manualSeedAvailable ? null : "confluxmap.screen.config.prediction.seed_disabled_by_server"
@@ -905,8 +903,8 @@ final class ConfigRows {
                     y = addSectionRow(y, "confluxmap.webmap.server_unavailable");
                 }
                 if (WebMapClient.flag("review")) {
-                    y = addActionRow(y, "confluxmap.webmap.review", () -> MapChildLifecycle.openChild(
-                        MinecraftClient.getInstance(), screen, new WebMapReviewScreen(screen)));
+                    y = addActionRow(y, "confluxmap.webmap.review", () -> MinecraftAccess.setScreen(
+                        MinecraftClient.getInstance(), new WebMapReviewScreen(screen)));
                 }
                 break;
             case GENERAL:
@@ -1071,7 +1069,7 @@ final class ConfigRows {
                 clicked -> {
                     if (!WebMapClient.canEditSettings()) return;
                     if (number || !choices.isEmpty()) {
-                        MapChildLifecycle.openChild(MinecraftClient.getInstance(), screen,
+                        MinecraftAccess.setScreen(MinecraftClient.getInstance(),
                             new ServerSettingScreen(screen, key, choices));
                     } else {
                         WebMapClient.setServerSetting(key,

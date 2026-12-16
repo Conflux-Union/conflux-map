@@ -63,7 +63,7 @@ abstract class WaypointTabScreen extends ConfluxScreen {
                     if (page != Page.TRAVEL) {
                         selectSource(page == Page.PUBLIC);
                     } else if (selected != Page.TRAVEL) {
-                        MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new TravelNodeListScreen(this));
+                        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new TravelNodeListScreen(this));
                     }
                 }));
             if (page == Page.PUBLIC) {

@@ -12,7 +12,7 @@ import net.minecraft.client.gui.screen.Screen;
  * Owns the single active fullscreen-map navigation chain. Child screens remain owned until the
  * map finally releases; an external screen switch releases the map exactly once.
  */
-public final class MapChildLifecycle {
+final class MapChildLifecycle {
     private static final Set<Screen> OWNED_SCREENS =
         Collections.newSetFromMap(new WeakHashMap<>());
     private static Screen activeMap;
@@ -43,18 +43,12 @@ public final class MapChildLifecycle {
         }
     }
 
-    /** Explicitly marks a child screen as owned when opened from the active map or an owned child. */
-    public static void prepareChild(final Screen parent, final Screen child) {
+    /** Registers a child before the screen switch observer sees it. */
+    static void prepareChild(final Screen map, final Screen child) {
         install();
-        if (parent != null && child != null && isOwned(parent) && child != activeMap) {
+        if (activeMap == map) {
             OWNED_SCREENS.add(child);
         }
-    }
-
-    /** Marks {@code child} as owned by {@code parent}'s active map chain and switches to it. */
-    public static void openChild(final MinecraftClient client, final Screen parent, final Screen child) {
-        prepareChild(parent, child);
-        MinecraftAccess.setScreen(client, child);
     }
 
     /** Normal close or final external cleanup; clears ownership once the map is really gone. */
@@ -68,7 +62,24 @@ public final class MapChildLifecycle {
     }
 
     static void screenChanged(final Screen target) {
-        validateScreen(target);
+        final Runnable release;
+        if (activeMap == null) {
+            return;
+        }
+        if (target == activeMap) {
+            return;
+        }
+        if (target == null) {
+            release = clearActive();
+        } else if (target instanceof FullscreenMapScreen && target != activeMap) {
+            release = clearActive();
+        } else {
+            OWNED_SCREENS.add(target);
+            return;
+        }
+        if (release != null) {
+            release.run();
+        }
     }
 
     private static void watch(final MinecraftClient client) {
@@ -80,17 +91,13 @@ public final class MapChildLifecycle {
         if (activeMap == null) {
             return;
         }
-        if (current != null && isOwned(current)) {
+        if (current == activeMap || current != null && OWNED_SCREENS.contains(current)) {
             return;
         }
         final Runnable release = clearActive();
         if (release != null) {
             release.run();
         }
-    }
-
-    private static boolean isOwned(final Screen screen) {
-        return screen == activeMap || OWNED_SCREENS.contains(screen);
     }
 
     private static Runnable clearActive() {

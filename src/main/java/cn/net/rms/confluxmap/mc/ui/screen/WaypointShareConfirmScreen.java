@@ -186,7 +186,7 @@ public final class WaypointShareConfirmScreen extends ConfluxScreen {
             if (album != null && WebMapClient.flag("albumUpload")) {
                 addDrawableChild(Widgets.button(centerX - 104, Math.max(142, height - 77), 208, 20,
                     Texts.translatable("confluxmap.webmap.publication_photos", selectedPhotos.size()),
-                    button -> MapChildLifecycle.openChild(MinecraftClient.getInstance(), this,
+                    button -> MinecraftAccess.setScreen(MinecraftClient.getInstance(),
                         new WebMapImageScreen(this, album, selectedPhotos, chosen -> selectedPhotos = chosen))));
             }
         } else {

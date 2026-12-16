@@ -5,7 +5,6 @@ import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.compat.Ids;
 import cn.net.rms.confluxmap.core.config.ConfigIo;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
-import cn.net.rms.confluxmap.mc.ui.screen.MapChildLifecycle;
 import cn.net.rms.confluxmap.mc.world.LayerSelector;
 import java.util.EnumMap;
 import java.util.Map;
@@ -138,11 +137,11 @@ public final class Keybinds {
 
     public void openHotkeySettings(final Screen parent) {
         if (maliLibBackend != null) {
-            maliLibBackend.openHotkeyScreen(parent);
+            maliLibBackend.openHotkeyScreen();
             return;
         }
         final MinecraftClient client = MinecraftClient.getInstance();
-        MapChildLifecycle.openChild(client, parent, VanillaHotkeyScreen.create(parent, client));
+        MinecraftAccess.setScreen(client, VanillaHotkeyScreen.create(parent, client));
     }
 
     /** Executes one action programmatically; the public API routes its screen actions through here. */
