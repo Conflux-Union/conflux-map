@@ -188,7 +188,6 @@ public final class SharedWaypointStore {
     }
 
     synchronized PreparedMutation prepareCreate(final SharedWaypoint waypoint) {
-        Objects.requireNonNull(waypoint, "waypoint");
         if (byId.containsKey(waypoint.id())) {
             throw new IllegalArgumentException("duplicate shared waypoint id " + waypoint.id());
         }
@@ -208,7 +207,6 @@ public final class SharedWaypointStore {
     }
 
     synchronized PreparedMutation prepareDelete(final UUID id) {
-        Objects.requireNonNull(id, "id");
         if (!byId.containsKey(id)) {
             throw new IllegalArgumentException("shared waypoint does not exist: " + id);
         }
@@ -221,7 +219,6 @@ public final class SharedWaypointStore {
     }
 
     synchronized PreparedMutation prepareUpdate(final SharedWaypoint waypoint) {
-        Objects.requireNonNull(waypoint, "waypoint");
         if (!byId.containsKey(waypoint.id())) {
             throw new IllegalArgumentException("shared waypoint does not exist: " + waypoint.id());
         }
@@ -250,7 +247,6 @@ public final class SharedWaypointStore {
     }
 
     synchronized PreparedMutation prepareGroupCreate(final SharedWaypointGroup group) {
-        Objects.requireNonNull(group, "group");
         if (groupsById.containsKey(group.id())) {
             throw new IllegalArgumentException("duplicate shared waypoint group id " + group.id());
         }
@@ -266,7 +262,6 @@ public final class SharedWaypointStore {
     }
 
     synchronized PreparedMutation prepareGroupUpdate(final SharedWaypointGroup group) {
-        Objects.requireNonNull(group, "group");
         if (!groupsById.containsKey(group.id())) {
             throw new IllegalArgumentException("shared waypoint group does not exist: " + group.id());
         }
@@ -283,7 +278,6 @@ public final class SharedWaypointStore {
 
     /** Deleting a group keeps its member waypoints and clears their group reference. */
     synchronized PreparedMutation prepareGroupDelete(final UUID id) {
-        Objects.requireNonNull(id, "id");
         if (!groupsById.containsKey(id)) {
             throw new IllegalArgumentException("shared waypoint group does not exist: " + id);
         }
@@ -311,7 +305,6 @@ public final class SharedWaypointStore {
      * once and reference a known group (or none).
      */
     synchronized PreparedMutation prepareMoveBatch(final List<SharedWaypoint> updated) {
-        Objects.requireNonNull(updated, "updated");
         if (updated.isEmpty() || updated.size() > SharedWaypointProto.MAX_BATCH_MOVE_ENTRIES) {
             throw new IllegalArgumentException("batch move size outside supported range");
         }
@@ -342,7 +335,6 @@ public final class SharedWaypointStore {
     }
 
     synchronized void commit(final PreparedMutation mutation) {
-        Objects.requireNonNull(mutation, "mutation");
         if (revision != mutation.baseRevision) {
             throw new IllegalStateException("prepared shared-waypoint mutation is stale");
         }
@@ -370,14 +362,12 @@ public final class SharedWaypointStore {
     }
 
     private static void requireWaypointRevision(final SharedWaypoint waypoint, final long globalRevision) {
-        Objects.requireNonNull(waypoint, "waypoint");
         if (waypoint.revision() < 1 || waypoint.revision() > globalRevision) {
             throw new IllegalArgumentException("waypoint revision is outside the global revision");
         }
     }
 
     private static void requireGroupRevision(final SharedWaypointGroup group, final long globalRevision) {
-        Objects.requireNonNull(group, "group");
         if (group.revision() < 1 || group.revision() > globalRevision) {
             throw new IllegalArgumentException("group revision is outside the global revision");
         }
