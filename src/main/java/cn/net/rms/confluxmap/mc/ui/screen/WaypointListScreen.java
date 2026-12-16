@@ -379,7 +379,7 @@ public final class WaypointListScreen extends WaypointTabScreen {
         if (isClosing() || MinecraftAccess.screen(MinecraftClient.getInstance()) != this) return;
         if (!browsingWorld.equals(gameBridge.session().world())) { requestClose(null); return; }
         if (ConfluxMapClient.get().waypointListMemory().options().compact) {
-            MinecraftAccess.setScreen(MinecraftClient.getInstance(), new CompactWaypointScreen(this, parent, browsingState()));
+            MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new CompactWaypointScreen(this, parent, browsingState()));
             return;
         }
         Widgets.tick(searchField);
@@ -783,7 +783,7 @@ public final class WaypointListScreen extends WaypointTabScreen {
         final WaypointListChrome chrome = WaypointListChrome.create(width, height, tab == Tab.PUBLIC);
         addDrawableChild(Widgets.button(chrome.settingsX(), chrome.settingsY(), chrome.settingsWidth(), 20,
             Texts.translatable("confluxmap.enhancements.settings"), button ->
-                MinecraftAccess.setScreen(MinecraftClient.getInstance(), ConfigScreen.waypointEnhancements(this))));
+                MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, ConfigScreen.waypointEnhancements(this))));
         addDrawableChild(Widgets.button(
             contentRight() - 80,
             height - 24,
@@ -1232,7 +1232,7 @@ public final class WaypointListScreen extends WaypointTabScreen {
     }
 
     private void openGroupNamingScreen(final GroupRef existingGroup) {
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointGroupNamingScreen(
+        MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new WaypointGroupNamingScreen(
             this,
             activeModel(),
             this::batchMoveReady,
@@ -1253,7 +1253,7 @@ public final class WaypointListScreen extends WaypointTabScreen {
         if (group == null || !groupDropdownActionActive(2)) {
             return;
         }
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointGroupDeleteConfirmScreen(
+        MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new WaypointGroupDeleteConfirmScreen(
             this,
             activeModel(),
             this::batchMoveReady,
@@ -1464,7 +1464,7 @@ public final class WaypointListScreen extends WaypointTabScreen {
         final double y = Math.floor(viewpoint.map(PlayerView::y).orElse(64.0));
         final double z = Math.floor(viewpoint.map(PlayerView::z).orElse(0.0));
         final GroupRef filter = groupFilter();
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(),
+        MapChildLifecycle.openChild(MinecraftClient.getInstance(), this,
             tab == Tab.PUBLIC
                 ? WaypointEditScreen.forPublicCreate(this, dimension, x, y, z)
                 : WaypointEditScreen.forCreate(
@@ -1479,8 +1479,8 @@ public final class WaypointListScreen extends WaypointTabScreen {
             return;
         }
         if (tab == Tab.PUBLIC) {
-            MinecraftAccess.setScreen(
-                MinecraftClient.getInstance(), WaypointEditScreen.forPublicEdit(this, row)
+            MapChildLifecycle.openChild(
+                MinecraftClient.getInstance(), this, WaypointEditScreen.forPublicEdit(this, row)
             );
             return;
         }
@@ -1488,7 +1488,7 @@ public final class WaypointListScreen extends WaypointTabScreen {
         // cross-dimension Y override are fields the unified row does not carry.
         final Waypoint waypoint = findLocalWaypoint(row.id());
         if (waypoint != null) {
-            MinecraftAccess.setScreen(MinecraftClient.getInstance(), WaypointEditScreen.forEdit(this, waypoint));
+            MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, WaypointEditScreen.forEdit(this, waypoint));
         }
     }
 
@@ -1497,7 +1497,7 @@ public final class WaypointListScreen extends WaypointTabScreen {
         if (store == null || !store.persistenceWritable()) {
             return;
         }
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointImportScreen(this, store));
+        MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new WaypointImportScreen(this, store));
     }
 
     private void openShare(final WaypointRow row) {
@@ -1505,8 +1505,9 @@ public final class WaypointListScreen extends WaypointTabScreen {
             return;
         }
         if (tab == Tab.PUBLIC) {
-            MinecraftAccess.setScreen(
+            MapChildLifecycle.openChild(
                 MinecraftClient.getInstance(),
+                this,
                 WaypointShareConfirmScreen.forSharedWaypoint(this, row)
             );
             return;
@@ -1518,7 +1519,7 @@ public final class WaypointListScreen extends WaypointTabScreen {
         if (waypoint == null) {
             return;
         }
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new WaypointShareConfirmScreen(
+        MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new WaypointShareConfirmScreen(
             this, waypoint, WaypointShareConfirmScreen.Target.CHAT
         ));
     }

@@ -299,15 +299,17 @@ final class StructureSearchScreen extends SplitMapScreen {
             config.predictionShowStructures = true;
             saveConfig();
         }
-        MinecraftAccess.setScreen(
+        MapChildLifecycle.openChild(
             MinecraftClient.getInstance(),
+            this,
             new StructureCandidateScreen(this, parent, structures, dimension, type)
         );
     }
 
     private void locate(final Identifier biome) {
-        MinecraftAccess.setScreen(
+        MapChildLifecycle.openChild(
             MinecraftClient.getInstance(),
+            this,
             new BiomeCandidateScreen(this, parent, dimension, biome)
         );
     }

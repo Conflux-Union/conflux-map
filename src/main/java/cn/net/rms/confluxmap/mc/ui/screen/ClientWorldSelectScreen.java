@@ -223,8 +223,8 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
             footerButtonWidth,
             20,
             Texts.translatable("confluxmap.screen.client_world.aliases"),
-            ignored -> MinecraftAccess.setScreen(
-                MinecraftClient.getInstance(), new ServerAliasScreen(this)
+            ignored -> MapChildLifecycle.openChild(
+                MinecraftClient.getInstance(), this, new ServerAliasScreen(this)
             )
         ));
         aliases.active = !migrationBusy && worlds.currentServerId().isPresent();
@@ -234,8 +234,8 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
             footerButtonWidth,
             20,
             Texts.translatable("confluxmap.screen.client_world.seed_preview"),
-            ignored -> MinecraftAccess.setScreen(
-                MinecraftClient.getInstance(), new ManualSeedScreen(this)
+            ignored -> MapChildLifecycle.openChild(
+                MinecraftClient.getInstance(), this, new ManualSeedScreen(this)
             )
         ));
         // This is also the recovery path when the server has just gained the companion plugin;
@@ -455,7 +455,7 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
         pendingForgetId = null;
         migrationMessage = null;
         migrationError = false;
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new ClientWorldNameScreen(
+        MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new ClientWorldNameScreen(
             this,
             world.name().orElse(null),
             name -> {
@@ -471,7 +471,7 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
         pendingForgetId = null;
         migrationMessage = null;
         migrationError = false;
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), new ClientWorldNameScreen(
+        MapChildLifecycle.openChild(MinecraftClient.getInstance(), this, new ClientWorldNameScreen(
             this,
             profile == null ? null : profile.displayName(),
             name -> {

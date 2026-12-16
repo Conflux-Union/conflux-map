@@ -109,8 +109,9 @@ final class StructureCandidateScreen extends CandidateQueryScreen<StructureIndex
     }
 
     private void chooseVariant() {
-        MinecraftAccess.setScreen(
+        MapChildLifecycle.openChild(
             MinecraftClient.getInstance(),
+            this,
             new StructureVariantPickerScreen(
                 this,
                 type,

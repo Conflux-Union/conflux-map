@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.world.ServerWorld;
 
@@ -26,15 +27,19 @@ public final class ChunkTimingService {
 
     public enum AccessState { ALLOWED, REVOKED, GONE }
 
-    private record Viewer(ServerWorld world, LoadStateSubscribeC2S viewport,
+    private record Viewer(Object world, LoadStateSubscribeC2S viewport,
                           java.util.function.Supplier<AccessState> access,
                           Consumer<TimingSnapshotS2C> sender) {
     }
 
     private final Map<UUID, Viewer> viewers = new HashMap<>();
-    private final Map<ServerWorld, Samples> worlds = new IdentityHashMap<>();
+    private final Map<Object, Samples> worlds = new IdentityHashMap<>();
 
     public static Samples samples(final ServerWorld world) {
+        return samplesForKey(world);
+    }
+
+    static Samples samplesForKey(final Object world) {
         return active == null ? null : active.worlds.get(world);
     }
 
@@ -48,7 +53,13 @@ public final class ChunkTimingService {
                           final LoadStateSubscribeC2S viewport,
                           final java.util.function.Supplier<AccessState> access,
                           final Consumer<TimingSnapshotS2C> sender) {
-        final ServerWorld world = Dimensions.worldAt(server, viewport.dimIndex());
+        subscribeWorld(Dimensions.worldAt(server, viewport.dimIndex()), id, viewport, access, sender);
+    }
+
+    void subscribeWorld(final Object world, final UUID id,
+                        final LoadStateSubscribeC2S viewport,
+                        final java.util.function.Supplier<AccessState> access,
+                        final Consumer<TimingSnapshotS2C> sender) {
         if (!viewport.active() || world == null) {
             remove(id);
             return;
@@ -71,7 +82,7 @@ public final class ChunkTimingService {
     }
 
     private void prune() {
-        final Map<ServerWorld, ArrayList<LoadStateSubscribeC2S>> next = new IdentityHashMap<>();
+        final Map<Object, ArrayList<LoadStateSubscribeC2S>> next = new IdentityHashMap<>();
         for (final Viewer viewer : viewers.values()) {
             next.computeIfAbsent(viewer.world(), ignored -> new ArrayList<>()).add(viewer.viewport());
         }
@@ -87,7 +98,9 @@ public final class ChunkTimingService {
     void clear() {
         viewers.clear();
         worlds.clear();
-        active = null;
+        if (active == this) {
+            active = null;
+        }
     }
 
     /** Called at START_SERVER_TICK so each world tick executes under one latched region snapshot. */
@@ -136,6 +149,7 @@ public final class ChunkTimingService {
     }
 
     public static final class Samples {
+        private final LongSupplier nanoClock;
         private final Long2LongOpenHashMap totals = new Long2LongOpenHashMap();
         private final LoadStateSubscribeC2S[][] regionHistory = new LoadStateSubscribeC2S[WINDOW][];
         private LoadStateSubscribeC2S[] pendingRegions = EMPTY_REGIONS;
@@ -145,10 +159,20 @@ public final class ChunkTimingService {
         private int ticks;
         private int chunkDepth;
         private long chunkStart;
+        private boolean chunkTiming;
         private int entityDepth;
         private long entityStart;
+        private boolean entityTiming;
         private int entityX;
         private int entityZ;
+
+        Samples() {
+            this(System::nanoTime);
+        }
+
+        Samples(final LongSupplier nanoClock) {
+            this.nanoClock = nanoClock;
+        }
 
         void setPendingRegions(final ArrayList<LoadStateSubscribeC2S> next) {
             final LoadStateSubscribeC2S[] candidate = next.toArray(EMPTY_REGIONS);
@@ -159,47 +183,56 @@ public final class ChunkTimingService {
         void latchTick() {
             // Reset re-entrancy guards every tick so an exception skipping @At("RETURN") self-heals.
             chunkDepth = 0;
-            chunkStart = 0;
+            chunkTiming = false;
             entityDepth = 0;
-            entityStart = 0;
+            entityTiming = false;
             activeRegions = pendingRegions;
             tickedThisTick = activeRegions.length > 0;
         }
 
         public void beginChunk(final int x, final int z) {
             if (chunkDepth++ != 0) return;
-            chunkStart = start(x, z);
+            if (isSubscribed(x, z)) {
+                chunkStart = nanoClock.getAsLong();
+                chunkTiming = true;
+            } else {
+                chunkTiming = false;
+            }
         }
 
         public void endChunk(final int x, final int z) {
             if (--chunkDepth > 0) return;
             chunkDepth = 0;
-            final long started = chunkStart;
-            chunkStart = 0;
-            if (started != 0) {
-                record(x, z, System.nanoTime() - started);
+            if (chunkTiming) {
+                chunkTiming = false;
+                record(x, z, nanoClock.getAsLong() - chunkStart);
             }
         }
 
         public void beginEntity(final int x, final int z) {
             if (entityDepth++ != 0) return;
-            entityStart = 0;
-            final long started = start(x, z);
-            if (started != 0) {
+            if (isSubscribed(x, z)) {
                 entityX = x;
                 entityZ = z;
-                entityStart = started;
+                entityStart = nanoClock.getAsLong();
+                entityTiming = true;
+            } else {
+                entityTiming = false;
             }
         }
 
         public void endEntity() {
             if (--entityDepth > 0) return;
             entityDepth = 0;
-            final long started = entityStart;
-            entityStart = 0;
-            if (started != 0) {
-                record(entityX, entityZ, System.nanoTime() - started);
+            if (entityTiming) {
+                entityTiming = false;
+                record(entityX, entityZ, nanoClock.getAsLong() - entityStart);
             }
+        }
+
+        /** Skip even the clock reads outside the union of active viewports. */
+        public boolean isSubscribed(final int x, final int z) {
+            return contains(activeRegions, x, z);
         }
 
         boolean finishTick() {
