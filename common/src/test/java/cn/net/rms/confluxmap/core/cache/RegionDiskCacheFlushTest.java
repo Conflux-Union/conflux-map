@@ -454,7 +454,7 @@ class RegionDiskCacheFlushTest {
         final Path worldDir = tempDir.resolve("cache-io");
         final AtomicBoolean failRead = new AtomicBoolean();
         final RegionDiskCache disk = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, false,
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, false, false,
             file -> {
                 if (failRead.get()) {
                     throw new IOException("simulated region read failure: " + file);
@@ -574,7 +574,7 @@ class RegionDiskCacheFlushTest {
         final AtomicBoolean failRead = new AtomicBoolean(true);
         final AtomicInteger reads = new AtomicInteger();
         final RegionDiskCache cache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false,
             file -> {
                 reads.incrementAndGet();
                 if (failRead.get()) {
@@ -629,7 +629,7 @@ class RegionDiskCacheFlushTest {
         }
         final AtomicBoolean failRead = new AtomicBoolean(true);
         final RegionDiskCache cache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false,
             file -> {
                 if (failRead.get()) {
                     throw new IOException("simulated first load failure");
@@ -660,7 +660,7 @@ class RegionDiskCacheFlushTest {
         Files.write(region, bytes);
         final AtomicBoolean failRead = new AtomicBoolean(true);
         final RegionDiskCache ioFailCache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false,
             file -> {
                 if (failRead.get()) {
                     throw new IOException("simulated load IO failure");
@@ -679,7 +679,7 @@ class RegionDiskCacheFlushTest {
             .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.1.cfr");
         Files.write(corrupt, bytes);
         final RegionDiskCache corruptCache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false, Files::newInputStream
         );
         corruptCache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 1).join();
         assertTrue(Files.exists(corrupt.resolveSibling("r.0.1.cfr.bad")),

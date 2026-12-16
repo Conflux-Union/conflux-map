@@ -290,11 +290,12 @@ public final class ConfluxMapClient implements ClientModInitializer {
         final ClientWorldProfileResolver clientWorldResolver = new ClientWorldProfileResolver(
             clientWorldProfiles, UUID::randomUUID, () -> clientWorldProfileIo.save(clientWorldProfiles)
         );
-        final Path waypointRoot = confluxRoot.resolve("waypoints");
-        final Path waypointLibraryRoot = confluxRoot.resolve("waypoint-library");
-        final Path travelRoot = confluxRoot.resolve("travel");
-        final Path portalRoot = confluxRoot.resolve("portals");
-        final Path annotationRoot = confluxRoot.resolve("annotations");
+        final StoreRoots stores = StoreRoots.under(confluxRoot, cacheRoot);
+        final Path waypointRoot = stores.waypointRoot();
+        final Path waypointLibraryRoot = stores.waypointLibraryRoot();
+        final Path travelRoot = stores.travelRoot();
+        final Path portalRoot = stores.portalRoot();
+        final Path annotationRoot = stores.annotationRoot();
         final ServerAliasIo serverAliasIo = new ServerAliasIo(
             FabricLoader.getInstance().getConfigDir().resolve(ConfluxMapMod.ID).resolve("server_aliases.json"),
             ConfluxMapMod.LOGGER
@@ -316,7 +317,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         // A server that starts advertising an instance id changes the key its data is stored
         // under. Carry the old namespace over before the session binds its directories, or the
         // player's map looks erased on the first reconnect after the server upgrades.
-        final List<NamespaceAdoption.Store> adoptableStores = adoptableStores(confluxRoot, cacheRoot);
+        final List<NamespaceAdoption.Store> adoptableStores = stores.adoptableStores();
         sessionTracker.bindAsyncNamespaceAdopter(identity -> {
             final String legacyWorldId = companionSession.companionWorldId();
             if (legacyWorldId == null || legacyWorldId.equals(identity.worldId())) {
@@ -754,16 +755,42 @@ public final class ConfluxMapClient implements ClientModInitializer {
     }
 
     static List<NamespaceAdoption.Store> adoptableStores(final Path confluxRoot, final Path cacheRoot) {
-        return List.of(
-            new NamespaceAdoption.Store(cacheRoot, ""),
-            new NamespaceAdoption.Store(confluxRoot.resolve("snapshots"), ""),
-            new NamespaceAdoption.Store(cacheRoot.resolve("prediction"), ""),
-            new NamespaceAdoption.Store(confluxRoot.resolve("waypoints"), ".json"),
-            new NamespaceAdoption.Store(confluxRoot.resolve("waypoint-library"), ".json"),
-            new NamespaceAdoption.Store(confluxRoot.resolve("travel"), ".json"),
-            new NamespaceAdoption.Store(confluxRoot.resolve("portals"), ".json"),
-            new NamespaceAdoption.Store(confluxRoot.resolve("annotations"), ".json")
-        );
+        return StoreRoots.under(confluxRoot, cacheRoot).adoptableStores();
+    }
+
+    private record StoreRoots(
+        Path confluxRoot,
+        Path cacheRoot,
+        Path waypointRoot,
+        Path waypointLibraryRoot,
+        Path travelRoot,
+        Path portalRoot,
+        Path annotationRoot
+    ) {
+        static StoreRoots under(final Path confluxRoot, final Path cacheRoot) {
+            return new StoreRoots(
+                confluxRoot,
+                cacheRoot,
+                confluxRoot.resolve("waypoints"),
+                confluxRoot.resolve("waypoint-library"),
+                confluxRoot.resolve("travel"),
+                confluxRoot.resolve("portals"),
+                confluxRoot.resolve("annotations")
+            );
+        }
+
+        List<NamespaceAdoption.Store> adoptableStores() {
+            return List.of(
+                new NamespaceAdoption.Store(cacheRoot, ""),
+                new NamespaceAdoption.Store(confluxRoot.resolve("snapshots"), ""),
+                new NamespaceAdoption.Store(cacheRoot.resolve("prediction"), ""),
+                new NamespaceAdoption.Store(waypointRoot, ".json"),
+                new NamespaceAdoption.Store(waypointLibraryRoot, ".json"),
+                new NamespaceAdoption.Store(travelRoot, ".json"),
+                new NamespaceAdoption.Store(portalRoot, ".json"),
+                new NamespaceAdoption.Store(annotationRoot, ".json")
+            );
+        }
     }
 
     public FullscreenMapBrowseService fullscreenMapBrowseService() {

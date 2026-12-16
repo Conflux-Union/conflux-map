@@ -111,7 +111,7 @@ public final class RegionDiskCache {
         final TileService tiles,
         final Logger logger
     ) {
-        this(root, session, mapWorlds, executors.io(), tiles, logger);
+        this(root, session, mapWorlds, executors.io(), tiles, logger, true, false);
     }
 
     RegionDiskCache(
@@ -122,19 +122,7 @@ public final class RegionDiskCache {
         final TileService tiles,
         final Logger logger
     ) {
-        this(root, session, mapWorlds, io, tiles, logger, true);
-    }
-
-    RegionDiskCache(
-        final Path root,
-        final SessionGuard.Session session,
-        final MapWorldService mapWorlds,
-        final Executor io,
-        final TileService tiles,
-        final Logger logger,
-        final boolean migrateLegacyStorage
-    ) {
-        this(root, session, mapWorlds, io, tiles, logger, migrateLegacyStorage, false);
+        this(root, session, mapWorlds, io, tiles, logger, true, false);
     }
 
     RegionDiskCache(
@@ -151,29 +139,6 @@ public final class RegionDiskCache {
             ? WorldStorageMigration.directory(root, session.world(), logger)
             : root.resolve(session.world().serverId()).resolve(session.world().worldId()),
             mapWorlds, io, tiles, logger, !readOnly, readOnly, Files::newInputStream);
-    }
-
-    RegionDiskCache(
-        final SessionGuard.Session session, final Path worldDir, final MapWorldService mapWorlds,
-        final Executor io, final TileService tiles, final Logger logger
-    ) {
-        this(session, worldDir, mapWorlds, io, tiles, logger, true);
-    }
-
-    RegionDiskCache(
-        final SessionGuard.Session session, final Path worldDir, final MapWorldService mapWorlds,
-        final Executor io, final TileService tiles, final Logger logger,
-        final boolean quarantineCorruptFiles
-    ) {
-        this(session, worldDir, mapWorlds, io, tiles, logger, quarantineCorruptFiles, false, Files::newInputStream);
-    }
-
-    RegionDiskCache(
-        final SessionGuard.Session session, final Path worldDir, final MapWorldService mapWorlds,
-        final Executor io, final TileService tiles, final Logger logger,
-        final boolean quarantineCorruptFiles, final RegionInputOpener openRegionInput
-    ) {
-        this(session, worldDir, mapWorlds, io, tiles, logger, quarantineCorruptFiles, false, openRegionInput);
     }
 
     RegionDiskCache(
