@@ -173,30 +173,49 @@ public final class XaeroImportService {
         cancelRequested = true;
     }
 
-    /** Starts importing one dimension plan on the worker thread. */
+    /** Starts importing one dimension plan on the worker thread, bound to the current session. */
     public synchronized void start(final DimensionPlan plan) {
         if (!isIdle()) {
             return;
         }
         cancelRequested = false;
-        progress.set(new Progress(
-            State.RUNNING, plan.dimension(), Math.min(plan.regionCount(), MAX_REGIONS_PER_IMPORT), 0, 0, 0, null
-        ));
-        worker.submit(() -> run(plan));
+        final SessionGuard.Session boundSession = currentSession();
+        final int cappedTotal = Math.min(plan.regionCount(), MAX_REGIONS_PER_IMPORT);
+        if (boundSession == null || !boundSession.active()) {
+            progress.set(new Progress(State.CANCELLED, plan.dimension(), cappedTotal, 0, 0, 0, null));
+            return;
+        }
+        progress.set(new Progress(State.RUNNING, plan.dimension(), cappedTotal, 0, 0, 0, null));
+        worker.submit(() -> run(plan, boundSession));
     }
 
-    private void run(final DimensionPlan plan) {
+    private void run(final DimensionPlan plan, final SessionGuard.Session boundSession) {
         int imported = 0;
         int kept = 0;
         int processed = 0;
+        boolean aborted = false;
         String failure = null;
         try {
+            final boolean liveDimension = boundSession.dimension().equals(plan.dimension());
+            final Path boundWorldDir = !liveDimension && isSessionCurrent(boundSession)
+                ? WorldStorageMigration.directory(cacheRoot, boundSession.world(), logger)
+                : null;
             final List<XaeroRegionFile> regions = XaeroWorldMapLayout.surfaceRegions(plan.layerFolder());
             for (final XaeroRegionFile region : regions) {
-                if (cancelRequested || processed >= MAX_REGIONS_PER_IMPORT) {
+                if (cancelRequested || !isSessionCurrent(boundSession)) {
+                    aborted = true;
                     break;
                 }
-                final RegionOutcome outcome = importRegion(region, plan);
+                if (processed >= MAX_REGIONS_PER_IMPORT) {
+                    break;
+                }
+                final RegionOutcome outcome = importRegion(
+                    region, plan, boundSession, liveDimension, boundWorldDir
+                );
+                if (outcome.aborted()) {
+                    aborted = true;
+                    break;
+                }
                 processed++;
                 imported += outcome.imported();
                 kept += outcome.kept();
@@ -210,24 +229,28 @@ public final class XaeroImportService {
             logger.warn("xaero-import: import of {} failed ({})", plan.dimension(), failure);
         }
         final State end = failure != null ? State.FAILED
-            : cancelRequested ? State.CANCELLED : State.DONE;
+            : (cancelRequested || aborted) ? State.CANCELLED : State.DONE;
         progress.set(new Progress(end, plan.dimension(), progress.get().totalRegions(), processed, imported, kept, failure));
     }
 
-    private record RegionOutcome(int imported, int kept) {}
+    private record RegionOutcome(int imported, int kept, boolean aborted) {}
 
-    private RegionOutcome importRegion(final XaeroRegionFile region, final DimensionPlan plan) throws IOException {
-        final SessionGuard.Session session = currentSession();
-        if (session == null) {
-            return new RegionOutcome(0, 0);
+    private RegionOutcome importRegion(
+        final XaeroRegionFile region,
+        final DimensionPlan plan,
+        final SessionGuard.Session boundSession,
+        final boolean liveDimension,
+        final Path boundWorldDir
+    ) throws IOException {
+        if (cancelRequested || !isSessionCurrent(boundSession)) {
+            return new RegionOutcome(0, 0, true);
         }
         // One Xaero region covers four cache regions (512x512 vs 256x256 columns); route
         // tiles into per-cache-region buckets and then take the live or disk path.
         final RegionBuilder[] buckets = new RegionBuilder[4];
         final int[] importedByBucket = new int[4];
-        final boolean liveDimension = session.dimension().equals(plan.dimension());
         if (liveDimension) {
-            prefetchLiveRegions(plan, region);
+            prefetchLiveRegions(plan, region, boundSession);
         }
         final int importedTotal;
         try (InputStream stream = region.open()) {
@@ -239,14 +262,17 @@ public final class XaeroImportService {
                             region.regionZ() * 2 + (chunkZ >> 4 & 1));
                     }
                     importedByBucket[bucket] += buckets[bucket].addTile(
-                        tile, chunkX, chunkZ, session.token(), plan.layer(), baker
+                        tile, chunkX, chunkZ, boundSession.token(), plan.layer(), baker
                     );
                 }
             );
             if (result instanceof XaeroRegionReader.Result.Skipped skip) {
                 logger.info("xaero-import: skipped {} ({})", region.path().getFileName(), skip.reason());
-                return new RegionOutcome(0, 0);
+                return new RegionOutcome(0, 0, false);
             }
+        }
+        if (cancelRequested || !isSessionCurrent(boundSession)) {
+            return new RegionOutcome(0, 0, true);
         }
         importedTotal = sum(importedByBucket);
         int keptTotal = 0;
@@ -254,15 +280,21 @@ public final class XaeroImportService {
             if (buckets[i] == null) {
                 continue;
             }
+            if (cancelRequested || !isSessionCurrent(boundSession)) {
+                return new RegionOutcome(importedTotal, keptTotal, true);
+            }
             final int keptChunks;
             if (liveDimension) {
-                keptChunks = storeLive(buckets[i], plan, session);
+                keptChunks = storeLive(buckets[i], plan, boundSession);
             } else {
-                keptChunks = storeToDisk(buckets[i], plan, session.world());
+                keptChunks = storeToDisk(buckets[i], plan, boundWorldDir, boundSession);
+            }
+            if (keptChunks < 0) {
+                return new RegionOutcome(importedTotal, keptTotal, true);
             }
             keptTotal += keptChunks;
         }
-        return new RegionOutcome(importedTotal, keptTotal);
+        return new RegionOutcome(importedTotal, keptTotal, false);
     }
 
     private static int sum(final int[] values) {
@@ -279,7 +311,12 @@ public final class XaeroImportService {
     }
 
     /** Loads the disk copies of the cache regions this Xaero region feeds, before any import write. */
-    private void prefetchLiveRegions(final DimensionPlan plan, final XaeroRegionFile region) {
+    private void prefetchLiveRegions(
+        final DimensionPlan plan, final XaeroRegionFile region, final SessionGuard.Session boundSession
+    ) {
+        if (!isSessionCurrent(boundSession)) {
+            return;
+        }
         final RegionDiskCache disk = regionCaches.current();
         if (disk == null) {
             return;
@@ -288,16 +325,19 @@ public final class XaeroImportService {
         final int baseZ = region.regionZ() * 2;
         for (int dx = 0; dx < 2; dx++) {
             for (int dz = 0; dz < 2; dz++) {
+                if (cancelRequested || !isSessionCurrent(boundSession)) {
+                    return;
+                }
                 disk.awaitRegionLoaded(plan.layer().type(), baseX + dx, baseZ + dz);
             }
         }
     }
 
-    /** Live-session path: priority-gated puts, then immediate flush + tile invalidation. */
-    private int storeLive(final RegionBuilder bucket, final DimensionPlan plan, final SessionGuard.Session session) {
-        final MapWorld world = mapWorlds.ifCurrent(session.token());
-        if (world == null) {
-            return 0;
+    /** Live-session path: priority-gated puts, then immediate flush + tile invalidation. Returns -1 if aborted. */
+    private int storeLive(final RegionBuilder bucket, final DimensionPlan plan, final SessionGuard.Session boundSession) {
+        final MapWorld world = mapWorlds.ifCurrent(boundSession.token());
+        if (world == null || !isSessionCurrent(boundSession)) {
+            return -1;
         }
         int accepted = 0;
         for (final ChunkSnapshot snapshot : bucket.snapshots()) {
@@ -307,8 +347,11 @@ public final class XaeroImportService {
         }
         if (accepted > 0) {
             tiles.markChunksStored(
-                session.token(), session.dimension(), plan.layer(), bucket.units()
+                boundSession.token(), boundSession.dimension(), plan.layer(), bucket.units()
             );
+        }
+        if (!isSessionCurrent(boundSession)) {
+            return -1;
         }
         final RegionDiskCache disk = regionCaches.current();
         if (disk != null) {
@@ -317,17 +360,29 @@ public final class XaeroImportService {
         return accepted;
     }
 
-    /** Off-session path: merge into the existing region file, imported chunks fill only unexplored slots. */
-    private int storeToDisk(final RegionBuilder bucket, final DimensionPlan plan, final WorldIdentity world)
-        throws IOException {
+    /** Off-session path: merge into the existing region file, imported chunks fill only unexplored slots. Returns -1 if aborted. */
+    private int storeToDisk(
+        final RegionBuilder bucket,
+        final DimensionPlan plan,
+        final Path worldDir,
+        final SessionGuard.Session boundSession
+    ) throws IOException {
+        if (worldDir == null || cancelRequested || !isSessionCurrent(boundSession)) {
+            return -1;
+        }
         final RegionFileCodec.RegionData imported = bucket.toRegionData();
-        final Path worldDir = WorldStorageMigration.directory(cacheRoot, world, logger);
         final Path file = worldDir.resolve(plan.dimension().fileName())
             .resolve(plan.layer().cacheId())
             .resolve(String.format("r.%d.%d.cfr", bucket.regionX(), bucket.regionZ()));
         synchronized (RegionFileWriter.lockFor(file)) {
+            if (cancelRequested || !isSessionCurrent(boundSession)) {
+                return -1;
+            }
             final RegionFileCodec.RegionData existing = readExisting(file, plan, bucket);
             if (existing == null) {
+                if (cancelRequested || !isSessionCurrent(boundSession)) {
+                    return -1;
+                }
                 return RegionFileWriter.writeAtomic(file, imported, plan.layer().type().ordinal(), logger)
                     ? countImportedChunks(imported) : 0;
             }
@@ -359,6 +414,9 @@ public final class XaeroImportService {
             }
             if (importedChunks == 0) {
                 return 0;
+            }
+            if (cancelRequested || !isSessionCurrent(boundSession)) {
+                return -1;
             }
             final RegionFileCodec.RegionData merged = new RegionFileCodec.RegionData(
                 imported.rx(), imported.rz(), System.currentTimeMillis(),
@@ -429,6 +487,13 @@ public final class XaeroImportService {
     private SessionGuard.Session currentSession() {
         final MapWorld world = mapWorlds.current();
         return world == null ? null : world.session();
+    }
+
+    private boolean isSessionCurrent(final SessionGuard.Session boundSession) {
+        final MapWorld world = mapWorlds.ifCurrent(boundSession.token());
+        return world != null
+            && world.session().world().equals(boundSession.world())
+            && world.session().dimension().equals(boundSession.dimension());
     }
 
     /**
