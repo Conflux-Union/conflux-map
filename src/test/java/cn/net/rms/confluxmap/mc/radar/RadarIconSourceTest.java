@@ -42,8 +42,7 @@ final class RadarIconSourceTest {
     private static Path findProjectRoot() {
         Path current = Path.of("").toAbsolutePath().normalize();
         while (current != null) {
-            if (Files.isRegularFile(current.resolve("common.gradle"))
-                && Files.isDirectory(current.resolve("src/main/java"))) {
+            if (Files.isRegularFile(current.resolve("common.gradle"))) {
                 return current;
             }
             current = current.getParent();
