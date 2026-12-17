@@ -473,7 +473,6 @@ class WaypointServiceTest {
             assertEquals(sets, service.current().sets());
             assertFalse(service.current().persistenceWritable(), "reloading must not make the file writable");
             assertEquals(skippedRecords, service.current().skippedRecordCount());
-            assertEquals(skippedRecords > 0, service.current().state().backupExportable());
             assertEquals(document, Files.readString(file), "leaving the world must not rewrite the file");
             assertTrue(Files.notExists(file.resolveSibling(worldId + ".json.bad")));
         } finally {

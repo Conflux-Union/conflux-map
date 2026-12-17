@@ -126,9 +126,8 @@ public final class WaypointStore {
             return persistenceWritable;
         }
 
-        /** Portable backups may include recovered records, but never rewrite the source. */
-        public boolean backupExportable() {
-            return persistenceWritable || skippedRecordCount > 0;
+        public int skippedRecordCount() {
+            return skippedRecordCount;
         }
     }
 
