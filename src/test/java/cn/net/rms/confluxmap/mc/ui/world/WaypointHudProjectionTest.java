@@ -4,6 +4,11 @@ package cn.net.rms.confluxmap.mc.ui.world;
 //$$ import static org.junit.jupiter.api.Assertions.assertFalse;
 //$$ import static org.junit.jupiter.api.Assertions.assertTrue;
 //$$
+//$$ import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
+//$$ import cn.net.rms.confluxmap.testsupport.BytecodeMethods;
+//$$
+//$$ import java.lang.reflect.Method;
+//$$ import java.util.Arrays;
 //$$ import org.joml.Matrix4f;
 //$$ import org.joml.Quaternionf;
 //$$ import org.joml.Vector4f;
@@ -52,6 +57,22 @@ final class WaypointHudProjectionTest {
     //$$     assertFalse(
     //$$         labelQuadSignedArea(-1f) > 0f,
     //$$         "the legacy negative X scale reproduces the fully culled waypoint HUD on 1.21.1"
+    //$$     );
+    //$$ }
+    //$$
+    //$$ @Test
+    //$$ void submittedHudDrawsTheVerticalRelationBadge() throws Exception {
+    //$$     final Method drawIcon = Arrays.stream(WaypointLabelPainter.class.getDeclaredMethods())
+    //$$         .filter(method -> method.getName().equals("drawIcon"))
+    //$$         .findFirst()
+    //$$         .orElseThrow();
+    //$$     assertTrue(
+    //$$         Arrays.asList(drawIcon.getParameterTypes()).contains(WaypointVerticalRelation.class),
+    //$$         "the in-world waypoint icon must keep receiving the vertical relation"
+    //$$     );
+    //$$     assertTrue(
+    //$$         BytecodeMethods.trace(WaypointLabelPainter.class, "drawIcon").contains("drawHeightBadge"),
+    //$$         "the in-world waypoint HUD must draw the vertical-relation height badge"
     //$$     );
     //$$ }
     //$$
