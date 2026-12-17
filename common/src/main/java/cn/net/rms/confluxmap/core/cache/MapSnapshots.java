@@ -90,7 +90,6 @@ final class MapSnapshots {
         }
     }
 
-
     private void copyDirectory(
         final Path directory, final Path staging
     ) throws IOException {
