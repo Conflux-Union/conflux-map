@@ -13,35 +13,33 @@ package cn.net.rms.confluxmap.mc.ui;
 //#endif
 //$$ import java.lang.reflect.Field;
 //$$ import org.junit.jupiter.api.Test;
+//$$
+//$$ final class PlayerTrailAlphaCompositingTest {
+//$$     @Test
+//$$     void trailPipelineWritesFadingRgbButPreservesDestinationAlpha() throws Exception {
+//$$         final Field field = GuiShapes.class.getDeclaredField("GUI_PRESERVE_DESTINATION_ALPHA");
+//$$         field.setAccessible(true);
+//#if MC>=260400
+//$$         final RenderPipeline pipeline = ((net.minecraft.client.gui.GuiPipeline) field.get(null)).pipeline();
+//#else
+//$$         final RenderPipeline pipeline = (RenderPipeline) field.get(null);
 //#endif
-
-final class PlayerTrailAlphaCompositingTest {
-    //#if MC>=12105
-    //$$ @Test
-    //$$ void trailPipelineWritesFadingRgbButPreservesDestinationAlpha() throws Exception {
-    //$$     final Field field = GuiShapes.class.getDeclaredField("GUI_PRESERVE_DESTINATION_ALPHA");
-    //$$     field.setAccessible(true);
-    //#if MC>=260400
-    //$$     final RenderPipeline pipeline = ((net.minecraft.client.gui.GuiPipeline) field.get(null)).pipeline();
-    //#else
-    //$$     final RenderPipeline pipeline = (RenderPipeline) field.get(null);
-    //#endif
-    //#if MC>=260300
-    //$$     // 26.3 replaced the per-channel write accessors with a writeMask bit field.
-    //$$     final ColorTargetState state = pipeline.getColorTargetStates().get(0);
-    //$$     assertTrue((state.writeMask() & ColorTargetState.WRITE_RED) != 0);
-    //$$     assertTrue((state.writeMask() & ColorTargetState.WRITE_GREEN) != 0);
-    //$$     assertTrue((state.writeMask() & ColorTargetState.WRITE_BLUE) != 0);
-    //$$     assertTrue((state.writeMask() & ColorTargetState.WRITE_ALPHA) == 0);
-    //#elseif MC>=260100
-    //$$     assertTrue(pipeline.getColorTargetState().writeRed());
-    //$$     assertTrue(pipeline.getColorTargetState().writeGreen());
-    //$$     assertTrue(pipeline.getColorTargetState().writeBlue());
-    //$$     assertFalse(pipeline.getColorTargetState().writeAlpha());
-    //#else
-    //$$     assertTrue(pipeline.isWriteColor());
-    //$$     assertFalse(pipeline.isWriteAlpha());
-    //#endif
-    //$$ }
-    //#endif
-}
+//#if MC>=260300
+//$$         // 26.3 replaced the per-channel write accessors with a writeMask bit field.
+//$$         final ColorTargetState state = pipeline.getColorTargetStates().get(0);
+//$$         assertTrue((state.writeMask() & ColorTargetState.WRITE_RED) != 0);
+//$$         assertTrue((state.writeMask() & ColorTargetState.WRITE_GREEN) != 0);
+//$$         assertTrue((state.writeMask() & ColorTargetState.WRITE_BLUE) != 0);
+//$$         assertTrue((state.writeMask() & ColorTargetState.WRITE_ALPHA) == 0);
+//#elseif MC>=260100
+//$$         assertTrue(pipeline.getColorTargetState().writeRed());
+//$$         assertTrue(pipeline.getColorTargetState().writeGreen());
+//$$         assertTrue(pipeline.getColorTargetState().writeBlue());
+//$$         assertFalse(pipeline.getColorTargetState().writeAlpha());
+//#else
+//$$         assertTrue(pipeline.isWriteColor());
+//$$         assertFalse(pipeline.isWriteAlpha());
+//#endif
+//$$     }
+//$$ }
+//#endif
