@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -49,9 +50,10 @@ class IntSliderValueTest {
     }
 
     @Test
-    void constructorClampsInitialValue() {
+    void constructorClampsInitialValueAndRejectsAnInvertedRange() {
         assertEquals(4, new IntSliderValue(4, 64, -1).value());
         assertEquals(64, new IntSliderValue(4, 64, 100).value());
         assertEquals(0.0, new IntSliderValue(7, 7, 7).position());
+        assertThrows(IllegalArgumentException.class, () -> new IntSliderValue(8, 7, 7));
     }
 }

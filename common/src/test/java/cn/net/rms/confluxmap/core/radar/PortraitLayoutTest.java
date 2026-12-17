@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.core.radar;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -39,6 +40,12 @@ class PortraitLayoutTest {
 
         assertEquals(fit.left(), fit.top(), EPSILON);
         assertEquals(1f, fit.left(), EPSILON);
+    }
+
+    @Test
+    void rejectsCellsThatPaddingLeavesNoRoomIn() {
+        assertThrows(IllegalArgumentException.class, () -> PortraitLayout.fit(8f, 8f, 32f, 16f));
+        assertThrows(IllegalArgumentException.class, () -> PortraitLayout.fit(0f, 8f, 32f, 1f));
     }
 
     @Test

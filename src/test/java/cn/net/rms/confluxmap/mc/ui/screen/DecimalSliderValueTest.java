@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -34,5 +35,11 @@ class DecimalSliderValueTest {
         assertFalse(value.updateFromText("."));
         assertFalse(value.updateFromText("not-a-scale"));
         assertEquals(4.0, value.value());
+    }
+
+    @Test
+    void rejectsInvalidRanges() {
+        assertThrows(IllegalArgumentException.class, () -> new DecimalSliderValue(1.0, 0.5, 0.25, 1.0));
+        assertThrows(IllegalArgumentException.class, () -> new DecimalSliderValue(0.0, 1.0, -0.25, 1.0));
     }
 }

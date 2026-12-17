@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.core.tile;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -53,5 +54,13 @@ class TileUpdateMergeTest {
         assertSame(bounds, merged.payloadBounds());
         assertNull(merged.relight());
         assertEquals(0xFFAABBCC, merged.pixelAt(255, 255));
+    }
+
+    @Test
+    void fullReplacementStillRejectsAnUnrelatedTile() {
+        final TileKey other = new TileKey(KEY.world(), KEY.dimension(), KEY.layerId(), KEY.lod(), 0, 0);
+        assertThrows(IllegalArgumentException.class, () -> TileUpdate.merge(
+            TileUpdate.fullTile(KEY, new int[256 * 256]),
+            TileUpdate.fullTile(other, new int[256 * 256])));
     }
 }
