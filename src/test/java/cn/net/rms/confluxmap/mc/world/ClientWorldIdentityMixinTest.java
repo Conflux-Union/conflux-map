@@ -1,52 +1,38 @@
 package cn.net.rms.confluxmap.mc.world;
 
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
-import java.net.URISyntaxException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.regex.Pattern;
+import cn.net.rms.confluxmap.mixin.ClientPlayNetworkHandlerMixin;
+import java.lang.reflect.Method;
+import java.util.Arrays;
 import org.junit.jupiter.api.Test;
+import org.spongepowered.asm.mixin.injection.Inject;
 
+/**
+ * The join and respawn identity hooks must run at the tail of their packet handlers, where
+ * the client-thread handoff has completed. The anchor is read from each version's compiled
+ * {@code @Inject} annotation.
+ */
 final class ClientWorldIdentityMixinTest {
     @Test
-    void identityHooksRunAfterPacketHandlingMovesToTheClientThread() throws Exception {
-        final String source = Files.readString(preprocessedMixinSource());
-
-        assertTailInjection(source, "confluxmap$onGameJoin");
-        assertTailInjection(source, "confluxmap$onPlayerRespawn");
+    void identityHooksRunAfterPacketHandlingMovesToTheClientThread() {
+        assertTailInjection("confluxmap$onGameJoin");
+        assertTailInjection("confluxmap$onPlayerRespawn");
     }
 
-    private static void assertTailInjection(final String source, final String callback) {
-        final Pattern injection = Pattern.compile(
-            "@Inject\\(method = \\\"[^\\\"]+\\\", at = @At\\(\\\"TAIL\\\"\\)\\)\\s+"
-                + "private void " + Pattern.quote(callback) + "\\b"
-        );
-        assertTrue(
-            injection.matcher(source).find(),
+    private static void assertTailInjection(final String callback) {
+        final Method handler = Arrays.stream(ClientPlayNetworkHandlerMixin.class.getDeclaredMethods())
+            .filter(method -> method.getName().equals(callback))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError(callback + " is missing from ClientPlayNetworkHandlerMixin"));
+        final Inject inject = handler.getAnnotation(Inject.class);
+        assertNotNull(inject, callback + " must remain an @Inject hook");
+        assertEquals(1, inject.at().length, callback + " must anchor at exactly one point");
+        assertEquals(
+            "TAIL",
+            inject.at()[0].value(),
             callback + " must observe identity only after the packet handler's client-thread handoff"
-        );
-    }
-
-    private static Path preprocessedMixinSource() throws URISyntaxException {
-        Path current = Path.of(
-            ClientMultiworldService.class.getProtectionDomain().getCodeSource().getLocation().toURI()
-        );
-        while (current != null && !"build".equals(current.getFileName().toString())) {
-            current = current.getParent();
-        }
-        if (current == null) {
-            throw new IllegalStateException("Could not locate the version build directory");
-        }
-        final Path preprocessed = current.resolve(
-            "preprocessed/main/java/cn/net/rms/confluxmap/mixin/ClientPlayNetworkHandlerMixin.java"
-        );
-        if (Files.exists(preprocessed)) {
-            return preprocessed;
-        }
-
-        return current.getParent().getParent().getParent().resolve(
-            "src/main/java/cn/net/rms/confluxmap/mixin/ClientPlayNetworkHandlerMixin.java"
         );
     }
 }
