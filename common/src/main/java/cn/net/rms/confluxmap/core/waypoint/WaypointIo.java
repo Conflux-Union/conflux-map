@@ -9,7 +9,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
-import com.google.gson.JsonPrimitive;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -18,7 +17,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Predicate;
 import org.apache.logging.log4j.Logger;
 
 /**
@@ -27,6 +25,8 @@ import org.apache.logging.log4j.Logger;
  * {@link cn.net.rms.confluxmap.core.config.ConfigIo}'s pattern: atomic
  * writes (tmp + move) and a corrupt file is quarantined as {@code *.bad}
  * rather than wedging the mod.
+ * A file whose header is valid but holds records this build cannot read loads the
+ * readable ones and stays read-only ({@link WaypointStore.State#skippedRecordCount()}).
  *
  * <p>Deliberately does not serialize {@link Waypoint} with Gson's default
  * reflective adapter - the on-disk shape is an explicit, independent DTO
@@ -98,28 +98,32 @@ public final class WaypointIo {
             final JsonArray collections = records(root, "sets", true);
             final List<Waypoint> result = new ArrayList<>(waypoints.size());
             final List<WaypointSet> sets = new ArrayList<>(collections.size());
-            for (final JsonElement record : waypoints) {
+            // Unreadable means Gson rejects the record; coerced values like a quoted number still load.
+            for (int index = 0; index < waypoints.size(); index++) {
                 try {
-                    final Waypoint waypoint = readWaypoint(record.getAsJsonObject(), logger);
+                    final Waypoint waypoint = toWaypoint(
+                        GSON.fromJson(waypoints.get(index).getAsJsonObject(), Entry.class), logger
+                    );
                     if (waypoint != null) {
                         result.add(waypoint);
                     }
                 } catch (final JsonParseException | IllegalStateException | IllegalArgumentException e) {
-                    logger.debug("Skipping an unreadable waypoint in {}", file, e);
+                    logger.warn(
+                        "Waypoint file {}: skipping unreadable waypoints[{}]: {}", file, index, e.toString()
+                    );
                 }
             }
-            for (final JsonElement record : collections) {
+            for (int index = 0; index < collections.size(); index++) {
                 try {
-                    final JsonObject object = record.getAsJsonObject();
-                    checkTypes(object, JsonPrimitive::isString, "name");
-                    checkTypes(object, JsonPrimitive::isBoolean, "collapsed");
-                    final SetEntry entry = GSON.fromJson(object, SetEntry.class);
+                    final SetEntry entry = GSON.fromJson(collections.get(index).getAsJsonObject(), SetEntry.class);
                     // An empty name represents the default collection.
                     if (entry.name != null) {
                         sets.add(new WaypointSet(entry.name, entry.collapsed));
                     }
                 } catch (final JsonParseException | IllegalStateException | IllegalArgumentException e) {
-                    logger.debug("Skipping an unreadable collection in {}", file, e);
+                    logger.warn(
+                        "Waypoint file {}: skipping unreadable sets[{}]: {}", file, index, e.toString()
+                    );
                 }
             }
             final int skippedWaypoints = waypoints.size() - result.size();
@@ -191,33 +195,6 @@ public final class WaypointIo {
             throw new JsonParseException("waypoint file " + name + " must be an array");
         }
         return value.getAsJsonArray();
-    }
-
-    private static Waypoint readWaypoint(final JsonObject object, final Logger logger) {
-        checkTypes(object, JsonPrimitive::isString,
-            "id", "name", "dimensionId", "group", "type", "iconItemId", "markerLabel");
-        checkTypes(object, JsonPrimitive::isBoolean, "visible", "crossDimensionVisible");
-        checkTypes(object, JsonPrimitive::isNumber, "x", "y", "z", "colorArgb", "createdAtEpochMs");
-        // Preserve the fallback for legacy files with a non-finite dimension override.
-        checkTypes(object, value -> value.isNumber() || (value.isString() && (
-            "NaN".equals(value.getAsString()) || "Infinity".equals(value.getAsString())
-                || "-Infinity".equals(value.getAsString())
-        )), "crossDimensionY");
-        return toWaypoint(GSON.fromJson(object, Entry.class), logger);
-    }
-
-    private static void checkTypes(
-        final JsonObject object,
-        final Predicate<JsonPrimitive> expected,
-        final String... fields
-    ) {
-        for (final String field : fields) {
-            final JsonElement value = object.get(field);
-            if (value != null && !value.isJsonNull()
-                && (!value.isJsonPrimitive() || !expected.test(value.getAsJsonPrimitive()))) {
-                throw new JsonParseException("unexpected type for waypoint field " + field);
-            }
-        }
     }
 
     private static Waypoint toWaypoint(final Entry entry, final Logger logger) {

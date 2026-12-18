@@ -346,6 +346,31 @@ class WaypointIoTest {
     }
 
     @Test
+    void gsonCoercedValuesLoadWithoutTurningTheFileReadOnly(@TempDir final Path tempDir) throws IOException {
+        final Path file = tempDir.resolve("coerced.json");
+        Files.writeString(file, "{\n"
+            + "  \"schemaVersion\": 2,\n"
+            + "  \"sets\": [{\"name\": \"Trips\", \"collapsed\": \"true\"}],\n"
+            + "  \"waypoints\": [{\n"
+            + "    \"id\": \"00000000-0000-0000-0000-000000000001\",\n"
+            + "    \"name\": \"Home\",\n"
+            + "    \"dimensionId\": \"minecraft:overworld\",\n"
+            + "    \"x\": \"1.5\", \"y\": 60.0, \"z\": 2.0,\n"
+            + "    \"visible\": \"true\"\n"
+            + "  }]\n"
+            + "}\n");
+
+        final WaypointStore.State loaded = WaypointIo.loadState(file, LOGGER);
+
+        assertEquals(1, loaded.waypoints().size());
+        assertEquals(1.5, loaded.waypoints().get(0).x);
+        assertTrue(loaded.waypoints().get(0).visible);
+        assertEquals(List.of(WaypointSet.DEFAULT, new WaypointSet("Trips", true)), loaded.sets());
+        assertTrue(loaded.persistenceWritable());
+        assertEquals(0, loaded.skippedRecordCount());
+    }
+
+    @Test
     void partiallyRecoveredStateIsNeverSavedOverTheOriginal(@TempDir final Path tempDir) throws IOException {
         final Path file = tempDir.resolve("partial-save.json");
         final String document = partiallyRecoverableDocument("{\"x\":\"oops\"}");
