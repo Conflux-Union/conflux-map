@@ -190,8 +190,4 @@ class RegionCacheServiceTest {
             executors.shutdown(1000L);
         }
     }
-
-    private static MapWorldService mapWorldService() {
-        return new MapWorldService();
-    }
 }

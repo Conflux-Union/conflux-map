@@ -1,13 +1,9 @@
 package cn.net.rms.confluxmap.mc.ui.hud;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -18,20 +14,6 @@ import org.junit.jupiter.api.Test;
  */
 final class MinimapWaypointDistanceTest {
     private static final float EPS = 1e-4f;
-
-    @Test
-    void minimapRendererDoesNotConsumeTheWorldRenderCutoff() throws IOException {
-        final Path root = findProjectRoot();
-        final String orchestrator = Files.readString(root.resolve(
-            "src/main/java/cn/net/rms/confluxmap/mc/ui/hud/MinimapHudRenderer.java"
-        ));
-        final String markerPainter = Files.readString(root.resolve(
-            "src/main/java/cn/net/rms/confluxmap/mc/ui/hud/MinimapMarkerPainter.java"
-        ));
-
-        assertFalse(orchestrator.contains("waypointRenderDistance"));
-        assertFalse(markerPainter.contains("waypointRenderDistance"));
-    }
 
     @Test
     void farWaypointClampsToTheSquareFrameEdgeInsteadOfVanishing() {
@@ -80,17 +62,5 @@ final class MinimapWaypointDistanceTest {
         );
 
         assertTrue(Math.hypot(inFrame.x(), inFrame.y()) < 60f + EPS);
-    }
-
-    private static Path findProjectRoot() {
-        Path current = Path.of("").toAbsolutePath().normalize();
-        while (current != null) {
-            if (Files.isRegularFile(current.resolve("common.gradle"))
-                && Files.isDirectory(current.resolve("src/main/java"))) {
-                return current;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("Could not locate the Conflux Map project root");
     }
 }

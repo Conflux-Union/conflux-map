@@ -15,46 +15,12 @@ import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.mc.ui.world.WaypointHighlightState;
 import cn.net.rms.confluxmap.mc.world.DimensionLayerPolicy;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 class FullscreenMapLocationMenuTest {
-    @Test
-    void locationMenuCoversMapOverlaysWithoutSuppressingThem() throws IOException {
-        final String source = Files.readString(projectRoot().resolve(
-            "src/main/java/cn/net/rms/confluxmap/mc/ui/screen/FullscreenMapScreen.java"
-        )).replace("\r\n", "\n");
-        final String occlusion = between(
-            source,
-            "boolean mapOverlayIntersectsUi(\n        final float left",
-            "    private static boolean intersects"
-        );
-
-        assertFalse(
-            occlusion.contains("locationMenuBounds"),
-            "the location menu must cover map overlays instead of suppressing them"
-        );
-        assertTrue(
-            occlusion.contains("locationMenu.ownsTooltipWidget(widget)"),
-            "location-menu buttons must be excluded from generic widget avoidance"
-        );
-
-        final String render = between(
-            source,
-            "protected void renderContents(",
-            "    private void drawRegionSelection("
-        );
-        final int menu = render.indexOf("drawLocationMenu(draw);");
-        assertTrue(render.indexOf("drawStructures(draw, mouseX, mouseY);") < menu);
-        assertTrue(render.indexOf("drawRadar(draw, tickDelta, mouseX, mouseY);") < menu);
-        assertTrue(render.indexOf("drawWaypoints(draw, mouseX, mouseY, radarObserver);") < menu);
-    }
-
     @Test
     void teleportStaysFirstWhetherOrNotTheCommandIsUsable() {
         assertEquals(List.of(
@@ -331,53 +297,6 @@ class FullscreenMapLocationMenuTest {
     }
 
     @Test
-    void splitMapScreensHostTheRightClickLocationMenu() throws IOException {
-        final Path root = projectRoot();
-        final String pane = Files.readString(root.resolve(
-            "src/main/java/cn/net/rms/confluxmap/mc/ui/screen/SplitMapPane.java"
-        )).replace("\r\n", "\n");
-        assertTrue(
-            pane.contains("map.openEmbeddedLocationMenu(mouseX, mouseY, layout)"),
-            "the split map pane must capture menu targets through the embedded map"
-        );
-        assertTrue(
-            pane.contains(
-                "map.runLocationAction(action, target, waypoint, playerId, structure, host)"
-            ),
-            "the split map pane must run actions on the embedded map with itself as return screen"
-        );
-        assertTrue(
-            pane.contains("map.locationMenuButtonSpecs("),
-            "the split map pane must reuse the fullscreen menu's button specs"
-        );
-
-        final String splitBase = readScreen(root, "SplitMapScreen");
-        final String queryBase = readScreen(root, "CandidateQueryScreen");
-        for (final String name : new String[] {
-            "StructureSearchScreen", "StructureCandidateScreen", "BiomeCandidateScreen"
-        }) {
-            final String screen = readScreen(root, name);
-            final String inherited = name.equals("StructureSearchScreen")
-                ? splitBase
-                : splitBase + queryBase;
-            assertTrue(
-                (screen + inherited).contains("mapPane.addMenuButtons(this)"),
-                name + " must re-add the menu buttons when its widgets are rebuilt"
-            );
-            // The click ordering means something only inside the file that holds
-            // super.mouseClicked: StructureSearchScreen itself, else the query base.
-            final String clickSource = screen.contains("super.mouseClicked") ? screen : queryBase;
-            final int outsideGuard = clickSource.indexOf("mapPane.menuClickedOutside(this,");
-            final int widgetDispatch = clickSource.indexOf("super.mouseClicked");
-            final int consume = clickSource.indexOf("mapPane.consumePendingMenuAction(this)");
-            assertTrue(
-                outsideGuard >= 0 && widgetDispatch > outsideGuard && consume > widgetDispatch,
-                name + " must route clicks around the open menu before its widget dispatch"
-            );
-        }
-    }
-
-    @Test
     void lootSupportedStructuresGainTheLootEntryAndOthersDoNot() {
         final StructureIndex.Marker outpost = new StructureIndex.Marker(
             StructureIndex.StructureType.PILLAGER_OUTPOST,
@@ -414,46 +333,6 @@ class FullscreenMapLocationMenuTest {
             FullscreenMapLocationMenu.Action.SHARE_LOCATION,
             FullscreenMapLocationMenu.Action.HIGHLIGHT
         ), FullscreenMapLocationMenu.actions(false, false, false, false));
-    }
-
-    @Test
-    void lootEntryWiresTheSupportGateAndTheLootScreen() throws IOException {
-        final Path root = projectRoot();
-        final String controller = Files.readString(root.resolve(
-            "src/main/java/cn/net/rms/confluxmap/mc/ui/screen/MapLocationMenuController.java"
-        )).replace("\r\n", "\n");
-        assertTrue(
-            controller.contains("FullscreenMapLocationMenu.lootEntryShown("),
-            "the loot entry must follow the marker service's per-type support gate"
-        );
-        assertTrue(
-            controller.contains("screen.structureMarkers::lootSupported"),
-            "the gate must come from the map's marker service, not a hardcoded type list"
-        );
-        assertTrue(
-            controller.contains("active = screen.viewingLiveSession();"),
-            "the loot entry must grey out when the viewed session is not the live one"
-        );
-        assertTrue(
-            controller.contains("StructureLootScreen.create(structure, screen.structureMarkers)"),
-            "the loot action must open the structure loot screen with the captured marker"
-        );
-
-        final String pane = Files.readString(root.resolve(
-            "src/main/java/cn/net/rms/confluxmap/mc/ui/screen/SplitMapPane.java"
-        )).replace("\r\n", "\n");
-        assertTrue(
-            pane.contains(
-                "menuTarget, menuWaypoint, menuPlayerId, menuDeletePending, menuStructure"
-            ),
-            "the split map pane must pass the captured structure into the shared specs"
-        );
-        assertTrue(
-            pane.contains(
-                "map.runLocationAction(action, target, waypoint, playerId, structure, host)"
-            ),
-            "the split map pane must pass the captured structure into the action dispatch"
-        );
     }
 
     @Test
@@ -513,68 +392,6 @@ class FullscreenMapLocationMenuTest {
         assertEquals(-1, FullscreenMapLocationMenu.hotkeyIndex(Keys.ESCAPE));
     }
 
-    @Test
-    void menusTriggerFromDigitKeysWithoutStealingTyping() throws IOException {
-        final Path root = projectRoot();
-        final String base = Files.readString(root.resolve(
-            "src/main/java/cn/net/rms/confluxmap/mc/ui/screen/ConfluxScreen.java"
-        )).replace("\r\n", "\n");
-        assertTrue(
-            base.contains(
-                "!(getFocused() instanceof TextFieldWidget) && embeddedMenuHotkeyPressed(keyCode)"
-            ),
-            "the shared key funnel must offer menu shortcuts only when no text field holds focus"
-        );
-        assertTrue(
-            base.contains("void clearFocusForOpenMenu()"),
-            "the embedded hosts must be able to drop text focus while a menu is open"
-        );
-
-        final String pane = Files.readString(root.resolve(
-            "src/main/java/cn/net/rms/confluxmap/mc/ui/screen/SplitMapPane.java"
-        )).replace("\r\n", "\n");
-        assertTrue(
-            pane.contains("FullscreenMapLocationMenu.actionForHotkey(menuSpecs, keyCode)"),
-            "the split map pane must resolve shortcuts against its live button list"
-        );
-        assertTrue(
-            pane.contains("host.clearFocusForOpenMenu();"),
-            "the pane must keep text focus off the search field while its menu is open"
-        );
-
-        final String menuController = Files.readString(root.resolve(
-            "src/main/java/cn/net/rms/confluxmap/mc/ui/screen/MapLocationMenuController.java"
-        )).replace("\r\n", "\n");
-        assertTrue(
-            menuController.contains("FullscreenMapLocationMenu.actionForHotkey(locationMenuSpecs, keyCode)"),
-            "the fullscreen map must resolve shortcuts against its live button list"
-        );
-        assertTrue(
-            menuController.contains("FullscreenMapLocationMenu.drawHotkeyHints("),
-            "the fullscreen map must draw the digit hints over its menu buttons"
-        );
-
-        final String splitBase = readScreen(root, "SplitMapScreen");
-        final String queryBase = readScreen(root, "CandidateQueryScreen");
-        for (final String name : new String[] {
-            "StructureSearchScreen", "StructureCandidateScreen", "BiomeCandidateScreen"
-        }) {
-            final String screen = readScreen(root, name);
-            final String inherited = name.equals("StructureSearchScreen")
-                ? splitBase
-                : splitBase + queryBase;
-            final String source = screen + inherited;
-            assertTrue(
-                source.contains("mapPane.menuHotkeyPressed(this, keyCode)"),
-                name + " must route key events into the open menu's shortcuts"
-            );
-            assertTrue(
-                source.contains("mapPane.drawMenuHotkeys(draw, this.textRenderer)"),
-                name + " must draw the digit hints over the open menu's buttons"
-            );
-        }
-    }
-
     private static void assertInsideViewport(
         final FullscreenMapLocationMenu.Bounds bounds,
         final int viewportWidth,
@@ -584,30 +401,5 @@ class FullscreenMapLocationMenuTest {
         assertTrue(bounds.y() >= FullscreenMapLocationMenu.SCREEN_MARGIN);
         assertTrue(bounds.x() + bounds.width() <= viewportWidth - FullscreenMapLocationMenu.SCREEN_MARGIN);
         assertTrue(bounds.y() + bounds.height() <= viewportHeight - FullscreenMapLocationMenu.SCREEN_MARGIN);
-    }
-
-    private static String between(final String source, final String start, final String end) {
-        final int startIndex = source.indexOf(start);
-        final int endIndex = source.indexOf(end, startIndex);
-        assertTrue(startIndex >= 0 && endIndex > startIndex, "expected source section must exist");
-        return source.substring(startIndex, endIndex);
-    }
-
-    private static String readScreen(final Path root, final String name) throws IOException {
-        return Files.readString(root.resolve(
-            "src/main/java/cn/net/rms/confluxmap/mc/ui/screen/" + name + ".java"
-        )).replace("\r\n", "\n");
-    }
-
-    private static Path projectRoot() {
-        Path current = Path.of("").toAbsolutePath().normalize();
-        while (current != null) {
-            if (Files.isRegularFile(current.resolve("common.gradle"))
-                && Files.isDirectory(current.resolve("src/main/java"))) {
-                return current;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("Could not locate the Conflux Map project root");
     }
 }

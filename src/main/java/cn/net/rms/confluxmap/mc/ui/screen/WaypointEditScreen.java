@@ -62,7 +62,7 @@ import net.minecraft.text.Text;
  * archived-world store form writes the store directly.
  */
 public final class WaypointEditScreen extends ConfluxScreen {
-    private enum CreateTarget { LOCAL, PUBLIC, CHAT }
+    private enum CreateTarget { LOCAL, PUBLIC }
 
     private static final Pattern NUMERIC = Pattern.compile("[+-]?\\d*(?:\\.\\d*)?(?:[eE][+-]?\\d*)?");
     private static final int[] PRESET_COLORS = {
@@ -281,26 +281,9 @@ public final class WaypointEditScreen extends ConfluxScreen {
     public static WaypointEditScreen forPublicCreate(
         final Screen parent, final DimensionId dimensionId, final double x, final double y, final double z
     ) {
-        return forTarget(parent, dimensionId, x, y, z, CreateTarget.PUBLIC);
-    }
-
-    public static WaypointEditScreen forChatCreate(
-        final Screen parent, final DimensionId dimensionId, final double x, final double y, final double z
-    ) {
-        return forTarget(parent, dimensionId, x, y, z, CreateTarget.CHAT);
-    }
-
-    private static WaypointEditScreen forTarget(
-        final Screen parent,
-        final DimensionId dimensionId,
-        final double x,
-        final double y,
-        final double z,
-        final CreateTarget target
-    ) {
         return new WaypointEditScreen(
             parent, null, dimensionId, Waypoint.Type.NORMAL, System.currentTimeMillis(),
-            "", x, y, z, PRESET_COLORS[5], "", true, false, target, null, false, null
+            "", x, y, z, PRESET_COLORS[5], "", true, false, CreateTarget.PUBLIC, null, false, null
         );
     }
 
@@ -396,7 +379,6 @@ public final class WaypointEditScreen extends ConfluxScreen {
         return switch (target) {
             case LOCAL -> "confluxmap.screen.waypoint.create";
             case PUBLIC -> "confluxmap.screen.waypoint.create_public";
-            case CHAT -> "confluxmap.screen.waypoint.create_chat";
         };
     }
 
@@ -408,13 +390,10 @@ public final class WaypointEditScreen extends ConfluxScreen {
     @Override
     protected void init() {
         final int centerX = width / 2;
-        // The chat target drops the set/group cycler, the cross-dimension controls,
-        // and the marker row; every other mode shares the same full stack.
-        final boolean fullForm = createTarget != CreateTarget.CHAT;
         final boolean showImages = ConfluxMapClient.get().waypointListMemory().options().images && supportsPrivateAttachments();
         detailsLayout = detailsSupported() ? WaypointEditLayout.detailsRows(height, showImages) : null;
         formScroll = detailsLayout == null ? 0 : Math.min(formScroll, detailsLayout.maxScroll());
-        rowLayout = detailsLayout == null ? WaypointEditLayout.rows(height, fullForm, showImages) : detailsLayout.form(formScroll);
+        rowLayout = detailsLayout == null ? WaypointEditLayout.rows(height, true, showImages) : detailsLayout.form(formScroll);
         final WaypointEditLayout.Rows rows = rowLayout;
         productSlots.clear();
         hoveredProduct = null;
@@ -517,7 +496,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
         // One options row below the grid: the custom color button, then the cross-dimension
         // toggle with its Y override beside it. The Y field keeps a fixed slot (hidden while
         // the toggle is off) so flipping the toggle never reflows the form.
-        final int optionsLeft = centerX - WaypointEditLayout.optionsRowWidth(fullForm) / 2;
+        final int optionsLeft = centerX - WaypointEditLayout.optionsRowWidth(true) / 2;
         addDrawableChild(Widgets.button(
             optionsLeft,
             rows.optionsY(),
@@ -534,37 +513,33 @@ public final class WaypointEditScreen extends ConfluxScreen {
             )
         ));
 
-        if (fullForm) {
-            addDrawableChild(Widgets.button(
-                optionsLeft + CUSTOM_COLOR_WIDTH + OPTION_GAP,
-                rows.optionsY(),
-                CROSS_DIMENSION_WIDTH,
-                FIELD_HEIGHT,
-                crossDimensionLabel(),
-                button -> {
-                    crossDimensionVisible = !crossDimensionVisible;
-                    button.setMessage(crossDimensionLabel());
-                    updateCrossDimensionYVisibility();
-                }
-            ));
-            crossDimensionYField = numericField(
-                optionsLeft + CUSTOM_COLOR_WIDTH + OPTION_GAP + CROSS_DIMENSION_WIDTH + OPTION_GAP,
-                rows.optionsY(),
-                CROSS_DIMENSION_Y_WIDTH,
-                draftCrossDimensionY
-            );
-            addDrawableChild(crossDimensionYField);
-            setHoverTooltip(
-                crossDimensionYField,
-                "confluxmap.screen.waypoint.cross_dimension_y"
-            );
-            updateCrossDimensionYVisibility();
-        } else {
-            crossDimensionYField = null;
-        }
+        addDrawableChild(Widgets.button(
+            optionsLeft + CUSTOM_COLOR_WIDTH + OPTION_GAP,
+            rows.optionsY(),
+            CROSS_DIMENSION_WIDTH,
+            FIELD_HEIGHT,
+            crossDimensionLabel(),
+            button -> {
+                crossDimensionVisible = !crossDimensionVisible;
+                button.setMessage(crossDimensionLabel());
+                updateCrossDimensionYVisibility();
+            }
+        ));
+        crossDimensionYField = numericField(
+            optionsLeft + CUSTOM_COLOR_WIDTH + OPTION_GAP + CROSS_DIMENSION_WIDTH + OPTION_GAP,
+            rows.optionsY(),
+            CROSS_DIMENSION_Y_WIDTH,
+            draftCrossDimensionY
+        );
+        addDrawableChild(crossDimensionYField);
+        setHoverTooltip(
+            crossDimensionYField,
+            "confluxmap.screen.waypoint.cross_dimension_y"
+        );
+        updateCrossDimensionYVisibility();
 
         final boolean markerStyleSupported = createTarget == CreateTarget.LOCAL
-            || createTarget == CreateTarget.PUBLIC && sharedWaypoints.supportsMarkerStyle();
+            || sharedWaypoints.supportsMarkerStyle();
         markerModeButton = addDrawableChild(Widgets.button(
             centerX - WaypointEditLayout.FORM_WIDTH / 2,
             rows.markerY(),
@@ -574,7 +549,6 @@ public final class WaypointEditScreen extends ConfluxScreen {
             ignored -> selectNextMarkerMode()
         ));
         markerModeButton.active = markerStyleSupported;
-        Widgets.setVisible(markerModeButton, fullForm);
         markerLabelField = new TextFieldWidget(
             this.textRenderer,
             centerX + WaypointEditLayout.MARKER_MODE_WIDTH + WaypointEditLayout.MARKER_GAP
@@ -617,7 +591,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
                 button.active = false;
             }
         ));
-        updateMarkerControls(fullForm, markerStyleSupported);
+        updateMarkerControls(markerStyleSupported);
         if (!markerStyleSupported) {
             setDisabledTooltip(markerModeButton, "confluxmap.screen.waypoint.marker_style_unsupported");
             setDisabledTooltip(markerLabelField, "confluxmap.screen.waypoint.marker_style_unsupported");
@@ -1001,20 +975,17 @@ public final class WaypointEditScreen extends ConfluxScreen {
     private void selectNextMarkerMode() {
         markerMode = markerMode.next();
         markerModeButton.setMessage(markerModeLabel());
-        updateMarkerControls(true, markerModeButton.active);
+        updateMarkerControls(markerModeButton.active);
     }
 
-    private void updateMarkerControls(
-        final boolean showMarkerStyle,
-        final boolean markerStyleSupported
-    ) {
+    private void updateMarkerControls(final boolean markerStyleSupported) {
         final boolean textMode = markerMode == WaypointMarkerMode.TEXT;
         markerLabelField.active = markerStyleSupported;
-        Widgets.setVisible(markerLabelField, showMarkerStyle && textMode && inForm(markerLabelField));
+        Widgets.setVisible(markerLabelField, textMode && inForm(markerLabelField));
         iconButton.active = markerStyleSupported;
-        Widgets.setVisible(iconButton, showMarkerStyle && !textMode && inForm(iconButton));
+        Widgets.setVisible(iconButton, !textMode && inForm(iconButton));
         clearIconButton.active = markerStyleSupported && !selectedIconItemId.isEmpty();
-        Widgets.setVisible(clearIconButton, showMarkerStyle && !textMode && inForm(clearIconButton));
+        Widgets.setVisible(clearIconButton, !textMode && inForm(clearIconButton));
     }
 
     private void openIconPicker() {
@@ -1048,8 +1019,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
     }
 
     private boolean supportsPrivateAttachments() {
-        return !explicitLocalStore && createTarget != CreateTarget.CHAT
-            && (createTarget == CreateTarget.LOCAL || editingId != null);
+        return !explicitLocalStore && (createTarget == CreateTarget.LOCAL || editingId != null);
     }
 
     private boolean detailsSupported() {
@@ -1267,22 +1237,18 @@ public final class WaypointEditScreen extends ConfluxScreen {
             return;
         }
         final String groupKey = selectedDraftGroup();
-        if (editingId == null && createTarget != CreateTarget.LOCAL) {
+        if (editingId == null && createTarget == CreateTarget.PUBLIC) {
             // Creates for an outward audience still cross the share/publish confirm boundary;
             // the public draft carries the selected group into the publish action.
-            final WaypointShareConfirmScreen.Target target = createTarget == CreateTarget.PUBLIC
-                ? WaypointShareConfirmScreen.Target.PUBLIC
-                : WaypointShareConfirmScreen.Target.CHAT;
             final Waypoint preview = buildWaypoint(values, iconItemId, markerLabel, groupKey, crossDimensionY);
-            final EditDraft publicDraft = createTarget == CreateTarget.PUBLIC
-                ? new EditDraft(
-                    values.name(), dimensionId, values.x(), values.y(), values.z(),
-                    colorSelection.selected(), type, iconItemId, markerLabel,
-                    crossDimensionVisible, crossDimensionY, groupKey)
-                : null;
+            final EditDraft publicDraft = new EditDraft(
+                values.name(), dimensionId, values.x(), values.y(), values.z(),
+                colorSelection.selected(), type, iconItemId, markerLabel,
+                crossDimensionVisible, crossDimensionY, groupKey
+            );
             MinecraftAccess.setScreen(
                 MinecraftClient.getInstance(),
-                new WaypointShareConfirmScreen(parent, preview, target, publicDraft)
+                new WaypointShareConfirmScreen(parent, preview, WaypointShareConfirmScreen.Target.PUBLIC, publicDraft)
             );
             return;
         }
@@ -1482,13 +1448,11 @@ public final class WaypointEditScreen extends ConfluxScreen {
             Texts.translatable("confluxmap.screen.waypoint.color").getString(),
             WaypointEditLayout.labelY(rowLayout.swatchesY())
         );
-        if (createTarget != CreateTarget.CHAT) {
-            drawFormLabel(
-                draw,
-                Texts.translatable("confluxmap.screen.waypoint.marker_style").getString(),
-                WaypointEditLayout.labelY(rowLayout.markerY())
-            );
-        }
+        drawFormLabel(
+            draw,
+            Texts.translatable("confluxmap.screen.waypoint.marker_style").getString(),
+            WaypointEditLayout.labelY(rowLayout.markerY())
+        );
     }
 
     @Override

@@ -94,6 +94,8 @@ final class WorldChunkMixinTargetTest {
             assertNotNull(input, "packaged mixin configuration");
             final String configuration = new String(input.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(configuration.contains("\"AgeableMobEntityRendererAccessor\""), configuration);
+            assertTrue(configuration.contains("\"TropicalFishEntityRendererAccessor\""), configuration);
+            assertTrue(configuration.contains("\"PufferfishEntityRendererAccessor\""), configuration);
             assertTrue(configuration.contains("\"GameRendererAccessor\""), configuration);
             assertNotNull(
                 WorldChunkMixinTargetTest.class.getClassLoader()

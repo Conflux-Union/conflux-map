@@ -36,7 +36,6 @@ import cn.net.rms.confluxmap.server.PlayerBudget;
 import cn.net.rms.confluxmap.server.ServerConfig;
 import cn.net.rms.confluxmap.server.SyncPerformanceMonitor;
 import cn.net.rms.confluxmap.server.TileJob;
-import cn.net.rms.confluxmap.server.TilePresence;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -48,9 +47,9 @@ import org.junit.jupiter.api.Test;
  * A progressive coarse scan must expose its growing presence bitmap without advancing the
  * committed correction watermark, and the client must keep retrying at the normal request pace.
  *
- * <p>The client here is the real {@link MapSyncClient} browsing at LOD 3, served by a server that
- * mirrors {@code RegionSummaryService}'s admission control and progressive answer over the real
- * {@link CorrectionSlotQueue} and {@link TilePresence}.
+ * <p>The client here is the real {@link MapSyncClient} browsing at LOD 3, served by a fake
+ * companion server that mirrors {@code RegionSummaryService}'s admission control and
+ * progressive answer over the real {@link CorrectionSlotQueue}.
  */
 class MapSyncCoarseLodPresenceTest {
     private static final WorldIdentity WORLD = WorldIdentity.singleplayer("map-sync-coarse-lod-presence-test");
@@ -368,7 +367,7 @@ class MapSyncCoarseLodPresenceTest {
 
     /**
      * Mirrors {@code RegionSummaryService}'s admission control and a revision-0 progressive answer
-     * built by the real {@link TilePresence} over the currently scanned region summaries.
+     * built by {@code presenceBits} over the currently scanned region summaries.
      */
     private static final class FakeCompanionServer {
         final ServerConfig config;
@@ -446,9 +445,7 @@ class MapSyncCoarseLodPresenceTest {
         }
 
         private MapPatchS2C buildPatch(final TileJob job) {
-            final byte[] presence = TilePresence.build(
-                job.lod(), job.tileX(), job.tileZ(), FakeCompanionServer::cachedRegionFlags
-            );
+            final byte[] presence = presenceBits(job.lod(), job.tileX(), job.tileZ());
             if (job.sinceRevision() == 1L) {
                 return new MapPatchS2C(
                     job.reqId(), job.dimIndex(), job.lod(), job.tileX(), job.tileZ(),
@@ -494,6 +491,37 @@ class MapSyncCoarseLodPresenceTest {
             final boolean[] flags = new boolean[SummaryCodec.CHUNKS];
             java.util.Arrays.fill(flags, true);
             return flags;
+        }
+
+        /**
+         * One prediction tile's coarse presence bitmap: at LOD {@code n} a cell spans
+         * {@code 2^n} by {@code 2^n} chunks, so a cell is set when any chunk it covers is
+         * generated — the same union {@code SummaryTile#presence} derives from full summaries.
+         */
+        private static byte[] presenceBits(final int lod, final int tileX, final int tileZ) {
+            final byte[] bits = new byte[Proto.PATCH_PRESENCE_BYTES];
+            final int regionsPerSide = 1 << lod;
+            for (int dz = 0; dz < regionsPerSide; dz++) {
+                for (int dx = 0; dx < regionsPerSide; dx++) {
+                    final boolean[] flags = cachedRegionFlags(
+                        tileX * regionsPerSide + dx, tileZ * regionsPerSide + dz
+                    );
+                    if (flags == null) {
+                        continue;
+                    }
+                    for (int index = 0; index < flags.length; index++) {
+                        if (!flags[index]) {
+                            continue;
+                        }
+                        // Chunk offset from the tile origin; a region is 16x16 chunks in row-major order.
+                        final int chunkX = (dx << 4) | (index & 15);
+                        final int chunkZ = (dz << 4) | (index >>> 4);
+                        final int cell = (chunkZ >> lod) * 16 + (chunkX >> lod);
+                        bits[cell >>> 3] |= (byte) (1 << (cell & 7));
+                    }
+                }
+            }
+            return bits;
         }
     }
 }

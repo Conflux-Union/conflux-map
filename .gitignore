@@ -8,6 +8,7 @@ tools/*
 !tools/gen_config_ref.py
 !tools/test_gen_config_ref.py
 !tools/check_gametest_reflection.py
+!tools/test-source-read-exemptions.txt
 
 # eclipse
 

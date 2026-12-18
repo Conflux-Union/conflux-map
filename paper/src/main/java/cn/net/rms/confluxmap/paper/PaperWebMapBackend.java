@@ -101,7 +101,7 @@ final class PaperWebMapBackend extends AbstractWebMapBackend {
         final Consumer<byte[]> response
     ) {
         Bukkit.getScheduler().runTask(plugin, () -> companion.corrections().requestTiles(
-            clientId, request, requestBytes, true, sender(response)
+            clientId, request, requestBytes, true, MessageSender.forwardingTo(response)
         ));
     }
 
@@ -112,19 +112,13 @@ final class PaperWebMapBackend extends AbstractWebMapBackend {
         final Consumer<byte[]> response
     ) {
         Bukkit.getScheduler().runTask(plugin, () -> companion.corrections().subscribeRegions(
-            clientId, request, sender(response)
+            clientId, request, MessageSender.forwardingTo(response)
         ));
     }
 
     @Override
     public void removeClient(final UUID clientId) {
         Bukkit.getScheduler().runTask(plugin, () -> companion.corrections().remove(clientId));
-    }
-
-    private static MessageSender sender(
-        final Consumer<byte[]> response
-    ) {
-        return MessageSender.forwardingTo(response);
     }
 
     void gameChat(Player player,String text){
