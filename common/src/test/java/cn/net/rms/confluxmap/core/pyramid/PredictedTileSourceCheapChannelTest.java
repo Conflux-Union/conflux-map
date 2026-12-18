@@ -16,6 +16,7 @@ import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.predict.BaselineGrid;
 import cn.net.rms.confluxmap.core.predict.BaselineSampler;
+import cn.net.rms.confluxmap.core.predict.CorrectionStore;
 import cn.net.rms.confluxmap.core.predict.FlatBaseline;
 import cn.net.rms.confluxmap.core.predict.PredictionState;
 import cn.net.rms.confluxmap.core.predict.WorldPreset;
@@ -25,11 +26,15 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.nativepredict.McVersions;
 import cn.net.rms.confluxmap.nativepredict.NativeLib;
+import com.sun.management.ThreadMXBean;
+import java.lang.management.ManagementFactory;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * The scheduler's cheap channel: {@link TileScheduler#request} consults {@link
@@ -169,6 +174,39 @@ class PredictedTileSourceCheapChannelTest {
         @Override
         public void close() {
             executors.shutdown(2000L);
+        }
+    }
+
+    @Test
+    void emptyCorrectionLookupsDoNotAllocateTilePlanes(@TempDir final Path tempDir) {
+        try (Harness harness = new Harness(false)) {
+            final CorrectionStore store = new CorrectionStore(tempDir);
+            store.setNamespace(WORLD);
+            harness.source.bindCorrectionStore(store);
+            final TileNode[] nodes = new TileNode[32];
+            for (int x = 0; x < nodes.length; x++) {
+                nodes[x] = new TileNode(new TileKey(WORLD, DIM, "surface!pred", 4, x, 0));
+            }
+            for (int x = -4; x < 0; x++) {
+                harness.source.cheapFor(new TileNode(new TileKey(WORLD, DIM, "surface!pred", 4, x, 0)));
+            }
+            final ThreadMXBean bean = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
+            final boolean measure = bean != null && bean.isThreadAllocatedMemorySupported()
+                && bean.isThreadAllocatedMemoryEnabled();
+            final long threadId = Thread.currentThread().getId();
+            for (int pass = 0; pass < 2; pass++) {
+                final long before = measure ? bean.getThreadAllocatedBytes(threadId) : 0L;
+                for (final TileNode node : nodes) {
+                    assertFalse(harness.source.cheapFor(node));
+                }
+                if (measure) {
+                    final long allocated = bean.getThreadAllocatedBytes(threadId) - before;
+                    assertTrue(allocated < 4L * 1024 * 1024, "32 misses allocated " + allocated + " bytes");
+                }
+                for (int x = 0; x < nodes.length; x++) {
+                    assertNull(store.loadedCoverage(WORLD, DIM, 4, x, 0), "empty tile at x=" + x);
+                }
+            }
         }
     }
 
