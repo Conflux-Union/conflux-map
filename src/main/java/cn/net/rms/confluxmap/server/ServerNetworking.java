@@ -3,7 +3,7 @@ package cn.net.rms.confluxmap.server;
 import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.compat.Dimensions;
 import cn.net.rms.confluxmap.compat.Ids;
-import cn.net.rms.confluxmap.compat.MinecraftAccess;
+import cn.net.rms.confluxmap.compat.ServerAccess;
 import cn.net.rms.confluxmap.compat.MinecraftVersion;
 import cn.net.rms.confluxmap.compat.PlayNetworking;
 import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -130,7 +130,7 @@ public final class ServerNetworking {
         } catch (final ProtoException e) {
             ConfluxMapMod.LOGGER.warn(
                 "[ConfluxMap] companion: dropping malformed payload from {} ({})",
-                MinecraftAccess.playerName(player),
+                ServerAccess.playerName(player),
                 e.getMessage()
             );
             recordMalformed(player);
@@ -157,7 +157,7 @@ public final class ServerNetworking {
                                     || server.getPlayerManager().getPlayer(id) != player) {
                                     return ChunkTimingService.AccessState.GONE;
                                 }
-                                return MinecraftAccess.hasPermission(player, 2)
+                                return ServerAccess.hasPermission(player, 2)
                                     ? ChunkTimingService.AccessState.ALLOWED
                                     : ChunkTimingService.AccessState.REVOKED;
                             },
@@ -177,12 +177,12 @@ public final class ServerNetworking {
             } else {
                 ConfluxMapMod.LOGGER.warn(
                     "[ConfluxMap] companion: unexpected {} from {} (server-side handlers expect C2S only)",
-                    msg.getClass().getSimpleName(), MinecraftAccess.playerName(player)
+                    msg.getClass().getSimpleName(), ServerAccess.playerName(player)
                 );
             }
         } catch (final ProtoException e) {
             ConfluxMapMod.LOGGER.warn("[ConfluxMap] companion: undecodable {}-byte payload from {} ({})",
-                payload.length, MinecraftAccess.playerName(player), e.getMessage());
+                payload.length, ServerAccess.playerName(player), e.getMessage());
             recordMalformed(player);
         }
     }
@@ -211,7 +211,7 @@ public final class ServerNetworking {
             // for sessions without the capability, so this is defense in depth.
             ConfluxMapMod.LOGGER.warn(
                 "[ConfluxMap] companion: biome-lang request without the negotiated capability from {}",
-                MinecraftAccess.playerName(player)
+                ServerAccess.playerName(player)
             );
             return;
         }
@@ -326,7 +326,7 @@ public final class ServerNetworking {
             return;
         }
         final MapSyncProtocol.ServerHandshake handshake = MapSyncProtocol.acceptClient(
-            hello, ConfluxMapMod.getVersion(), PredictorVersion.full(), MinecraftAccess.hasPermission(player, 2)
+            hello, ConfluxMapMod.getVersion(), PredictorVersion.full(), ServerAccess.hasPermission(player, 2)
         );
         final NegotiatedMapSync session = handshake.session();
         final UUID playerId = player.getUuid();
@@ -378,7 +378,7 @@ public final class ServerNetworking {
         send(player, policy);
         ConfluxMapMod.LOGGER.info(
             "[ConfluxMap] companion: replied HELLO_POLICY to {} (modVersion={} predictorVersion={} corrections={} absolute={} negotiated={} worldId={} seedGranted={})",
-            MinecraftAccess.playerName(player), hello.modVersion(), hello.predictorVersion(),
+            ServerAccess.playerName(player), hello.modVersion(), hello.predictorVersion(),
             policy.flags().correctionsEnabled(), session.forceAbsolute(),
             handshake.selection() != null, policy.worldId(), policy.flags().seedGranted()
         );
@@ -489,7 +489,7 @@ public final class ServerNetworking {
         for (final ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
             entries.add(new PlayerPositionsS2C.Entry(
                 player.getUuid(),
-                MinecraftAccess.playerName(player),
+                ServerAccess.playerName(player),
                 Dimensions.of(player.getServerWorld()).toString(),
                 player.getX(),
                 player.getY(),

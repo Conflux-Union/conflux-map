@@ -46,7 +46,7 @@ final class FabricWebMapBackend extends AbstractWebMapBackend {
             },
             companion::saveWebMapConfig, server::execute,
             text -> server.getPlayerManager().getPlayerList().forEach(player ->
-                cn.net.rms.confluxmap.compat.MinecraftAccess.sendSystemMessage(
+                cn.net.rms.confluxmap.compat.ServerAccess.sendSystemMessage(
                     player, cn.net.rms.confluxmap.compat.Texts.literal(text)
                 )
             )

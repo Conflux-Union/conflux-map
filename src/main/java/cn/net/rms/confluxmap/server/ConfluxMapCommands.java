@@ -19,7 +19,7 @@ import static net.minecraft.server.command.CommandManager.literal;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.compat.Dimensions;
-import cn.net.rms.confluxmap.compat.MinecraftAccess;
+import cn.net.rms.confluxmap.compat.ServerAccess;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.util.CoordinateText;
 import cn.net.rms.confluxmap.core.shared.SharedWaypoint;
@@ -171,7 +171,7 @@ final class ConfluxMapCommands {
         //$$     )
         //$$ );
         //#else
-        return source -> MinecraftAccess.hasPermission(source, 2);
+        return source -> ServerAccess.hasPermission(source, 2);
         //#endif
     }
 
@@ -188,14 +188,14 @@ final class ConfluxMapCommands {
         //$$ return requireOperator();
         //#else
         return source -> source.getEntity() instanceof ServerPlayerEntity
-            && MinecraftAccess.hasPermission(source, 2);
+            && ServerAccess.hasPermission(source, 2);
         //#endif
     }
 
     private static int moderateImage(ConfluxMapCompanion companion,ServerCommandSource source,String id,String action){
         try{var f=companion.webFeatures();return f!=null&&f.moderate(UUID.fromString(id),action)?feedback(source,"Image updated"):error(source,"Image unavailable");}catch(IllegalArgumentException e){return error(source,"Invalid image ID");}
     }
-    private static int pendingImages(ConfluxMapCompanion companion,ServerCommandSource source){var f=companion.webFeatures();if(f==null)return error(source,"Web map disabled");for(String item:f.pending())MinecraftAccess.sendFeedback(source,Texts.literal(item),false);return 1;}
+    private static int pendingImages(ConfluxMapCompanion companion,ServerCommandSource source){var f=companion.webFeatures();if(f==null)return error(source,"Web map disabled");for(String item:f.pending())ServerAccess.sendFeedback(source,Texts.literal(item),false);return 1;}
     private static int list(
         final ConfluxMapCompanion companion,
         final ServerCommandSource source,
@@ -209,16 +209,16 @@ final class ConfluxMapCommands {
         if (!page.valid()) {
             return error(source, "Page must be between 1 and " + page.totalPages() + ".");
         }
-        MinecraftAccess.sendFeedback(source, Texts.literal(
+        ServerAccess.sendFeedback(source, Texts.literal(
             "Shared waypoints (page " + page.page() + "/" + page.totalPages()
                 + ", total " + page.totalWaypoints() + ")"
         ), false);
         if (page.entries().isEmpty()) {
-            MinecraftAccess.sendFeedback(source, Texts.literal("No shared waypoints."), false);
+            ServerAccess.sendFeedback(source, Texts.literal("No shared waypoints."), false);
             return 1;
         }
         for (final SharedWaypointCommandService.Entry entry : page.entries()) {
-            MinecraftAccess.sendFeedback(source, Texts.literal(
+            ServerAccess.sendFeedback(source, Texts.literal(
                 "[" + entry.idPrefix() + "] " + entry.waypoint().name()
                     + " by " + entry.waypoint().publisherName()
                     + " @ " + entry.waypoint().dimensionId()
@@ -227,7 +227,7 @@ final class ConfluxMapCommands {
                     + ", " + CoordinateText.plain(entry.waypoint().z()) + ")"
                     + groupSuffix(companion, entry.waypoint())
             ), false);
-            MinecraftAccess.sendFeedback(source, Texts.literal(entry.xaeroMessage()), false);
+            ServerAccess.sendFeedback(source, Texts.literal(entry.xaeroMessage()), false);
         }
         return 1;
     }
@@ -322,11 +322,11 @@ final class ConfluxMapCommands {
         if (groups.isEmpty()) {
             return feedback(source, "No shared waypoint groups.");
         }
-        MinecraftAccess.sendFeedback(source, Texts.literal(
+        ServerAccess.sendFeedback(source, Texts.literal(
             "Shared waypoint groups (total " + groups.size() + ")"
         ), false);
         for (final SharedWaypointCommandService.GroupEntry entry : groups) {
-            MinecraftAccess.sendFeedback(source, Texts.literal(
+            ServerAccess.sendFeedback(source, Texts.literal(
                 "[" + entry.idPrefix() + "] " + entry.group().name()
             ), false);
         }
@@ -448,8 +448,8 @@ final class ConfluxMapCommands {
     private static SharedWaypointService.Actor actor(final ServerCommandSource source) {
         if (source.getEntity() instanceof final ServerPlayerEntity player) {
             return new SharedWaypointService.Actor(
-                player.getUuid(), MinecraftAccess.playerName(player),
-                MinecraftAccess.hasPermission(source, 2)
+                player.getUuid(), ServerAccess.playerName(player),
+                ServerAccess.hasPermission(source, 2)
             );
         }
         return new SharedWaypointService.Actor(
@@ -457,7 +457,7 @@ final class ConfluxMapCommands {
                 ("confluxmap-command:" + source.getName()).getBytes(StandardCharsets.UTF_8)
             ),
             source.getName(),
-            MinecraftAccess.hasPermission(source, 2)
+            ServerAccess.hasPermission(source, 2)
         );
     }
 
@@ -518,7 +518,7 @@ final class ConfluxMapCommands {
             snapshots,
             cn.net.rms.confluxmap.core.util.TileMath.MAX_LOD
         )) {
-            MinecraftAccess.sendFeedback(source, Texts.literal(line), false);
+            ServerAccess.sendFeedback(source, Texts.literal(line), false);
         }
         return 1;
     }
@@ -548,7 +548,7 @@ final class ConfluxMapCommands {
         final ServerConfig config = companion.config();
         final SharedWaypointService service = companion.sharedWaypoints();
         final long revision = service == null ? 0L : service.snapshot().revision();
-        MinecraftAccess.sendFeedback(source, Texts.literal(
+        ServerAccess.sendFeedback(source, Texts.literal(
             "Conflux Map shared waypoints: master=" + config.enabled
                 + ", configured=" + config.shareWaypoints
                 + ", enabled=" + companion.sharedWaypointsEnabled()
@@ -639,7 +639,7 @@ final class ConfluxMapCommands {
     }
 
     private static int feedback(final ServerCommandSource source, final String message) {
-        MinecraftAccess.sendFeedback(source, Texts.literal(message), true);
+        ServerAccess.sendFeedback(source, Texts.literal(message), true);
         return 1;
     }
 

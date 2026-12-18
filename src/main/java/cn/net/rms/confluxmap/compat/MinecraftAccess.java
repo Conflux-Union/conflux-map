@@ -9,15 +9,8 @@ import net.minecraft.client.gui.screen.Screen;
 //#else
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 //#endif
-import net.minecraft.server.command.ServerCommandSource;
-import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.resource.ResourceManager;
-import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
-//#if MC>=12111
-//$$ import net.minecraft.command.permission.Permission;
-//$$ import net.minecraft.command.permission.PermissionLevel;
-//#endif
 
 /** Small access seams for Minecraft methods whose signatures changed after 1.17.1. */
 public final class MinecraftAccess {
@@ -147,13 +140,11 @@ public final class MinecraftAccess {
         //#endif
     }
 
-    // Keep the field erased from Screen so dedicated servers can load this class for command
-    // permission helpers without touching client-only screen classes.
-    private static volatile java.util.function.Consumer<Object> screenObserver;
+    private static volatile java.util.function.Consumer<Screen> screenObserver;
 
     /** Installs one observer for mod-owned screen switches; used by the map child lifecycle tracker. */
     public static void setScreenObserver(final java.util.function.Consumer<Screen> observer) {
-        screenObserver = observer == null ? null : value -> observer.accept((Screen) value);
+        screenObserver = observer;
     }
 
     /** Changes the active screen through the version-appropriate owner. */
@@ -163,7 +154,7 @@ public final class MinecraftAccess {
         //#else
         client.setScreen(screen);
         //#endif
-        final java.util.function.Consumer<Object> observer = screenObserver;
+        final java.util.function.Consumer<Screen> observer = screenObserver;
         if (observer == null) {
             return;
         }
@@ -283,14 +274,6 @@ public final class MinecraftAccess {
         //#endif
     }
 
-    public static String playerName(final ServerPlayerEntity player) {
-        //#if MC>=12003
-        //$$ return player.getName().getString();
-        //#else
-        return player.getEntityName();
-        //#endif
-    }
-
     public static InputStream openResource(final ResourceManager resources, final Identifier id)
         throws IOException {
         //#if MC>=12000
@@ -312,46 +295,6 @@ public final class MinecraftAccess {
         } catch (final IOException e) {
             return false;
         }
-        //#endif
-    }
-
-    public static void sendSystemMessage(final ServerPlayerEntity player, final Text message) {
-        //#if MC>=260100
-        //$$ player.sendSystemMessage(message);
-        //#else
-        player.sendMessage(message, false);
-        //#endif
-    }
-
-    public static void sendFeedback(
-        final ServerCommandSource source,
-        final Text message,
-        final boolean broadcastToOps
-    ) {
-        //#if MC>=12000
-        //$$ source.sendFeedback(() -> message, broadcastToOps);
-        //#else
-        source.sendFeedback(message, broadcastToOps);
-        //#endif
-    }
-
-    public static boolean hasPermission(final ServerCommandSource source, final int level) {
-        //#if MC>=12111
-        //$$ return source.getPermissions().hasPermission(
-        //$$     new Permission.Level(PermissionLevel.fromLevel(level))
-        //$$ );
-        //#else
-        return source.hasPermissionLevel(level);
-        //#endif
-    }
-
-    public static boolean hasPermission(final ServerPlayerEntity player, final int level) {
-        //#if MC>=12111
-        //$$ return player.getPermissions().hasPermission(
-        //$$     new Permission.Level(PermissionLevel.fromLevel(level))
-        //$$ );
-        //#else
-        return player.hasPermissionLevel(level);
         //#endif
     }
 }
