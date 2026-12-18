@@ -423,24 +423,24 @@ final class ProgressiveRegionPatch implements ProgressiveTask {
                         return;
                     }
                 }
-                PatchBuilder.Result result;
+                PatchBuilder.Result result = null;
                 final long computeStartedNanos = System.nanoTime();
                 try {
                     result = patchEncoder.encode(snapshot, Long.MIN_VALUE, prepared);
-                } catch (final IllegalArgumentException e) {
+                } catch (final RuntimeException e) {
                     ConfluxMapMod.LOGGER.warn(
-                        "[ConfluxMap] companion: progressive patch too large for tile {},{} lod {} ({})",
+                        "[ConfluxMap] companion: progressive patch failed for tile {},{} lod {} ({})",
                         tileX, tileZ, lod, e.getMessage()
                     );
                     result = PatchBuilder.unavailable();
                 } finally {
                     computeNanos.addAndGet(Math.max(0L, System.nanoTime() - computeStartedNanos));
-                }
-                synchronized (ProgressiveRegionPatch.this) {
-                    slot.building = false;
-                    if (!closed && result != null && generation == targetGeneration) {
-                        slot.generation = targetGeneration;
-                        slot.result = result;
+                    synchronized (ProgressiveRegionPatch.this) {
+                        slot.building = false;
+                        if (!closed && result != null && generation == targetGeneration) {
+                            slot.generation = targetGeneration;
+                            slot.result = result;
+                        }
                     }
                 }
             });
