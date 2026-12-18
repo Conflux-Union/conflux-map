@@ -454,7 +454,7 @@ class RegionDiskCacheFlushTest {
         final Path worldDir = tempDir.resolve("cache-io");
         final AtomicBoolean failRead = new AtomicBoolean();
         final RegionDiskCache disk = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, false,
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, false, false,
             file -> {
                 if (failRead.get()) {
                     throw new IOException("simulated region read failure: " + file);
@@ -585,7 +585,7 @@ class RegionDiskCacheFlushTest {
         final AtomicBoolean failRead = new AtomicBoolean(true);
         final AtomicInteger reads = new AtomicInteger();
         final RegionDiskCache cache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false,
             file -> {
                 reads.incrementAndGet();
                 if (failRead.get()) {
@@ -640,7 +640,7 @@ class RegionDiskCacheFlushTest {
         }
         final AtomicBoolean failRead = new AtomicBoolean(true);
         final RegionDiskCache cache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false,
             file -> {
                 if (failRead.get()) {
                     throw new IOException("simulated first load failure");
@@ -671,7 +671,7 @@ class RegionDiskCacheFlushTest {
         Files.write(region, bytes);
         final AtomicBoolean failRead = new AtomicBoolean(true);
         final RegionDiskCache ioFailCache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true,
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false,
             file -> {
                 if (failRead.get()) {
                     throw new IOException("simulated load IO failure");
@@ -690,11 +690,56 @@ class RegionDiskCacheFlushTest {
             .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.1.cfr");
         Files.write(corrupt, bytes);
         final RegionDiskCache corruptCache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true
+            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false, Files::newInputStream
         );
         corruptCache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 1).join();
         assertTrue(Files.exists(corrupt.resolveSibling("r.0.1.cfr.bad")),
             "a genuinely corrupt region file is quarantined");
+    }
+
+    @Test
+    void readOnlyBrowserEvictsOffscreenRegionsWithoutWritingSnapshotAndReloadsOnReturn() throws Exception {
+        final Path root = tempDir.resolve("cache-readonly-evict");
+        final var logger = LogManager.getLogger("readonly-evict-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+
+        // Save a snapshot containing two distant regions: (0,0) and (20,0).
+        putChunk(0, 0, session.token(), (short) 64);
+        putChunk(320, 0, session.token(), (short) 88);
+        final long snapshotTs = cache.saveSnapshot(session.world()).join().get(0);
+        final Path snapshotDir = new MapSnapshots(root, session.world()).at(snapshotTs);
+        final Path snapRegion0 = snapshotDir.resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.0.cfr");
+        final Path snapRegion20 = snapshotDir.resolve(DimensionId.OVERWORLD.fileName())
+            .resolve(MapLayer.SURFACE.cacheId()).resolve("r.20.0.cfr");
+        final byte[] bytes0Before = Files.readAllBytes(snapRegion0);
+        final byte[] bytes20Before = Files.readAllBytes(snapRegion20);
+        final var fixedMtime = java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L);
+        Files.setLastModifiedTime(snapRegion0, fixedMtime);
+        Files.setLastModifiedTime(snapRegion20, fixedMtime);
+
+        final var archive = new MapWorldService();
+        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
+        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        browser.browseSnapshot(new SessionGuard.Session(TOKEN + 1, session.world(), DimensionId.OVERWORLD), snapshotTs);
+        browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 20, 0).join();
+        archivedTiles.setViewport(MapLayer.SURFACE, 0, 20, 20, 0, 0);
+        final long epochBefore = browser.current().evictionEpoch();
+        browser.current().sweepForTest(20, 0);
+        assertNull(archive.current().store(MapLayer.SURFACE).region(0, 0));
+        assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(320, 0));
+        assertTrue(browser.current().evictionEpoch() > epochBefore);
+        assertEquals(fixedMtime, Files.getLastModifiedTime(snapRegion0));
+        assertEquals(fixedMtime, Files.getLastModifiedTime(snapRegion20));
+        assertArrayEquals(bytes0Before, Files.readAllBytes(snapRegion0));
+        assertArrayEquals(bytes20Before, Files.readAllBytes(snapRegion20));
+
+        archivedTiles.setViewport(MapLayer.SURFACE, 0, 0, 0, 0, 0);
+        browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        assertEquals((short) 64, archive.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0));
     }
 
     @Test
