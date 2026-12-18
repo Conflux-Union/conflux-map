@@ -299,10 +299,10 @@ class ProgressiveRegionPatchTest {
         assertEquals(Proto.PATCH_MODE_ABSOLUTE, full.mode());
 
         for (long rev = 1L; rev <= 12L; rev++) {
-            final ProgressiveRegionPatch.Response resp = patch.response(rev, 10L + rev);
-            assertNotEquals(
-                Proto.PATCH_MODE_PARTIAL, resp.mode(),
-                "distinct sinceRevision #" + rev + " must not stay stuck on PARTIAL"
+            assertEquals(
+                Proto.PATCH_MODE_ABSOLUTE,
+                patch.response(rev, 10L + rev).mode(),
+                "distinct sinceRevision #" + rev + " must be served instead of stuck on PARTIAL"
             );
         }
         final ProgressiveRegionPatch.Response unchanged = patch.response(full.revision(), 100L);
