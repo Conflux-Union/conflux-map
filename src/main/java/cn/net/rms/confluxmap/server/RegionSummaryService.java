@@ -899,9 +899,12 @@ public final class RegionSummaryService {
                     final SummaryCodec.SampledRegion scanned = regionMcaScanner.scanRegion(
                         path, mcaX, mcaZ, mtimeBefore, lod, slice, summarizer
                     );
-                    if (scanned == null || scanned.sourceMcaMtimeMs() != mtimeBefore) {
+                    if (scanned == null) {
                         return unavailableRegionResult(work.snapshot());
                     }
+                    requireUnchangedRegionSource(
+                        mtimeBefore, scanned.sourceMcaMtimeMs(), liveEpochBefore, liveEpochBefore
+                    );
                     region = scanned;
                 }
             }
