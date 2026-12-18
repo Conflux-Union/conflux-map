@@ -159,6 +159,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$                 var state = ((WaypointListScreen) MinecraftAccess.screen(client)).browsingState();
 //$$                 if (state.nativeScroll() != nativeScroll || state.compactScroll() != compactScroll) throw new AssertionError("Layout switch lost per-layout scroll with memory disabled");
 //$$             });
+//$$             testCustomColorDraft(context, app, waypoint);
 //$$             testProductEditing(context, app, waypoint);
 //$$             context.setScreen(() -> WaypointEditScreen.forEdit(null, waypoint));
 //$$             context.waitFor(client -> ((WaypointPhotoPreview) field(MinecraftAccess.screen(client), "imagePreview")).ready(), 200);
@@ -728,6 +729,57 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         });
 //$$         context.setScreen(() -> null);
 //$$     }
+//$$     private static void testCustomColorDraft(ClientGameTestContext context, ConfluxMapClient app, Waypoint waypoint) {
+//$$         var fixture = waypoint.copy();
+//$$         fixture.crossDimensionVisible = true;
+//$$         var store = new cn.net.rms.confluxmap.core.waypoint.WaypointStore(
+//$$             app.waypointService().current().world(), java.util.List.of(fixture));
+//$$         store.createSet("Draft");
+//$$         context.setScreen(() -> WaypointEditScreen.forEdit(null, fixture, () -> store));
+//$$         context.clickScreenButton("confluxmap.screen.waypoint.set_default");
+//$$         var edit = context.computeOnClient(client -> MinecraftAccess.screen(client));
+//$$         for (String action : java.util.List.of("cancel", "escape", "color_apply")) {
+//$$             var draft = java.util.Map.of("nameField", "Unsaved " + action, "xField", "-23.5", "yField", "75",
+//$$                 "zField", "81", "markerLabelField", "HME", "crossDimensionYField", "90");
+//$$             context.runOnClient(client -> draft.forEach((name, value) -> editBox(edit, name).setValue(value)));
+//$$             context.clickScreenButton("confluxmap.screen.waypoint.color_custom");
+//$$             context.waitForScreen(WaypointColorPickerScreen.class);
+//$$             context.runOnClient(client -> editBox(MinecraftAccess.screen(client), "hexField").setValue("#123456"));
+//$$             if (action.equals("escape")) {
+//$$                 context.getInput().pressKey(InputConstants.KEY_ESCAPE);
+//$$             } else {
+//$$                 context.clickScreenButton("confluxmap.screen.waypoint." + action);
+//$$             }
+//$$             context.waitForScreen(WaypointEditScreen.class);
+//$$             context.runOnClient(client -> {
+//$$                 if (MinecraftAccess.screen(client) != edit) throw new AssertionError("Picker did not return to the same edit screen");
+//$$                 draft.forEach((name, expected) -> {
+//$$                     if (!expected.equals(editBox(edit, name).getValue())) {
+//$$                         throw new AssertionError("Picker discarded " + name + " on " + action);
+//$$                     }
+//$$                 });
+//$$                 var setButton = (net.minecraft.client.gui.components.AbstractWidget) field(edit, "setButton");
+//$$                 if (!"Draft".equals(setButton.getMessage().getString())) throw new AssertionError("Picker discarded the selected set");
+//$$                 var colors = (WaypointColorSelection) field(edit, "colorSelection");
+//$$                 int expected = action.equals("color_apply") ? 0xFF123456 : fixture.colorArgb;
+//$$                 if (colors.selected() != expected || colors.custom() != expected) {
+//$$                     throw new AssertionError("Picker changed the color incorrectly on " + action);
+//$$                 }
+//$$             });
+//$$         }
+//$$         context.clickScreenButton("confluxmap.screen.waypoint.cancel");
+//$$         context.runOnClient(client -> {
+//$$             var saved = store.find(fixture.id).orElseThrow();
+//$$             if (!fixture.name.equals(saved.name) || fixture.colorArgb != saved.colorArgb || !fixture.group.equals(saved.group)) {
+//$$                 throw new AssertionError("Cancel saved changes to the waypoint");
+//$$             }
+//$$         });
+//$$     }
+//$$
+//$$     private static net.minecraft.client.gui.components.EditBox editBox(Object screen, String name) {
+//$$         return (net.minecraft.client.gui.components.EditBox) field(screen, name);
+//$$     }
+//$$
 //$$     private static void testProductEditing(ClientGameTestContext context, ConfluxMapClient app, Waypoint waypoint) {
 //$$         String item = "minecraft:iron_ingot";
 //$$         context.setScreen(() -> WaypointEditScreen.forEdit(null, waypoint));

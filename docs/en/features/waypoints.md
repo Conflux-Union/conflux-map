@@ -8,7 +8,7 @@ Waypoints mark important coordinates in the world and on the map. Press `B` to c
 
 ## Core Features
 
-- **Sets & Management**: Names, colors, and sets; the list supports search, filtering, and batch moving.
+- **Sets & Management**: Names, colors, and sets; the list supports search, filtering, and batch moving. If you open the **Custom…** color picker while editing a waypoint, applying or canceling the color keeps your other edits. Select **Done** in the editor to save them.
 - **Death Points**: Automatically recorded per dimension (5 by default, adjustable from `0` to `50`).
 - **In-World Rendering**: Shown as beams, labels, and distances in the world; off-screen waypoints appear as screen-edge indicators with a configurable distance limit.
 
