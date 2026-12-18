@@ -723,22 +723,23 @@ class RegionDiskCacheFlushTest {
             cache.onSessionChanged(new SessionGuard.Session(TOKEN + 2, session.world(), DimensionId.NETHER));
         }, "mid-backfill-dimension-switcher");
 
-        // Hold the RegionColumns monitor so loadRegion passes mapWorlds.ifCurrent(token) and
-        // blocks inside the first chunk's putChunk while holding MapWorld.lifecycle.readLock().
+        // Hold the RegionColumns monitor so loadRegion passes mapWorlds.ifCurrent(token) and parks
+        // inside the first chunk's putChunkFromDisk while holding MapWorld.lifecycle.readLock().
         synchronized (region) {
             cache.current().ensureRegionLoaded(MapLayer.SURFACE.type(), 0, 0);
-            // Wait until the IO thread has entered RegionColumns.putChunk and is blocked on the monitor.
+            // The switch must land inside the chunk loop, so wait for the IO thread to park.
             final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (System.nanoTime() < deadline) {
-                final boolean ioBlocked = Thread.getAllStackTraces().entrySet().stream().anyMatch(entry ->
-                    entry.getKey().getName().startsWith("confluxmap-io")
+            boolean ioBlocked = false;
+            while (!ioBlocked && System.nanoTime() < deadline) {
+                ioBlocked = Thread.getAllStackTraces().entrySet().stream().anyMatch(entry ->
+                    entry.getKey().getName().startsWith("ConfluxMap-IO")
                         && entry.getKey().getState() == Thread.State.BLOCKED
                 );
-                if (ioBlocked) {
-                    break;
+                if (!ioBlocked) {
+                    Thread.sleep(5L);
                 }
-                Thread.sleep(5L);
             }
+            assertTrue(ioBlocked, "the IO thread must be blocked on the region monitor before the switch");
             // Start the dimension switch thread so it queues on MapWorld.lifecycle.writeLock().
             switcher.start();
             assertTrue(switchQueued.await(5, TimeUnit.SECONDS));
