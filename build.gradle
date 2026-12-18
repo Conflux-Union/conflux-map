@@ -14,8 +14,10 @@ ext.mcVersionOf = { final String version ->
     (parts[0] + parts[1].padLeft(2, '0') + (parts.size() > 2 ? parts[2] : '0').padLeft(2, '0')).toInteger()
 }
 // The settings JITPACK branch leaves every version project out of the graph, so the
-// preprocessor has no nodes to link in that mode either.
-if (System.getenv('JITPACK')) {
+// preprocessor has no nodes to link in that mode either. -PcoreOnly is the local counterpart
+// for fast :api and :common verification: common tests read native/prebuilt directly, so the
+// native script and the multi-version preprocess nodes are not needed.
+if (System.getenv('JITPACK') || providers.gradleProperty('coreOnly').isPresent()) {
     return
 }
 preprocess {
