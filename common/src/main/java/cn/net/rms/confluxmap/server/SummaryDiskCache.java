@@ -193,13 +193,6 @@ public final class SummaryDiskCache {
         }
     }
 
-    public boolean isStale(final String dimension, final int regionX, final int regionZ, final long sourceMcaMtimeMs) {
-        final SummaryCodec.Region region = load(dimension, regionX, regionZ);
-        return sourceMcaMtimeMs <= 0L || region == null
-            || region.sourceMcaMtimeMs() <= 0L
-            || sourceMcaMtimeMs != region.sourceMcaMtimeMs();
-    }
-
     private static long absoluteMtime(final long value) {
         return value == Long.MIN_VALUE ? Long.MAX_VALUE : Math.abs(value);
     }
