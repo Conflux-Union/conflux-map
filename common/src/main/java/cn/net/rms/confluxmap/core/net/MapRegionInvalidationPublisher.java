@@ -251,12 +251,6 @@ public final class MapRegionInvalidationPublisher {
             }
         }
 
-        void and(final RegionMask other) {
-            for (int i = 0; i < words.length; i++) {
-                words[i] &= other.words[i];
-            }
-        }
-
         void andNot(final RegionMask other) {
             for (int i = 0; i < words.length; i++) {
                 words[i] &= ~other.words[i];

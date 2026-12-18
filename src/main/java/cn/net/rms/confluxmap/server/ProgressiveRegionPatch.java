@@ -7,8 +7,6 @@ import cn.net.rms.confluxmap.core.net.SummaryCodec;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -84,7 +82,7 @@ final class ProgressiveRegionPatch implements ProgressiveTask {
     private final int baseRegionX;
     private final int baseRegionZ;
     private final long startedNanos;
-    private final Map<Long, BuildSlot> builds = new LinkedHashMap<>();
+    private final BuildSlot fullBuild = new BuildSlot();
     private final Map<McaScanKey, CompletableFuture<AnvilMcaScanner.Scan>> mcaScans = new HashMap<>();
     private final long workId = NEXT_WORK_ID.incrementAndGet();
     private final AtomicLong ioNanos = new AtomicLong();
@@ -350,20 +348,11 @@ final class ProgressiveRegionPatch implements ProgressiveTask {
                 EMPTY_PATCH_BODY
             );
         }
-        trimBuildVariants(sinceRevision);
-        BuildSlot slot = builds.get(sinceRevision);
-        if (slot == null && builds.size() >= ProgressivePolicy.MAX_REVISION_VARIANTS) {
-            return new Response(Proto.PATCH_MODE_PARTIAL, 0L, published.presence(), EMPTY_PATCH_BODY);
+        if (baselineReady && fullBuild.generation != generation && !fullBuild.building) {
+            scheduleBuild(fullBuild, generation, published, baseline);
         }
-        if (slot == null) {
-            slot = new BuildSlot();
-            builds.put(sinceRevision, slot);
-        }
-        if (baselineReady && slot.generation != generation && !slot.building) {
-            scheduleBuild(sinceRevision, slot, generation, published, baseline);
-        }
-        if (slot.generation == generation && slot.result != null) {
-            final PatchBuilder.Result result = slot.result;
+        if (fullBuild.generation == generation && fullBuild.result != null) {
+            final PatchBuilder.Result result = fullBuild.result.forSinceRevision(sinceRevision);
             return new Response(result.mode(), result.revision(), result.presence(), result.body());
         }
         return new Response(Proto.PATCH_MODE_PARTIAL, 0L, published.presence(), EMPTY_PATCH_BODY);
@@ -372,7 +361,7 @@ final class ProgressiveRegionPatch implements ProgressiveTask {
     @Override
     public synchronized void close() {
         closed = true;
-        builds.clear();
+        clearFullBuild();
         for (final CompletableFuture<AnvilMcaScanner.Scan> scan : mcaScans.values()) {
             scan.cancel(false);
         }
@@ -418,7 +407,6 @@ final class ProgressiveRegionPatch implements ProgressiveTask {
     }
 
     private void scheduleBuild(
-        final long sinceRevision,
         final BuildSlot slot,
         final long targetGeneration,
         final SummaryView snapshot,
@@ -428,30 +416,29 @@ final class ProgressiveRegionPatch implements ProgressiveTask {
         try {
             worker.execute(() -> {
                 synchronized (ProgressiveRegionPatch.this) {
-                    if (closed || generation != targetGeneration || builds.get(sinceRevision) != slot) {
+                    if (closed || generation != targetGeneration) {
                         slot.building = false;
                         return;
                     }
                 }
-                PatchBuilder.Result result;
+                PatchBuilder.Result result = null;
                 final long computeStartedNanos = System.nanoTime();
                 try {
-                    result = patchEncoder.encode(snapshot, sinceRevision, prepared);
-                } catch (final IllegalArgumentException e) {
+                    result = patchEncoder.encode(snapshot, Long.MIN_VALUE, prepared);
+                } catch (final RuntimeException e) {
                     ConfluxMapMod.LOGGER.warn(
-                        "[ConfluxMap] companion: progressive patch too large for tile {},{} lod {} ({})",
+                        "[ConfluxMap] companion: progressive patch failed for tile {},{} lod {} ({})",
                         tileX, tileZ, lod, e.getMessage()
                     );
                     result = PatchBuilder.unavailable();
                 } finally {
                     computeNanos.addAndGet(Math.max(0L, System.nanoTime() - computeStartedNanos));
-                }
-                synchronized (ProgressiveRegionPatch.this) {
-                    slot.building = false;
-                    if (!closed && result != null
-                        && generation == targetGeneration && builds.get(sinceRevision) == slot) {
-                        slot.generation = targetGeneration;
-                        slot.result = result;
+                    synchronized (ProgressiveRegionPatch.this) {
+                        slot.building = false;
+                        if (!closed && result != null && generation == targetGeneration) {
+                            slot.generation = targetGeneration;
+                            slot.result = result;
+                        }
                     }
                 }
             });
@@ -464,7 +451,7 @@ final class ProgressiveRegionPatch implements ProgressiveTask {
         published = scanner.snapshot();
         generation++;
         lastPublishedChunks = scanner.processedChunks();
-        builds.clear();
+        clearFullBuild();
     }
 
     private void restartScan() {
@@ -475,20 +462,12 @@ final class ProgressiveRegionPatch implements ProgressiveTask {
         published = scanner.snapshot();
         generation++;
         lastPublishedChunks = 0;
-        builds.clear();
+        clearFullBuild();
     }
 
-    private void trimBuildVariants(final long keepRevision) {
-        if (builds.size() <= ProgressivePolicy.MAX_REVISION_VARIANTS) {
-            return;
-        }
-        final Iterator<Map.Entry<Long, BuildSlot>> entries = builds.entrySet().iterator();
-        while (builds.size() > ProgressivePolicy.MAX_REVISION_VARIANTS && entries.hasNext()) {
-            final Map.Entry<Long, BuildSlot> entry = entries.next();
-            if (entry.getKey() != keepRevision && !entry.getValue().building) {
-                entries.remove();
-            }
-        }
+    private void clearFullBuild() {
+        fullBuild.generation = Long.MIN_VALUE;
+        fullBuild.result = null;
     }
 
     private long currentMtime(final int regionIndex) {

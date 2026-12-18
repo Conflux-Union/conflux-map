@@ -3,7 +3,6 @@ package cn.net.rms.confluxmap.paper;
 import cn.net.rms.confluxmap.core.net.PatchCodec;
 import cn.net.rms.confluxmap.core.net.Proto;
 import cn.net.rms.confluxmap.core.net.SummaryCodec;
-import cn.net.rms.confluxmap.server.ProgressivePolicy;
 import cn.net.rms.confluxmap.server.ProgressiveTask;
 import cn.net.rms.confluxmap.server.PatchBuilder;
 import cn.net.rms.confluxmap.server.SummaryView;
@@ -11,9 +10,7 @@ import cn.net.rms.confluxmap.server.SyncPerformanceMonitor;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -72,8 +69,7 @@ final class PaperProgressiveTile implements ProgressiveTask {
     private final AtomicLong computeNanos = new AtomicLong();
     private final List<SummaryCodec.SampledRegion> regions = new ArrayList<>();
     private final List<RegionStamp> stamps = new ArrayList<>();
-    private final Map<Long, CompletableFuture<PatchBuilder.Result>> builds =
-        new LinkedHashMap<>();
+    private CompletableFuture<PatchBuilder.Result> fullBuild;
 
     private CompletableFuture<ScanResult> scan;
     private CompletableFuture<SummaryResult> finishing;
@@ -154,20 +150,18 @@ final class PaperProgressiveTile implements ProgressiveTask {
         if (completeSummary == null) {
             return partial();
         }
-        builds.entrySet().removeIf(entry -> entry.getValue().isCancelled());
-        CompletableFuture<PatchBuilder.Result> build = builds.get(sinceRevision);
-        if (build == null) {
-            if (builds.size() >= ProgressivePolicy.MAX_REVISION_VARIANTS) {
-                return partial();
-            }
+        if (fullBuild != null && fullBuild.isCancelled()) {
+            fullBuild = null;
+        }
+        if (fullBuild == null) {
             final PaperSampledSummaryTile summary = completeSummary;
             try {
-                build = CompletableFuture.supplyAsync(
+                fullBuild = CompletableFuture.supplyAsync(
                     () -> {
                         final long started = System.nanoTime();
                         try {
                             return patchBuilder.buildPrepared(
-                                summary, sinceRevision, baselineFactory.apply(summary)
+                                summary, Long.MIN_VALUE, baselineFactory.apply(summary)
                             );
                         } finally {
                             computeNanos.addAndGet(
@@ -177,21 +171,20 @@ final class PaperProgressiveTile implements ProgressiveTask {
                     },
                     worker
                 );
-                builds.put(sinceRevision, build);
             } catch (final RejectedExecutionException e) {
                 return partial();
             }
         }
-        if (!build.isDone()) {
+        if (!fullBuild.isDone()) {
             return partial();
         }
         try {
-            final PatchBuilder.Result result = build.join();
+            final PatchBuilder.Result result = fullBuild.join().forSinceRevision(sinceRevision);
             return new Response(
                 result.mode(), result.revision(), result.presence(), result.body(), workSnapshot()
             );
         } catch (final CompletionException | java.util.concurrent.CancellationException e) {
-            builds.remove(sinceRevision);
+            fullBuild = null;
             return partial();
         }
     }
@@ -210,8 +203,10 @@ final class PaperProgressiveTile implements ProgressiveTask {
             finishing.cancel(false);
             finishing = null;
         }
-        builds.values().forEach(future -> future.cancel(false));
-        builds.clear();
+        if (fullBuild != null) {
+            fullBuild.cancel(false);
+            fullBuild = null;
+        }
     }
 
     @Override

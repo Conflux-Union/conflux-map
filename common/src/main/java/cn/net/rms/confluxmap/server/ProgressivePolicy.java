@@ -11,12 +11,6 @@ public final class ProgressivePolicy {
     /** Unwatched tasks are dropped after this idle window. */
     public static final long IDLE_TTL_NANOS = 30_000_000_000L;
 
-    /**
-     * Per-tile cap on retained scan revisions; identical requests within one revision window reuse
-     * the same validated scan instead of rebuilding it.
-     */
-    public static final int MAX_REVISION_VARIANTS = 8;
-
     private ProgressivePolicy() {
     }
 }

@@ -134,7 +134,7 @@ public final class MapSyncProgress {
             return;
         }
         final Set<ChunkRegionSlice> requestPages = request.pendingRegions.remove(patch.slice());
-        if (requestPages == null || requestPages.isEmpty()) {
+        if (requestPages == null) {
             return;
         }
         trafficBytes += Math.max(0, payloadBytes);
@@ -143,14 +143,7 @@ public final class MapSyncProgress {
         }
         if (accepted) {
             for (final ChunkRegionSlice page : requestPages) {
-                final long key = regionKey(page);
-                final Set<ChunkRegionSlice> pages = pendingBatchRegions.get(key);
-                if (pages != null && pages.remove(page)) {
-                    pendingPageCount--;
-                    if (pages.isEmpty()) {
-                        pendingBatchRegions.remove(key);
-                    }
-                }
+                removePendingPage(page);
             }
         }
         updateAfterProgress(nowNanos);
@@ -173,19 +166,23 @@ public final class MapSyncProgress {
     public synchronized void regionSettled(
         final int dimIndex, final int lod, final ChunkRegionSlice slice, final long nowNanos
     ) {
-        if (!matchesBatch(dimIndex, lod)) {
+        if (!matchesBatch(dimIndex, lod) || !removePendingPage(slice)) {
             return;
         }
-        final long key = regionKey(slice);
+        updateAfterProgress(nowNanos);
+    }
+
+    private boolean removePendingPage(final ChunkRegionSlice page) {
+        final long key = regionKey(page);
         final Set<ChunkRegionSlice> pages = pendingBatchRegions.get(key);
-        if (pages == null || !pages.remove(slice)) {
-            return;
+        if (pages == null || !pages.remove(page)) {
+            return false;
         }
         pendingPageCount--;
         if (pages.isEmpty()) {
             pendingBatchRegions.remove(key);
         }
-        updateAfterProgress(nowNanos);
+        return true;
     }
 
     public synchronized Snapshot snapshot() {

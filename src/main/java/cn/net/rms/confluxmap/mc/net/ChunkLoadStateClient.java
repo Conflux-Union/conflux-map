@@ -255,10 +255,9 @@ public final class ChunkLoadStateClient {
         reset();
     }
 
-    /** Handshake re-established: server cleared old subscribers; next viewport report resends. */
+    /** Handshake re-established: server cleared old subscribers; cancel pending export and let next viewport resend. */
     public void onHandshake() {
-        snapshot.reset();
-        requestedDimIndex = -1;
+        reset();
     }
 
     public void reset() {

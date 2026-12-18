@@ -382,16 +382,6 @@ public final class CorrectionStore {
         return invalidateRegionBatch(dimension, lod, slices, true);
     }
 
-    /**
-     * Invalidates a region that left the active subscription. The stale marker stays in memory
-     * (and its resident tiles are marked dirty) without writing the journal on every pan frame.
-     */
-    public synchronized boolean invalidateRegionSliceTransient(
-        final String dimension, final int lod, final ChunkRegionSlice slice
-    ) {
-        return invalidateRegionSliceTransientBatch(dimension, lod, List.of(slice));
-    }
-
     /** Batch transient invalidation; journal persistence is deferred to the periodic flush. */
     public synchronized boolean invalidateRegionSliceTransientBatch(
         final String dimension, final int lod, final java.util.Collection<ChunkRegionSlice> slices

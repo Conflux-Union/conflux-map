@@ -35,3 +35,61 @@ preprocess {
 }
 
 apply from: rootProject.file('native/native.gradle')
+
+// Tests assert behavior, not the text of this repository's production sources: a string match
+// on a .java file passes on every version even where the compiled artifact has drifted. The
+// scan reads the shared test trees as written, so it needs no preprocessed output; deliberate
+// source readers are registered in tools/test-source-read-exemptions.txt.
+def checkTestSourceReads = tasks.register('checkTestSourceReads') {
+    group = 'verification'
+    description = 'Fails on tests that read production sources as text unless registered as exemptions.'
+    final File repository = rootProject.rootDir
+    final List<File> testRoots = [
+        'src/test/java', 'src/gametest/java', 'common/src/test/java', 'paper/src/test/java'
+    ].collect { rootProject.file(it) }.findAll { it.isDirectory() }
+    final File exemptions = rootProject.file('tools/test-source-read-exemptions.txt')
+    inputs.files(testRoots.collect { rootProject.fileTree(dir: it, include: '**/*.java') })
+    inputs.file(exemptions)
+    doLast {
+        final Set<String> registered = exemptions.getText('UTF-8').readLines()
+            .collect { it.split('#')[0].trim() }.findAll { !it.isEmpty() } as Set
+        // Class name to repository-relative source.
+        final Map<String, String> readers = [:]
+        final def slashes = { final String path -> path.replaceAll('\\\\', '/') }
+        testRoots.each { final File root ->
+            root.eachFileRecurse(groovy.io.FileType.FILES) { final File file ->
+                final String text = file.name.endsWith('.java') ? file.getText('UTF-8') : ''
+                if (text.contains('main/java') || text.contains('.java"')) {
+                    final def fromRoot = root.toPath().relativize(file.toPath())
+                    readers[slashes(fromRoot.toString()).replaceAll('/', '.').replaceAll(/\.java$/, '')] =
+                        slashes(repository.toPath().relativize(file.toPath()).toString())
+                }
+            }
+        }
+        final List<String> unregistered = readers.findAll { className, _ -> !registered.contains(className) }
+            .collect { className, path ->
+                "  ${path}: assert behavior, compiled bytecode, or resources instead, or register" +
+                    " ${className} in tools/test-source-read-exemptions.txt"
+            }.sort()
+        final List<String> stale = registered.findAll { !readers.containsKey(it) }.sort().collect {
+            "  ${it}: no test by this name reads production sources; remove the entry"
+        }
+        if (unregistered || stale) {
+            final List<String> report = []
+            if (unregistered) {
+                report << 'Tests read production sources as text (CONTRIBUTING rule 10):'
+                report.addAll(unregistered)
+            }
+            if (stale) {
+                report << 'Stale exemptions in tools/test-source-read-exemptions.txt:'
+                report.addAll(stale)
+            }
+            throw new GradleException(report.join('\n'))
+        }
+    }
+}
+subprojects { final Project sub ->
+    sub.plugins.withId('java') {
+        sub.tasks.named('check') { it.dependsOn checkTestSourceReads }
+    }
+}
