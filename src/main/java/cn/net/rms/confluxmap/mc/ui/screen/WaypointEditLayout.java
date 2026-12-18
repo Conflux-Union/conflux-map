@@ -3,11 +3,11 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 /**
  * Pure row geometry for the waypoint edit form, kept free of Minecraft types
  * so the spacing invariants are unit-testable. The form is a stack of labeled
- * control rows (name, coordinates, an optional set/group cycler, the color
- * swatch grid, an options row, and an optional marker row) that must clear a
- * footer pinned at {@code height - 32}.
+ * control rows (name, coordinates, the set/group cycler, the color swatch
+ * grid, an options row, and a marker row) that must clear a footer pinned at
+ * {@code height - 32}.
  *
- * <p>The row gap is a single value derived from the GUI height. The full form
+ * <p>The row gap is a single value derived from the GUI height. The form
  * holds 165px of controls and captions plus five row gaps, so at the 320x240
  * minimum the uniform gap bottoms out at 1px; from 285px up it reaches 8px,
  * and it caps at 12px. Every height gets the same overlap-free rhythm instead
@@ -117,10 +117,6 @@ final class WaypointEditLayout {
         int products = note + FIELD_HEIGHT + ATTACHMENT_GAP;
         int top = base.titleY() + LABEL_HEIGHT + 2;
         return new DetailsRows(base, note, products, top, bottom, Math.max(0, products + FIELD_HEIGHT - bottom));
-    }
-
-    static Rows rows(final int screenHeight) {
-        return rows(screenHeight, false);
     }
 
     static Rows rows(final int screenHeight, final boolean images) {

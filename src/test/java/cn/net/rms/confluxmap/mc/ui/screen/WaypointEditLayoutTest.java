@@ -8,7 +8,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 final class WaypointEditLayoutTest {
-    /** The narrowest supported GUI size; the full form bottoms out its rhythm here. */
+    /** The narrowest supported GUI size; the form bottoms out its rhythm here. */
     private static final int MIN_GUI_HEIGHT = 240;
     private static final int MAX_GUI_HEIGHT = 480;
 
@@ -28,8 +28,8 @@ final class WaypointEditLayoutTest {
     }
 
     @Test
-    void fullFormAtMinimumSizeStaysSeparateAndClearsTheFooter() {
-        final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(MIN_GUI_HEIGHT);
+    void formAtMinimumSizeStaysSeparateAndClearsTheFooter() {
+        final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(MIN_GUI_HEIGHT, false);
 
         assertEquals(1, rows.gap());
         assertEquals(34, rows.nameFieldY());
@@ -44,8 +44,8 @@ final class WaypointEditLayoutTest {
     }
 
     @Test
-    void fullFormAtComfortableSizeSpreadsToACappedRhythm() {
-        final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(300);
+    void formAtComfortableSizeSpreadsToACappedRhythm() {
+        final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(300, false);
 
         assertEquals(11, rows.gap());
         assertEquals(34, rows.nameFieldY());
@@ -60,7 +60,7 @@ final class WaypointEditLayoutTest {
     @Test
     void everySupportedHeightKeepsVisibleRowsApartAndInsideTheFooterClearance() {
         for (int height = MIN_GUI_HEIGHT; height <= MAX_GUI_HEIGHT; height++) {
-            final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(height);
+            final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(height, false);
             final List<int[]> spans = visibleSpans(rows);
             for (int i = 1; i < spans.size(); i++) {
                 assertTrue(spans.get(i)[0] > spans.get(i - 1)[1],
@@ -85,7 +85,7 @@ final class WaypointEditLayoutTest {
     void rowRhythmIsUniformAndGrowsWithTheAvailableHeight() {
         int previousGap = 0;
         for (int height = MIN_GUI_HEIGHT; height <= MAX_GUI_HEIGHT; height++) {
-            final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(height);
+            final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(height, false);
             final int labeledPitch =
                 WaypointEditLayout.LABEL_HEIGHT + WaypointEditLayout.LABEL_CONTROL_GAP
                     + WaypointEditLayout.FIELD_HEIGHT + rows.gap();
@@ -102,8 +102,8 @@ final class WaypointEditLayoutTest {
             assertTrue(rows.gap() <= WaypointEditLayout.MAX_ROW_GAP);
             previousGap = rows.gap();
         }
-        assertEquals(8, WaypointEditLayout.rows(285).gap());
-        assertEquals(WaypointEditLayout.MAX_ROW_GAP, WaypointEditLayout.rows(305).gap());
+        assertEquals(8, WaypointEditLayout.rows(285, false).gap());
+        assertEquals(WaypointEditLayout.MAX_ROW_GAP, WaypointEditLayout.rows(305, false).gap());
     }
 
     @Test
