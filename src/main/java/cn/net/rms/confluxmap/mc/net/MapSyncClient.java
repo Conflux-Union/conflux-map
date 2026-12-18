@@ -115,7 +115,6 @@ public final class MapSyncClient {
     private int fullSyncDimIndex = -1;
     private int fullSyncLod;
     private int fullSyncGeneration;
-    private long lastFullSyncSentMs;
     private int manifestSyncId = -1;
     private int manifestDimIndex;
     private int manifestLod;
@@ -258,7 +257,19 @@ public final class MapSyncClient {
         final long now = millisClock.getAsLong();
         corrections.flushIfDue(now);
         expireStalledRequests(now);
+        reportViewportBody(dimension, lod, minX, maxX, minZ, maxZ, now);
         pumpFullSync(now);
+    }
+
+    private void reportViewportBody(
+        final DimensionId dimension,
+        final int lod,
+        final int minX,
+        final int maxX,
+        final int minZ,
+        final int maxZ,
+        final long now
+    ) {
         final String dimensionId = dimension.toString();
         final boolean changed = !dimensionId.equals(lastDimension)
             || lod != lastLod || minX != lastMinX || maxX != lastMaxX || minZ != lastMinZ || maxZ != lastMaxZ;
@@ -281,7 +292,7 @@ public final class MapSyncClient {
         final long debounce = Math.max(100L, Math.min(2000L, config.predictionDebounceMs));
         final long minInterval = companion.policy().budgets().minReqIntervalMs() + REQUEST_INTERVAL_MARGIN_MS;
         if (stableSince == Long.MIN_VALUE || now - stableSince < debounce || now - lastSent < minInterval
-            || now < suppressedUntil || inFlightRequests.size() >= MAX_INFLIGHT_REQUESTS) {
+            || now < suppressedUntil || totalInFlightRequests() >= MAX_INFLIGHT_REQUESTS) {
             return;
         }
         final int dimIndex = dimensionIndex(dimension);
@@ -416,7 +427,17 @@ public final class MapSyncClient {
         final long now = millisClock.getAsLong();
         corrections.flushIfDue(now);
         expireStalledRegionRequests(now);
+        reportRegionViewportBody(dimension, lod, chunks, excludedChunks, now);
         pumpFullSync(now);
+    }
+
+    private void reportRegionViewportBody(
+        final DimensionId dimension,
+        final int lod,
+        final ChunkViewport chunks,
+        final ChunkViewport excludedChunks,
+        final long now
+    ) {
         final String dimensionId = dimension.toString();
         final boolean changed = !dimensionId.equals(lastDimension)
             || lod != lastLod || !chunks.equals(lastChunkViewport)
@@ -450,7 +471,7 @@ public final class MapSyncClient {
         final long debounce = Math.max(100L, Math.min(2000L, config.predictionDebounceMs));
         final long minInterval = companion.policy().budgets().minReqIntervalMs() + REQUEST_INTERVAL_MARGIN_MS;
         if (stableSince == Long.MIN_VALUE || now - stableSince < debounce || now - lastSent < minInterval
-            || now < suppressedUntil || regionInFlightRequests.size() >= MAX_INFLIGHT_REQUESTS) {
+            || now < suppressedUntil || totalInFlightRequests() >= MAX_INFLIGHT_REQUESTS) {
             return;
         }
         final boolean canCropFreshBorders = companion.supportsServer(
@@ -1279,11 +1300,10 @@ public final class MapSyncClient {
         }
         fullSyncTracker.start(fullSyncPendingQueue.size(), System.nanoTime());
         manifestRegions = null;
-        lastFullSyncSentMs = 0L;
         pumpFullSync(millisClock.getAsLong());
     }
 
-    /** Drives the pull from the report tick: paced by the server budget, one slot, stall-watched. */
+    /** Drives the pull from the report tick: paced by the shared server budget, one slot, stall-watched. */
     private void pumpFullSync(final long now) {
         if (!fullSyncTracker.isRunning()) {
             return;
@@ -1293,18 +1313,24 @@ public final class MapSyncClient {
             clearFullSyncState();
             return;
         }
-        if (now < suppressedUntil || countInFlightFullSyncRequests() >= FULL_SYNC_MAX_INFLIGHT) {
+        if (now < suppressedUntil
+            || totalInFlightRequests() >= MAX_INFLIGHT_REQUESTS
+            || countInFlightFullSyncRequests() >= FULL_SYNC_MAX_INFLIGHT) {
             return;
         }
         final HelloPolicyS2C policy = companion.policy();
         if (policy == null) {
             return;
         }
-        if (now - lastFullSyncSentMs
+        if (now - lastSent
             < policy.budgets().minReqIntervalMs() + REQUEST_INTERVAL_MARGIN_MS) {
             return;
         }
         sendNextFullSyncBatch(now);
+    }
+
+    private int totalInFlightRequests() {
+        return inFlightRequests.size() + regionInFlightRequests.size();
     }
 
     private int countInFlightFullSyncRequests() {
@@ -1362,7 +1388,7 @@ public final class MapSyncClient {
             new MapRegionViewReqC2S(reqId, fullSyncDimIndex, fullSyncLod, regions);
         final int payloadBytes = sender.send(request);
         // Pace even a failed send so a dead channel cannot drain the queue in one frame.
-        lastFullSyncSentMs = now;
+        lastSent = now;
         if (payloadBytes < 0) {
             for (final RegionStamp stamp : inFlight.pending.values()) {
                 regionInFlightStamps.remove(stamp);

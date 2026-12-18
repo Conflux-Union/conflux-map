@@ -86,23 +86,28 @@ public final class CompanionSession {
         ticksSinceHello = 0;
     }
 
+    private boolean awaitingInitialHandshake() {
+        final State current = state.get();
+        return current == State.HELLO_SENT || current == State.NO_COMPANION;
+    }
+
     /** Stores an explicit profile selection; HELLO_POLICY still owns session activation. */
     public void onSelection(final Message selection) {
-        if (state.get() == State.HELLO_SENT) {
+        if (awaitingInitialHandshake()) {
             pendingSelection = selection;
         }
     }
 
     /** Stores the server's effective chunk-send radius before policy activates the session. */
     public void onServerViewDistance(final ServerViewDistanceS2C viewDistance) {
-        if (state.get() == State.HELLO_SENT && viewDistance != null) {
+        if (awaitingInitialHandshake() && viewDistance != null) {
             serverViewDistance = viewDistance.chunks();
         }
     }
 
     /** Stores the server's own identity before policy activates the session. */
     public void onServerInstance(final ServerInstanceS2C serverInstance) {
-        if (state.get() == State.HELLO_SENT && serverInstance != null) {
+        if (awaitingInitialHandshake() && serverInstance != null) {
             instanceId = serverInstance.instanceId();
         }
     }

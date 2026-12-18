@@ -270,6 +270,102 @@ class ProgressiveRegionPatchTest {
         assertTrue(patch.response(0L, 3L).mode() == Proto.PATCH_MODE_PARTIAL);
     }
 
+    @Test
+    void completedPatchServesNinthAndLaterDistinctRevisionsWithoutStickingOnPartial(
+        @TempDir final Path tempDir
+    ) {
+        final ChunkSummarizer summarizer = new ChunkSummarizer(new RegistryMapColors());
+        final ProgressiveRegionPatch patch = new ProgressiveRegionPatch(
+            "minecraft:overworld",
+            tempDir,
+            new SummaryDiskCache(tempDir),
+            new LiveChunkSummaryTracker(new ServerConfig(), summarizer, (dimension, x, z) -> { }),
+            summarizer,
+            new PatchBuilder(),
+            Runnable::run,
+            0,
+            0,
+            0,
+            ignored -> PatchBuilder.PreparedBaseline.absoluteOnly(),
+            ignored -> null,
+            1L
+        );
+
+        patch.tick(2_048, Long.MAX_VALUE, () -> 0L);
+        patch.tick(2_048, Long.MAX_VALUE, () -> 0L);
+        assertTrue(patch.complete());
+
+        final ProgressiveRegionPatch.Response full = patch.response(Long.MIN_VALUE, 2L);
+        assertEquals(Proto.PATCH_MODE_ABSOLUTE, full.mode());
+
+        for (long rev = 1L; rev <= 12L; rev++) {
+            assertEquals(
+                Proto.PATCH_MODE_ABSOLUTE,
+                patch.response(rev, 10L + rev).mode(),
+                "distinct sinceRevision #" + rev + " must be served instead of stuck on PARTIAL"
+            );
+        }
+        final ProgressiveRegionPatch.Response unchanged = patch.response(full.revision(), 100L);
+        assertEquals(Proto.PATCH_MODE_UNCHANGED, unchanged.mode());
+        assertEquals(0, unchanged.body().length);
+        assertEquals(Proto.PATCH_MODE_ABSOLUTE, patch.response(Long.MIN_VALUE, 101L).mode());
+    }
+
+    @Test
+    void unexpectedEncodeFailureAnswersUnavailableUntilTheNextGeneration(
+        @TempDir final Path tempDir
+    ) {
+        final ChunkSummarizer summarizer = new ChunkSummarizer(new RegistryMapColors());
+        final AtomicInteger encodeAttempts = new AtomicInteger();
+        final ProgressiveRegionPatch patch = new ProgressiveRegionPatch(
+            "minecraft:overworld",
+            tempDir,
+            new SummaryDiskCache(tempDir),
+            new LiveChunkSummaryTracker(new ServerConfig(), summarizer, (dimension, x, z) -> { }),
+            summarizer,
+            Runnable::run,
+            0,
+            0,
+            0,
+            ignored -> PatchBuilder.PreparedBaseline.absoluteOnly(),
+            ignored -> null,
+            1L,
+            (summary, sinceRevision, baseline) -> {
+                if (encodeAttempts.incrementAndGet() == 1) {
+                    throw new IllegalStateException("encode failed outside the size guard");
+                }
+                return new PatchBuilder().buildPrepared(summary, sinceRevision, baseline);
+            }
+        );
+
+        patch.tick(2_048, Long.MAX_VALUE, () -> 0L);
+        patch.tick(2_048, Long.MAX_VALUE, () -> 0L);
+        assertTrue(patch.complete());
+
+        assertEquals(
+            Proto.PATCH_MODE_UNAVAILABLE,
+            patch.response(Long.MIN_VALUE, 2L).mode(),
+            "a build that fails outside the size guard must answer instead of stalling the tile"
+        );
+        assertEquals(
+            Proto.PATCH_MODE_UNAVAILABLE,
+            patch.response(7L, 3L).mode(),
+            "every sinceRevision reads the same build"
+        );
+        assertEquals(1, encodeAttempts.get(), "a failed build must not be retried per request");
+
+        assertTrue(patch.invalidateRegion(0, 0));
+        for (int i = 0; i < 10 && !patch.complete(); i++) {
+            patch.tick(Integer.MAX_VALUE, Long.MAX_VALUE, () -> 0L);
+        }
+        assertTrue(patch.complete());
+        assertEquals(
+            Proto.PATCH_MODE_ABSOLUTE,
+            patch.response(Long.MIN_VALUE, 4L).mode(),
+            "the next generation must build again instead of inheriting the failure"
+        );
+    }
+
     private static int classifiedColumnsAfterOneColdChunk(final Path tempDir, final int lod) {
         final Path regionFile = tempDir.resolve("region").resolve("r.0.0.mca");
         try {

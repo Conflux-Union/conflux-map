@@ -65,6 +65,36 @@ class MapSyncRegionRegressionTest {
     }
 
     @Test
+    void viewportAndFullSyncShareSingleSendIntervalWithoutBurstingSameTick(@TempDir final Path tempDir) {
+        final long[] now = {1_000L};
+        try (Fixture fixture = fixture(tempDir, 1, now, 300)) {
+            final ChunkViewport viewport = new ChunkViewport(0, 15, 0, 0);
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            now[0] += 150L;
+            // Enqueue full-sync regions for a different region (5,0) right before the viewport becomes stable.
+            fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
+                1, 0, 0, 0, 1, false,
+                List.of(new MapFullSyncManifestS2C.RegionCoord(5, 0), new MapFullSyncManifestS2C.RegionCoord(6, 0))
+            ));
+            // Manifest immediately sent 1 full-sync request at now=1150.
+            assertEquals(1, regionRequests(fixture.sent).size());
+
+            // Calling reportViewport at the SAME timestamp must respect the shared send interval (no 2nd packet!).
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            assertEquals(1, regionRequests(fixture.sent).size(),
+                "viewport and full-sync must share one send clock and never emit two requests in the same tick");
+
+            // After the shared interval elapses, viewport gets priority over full-sync for the next slot.
+            now[0] += 350L;
+            fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
+            final List<MapRegionViewReqC2S> sent = regionRequests(fixture.sent);
+            assertEquals(2, sent.size(), "exactly one request should be sent after the shared interval");
+            assertEquals(0, sent.get(1).regions().get(0).regionX(),
+                "viewport request should take priority over background full-sync when both are ready");
+        }
+    }
+
+    @Test
     void viewportReentryRefetchesTheWholeRegionInsteadOfReusingStaleFreshCache(
         @TempDir final Path tempDir
     ) {
@@ -112,6 +142,7 @@ class MapSyncRegionRegressionTest {
             final int otherRegionX = firstRequestedRegionZero ? 1 : 0;
 
             fixture.sent.clear();
+            now[0] += 60L;
             fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
                 1, 0, 0, 0, 1, false,
                 List.of(new MapFullSyncManifestS2C.RegionCoord(otherRegionX, 0))
@@ -236,6 +267,7 @@ class MapSyncRegionRegressionTest {
             )).hasCommittedState(), "a late ordinary response after leaving must be dropped");
 
             fixture.sent.clear();
+            now[0] += 60L;
             fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
                 2, 0, 0, 0, 1, false,
                 List.of(new MapFullSyncManifestS2C.RegionCoord(0, 0))
@@ -262,6 +294,7 @@ class MapSyncRegionRegressionTest {
             fixture.client.reportViewport(DIM, 0, 0, 0, 0, 0, viewport);
             fixture.sent.clear();
 
+            now[0] += 60L;
             fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
                 1, 0, 0, 0, 1, false,
                 List.of(new MapFullSyncManifestS2C.RegionCoord(20, 20))
@@ -395,6 +428,7 @@ class MapSyncRegionRegressionTest {
             ));
 
             fixture.sent.clear();
+            now[0] += 60L;
             fixture.client.onFullSyncManifest(new MapFullSyncManifestS2C(
                 11, 0, 0, 0, 1, false,
                 List.of(new MapFullSyncManifestS2C.RegionCoord(0, 0))
@@ -528,6 +562,12 @@ class MapSyncRegionRegressionTest {
     private static Fixture fixture(
         final Path tempDir, final int maxTilesPerRequest, final long[] now
     ) {
+        return fixture(tempDir, maxTilesPerRequest, now, 0);
+    }
+
+    private static Fixture fixture(
+        final Path tempDir, final int maxTilesPerRequest, final long[] now, final int minReqIntervalMs
+    ) {
         final WorldIdentity world = WorldIdentity.singleplayer(WORLD_ID);
         final SessionGuard sessions = new SessionGuard();
         sessions.begin(world, DIM);
@@ -548,7 +588,7 @@ class MapSyncRegionRegressionTest {
             new HelloPolicyS2C.Flags(false, true, false, false, false, true, true),
             "region-regression-world",
             "1.17",
-            new HelloPolicyS2C.Budgets(256 * 1024, maxTilesPerRequest, 0, 4),
+            new HelloPolicyS2C.Budgets(256 * 1024, maxTilesPerRequest, minReqIntervalMs, 4),
             List.of(new HelloPolicyS2C.DimDescriptor(
                 DIM.toString(), "overworld", true, false, 0L, WorldPreset.DEFAULT
             ))
