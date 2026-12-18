@@ -10,9 +10,6 @@ sourceSets {
     quality {
         compileClasspath += sourceSets.main.output
     }
-    test {
-        java.srcDir 'src/qualityTest/java'
-    }
 }
 
 configurations {
