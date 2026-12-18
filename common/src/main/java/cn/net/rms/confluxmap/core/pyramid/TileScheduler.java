@@ -7,7 +7,6 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.function.Predicate;
 
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
@@ -19,13 +18,12 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
  *
  * <p>Threads: dispatch decisions run under this monitor and never call back into the
  * source - the admission policy is cached at attach time, and {@code cheapFor} is read outside
- * every monitor, after the in-lock held-back gate (so a slot already served or in flight never
- * re-runs the probe, and the pyramid's commit calls {@code request} after its own critical
- * section). Composition runs on a worker outside every monitor; a caller thread never waits
+ * every monitor. The pyramid's commit calls {@code queueRefresh} outside its own critical
+ * section. Composition runs on a worker outside every monitor; a caller thread never waits
  * on a worker. Composition results do not pass through the scheduler: the pyramid's compose
  * wrapper commits the result (and enqueues it into the mailbox) inside the compose call, so
  * the finish path touches only this monitor. The scheduler still takes the mailbox monitor
- * for the back-pressure read in {@code fits}; that monitor guards only its own queue and calls
+ * for the back-pressure read in {@code admit}; that monitor guards only its own queue and calls
  * back to nothing, so the reverse order cannot happen.
  */
 public final class TileScheduler {
@@ -42,13 +40,6 @@ public final class TileScheduler {
      * release the new session's slot.
      */
     private final Set<TileNode> running = Collections.newSetFromMap(new IdentityHashMap<>());
-    /**
-     * Guarded by {@code this}: compositions a session teardown abandoned. Their slots stop
-     * counting against admission at the teardown itself, and their results drop when the workers
-     * come home - the ending session can no longer tax the new session's dispatch. The set only
-     * ever empties: an abandoned compose leaves here at its own finish.
-     */
-    private final Set<TileNode> abandoned = Collections.newSetFromMap(new IdentityHashMap<>());
 
     public TileScheduler(final MapExecutors executors, final UploadMailbox uploads) {
         this.executors = executors;
@@ -65,8 +56,7 @@ public final class TileScheduler {
      * Queues the node for composition. The in-lock held-back gate runs first; the cheap
      * channel is probed outside every monitor, and only for a node that still needs work -
      * per-frame retries of already-served slots never re-run the probe, and the probe never
-     * runs under the pyramid's dispatch lock (the commit-time requeue calls this after its
-     * own critical section). State that moved under the probe is re-checked when the node
+     * runs under the pyramid's dispatch lock. State that moved under the probe is re-checked when the node
      * queues: the earlier holder wins. A cheap node queues too, spared only the worker slot
      * (see {@code admit}). Returns false when the node is held back - it needs no work (I3
      * unsatisfied: usable texture); true means scheduled (queued, or already scheduled by an
@@ -90,12 +80,29 @@ public final class TileScheduler {
             if (node.gpu && !node.stale) {
                 return false;
             }
-            node.cheapWork = cheap;
-            node.work = TileNode.Work.QUEUED;
-            queued.put(node.key, node);
+            queueLocked(node, cheap);
         }
         pump();
         return true;
+    }
+
+    /**
+     * A commit can request a refresh while its worker still owns the slot. Publish the
+     * refresh for cancellation now, but only finish() may release it for dispatch.
+     */
+    void queueRefresh(final TileNode node) {
+        final boolean cheap = source.cheapFor(node);
+        synchronized (this) {
+            if (running.contains(node) && node.demand != 0) {
+                queueLocked(node, cheap);
+            }
+        }
+    }
+
+    private void queueLocked(final TileNode node, final boolean cheap) {
+        node.cheapWork = cheap;
+        node.work = TileNode.Work.QUEUED;
+        queued.put(node.key, node);
     }
 
     /**
@@ -117,7 +124,7 @@ public final class TileScheduler {
             if (node.work != TileNode.Work.QUEUED) {
                 return;
             }
-            queued.remove(node.key);
+            queued.remove(node.key, node);
             node.work = TileNode.Work.IDLE;
         }
     }
@@ -132,7 +139,6 @@ public final class TileScheduler {
      */
     public void abandonRunning() {
         synchronized (this) {
-            abandoned.addAll(running);
             running.clear();
         }
         pump();
@@ -143,10 +149,7 @@ public final class TileScheduler {
         pump();
     }
 
-    /**
-     * Whether the scheduler is completely quiet: nothing queued for a slot and nothing
-     * assigned to workers. The pyramid's own idle probe folds this in behind its in-flight set.
-     */
+    /** No queued work or workers assigned to the current session. */
     public boolean isQuiescent() {
         synchronized (this) {
             return queued.isEmpty() && running.isEmpty();
@@ -180,10 +183,8 @@ public final class TileScheduler {
     }
 
     /**
-     * Caller must hold the monitor. One admission step, always starting from the best queued
-     * node. Nothing starts without upload room, whatever its channel; the best node then needs
-     * a worker slot unless its work is cheap, and a node waiting for a slot does not hold back
-     * a cheap one behind it.
+     * Caller must hold the monitor. Rank only eligible nodes. A refresh waits for the
+     * previous composition's finish, even when a second worker is free.
      */
     private Runnable admit() {
         final SchedulerCapacity capacity =
@@ -191,33 +192,21 @@ public final class TileScheduler {
         if (!capacity.uploadRoom(running.size())) {
             return null;
         }
-        final TileNode best = bestQueued(node -> true);
-        if (best == null) {
-            return null;
-        }
-        if (best.cheapWork || capacity.workerRoom(running.size())) {
-            return dispatchSingle(best);
-        }
-        final TileNode cheap = bestQueued(node -> node.cheapWork);
-        return cheap == null ? null : dispatchSingle(cheap);
-    }
-
-    /** Caller must hold the monitor: the queued node the source's policy admits first. */
-    private TileNode bestQueued(final Predicate<TileNode> filter) {
+        final boolean workerRoom = capacity.workerRoom(running.size());
         final AdmissionPolicy admission = policy;
         if (admission == null) {
             return null;
         }
         TileNode best = null;
         for (final TileNode node : queued.values()) {
-            if (!filter.test(node)) {
+            if ((!workerRoom && !node.cheapWork) || running.contains(node)) {
                 continue;
             }
             if (best == null || beats(node, best, admission)) {
                 best = node;
             }
         }
-        return best;
+        return best == null ? null : dispatchSingle(best);
     }
 
     private static boolean beats(
@@ -268,8 +257,9 @@ public final class TileScheduler {
     private void finish(final TileNode node) {
         synchronized (this) {
             running.remove(node);
-            abandoned.remove(node);
-            node.work = TileNode.Work.IDLE;
+            if (node.work == TileNode.Work.RUNNING) {
+                node.work = TileNode.Work.IDLE;
+            }
         }
         pump();
     }

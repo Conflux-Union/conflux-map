@@ -5,16 +5,16 @@ import cn.net.rms.confluxmap.core.model.TileKey;
 /**
  * The single owner of one tile's scheduling state: demand, work, freshness, and the
  * upload handoff all live here instead of being scattered across per-service collections.
- * {@code work} transitions only inside the pyramid/scheduler monitor; {@code stale},
- * {@code gpu}, and {@code uploadQueued} are volatile for lock-free planner reads.
+ * The scheduler owns {@code work} and the pyramid owns {@code demand}. Each reads
+ * the other's state under a different monitor, so both fields are volatile.
  */
 public final class TileNode {
     public enum Work { IDLE, QUEUED, RUNNING }
 
     public final TileKey key;
     /** DemandLevel bitmask unioned over consumers; see {@link DemandRegistry}. */
-    public int demand;
-    public Work work;
+    public volatile int demand;
+    public volatile Work work;
     /** Set as the node queues: cheap work needs upload room but books no worker slot. */
     public boolean cheapWork;
     public volatile boolean stale;
