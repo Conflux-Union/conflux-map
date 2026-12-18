@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.core.waypoint;
 
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.store.SessionSaveTracker;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -70,56 +71,10 @@ public final class WaypointService implements WaypointDataView {
     private final Map<WorldIdentity, Long> latestSaveSequence = new java.util.HashMap<>();
     private long nextSaveSequence;
 
+    private static final String SAVE_FAILURE_LOG = "Failed to save outgoing waypoints for {}";
+
     private volatile WaypointStore current;
-    private volatile SessionState activeSession;
-
-    /** Dirty tracking for one loaded world session; all fields guarded by this instance. */
-    private static final class SessionState {
-        final WorldIdentity world;
-        private long mutationSeq;
-        private long flushedSeq;
-        private long lastSaveSeq = -1L;
-        private CompletableFuture<Boolean> lastSaveFuture = CompletableFuture.completedFuture(true);
-
-        SessionState(final WorldIdentity world) {
-            this.world = world;
-        }
-
-        synchronized long nextMutation() {
-            return ++mutationSeq;
-        }
-
-        synchronized long mutationSeq() {
-            return mutationSeq;
-        }
-
-        synchronized void recordSave(final long mutation, final CompletableFuture<Boolean> future) {
-            lastSaveSeq = mutation;
-            lastSaveFuture = future;
-        }
-
-        synchronized void markSaved(final long mutation) {
-            if (mutation > flushedSeq) {
-                flushedSeq = mutation;
-            }
-        }
-
-        synchronized boolean hasUnsavedChanges() {
-            return mutationSeq > flushedSeq;
-        }
-
-        synchronized boolean isClean() {
-            return flushedSeq == mutationSeq && lastSaveFuture.isDone();
-        }
-
-        synchronized CompletableFuture<Boolean> pendingFlush() {
-            return lastSaveSeq == mutationSeq && !lastSaveFuture.isDone() ? lastSaveFuture : null;
-        }
-
-        synchronized CompletableFuture<Boolean> lastSaveFuture() {
-            return lastSaveFuture;
-        }
-    }
+    private volatile SessionSaveTracker activeSession;
 
     public WaypointService(final Path baseDir, final MapExecutors executors, final Logger logger) {
         this.baseDir = baseDir;
@@ -135,7 +90,7 @@ public final class WaypointService implements WaypointDataView {
             return;
         }
         final WaypointStore outgoingStore = current;
-        final SessionState outgoingSession = activeSession;
+        final SessionSaveTracker outgoingSession = activeSession;
         if (outgoingStore != null && outgoingSession != null) {
             flushOutgoing(outgoingStore, outgoingSession);
         }
@@ -146,7 +101,7 @@ public final class WaypointService implements WaypointDataView {
         }
         final Path file = WorldStorageMigration.file(baseDir, newWorld, ".json", logger);
         final WaypointStore.State loaded = WaypointIo.loadState(file, logger);
-        final SessionState newSession = new SessionState(newWorld);
+        final SessionSaveTracker newSession = new SessionSaveTracker(newWorld);
         current = createStore(newWorld, loaded, newSession);
         activeSession = newSession;
     }
@@ -158,7 +113,7 @@ public final class WaypointService implements WaypointDataView {
 
     /** True while the active session still has mutations not known to be on disk. */
     public boolean hasUnsavedChanges() {
-        final SessionState active = activeSession;
+        final SessionSaveTracker active = activeSession;
         return active != null && active.hasUnsavedChanges();
     }
 
@@ -168,7 +123,7 @@ public final class WaypointService implements WaypointDataView {
      */
     public CompletableFuture<Boolean> flushAsync() {
         final WaypointStore store = current;
-        final SessionState active = activeSession;
+        final SessionSaveTracker active = activeSession;
         if (store == null || active == null || !active.hasUnsavedChanges()) {
             return CompletableFuture.completedFuture(true);
         }
@@ -246,11 +201,11 @@ public final class WaypointService implements WaypointDataView {
             nextSaveSequence(targetWorld);
             nextSaveSequence(sourceWorld);
             if (activeTarget != null && current == activeTarget) {
-                final SessionState replacement = new SessionState(targetWorld);
+                final SessionSaveTracker replacement = new SessionSaveTracker(targetWorld);
                 current = createStore(targetWorld, outcome.mergedState(), replacement);
                 activeSession = replacement;
             } else if (activeSource != null && current == activeSource) {
-                final SessionState replacement = new SessionState(sourceWorld);
+                final SessionSaveTracker replacement = new SessionSaveTracker(sourceWorld);
                 current = createStore(sourceWorld, new WaypointStore.State(List.of(), List.of()), replacement);
                 activeSession = replacement;
             }
@@ -267,7 +222,7 @@ public final class WaypointService implements WaypointDataView {
     private void saveSnapshot(
         final WorldIdentity world,
         final WaypointStore.State snapshot,
-        final SessionState owner
+        final SessionSaveTracker owner
     ) {
         if (!snapshot.persistenceWritable()) {
             return;
@@ -279,7 +234,7 @@ public final class WaypointService implements WaypointDataView {
     private CompletableFuture<Boolean> scheduleSave(
         final WorldIdentity world,
         final WaypointStore.State snapshot,
-        final SessionState owner,
+        final SessionSaveTracker owner,
         final long mutation
     ) {
         final Path file = fileFor(world);
@@ -288,8 +243,24 @@ public final class WaypointService implements WaypointDataView {
         owner.recordSave(mutation, future);
         try {
             executors.io().execute(() -> {
-                final boolean saved = writeSnapshot(world, file, snapshot, sequence, owner, mutation);
-                future.complete(saved);
+                final Boolean saved = writeSnapshot(world, file, snapshot, sequence, owner, mutation);
+                if (saved != null) {
+                    future.complete(saved);
+                    return;
+                }
+                // Superseded by a newer save sequence: chain to the latest save if still in flight.
+                final CompletableFuture<Boolean> latest = owner.lastSaveFuture();
+                if (latest != future) {
+                    latest.whenComplete((ok, err) -> {
+                        if (err != null) {
+                            future.completeExceptionally(err);
+                        } else {
+                            future.complete(Boolean.TRUE.equals(ok) || owner.isSavedAtLeast(mutation));
+                        }
+                    });
+                } else {
+                    future.complete(owner.isSavedAtLeast(mutation));
+                }
             });
         } catch (final RuntimeException e) {
             logger.error("Failed to queue waypoint save for {}", world, e);
@@ -298,12 +269,14 @@ public final class WaypointService implements WaypointDataView {
         return future;
     }
 
-    private void flushOutgoing(final WaypointStore store, final SessionState outgoing) {
+    private void flushOutgoing(final WaypointStore store, final SessionSaveTracker outgoing) {
         if (outgoing.isClean()) {
             return;
         }
         if (!outgoing.hasUnsavedChanges()) {
-            awaitSave(outgoing.lastSaveFuture(), store.world());
+            SessionSaveTracker.awaitSave(
+                outgoing.lastSaveFuture(), logger, SAVE_FAILURE_LOG, store.world()
+            );
             return;
         }
         final WaypointStore.State snapshot = store.state();
@@ -315,31 +288,9 @@ public final class WaypointService implements WaypointDataView {
         final long sequence = nextSaveSequence(store.world());
         // Write the small JSON snapshot directly instead of waiting behind the shared IO queue;
         // newer-wins sequencing makes superseded queued saves no-ops.
-        if (!writeSnapshot(store.world(), file, snapshot, sequence, outgoing, mutation)) {
-            logger.error("Failed to save outgoing waypoints for {}", store.world());
-        }
-    }
-
-    private void awaitSave(final CompletableFuture<Boolean> future, final WorldIdentity world) {
-        boolean interrupted = false;
-        try {
-            while (true) {
-                try {
-                    if (!future.get()) {
-                        logger.error("Failed to save outgoing waypoints for {}", world);
-                    }
-                    return;
-                } catch (final InterruptedException e) {
-                    interrupted = true;
-                } catch (final ExecutionException e) {
-                    logger.error("Failed to save outgoing waypoints for {}", world, e.getCause());
-                    return;
-                }
-            }
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
+        if (!Boolean.TRUE.equals(writeSnapshot(store.world(), file, snapshot, sequence, outgoing, mutation))
+            && !outgoing.isSavedAtLeast(mutation)) {
+            logger.error(SAVE_FAILURE_LOG, store.world());
         }
     }
 
@@ -351,17 +302,18 @@ public final class WaypointService implements WaypointDataView {
         }
     }
 
-    private boolean writeSnapshot(
+    /** Returns {@code null} when superseded by a strictly newer save sequence for {@code world}. */
+    private Boolean writeSnapshot(
         final WorldIdentity world,
         final Path file,
         final WaypointStore.State snapshot,
         final long sequence,
-        final SessionState owner,
+        final SessionSaveTracker owner,
         final long mutation
     ) {
         synchronized (saveLock) {
             if (latestSaveSequence.getOrDefault(world, Long.MIN_VALUE) > sequence) {
-                return false;
+                return null;
             }
             final boolean saved = WaypointIo.save(file, snapshot, logger);
             if (saved && owner != null) {
@@ -382,7 +334,7 @@ public final class WaypointService implements WaypointDataView {
     private WaypointStore createStore(
         final WorldIdentity world,
         final WaypointStore.State state,
-        final SessionState owner
+        final SessionSaveTracker owner
     ) {
         final WaypointStore store = new WaypointStore(world, state);
         store.addListener(waypoints -> saveSnapshot(world, store.state(), owner));

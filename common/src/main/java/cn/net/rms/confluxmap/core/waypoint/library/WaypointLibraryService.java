@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.core.waypoint.library;
 
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.store.SessionSaveTracker;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -20,12 +21,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 import org.apache.logging.log4j.Logger;
 
 /** World-bound private metadata; malformed/future documents are preserved read-only. */
 public final class WaypointLibraryService {
+    private static final String SAVE_FAILURE_LOG = "Failed to save private waypoint library for {}";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting()
         .registerTypeAdapter(WaypointMetadata.class, WaypointJson.readUsing(MetadataData.class, MetadataData::toMetadata))
         .registerTypeAdapter(WaypointCollection.class, WaypointJson.readUsing(CollectionData.class, CollectionData::toCollection))
@@ -64,50 +65,13 @@ public final class WaypointLibraryService {
     private static final class State {
         final WorldIdentity world;
         final WaypointLibrary library = new WaypointLibrary();
+        final SessionSaveTracker saves;
         boolean readOnly;
         volatile boolean saveFailed;
-        private long mutationSeq;
-        private long flushedSeq;
-        private long lastSaveSeq = -1L;
-        private CompletableFuture<Boolean> lastSaveFuture = CompletableFuture.completedFuture(true);
 
         State(final WorldIdentity world) {
             this.world = world;
-        }
-
-        synchronized long nextMutation() {
-            return ++mutationSeq;
-        }
-
-        synchronized long mutationSeq() {
-            return mutationSeq;
-        }
-
-        synchronized void recordSave(final long mutation, final CompletableFuture<Boolean> future) {
-            lastSaveSeq = mutation;
-            lastSaveFuture = future;
-        }
-
-        synchronized void markSaved(final long mutation) {
-            if (mutation > flushedSeq) {
-                flushedSeq = mutation;
-            }
-        }
-
-        synchronized boolean hasUnsavedChanges() {
-            return mutationSeq > flushedSeq;
-        }
-
-        synchronized boolean isClean() {
-            return flushedSeq == mutationSeq && lastSaveFuture.isDone();
-        }
-
-        synchronized CompletableFuture<Boolean> pendingFlush() {
-            return lastSaveSeq == mutationSeq && !lastSaveFuture.isDone() ? lastSaveFuture : null;
-        }
-
-        synchronized CompletableFuture<Boolean> lastSaveFuture() {
-            return lastSaveFuture;
+            this.saves = new SessionSaveTracker(world);
         }
     }
 
@@ -143,7 +107,7 @@ public final class WaypointLibraryService {
     /** True while the active session still has mutations not known to be on disk. */
     public boolean hasUnsavedChanges() {
         final State current = state;
-        return current != null && current.hasUnsavedChanges();
+        return current != null && current.saves.hasUnsavedChanges();
     }
 
     public void onSessionChanged(final SessionGuard.Session session) {
@@ -199,7 +163,7 @@ public final class WaypointLibraryService {
             return;
         }
         final State captured = state;
-        final long mutation = captured.nextMutation();
+        final long mutation = captured.saves.nextMutation();
         scheduleSave(captured, mutation);
     }
 
@@ -209,17 +173,17 @@ public final class WaypointLibraryService {
      */
     public CompletableFuture<Boolean> flushAsync() {
         final State captured = state;
-        if (captured == null || !captured.hasUnsavedChanges()) {
+        if (captured == null || !captured.saves.hasUnsavedChanges()) {
             return CompletableFuture.completedFuture(true);
         }
-        final CompletableFuture<Boolean> pending = captured.pendingFlush();
+        final CompletableFuture<Boolean> pending = captured.saves.pendingFlush();
         if (pending != null) {
             return pending;
         }
         if (captured.readOnly || captured.saveFailed) {
             return CompletableFuture.completedFuture(false);
         }
-        return scheduleSave(captured, captured.mutationSeq());
+        return scheduleSave(captured, captured.saves.mutationSeq());
     }
 
     private CompletableFuture<Boolean> scheduleSave(final State captured, final long mutation) {
@@ -230,12 +194,12 @@ public final class WaypointLibraryService {
         snapshot.sharedMetadata = captured.library.sharedMetadata();
         final Path file = root.resolve(captured.world.serverId()).resolve(captured.world.worldId() + ".json");
         final CompletableFuture<Boolean> future = new CompletableFuture<>();
-        captured.recordSave(mutation, future);
+        captured.saves.recordSave(mutation, future);
         try {
             executors.io().execute(() -> {
                 final boolean saved = writeSnapshot(captured, file, snapshot);
                 if (saved) {
-                    captured.markSaved(mutation);
+                    captured.saves.markSaved(mutation);
                 }
                 future.complete(saved);
             });
@@ -278,61 +242,34 @@ public final class WaypointLibraryService {
     }
 
     private void flushOutgoing(final State outgoing) {
-        if (outgoing.isClean()) {
+        if (outgoing.saves.isClean()) {
             return;
         }
-        if (!outgoing.hasUnsavedChanges()) {
-            awaitSave(outgoing.lastSaveFuture(), outgoing.world);
+        if (!outgoing.saves.hasUnsavedChanges()) {
+            SessionSaveTracker.awaitSave(
+                outgoing.saves.lastSaveFuture(), logger, SAVE_FAILURE_LOG, outgoing.world
+            );
             return;
         }
-        final CompletableFuture<Boolean> pending = outgoing.pendingFlush();
+        final CompletableFuture<Boolean> pending = outgoing.saves.pendingFlush();
         if (pending != null) {
-            awaitSave(pending, outgoing.world);
+            SessionSaveTracker.awaitSave(pending, logger, SAVE_FAILURE_LOG, outgoing.world);
             return;
         }
         if (outgoing.readOnly || outgoing.saveFailed) {
             return;
         }
-        awaitSave(scheduleSave(outgoing, outgoing.mutationSeq()), outgoing.world);
+        SessionSaveTracker.awaitSave(
+            scheduleSave(outgoing, outgoing.saves.mutationSeq()),
+            logger, SAVE_FAILURE_LOG, outgoing.world
+        );
     }
 
     public void flush() {
         final State captured = state;
-        if (captured == null || captured.isClean()) {
+        if (captured == null) {
             return;
         }
-        if (captured.hasUnsavedChanges()) {
-            final CompletableFuture<Boolean> pending = captured.pendingFlush();
-            if (pending != null) {
-                awaitSave(pending, captured.world);
-            } else if (!captured.readOnly && !captured.saveFailed) {
-                awaitSave(scheduleSave(captured, captured.mutationSeq()), captured.world);
-            }
-        } else {
-            awaitSave(captured.lastSaveFuture(), captured.world);
-        }
-    }
-
-    private void awaitSave(final CompletableFuture<Boolean> future, final WorldIdentity world) {
-        boolean interrupted = false;
-        try {
-            while (true) {
-                try {
-                    if (!future.get()) {
-                        logger.error("Failed to save private waypoint library for {}", world);
-                    }
-                    return;
-                } catch (final InterruptedException e) {
-                    interrupted = true;
-                } catch (final ExecutionException e) {
-                    logger.error("Failed to save private waypoint library for {}", world, e.getCause());
-                    return;
-                }
-            }
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
+        flushOutgoing(captured);
     }
 }

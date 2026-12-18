@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.core.portal;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.store.SessionSaveTracker;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -10,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import org.apache.logging.log4j.Logger;
 
 /**
@@ -24,61 +24,15 @@ import org.apache.logging.log4j.Logger;
  * world lives in the same file.
  */
 public final class PortalService {
+    private static final String SAVE_FAILURE_LOG = "Failed to save portal markers for {}";
+
     private final Path baseDir;
     private final MapExecutors executors;
     private final Logger logger;
 
     private final PortalRegistry registry = new PortalRegistry();
     private volatile WorldIdentity currentWorld;
-    private volatile SessionState activeSession;
-
-    /** Dirty tracking for one loaded world session; all fields guarded by this instance. */
-    private static final class SessionState {
-        final WorldIdentity world;
-        private long mutationSeq;
-        private long flushedSeq;
-        private long lastSaveSeq = -1L;
-        private CompletableFuture<Boolean> lastSaveFuture = CompletableFuture.completedFuture(true);
-
-        SessionState(final WorldIdentity world) {
-            this.world = world;
-        }
-
-        synchronized long nextMutation() {
-            return ++mutationSeq;
-        }
-
-        synchronized long mutationSeq() {
-            return mutationSeq;
-        }
-
-        synchronized void recordSave(final long mutation, final CompletableFuture<Boolean> future) {
-            lastSaveSeq = mutation;
-            lastSaveFuture = future;
-        }
-
-        synchronized void markSaved(final long mutation) {
-            if (mutation > flushedSeq) {
-                flushedSeq = mutation;
-            }
-        }
-
-        synchronized boolean hasUnsavedChanges() {
-            return mutationSeq > flushedSeq;
-        }
-
-        synchronized boolean isClean() {
-            return flushedSeq == mutationSeq && lastSaveFuture.isDone();
-        }
-
-        synchronized CompletableFuture<Boolean> pendingFlush() {
-            return lastSaveSeq == mutationSeq && !lastSaveFuture.isDone() ? lastSaveFuture : null;
-        }
-
-        synchronized CompletableFuture<Boolean> lastSaveFuture() {
-            return lastSaveFuture;
-        }
-    }
+    private volatile SessionSaveTracker activeSession;
 
     public PortalService(final Path baseDir, final MapExecutors executors, final Logger logger) {
         this.baseDir = baseDir;
@@ -93,7 +47,7 @@ public final class PortalService {
             return;
         }
         final WorldIdentity oldWorld = currentWorld;
-        final SessionState outgoing = activeSession;
+        final SessionSaveTracker outgoing = activeSession;
         if (oldWorld != null && outgoing != null) {
             flushOutgoing(oldWorld, outgoing);
         }
@@ -101,7 +55,7 @@ public final class PortalService {
         registry.load(newWorld == null
             ? Map.of()
             : PortalIo.load(fileFor(newWorld), logger));
-        activeSession = newWorld == null ? null : new SessionState(newWorld);
+        activeSession = newWorld == null ? null : new SessionSaveTracker(newWorld);
     }
 
     /**
@@ -118,7 +72,7 @@ public final class PortalService {
             return;
         }
         final WorldIdentity world = currentWorld;
-        final SessionState active = activeSession;
+        final SessionSaveTracker active = activeSession;
         if (world != null && active != null) {
             // Snapshot on the main thread: the registry is main-thread-only and the
             // IO executor must never read it while another scan mutates it.
@@ -140,7 +94,7 @@ public final class PortalService {
 
     /** True while the active session still has mutations not known to be on disk. */
     public boolean hasUnsavedChanges() {
-        final SessionState active = activeSession;
+        final SessionSaveTracker active = activeSession;
         return active != null && active.hasUnsavedChanges();
     }
 
@@ -150,7 +104,7 @@ public final class PortalService {
      */
     public CompletableFuture<Boolean> flushAsync() {
         final WorldIdentity world = currentWorld;
-        final SessionState active = activeSession;
+        final SessionSaveTracker active = activeSession;
         if (world == null || active == null || !active.hasUnsavedChanges()) {
             return CompletableFuture.completedFuture(true);
         }
@@ -166,7 +120,7 @@ public final class PortalService {
     private CompletableFuture<Boolean> scheduleSave(
         final WorldIdentity world,
         final Map<DimensionId, List<PortalMarker>> snapshot,
-        final SessionState owner,
+        final SessionSaveTracker owner,
         final long mutation
     ) {
         final Path file = fileFor(world);
@@ -187,17 +141,17 @@ public final class PortalService {
         return future;
     }
 
-    private void flushOutgoing(final WorldIdentity world, final SessionState outgoing) {
+    private void flushOutgoing(final WorldIdentity world, final SessionSaveTracker outgoing) {
         if (outgoing.isClean()) {
             return;
         }
         if (!outgoing.hasUnsavedChanges()) {
-            awaitSave(outgoing.lastSaveFuture(), world);
+            SessionSaveTracker.awaitSave(outgoing.lastSaveFuture(), logger, SAVE_FAILURE_LOG, world);
             return;
         }
         final CompletableFuture<Boolean> pending = outgoing.pendingFlush();
         if (pending != null) {
-            awaitSave(pending, world);
+            SessionSaveTracker.awaitSave(pending, logger, SAVE_FAILURE_LOG, world);
             return;
         }
         final long mutation = outgoing.mutationSeq();
@@ -205,30 +159,9 @@ public final class PortalService {
         // Queue behind any pending scan save instead of writing from the main
         // thread: both would write the same .tmp file and race the atomic move,
         // which can leave a truncated file that the next load quarantines.
-        awaitSave(scheduleSave(world, snapshot, outgoing, mutation), world);
-    }
-
-    private void awaitSave(final CompletableFuture<Boolean> future, final WorldIdentity world) {
-        boolean interrupted = false;
-        try {
-            while (true) {
-                try {
-                    if (!future.get()) {
-                        logger.error("Failed to save portal markers for {}", world);
-                    }
-                    return;
-                } catch (final InterruptedException e) {
-                    interrupted = true;
-                } catch (final ExecutionException e) {
-                    logger.error("Failed to save portal markers for {}", world, e.getCause());
-                    return;
-                }
-            }
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
+        SessionSaveTracker.awaitSave(
+            scheduleSave(world, snapshot, outgoing, mutation), logger, SAVE_FAILURE_LOG, world
+        );
     }
 
     private Path fileFor(final WorldIdentity world) {

@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.core.annotation;
 
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.store.SessionSaveTracker;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -8,65 +9,18 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import org.apache.logging.log4j.Logger;
 
 /** Owns the current world's private annotation store and persistence lifecycle. */
 public final class AnnotationService {
+    private static final String SAVE_FAILURE_LOG = "Failed to save annotations for {}";
+
     private final Path baseDir;
     private final MapExecutors executors;
     private final Logger logger;
 
     private volatile AnnotationStore current;
-    private volatile SessionState activeSession;
-
-    /** Dirty tracking for one loaded world session; all fields guarded by this instance. */
-    private static final class SessionState {
-        final WorldIdentity world;
-        private long mutationSeq;
-        private long flushedSeq;
-        private long lastSaveSeq = -1L;
-        private CompletableFuture<Boolean> lastSaveFuture = CompletableFuture.completedFuture(true);
-
-        SessionState(final WorldIdentity world) {
-            this.world = world;
-        }
-
-        synchronized long nextMutation() {
-            return ++mutationSeq;
-        }
-
-        synchronized long mutationSeq() {
-            return mutationSeq;
-        }
-
-        synchronized void recordSave(final long mutation, final CompletableFuture<Boolean> future) {
-            lastSaveSeq = mutation;
-            lastSaveFuture = future;
-        }
-
-        synchronized void markSaved(final long mutation) {
-            if (mutation > flushedSeq) {
-                flushedSeq = mutation;
-            }
-        }
-
-        synchronized boolean hasUnsavedChanges() {
-            return mutationSeq > flushedSeq;
-        }
-
-        synchronized boolean isClean() {
-            return flushedSeq == mutationSeq && lastSaveFuture.isDone();
-        }
-
-        synchronized CompletableFuture<Boolean> pendingFlush() {
-            return lastSaveSeq == mutationSeq && !lastSaveFuture.isDone() ? lastSaveFuture : null;
-        }
-
-        synchronized CompletableFuture<Boolean> lastSaveFuture() {
-            return lastSaveFuture;
-        }
-    }
+    private volatile SessionSaveTracker activeSession;
 
     public AnnotationService(final Path baseDir, final MapExecutors executors, final Logger logger) {
         this.baseDir = baseDir;
@@ -91,7 +45,7 @@ public final class AnnotationService {
         }
         final AnnotationStore.State loaded = AnnotationIo.load(fileFor(newWorld), logger);
         final AnnotationStore store = new AnnotationStore(newWorld, loaded);
-        final SessionState newSession = new SessionState(newWorld);
+        final SessionSaveTracker newSession = new SessionSaveTracker(newWorld);
         store.addListener(state -> saveAsync(newWorld, state, newSession));
         current = store;
         activeSession = newSession;
@@ -108,7 +62,7 @@ public final class AnnotationService {
 
     /** True while the active session still has mutations not known to be on disk. */
     public boolean hasUnsavedChanges() {
-        final SessionState active = activeSession;
+        final SessionSaveTracker active = activeSession;
         return active != null && active.hasUnsavedChanges();
     }
 
@@ -118,7 +72,7 @@ public final class AnnotationService {
      */
     public CompletableFuture<Boolean> flushAsync() {
         final AnnotationStore store = current;
-        final SessionState active = activeSession;
+        final SessionSaveTracker active = activeSession;
         if (store == null || active == null || !active.hasUnsavedChanges()) {
             return CompletableFuture.completedFuture(true);
         }
@@ -131,13 +85,13 @@ public final class AnnotationService {
         if (!snapshot.persistenceWritable()) {
             return CompletableFuture.completedFuture(false);
         }
-        return scheduleSave(active.world, snapshot, active, mutation);
+        return scheduleSave(active.world(), snapshot, active, mutation);
     }
 
     private void saveAsync(
         final WorldIdentity world,
         final AnnotationStore.State state,
-        final SessionState owner
+        final SessionSaveTracker owner
     ) {
         // Read-only stores (future schema / partial recovery) may still hold transient
         // annotations, but they are never persisted and must not mark the session dirty.
@@ -151,7 +105,7 @@ public final class AnnotationService {
     private CompletableFuture<Boolean> scheduleSave(
         final WorldIdentity world,
         final AnnotationStore.State snapshot,
-        final SessionState owner,
+        final SessionSaveTracker owner,
         final long mutation
     ) {
         final Path file = fileFor(world);
@@ -172,18 +126,18 @@ public final class AnnotationService {
         return future;
     }
 
-    private void flushOutgoing(final AnnotationStore store, final SessionState outgoing) {
+    private void flushOutgoing(final AnnotationStore store, final SessionSaveTracker outgoing) {
         if (outgoing == null || outgoing.isClean()) {
             return;
         }
         final WorldIdentity world = store.world();
         if (!outgoing.hasUnsavedChanges()) {
-            awaitSave(outgoing.lastSaveFuture(), world);
+            SessionSaveTracker.awaitSave(outgoing.lastSaveFuture(), logger, SAVE_FAILURE_LOG, world);
             return;
         }
         final CompletableFuture<Boolean> pending = outgoing.pendingFlush();
         if (pending != null) {
-            awaitSave(pending, world);
+            SessionSaveTracker.awaitSave(pending, logger, SAVE_FAILURE_LOG, world);
             return;
         }
         final long mutation = outgoing.mutationSeq();
@@ -191,30 +145,9 @@ public final class AnnotationService {
         if (!snapshot.persistenceWritable()) {
             return;
         }
-        awaitSave(scheduleSave(world, snapshot, outgoing, mutation), world);
-    }
-
-    private void awaitSave(final CompletableFuture<Boolean> future, final WorldIdentity world) {
-        boolean interrupted = false;
-        try {
-            while (true) {
-                try {
-                    if (!future.get()) {
-                        logger.error("Failed to save annotations for {}", world);
-                    }
-                    return;
-                } catch (final InterruptedException e) {
-                    interrupted = true;
-                } catch (final ExecutionException e) {
-                    logger.error("Failed to save annotations for {}", world, e.getCause());
-                    return;
-                }
-            }
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
+        SessionSaveTracker.awaitSave(
+            scheduleSave(world, snapshot, outgoing, mutation), logger, SAVE_FAILURE_LOG, world
+        );
     }
 
     private Path fileFor(final WorldIdentity world) {

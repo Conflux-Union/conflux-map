@@ -14,29 +14,31 @@ ext.mcVersionOf = { final String version ->
     (parts[0] + parts[1].padLeft(2, '0') + (parts.size() > 2 ? parts[2] : '0').padLeft(2, '0')).toInteger()
 }
 // The settings JITPACK branch leaves every version project out of the graph, so the
-// preprocessor has no nodes to link in that mode either. -PcoreOnly is the local counterpart
-// for fast :api and :common verification: common tests read native/prebuilt directly, so the
-// native script and the multi-version preprocess nodes are not needed.
-if (System.getenv('JITPACK') || providers.gradleProperty('coreOnly').isPresent()) {
+// preprocessor has no nodes to link in that mode either.
+if (System.getenv('JITPACK')) {
     return
 }
-preprocess {
-    strictExtraMappings = false
-    final ArrayList<Node> versions = []
-    file('versions').eachDir { final File dir ->
-        final int mcVersion = mcVersionOf(dir.name)
-        // An unobfuscated version has no intermediary namespace to resolve names through, so its
-        // node carries a null mappings namespace: the link into it applies only the explicit
-        // rename file, and everything else has to come from //#if branches.
-        versions << createNode(dir.name, mcVersion, mcVersion >= 260100 ? null : '')
+// -PcoreOnly configures only :api and :common for fast local verification; common tests use
+// native/prebuilt directly, while checkTestSourceReads below still runs against all test trees.
+if (!providers.gradleProperty('coreOnly').isPresent()) {
+    preprocess {
+        strictExtraMappings = false
+        final ArrayList<Node> versions = []
+        file('versions').eachDir { final File dir ->
+            final int mcVersion = mcVersionOf(dir.name)
+            // An unobfuscated version has no intermediary namespace to resolve names through, so its
+            // node carries a null mappings namespace: the link into it applies only the explicit
+            // rename file, and everything else has to come from //#if branches.
+            versions << createNode(dir.name, mcVersion, mcVersion >= 260100 ? null : '')
+        }
+        versions.sort { it.mcVersion }
+        for (int i = 0; i < versions.size() - 1; ++i) {
+            versions[i].link versions[i + 1], file("versions/mapping-${versions[i].project}-${versions[i + 1].project}.txt")
+        }
     }
-    versions.sort { it.mcVersion }
-    for (int i = 0; i < versions.size() - 1; ++i) {
-        versions[i].link versions[i + 1], file("versions/mapping-${versions[i].project}-${versions[i + 1].project}.txt")
-    }
-}
 
-apply from: rootProject.file('native/native.gradle')
+    apply from: rootProject.file('native/native.gradle')
+}
 
 // Tests assert behavior, not the text of this repository's production sources: a string match
 // on a .java file passes on every version even where the compiled artifact has drifted. The
