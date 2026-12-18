@@ -18,8 +18,8 @@ import java.util.function.Supplier;
  * The predicted-pixel alpha mask: for each chunk footprint of a predicted tile it decides
  * whether a real source - the live captured store, or the synchronized corrections - beats
  * the predicted pixel there, and clears the pixel ({@link Argb#TRANSPARENT}) when one does.
- * It also owns the local-authority viewport, the server send-distance snapshot inside which
- * locally captured chunks keep painting regardless of the sync decision.
+ * It also reads the local-authority viewport published by its owner (the server send-distance
+ * snapshot inside which locally captured chunks keep painting regardless of the sync decision).
  *
  * <p>{@code realKey} is the predicted tile's real twin, its prediction suffix removed; a
  * biome suffix is stripped too, so the biome plane is masked against the same base store
@@ -28,21 +28,20 @@ import java.util.function.Supplier;
 public final class RealCoverageMask {
 
     private final Supplier<MapWorld> currentWorld;
-    private volatile ChunkViewport localAuthorityViewport;
+    private final Supplier<ChunkViewport> localAuthorityViewport;
 
     /** currentWorld supplies the live session's world; the store is looked up per layerId. */
     public RealCoverageMask(final Supplier<MapWorld> currentWorld) {
+        this(currentWorld, () -> null);
+    }
+
+    /** Reads the local-authority viewport from its owner, typically {@code MapWorldService}. */
+    public RealCoverageMask(
+        final Supplier<MapWorld> currentWorld,
+        final Supplier<ChunkViewport> localAuthorityViewport
+    ) {
         this.currentWorld = currentWorld;
-    }
-
-    /** Publishes the server send-distance snapshot used for local source authority. */
-    public void setLocalAuthorityViewport(final ChunkViewport viewport) {
-        localAuthorityViewport = viewport;
-    }
-
-    /** Forgets the snapshot; a new session starts with no local authority anywhere. */
-    public void clearLocalAuthorityViewport() {
-        localAuthorityViewport = null;
+        this.localAuthorityViewport = localAuthorityViewport;
     }
 
     /**
@@ -104,6 +103,7 @@ public final class RealCoverageMask {
         final int pixelsPerChunk = 16 >> realKey.lod();
         final int baseChunkX = realKey.tileX() * chunksPerTile;
         final int baseChunkZ = realKey.tileZ() * chunksPerTile;
+        final ChunkViewport localViewport = localAuthorityViewport.get();
         // Tile boundaries also align to the store's 16x16-chunk regions. A missing region has
         // no local pixels to mask, so high LODs need one map lookup per region rather than one
         // per world chunk (256 rather than 65,536 for an uncaptured LOD4 tile).
@@ -125,7 +125,6 @@ public final class RealCoverageMask {
                         final int chunkDx = regionDx + localX;
                         final int chunkX = baseChunkX + chunkDx;
                         final int chunkZ = baseChunkZ + chunkDz;
-                        final ChunkViewport localViewport = localAuthorityViewport;
                         final boolean locallyAuthoritative = localViewport != null
                             && localViewport.contains(chunkX, chunkZ);
                         final long localRevision = region.chunkSourceRevision(localX, localZ);

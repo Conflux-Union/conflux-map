@@ -3,18 +3,18 @@ package cn.net.rms.confluxmap.core.backfill;
 import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.net.SummaryCodec;
-import cn.net.rms.confluxmap.core.predict.PredictionDimensions;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntFunction;
 import java.util.function.LongSupplier;
 import org.apache.logging.log4j.Logger;
 
@@ -57,11 +58,12 @@ public final class McaBackfillService {
 
     private final MapWorldService mapWorlds;
     private final RegionCacheService regionCaches;
-    private final TileService tiles;
+    private final WorldMutationBus mutations;
     private final MapExecutors executors;
     private final ConfluxConfig config;
     private final McaRegionScanner scanner;
     private final McaColumnBaker baker;
+    private final IntFunction<String> biomeNamer;
     private final Logger logger;
     private final LongSupplier clock;
 
@@ -84,36 +86,39 @@ public final class McaBackfillService {
     public McaBackfillService(
         final MapWorldService mapWorlds,
         final RegionCacheService regionCaches,
-        final TileService tiles,
+        final WorldMutationBus mutations,
         final MapExecutors executors,
         final ConfluxConfig config,
         final McaRegionScanner scanner,
         final McaColumnBaker baker,
+        final IntFunction<String> biomeNamer,
         final Logger logger
     ) {
-        this(mapWorlds, regionCaches, tiles, executors, config, scanner, baker, logger,
-            System::currentTimeMillis);
+        this(mapWorlds, regionCaches, mutations, executors, config, scanner, baker, biomeNamer,
+            logger, System::currentTimeMillis);
     }
 
     /** Clock seam for tests. */
     public McaBackfillService(
         final MapWorldService mapWorlds,
         final RegionCacheService regionCaches,
-        final TileService tiles,
+        final WorldMutationBus mutations,
         final MapExecutors executors,
         final ConfluxConfig config,
         final McaRegionScanner scanner,
         final McaColumnBaker baker,
+        final IntFunction<String> biomeNamer,
         final Logger logger,
         final LongSupplier clock
     ) {
         this.mapWorlds = mapWorlds;
         this.regionCaches = regionCaches;
-        this.tiles = tiles;
+        this.mutations = mutations == null ? new WorldMutationBus() : mutations;
         this.executors = executors;
         this.config = config;
         this.scanner = scanner;
         this.baker = baker;
+        this.biomeNamer = biomeNamer;
         this.logger = logger;
         this.clock = clock;
     }
@@ -132,7 +137,7 @@ public final class McaBackfillService {
             || !current.world().isSingleplayer() || !current.dimension().equals(dimension)) {
             return;
         }
-        final MapLayer layer = PredictionDimensions.layer(dimension);
+        final MapLayer layer = surfaceLayer(dimension);
         if (layer == null || lod < 0 || lod > TileMath.MAX_LOD) {
             return;
         }
@@ -152,6 +157,20 @@ public final class McaBackfillService {
     /** View is gone (screen closed): keep state but stop offering until the next push. */
     public synchronized void clearViewport() {
         viewport = null;
+    }
+
+    /** Persistent map layer owned by the backfill for a dimension, or null when unsupported. */
+    private static MapLayer surfaceLayer(final DimensionId dimension) {
+        if (dimension.equals(DimensionId.NETHER)) {
+            return MapLayer.NETHER_CEILING;
+        }
+        if (dimension.equals(DimensionId.OVERWORLD)) {
+            return MapLayer.SURFACE;
+        }
+        if (dimension.equals(DimensionId.END)) {
+            return MapLayer.END_SURFACE;
+        }
+        return null;
     }
 
     /** Session boundary: drop every queue and ledger; in-flight writes are token-checked anyway. */
@@ -318,10 +337,10 @@ public final class McaBackfillService {
                 doneRegions.put(slot, mtime);
             }
             final List<ChunkSnapshot> snapshots =
-                McaSnapshotConverter.toSnapshots(scanned, session.token(), baker);
+                McaSnapshotConverter.toSnapshots(scanned, session.token(), baker, biomeNamer);
             int accepted = 0;
             final RegionColumns region = world.store(layer).region(regionX, regionZ);
-            final List<TileService.RegionUnit> units = new ArrayList<>(snapshots.size());
+            final List<ChunkDelta> deltas = new ArrayList<>(snapshots.size());
             for (final ChunkSnapshot snapshot : snapshots) {
                 // A rescan re-offers identical data; re-accepting it bumps the region
                 // version and invalidates tiles for nothing, and the priority gate cannot
@@ -335,11 +354,11 @@ public final class McaBackfillService {
                 }
                 if (world.put(layer, snapshot, SampleSource.REAL_SCAN)) {
                     accepted++;
-                    units.add(new TileService.RegionUnit(snapshot.chunkX, snapshot.chunkZ));
+                    deltas.add(ChunkDelta.fullColumn(snapshot.chunkX, snapshot.chunkZ));
                 }
             }
             if (accepted > 0) {
-                tiles.markChunksStored(session.token(), dimension, layer, units);
+                mutations.fireChunksChanged(session.token(), dimension, layer, deltas);
                 final RegionDiskCache disk = regionCaches.current();
                 if (disk != null) {
                     disk.flushRegionIfDirty(layer.type(), regionX, regionZ);
