@@ -212,10 +212,10 @@ final class MapAnnotationController {
                 collectEraserStroke(store, mouseX, mouseY, deltaX, deltaY);
             }
         } else if (movingAnnotation != null) {
-            annotationMoveDx = (mouseX - screen.leftPressX) * screen.scale;
-            annotationMoveDz = (mouseY - screen.leftPressY) * screen.scale;
+            annotationMoveDx = (mouseX - screen.leftPressX) * screen.scale();
+            annotationMoveDz = (mouseY - screen.leftPressY) * screen.scale();
         } else if (annotationDraft != null) {
-            annotationDraft.dragTo(annotationWorldPoint(mouseX, mouseY), screen.scale);
+            annotationDraft.dragTo(annotationWorldPoint(mouseX, mouseY), screen.scale());
         }
         return true;
     }
@@ -762,7 +762,7 @@ final class MapAnnotationController {
         final AnnotationPoint worldPoint = annotationWorldPoint(mouseX, mouseY);
         if (annotationTool == AnnotationTool.SELECT) {
             final Optional<Annotation> hit = store.hit(
-                screen.viewSession().dimension(), worldPoint, ANNOTATION_HIT_TOLERANCE_PX * screen.scale
+                screen.viewSession().dimension(), worldPoint, ANNOTATION_HIT_TOLERANCE_PX * screen.scale()
             );
             if (hit.isEmpty()) {
                 selectedAnnotationId = null;
@@ -802,7 +802,7 @@ final class MapAnnotationController {
         final AnnotationStore store,
         final AnnotationPoint worldPoint
     ) {
-        final double radius = screen.config.annotationEraserSize / 2.0 * screen.scale;
+        final double radius = screen.config.annotationEraserSize / 2.0 * screen.scale();
         for (final Annotation annotation : store.hits(
             screen.viewSession().dimension(), worldPoint, radius
         )) {
@@ -831,9 +831,18 @@ final class MapAnnotationController {
 
     private AnnotationPoint annotationWorldPoint(final double mouseX, final double mouseY) {
         return new AnnotationPoint(
-            screen.centerX + (mouseX - screen.width / 2.0) * screen.scale,
-            screen.centerZ + (mouseY - screen.height / 2.0) * screen.scale
+            screen.centerX() + (mouseX - screen.width / 2.0) * screen.scale(),
+            screen.centerZ() + (mouseY - screen.height / 2.0) * screen.scale()
         );
+    }
+
+    private static AnnotationPoint annotationWorldPoint(
+        final double mouseX,
+        final double mouseY,
+        final MapFrameContext frame
+    ) {
+        final var cursor = frame.cursorWorld(mouseX, mouseY);
+        return new AnnotationPoint(cursor.x(), cursor.z());
     }
 
     private MeasurePath measurePath() {
@@ -879,8 +888,8 @@ final class MapAnnotationController {
             return;
         }
         if (annotationDraft != null) {
-            annotationDraft.dragTo(annotationWorldPoint(mouseX, mouseY), screen.scale);
-            final Optional<AnnotationGeometry> geometry = annotationDraft.geometry(screen.scale, true);
+            annotationDraft.dragTo(annotationWorldPoint(mouseX, mouseY), screen.scale());
+            final Optional<AnnotationGeometry> geometry = annotationDraft.geometry(screen.scale(), true);
             annotationDraft = null;
             if (geometry.isPresent()) {
                 final Annotation created = new Annotation(
@@ -899,7 +908,12 @@ final class MapAnnotationController {
             }
         }
     }
-    void drawAnnotations(final GuiDraw draw, final int mouseX, final int mouseY) {
+    void drawAnnotations(
+        final GuiDraw draw,
+        final int mouseX,
+        final int mouseY,
+        final MapFrameContext frame
+    ) {
         final AnnotationStore store = screen.viewAnnotationStore();
         if (store == null) {
             return;
@@ -917,7 +931,7 @@ final class MapAnnotationController {
             }
         }
         if (annotationDraft != null) {
-            annotationDraft.geometry(screen.scale, false).ifPresent(geometry -> visible.add(new Annotation(
+            annotationDraft.geometry(frame.scale(), false).ifPresent(geometry -> visible.add(new Annotation(
                 ANNOTATION_DRAFT_ID,
                 screen.viewSession().dimension(),
                 geometry,
@@ -928,14 +942,14 @@ final class MapAnnotationController {
             )));
         }
         final AnnotationProjection projection = new AnnotationProjection(
-            screen.centerX,
-            screen.centerZ,
-            screen.width / 2.0,
-            screen.height / 2.0,
-            screen.scale,
+            frame.centerX(),
+            frame.centerZ(),
+            frame.viewportWidth() / 2.0,
+            frame.viewportHeight() / 2.0,
+            frame.scale(),
             0.0,
-            screen.width,
-            screen.height
+            frame.viewportWidth(),
+            frame.viewportHeight()
         );
         AnnotationRenderer.drawGeometry(
             draw.matrices(),
@@ -950,8 +964,8 @@ final class MapAnnotationController {
             projection,
             0,
             0,
-            screen.width,
-            screen.height,
+            frame.viewportWidth(),
+            frame.viewportHeight(),
             AnnotationRenderer.ClipShape.RECTANGLE
         );
         if (annotationTool == AnnotationTool.ERASER
@@ -972,21 +986,28 @@ final class MapAnnotationController {
      * Measure overlay: committed points and segments stay visible for the viewed dimension even
      * after the tool is deselected, so a finished measurement keeps reading until cleared.
      */
-    void drawMeasureOverlay(final GuiDraw draw, final int mouseX, final int mouseY) {
+    void drawMeasureOverlay(
+        final GuiDraw draw,
+        final int mouseX,
+        final int mouseY,
+        final MapFrameContext frame
+    ) {
         final MeasurePath path = measurePath();
         if (!measureMode && path.isEmpty()) {
             return;
         }
         final MatrixStack matrices = draw.matrices();
         final AnnotationProjection projection = new AnnotationProjection(
-            screen.centerX, screen.centerZ, screen.width / 2.0, screen.height / 2.0, screen.scale, 0.0, screen.width, screen.height
+            frame.centerX(), frame.centerZ(),
+            frame.viewportWidth() / 2.0, frame.viewportHeight() / 2.0,
+            frame.scale(), 0.0, frame.viewportWidth(), frame.viewportHeight()
         );
         final List<AnnotationPoint> points = path.points();
         for (int index = 1; index < points.size(); index++) {
             final AnnotationProjection.ScreenPoint start = projection.project(points.get(index - 1));
             final AnnotationProjection.ScreenPoint end = projection.project(points.get(index));
             AnnotationRenderer.stroke(matrices, start, end, MEASURE_STROKE_WIDTH, MEASURE_LINE_COLOR);
-            drawMeasureSegmentLabel(draw, start, end, measureDistanceText(path.segmentLength(index - 1)));
+            drawMeasureSegmentLabel(draw, start, end, measureDistanceText(path.segmentLength(index - 1)), frame);
         }
         for (final AnnotationPoint point : points) {
             final AnnotationProjection.ScreenPoint at = projection.project(point);
@@ -1003,12 +1024,13 @@ final class MapAnnotationController {
                 Texts.translatable(
                     "confluxmap.map.measure.total", measureDistanceText(path.totalLength())
                 ).getString(),
-                MEASURE_TOTAL_COLOR
+                MEASURE_TOTAL_COLOR,
+                frame
             );
         }
         final boolean cursorOnMap = !screen.locationMenu.isOpen() && !screen.isOverMapControls(mouseX, mouseY);
         if (measureMode && !path.isEmpty() && cursorOnMap && !screen.exportControls.selecting()) {
-            final AnnotationPoint raw = annotationWorldPoint(mouseX, mouseY);
+            final AnnotationPoint raw = annotationWorldPoint(mouseX, mouseY, frame);
             final AnnotationPoint snapped = new AnnotationPoint(
                 Math.floor(raw.x()) + 0.5, Math.floor(raw.z()) + 0.5
             );
@@ -1018,7 +1040,9 @@ final class MapAnnotationController {
                 matrices, from, to, MEASURE_PREVIEW_STROKE_WIDTH, MEASURE_PREVIEW_COLOR
             );
             drawMeasureSegmentLabel(
-                draw, from, to, measureDistanceText(MeasurePath.distance(points.get(points.size() - 1), snapped))
+                draw, from, to,
+                measureDistanceText(MeasurePath.distance(points.get(points.size() - 1), snapped)),
+                frame
             );
         }
         if (measureMode && !screen.exportControls.selecting()) {
@@ -1027,8 +1051,8 @@ final class MapAnnotationController {
             draw.drawTextWithShadow(
                 screen.font(),
                 hint,
-                screen.width / 2f - hintWidth / 2f,
-                screen.height - MARGIN - 12 - screen.font().fontHeight,
+                frame.viewportWidth() / 2f - hintWidth / 2f,
+                frame.viewportHeight() - MARGIN - 12 - screen.font().fontHeight,
                 TEXT_COLOR
             );
         }
@@ -1042,7 +1066,8 @@ final class MapAnnotationController {
         final GuiDraw draw,
         final AnnotationProjection.ScreenPoint start,
         final AnnotationProjection.ScreenPoint end,
-        final String text
+        final String text,
+        final MapFrameContext frame
     ) {
         final double dx = end.x() - start.x();
         final double dy = end.y() - start.y();
@@ -1059,7 +1084,8 @@ final class MapAnnotationController {
             (start.x() + end.x()) / 2.0 + perpendicularX * side * MEASURE_LABEL_OFFSET_PX,
             (start.y() + end.y()) / 2.0 + perpendicularY * side * MEASURE_LABEL_OFFSET_PX,
             text,
-            0xFFFFFFFF
+            0xFFFFFFFF,
+            frame
         );
     }
 
@@ -1068,13 +1094,15 @@ final class MapAnnotationController {
         final double x,
         final double y,
         final String text,
-        final int color
+        final int color,
+        final MapFrameContext frame
     ) {
         final int textWidth = screen.font().getWidth(text);
         final float left = (float) (x - textWidth / 2.0);
         final float top = (float) (y - screen.font().fontHeight / 2.0);
         if (left < 0.0f || top < 0.0f
-            || left + textWidth > screen.width || top + screen.font().fontHeight > screen.height) {
+            || left + textWidth > frame.viewportWidth()
+            || top + screen.font().fontHeight > frame.viewportHeight()) {
             return;
         }
         if (screen.mapOverlayIntersectsUi(

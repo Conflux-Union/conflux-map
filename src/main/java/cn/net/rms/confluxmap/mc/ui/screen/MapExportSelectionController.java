@@ -11,38 +11,27 @@ import cn.net.rms.confluxmap.core.export.MapExportResolution;
 import cn.net.rms.confluxmap.core.export.MapExportSelection;
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import java.util.List;
 import java.util.Optional;
 import net.minecraft.client.MinecraftClient;
-//#if MC>=12000
-//$$ import net.minecraft.client.gui.DrawContext;
-//#endif
-//#if MC>=12109
-//$$ import net.minecraft.client.gui.Click;
-//$$ import net.minecraft.client.input.KeyInput;
-//#endif
-import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.widget.ButtonWidget;
-import net.minecraft.client.gui.widget.ClickableWidget;
-import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.render.GameRenderer;
+import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.util.math.MatrixStack;
-import net.minecraft.client.world.ClientWorld;
-import net.minecraft.entity.Entity;
-import net.minecraft.text.Text;
-import net.minecraft.util.Identifier;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.MathHelper;
 import static cn.net.rms.confluxmap.mc.ui.screen.FullscreenMapScreen.*;
 
-/** The on-map two-corner export selection flow and the request the export screen consumes. */
+/**
+ * The on-map two-corner export selection flow and the request the export screen consumes.
+ * Talks to the map only through {@link MapScreenHost} and converts every cursor/world pair
+ * through the frame's {@link MapProjection}.
+ */
 final class MapExportSelectionController {
-    private final FullscreenMapScreen screen;
-    MapExportSelectionController(final FullscreenMapScreen screen) {
-        this.screen = screen;
+    private final MapScreenHost host;
+
+    MapExportSelectionController(final MapScreenHost host) {
+        this.host = host;
     }
 
     private MapExportScreen exportSelectionScreen;
@@ -58,27 +47,30 @@ final class MapExportSelectionController {
     }
 
     void rebuildExportSelectionControls() {
-        screen.clearMapWidgets();
-        screen.addWidget(Widgets.button(
-            screen.width - MARGIN - 80,
-            screen.height - 32,
+        host.clearMapWidgets();
+        final MapFrameContext frame = host.currentFrameContext();
+        final int viewportWidth = frame.viewportWidth();
+        final int viewportHeight = frame.viewportHeight();
+        host.addWidget(Widgets.button(
+            viewportWidth - MARGIN - 80,
+            viewportHeight - 32,
             80,
             20,
             Texts.translatable("confluxmap.screen.map_export.cancel_selection"),
             ignored -> cancelExportSelection()
         ));
         if (exportSelection.bounds().isPresent()) {
-            screen.addWidget(Widgets.button(
-                screen.width / 2 - 104,
-                screen.height - 32,
+            host.addWidget(Widgets.button(
+                viewportWidth / 2 - 104,
+                viewportHeight - 32,
                 100,
                 20,
                 Texts.translatable("confluxmap.screen.map_export.use_selection"),
                 ignored -> finishExportSelection()
             ));
-            screen.addWidget(Widgets.button(
-                screen.width / 2 + 4,
-                screen.height - 32,
+            host.addWidget(Widgets.button(
+                viewportWidth / 2 + 4,
+                viewportHeight - 32,
                 100,
                 20,
                 Texts.translatable("confluxmap.screen.map_export.reset_selection"),
@@ -89,15 +81,19 @@ final class MapExportSelectionController {
             ));
         }
     }
+
     void openMapExport() {
-        final int minX = (int) Math.floor(screen.centerX - screen.width / 2.0 * screen.scale);
-        final int minZ = (int) Math.floor(screen.centerZ - screen.height / 2.0 * screen.scale);
-        final int maxX = (int) Math.ceil(screen.centerX + screen.width / 2.0 * screen.scale) - 1;
-        final int maxZ = (int) Math.ceil(screen.centerZ + screen.height / 2.0 * screen.scale) - 1;
+        final MapFrameContext frame = host.currentFrameContext();
+        // visibleWorldBlockBounds' max edge is exclusive (ceil), matching the old "- 1" here.
+        final MapProjection.WorldBlockBounds visible = frame.projection().visibleWorldBlockBounds(0.0, 0.0);
+        final int minX = visible.minX();
+        final int minZ = visible.minZ();
+        final int maxX = visible.maxX() - 1;
+        final int maxZ = visible.maxZ() - 1;
         final MapExportScreen form = new MapExportScreen(
-            this.screen,
+            host.screen(),
             MapExportBounds.between(minX, minZ, maxX, maxZ),
-            MapExportResolution.forLod(screen.currentLod())
+            MapExportResolution.forLod(host.currentLod())
         );
         beginExportSelection(form, false);
     }
@@ -113,22 +109,23 @@ final class MapExportSelectionController {
         exportSelectionScreen = form;
         exportSelectionReturnsToForm = returnsToForm;
         exportSelection.reset();
-        this.screen.mapPointerPress = false;
-        this.screen.annotations.cancelPointer();
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), this.screen);
+        host.clearMapPointerPress();
+        host.cancelAnnotationPointer();
+        MinecraftAccess.setScreen(MinecraftClient.getInstance(), host.screen());
     }
 
     MapExportRequest createExportRequest(
         final MapExportBounds bounds,
         final MapExportResolution resolution
     ) {
-        final SessionGuard.Session session = screen.viewSession();
-        final MapLayer layer = screen.viewLayer();
-        final FullscreenDisplayMode mode = screen.loadStateMode() && !screen.loadStateOverlay.showLevels()
-            ? FullscreenDisplayMode.TERRAIN : screen.displayMode();
+        final MapFrameContext frame = host.currentFrameContext();
+        final SessionGuard.Session session = frame.viewSession();
+        final MapLayer layer = frame.viewLayer();
+        final FullscreenDisplayMode mode = frame.loadStateMode() && !host.loadStateLevelsShown()
+            ? FullscreenDisplayMode.TERRAIN : frame.displayMode();
         final boolean biome = mode == FullscreenDisplayMode.BIOME;
-        final boolean prediction = screen.predictionActive(layer, session, biome);
-        final AnnotationStore annotations = screen.viewAnnotationStore();
+        final boolean prediction = frame.targetAccess().predictionActive(layer, session, biome);
+        final AnnotationStore annotations = frame.targetAccess().annotationStore();
         return new MapExportRequest(
             session,
             layer,
@@ -136,13 +133,13 @@ final class MapExportSelectionController {
             resolution,
             mode,
             prediction,
-            screen.predictionTiles.viewMode(),
+            host.predictionTiles().viewMode(),
             0xFFFFFFFF,
             BACKGROUND_COLOR,
-            screen.config.dynamicLighting,
-            screen.daylightModel.factor(),
+            host.config().dynamicLighting,
+            host.daylightModel().factor(),
             mode == FullscreenDisplayMode.CHUNK_LOAD_STATE
-                ? new MapExportLoadState(screen.chunkLoadStates.snapshot().entries())
+                ? new MapExportLoadState(host.chunkLoadStates().snapshot().entries())
                 : MapExportLoadState.empty()
         ).withAnnotations(
             annotations == null ? List.of() : annotations.list(session.dimension())
@@ -155,17 +152,18 @@ final class MapExportSelectionController {
         final boolean returnsToForm = exportSelectionReturnsToForm;
         exportSelectionReturnsToForm = false;
         exportSelection.reset();
-        screen.mapPointerPress = false;
+        host.clearMapPointerPress();
         if (form != null && returnsToForm) {
-            screen.openChildScreen(form);
+            host.openChildScreen(form);
         } else {
-            screen.rebuildWaypointControls();
+            host.rebuildToolbar();
         }
     }
 
     void selectExportCorner(final double mouseX, final double mouseY) {
-        final int blockX = (int) Math.floor(screen.centerX + (mouseX - screen.width / 2.0) * screen.scale);
-        final int blockZ = (int) Math.floor(screen.centerZ + (mouseY - screen.height / 2.0) * screen.scale);
+        final MapProjection.WorldPoint cursor = host.currentFrameContext().cursorWorld(mouseX, mouseY);
+        final int blockX = (int) Math.floor(cursor.x());
+        final int blockZ = (int) Math.floor(cursor.z());
         final Optional<MapExportBounds> completed = exportSelection.select(blockX, blockZ);
         if (completed.isEmpty()) {
             rebuildExportSelectionControls();
@@ -184,12 +182,19 @@ final class MapExportSelectionController {
         exportSelectionReturnsToForm = false;
         exportSelection.reset();
         form.applySelection(completed.get());
-        screen.openChildScreen(form);
+        host.openChildScreen(form);
     }
-    void drawExportSelection(final GuiDraw draw, final int mouseX, final int mouseY) {
+
+    void drawExportSelection(
+        final GuiDraw draw,
+        final int mouseX,
+        final int mouseY,
+        final MapFrameContext frame
+    ) {
         if (exportSelectionScreen == null) {
             return;
         }
+        final TextRenderer font = host.font();
         final String instruction = Texts.translatable(
             exportSelection.bounds().isPresent()
                 ? "confluxmap.screen.map_export.selection_ready"
@@ -198,9 +203,9 @@ final class MapExportSelectionController {
                     : "confluxmap.screen.map_export.select_second"
         ).getString();
         draw.drawTextWithShadow(
-            screen.font(),
+            font,
             instruction,
-            screen.width / 2f - screen.font().getWidth(instruction) / 2f,
+            frame.viewportWidth() / 2f - font.getWidth(instruction) / 2f,
             MARGIN,
             TEXT_COLOR
         );
@@ -208,8 +213,9 @@ final class MapExportSelectionController {
         if (first.isEmpty()) {
             return;
         }
-        final int cursorX = (int) Math.floor(screen.centerX + (mouseX - screen.width / 2.0) * screen.scale);
-        final int cursorZ = (int) Math.floor(screen.centerZ + (mouseY - screen.height / 2.0) * screen.scale);
+        final MapProjection.WorldPoint cursor = frame.cursorWorld(mouseX, mouseY);
+        final int cursorX = (int) Math.floor(cursor.x());
+        final int cursorZ = (int) Math.floor(cursor.z());
         final MapExportBounds preview = exportSelection.bounds().orElseGet(() -> MapExportBounds.between(
             first.get().x(), first.get().z(), cursorX, cursorZ
         ));
@@ -217,10 +223,15 @@ final class MapExportSelectionController {
         final int minZ = preview.minZ();
         final int maxX = preview.maxX();
         final int maxZ = preview.maxZ();
-        final float left = (float) (screen.width / 2.0 + (minX - screen.centerX) / screen.scale);
-        final float top = (float) (screen.height / 2.0 + (minZ - screen.centerZ) / screen.scale);
-        final float right = (float) (screen.width / 2.0 + ((long) maxX + 1L - screen.centerX) / screen.scale);
-        final float bottom = (float) (screen.height / 2.0 + ((long) maxZ + 1L - screen.centerZ) / screen.scale);
+        final MapProjection projection = frame.projection();
+        final MapProjection.ScreenPoint topLeft = projection.projectAtReferenceY(minX, minZ);
+        final MapProjection.ScreenPoint bottomRight = projection.projectAtReferenceY(
+            (long) maxX + 1L, (long) maxZ + 1L
+        );
+        final float left = topLeft.x();
+        final float top = topLeft.y();
+        final float right = bottomRight.x();
+        final float bottom = bottomRight.y();
         final MatrixStack matrices = draw.matrices();
         GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, 0x303399FF);
         GuiShapes.fillRect(matrices, left, top, right - left, 1f, 0xFF66CCFF);

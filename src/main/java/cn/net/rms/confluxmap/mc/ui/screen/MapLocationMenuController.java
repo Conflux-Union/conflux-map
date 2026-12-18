@@ -409,9 +409,9 @@ final class MapLocationMenuController {
     ) {
         final ServerPlayerRadarState.PlayerView playerTarget = screen.hoveredRadarPlayer;
         final double worldX = playerTarget == null
-            ? screen.centerX + (mouseX - mapCenterX) * screen.scale : playerTarget.x();
+            ? screen.centerX() + (mouseX - mapCenterX) * screen.scale() : playerTarget.x();
         final double worldZ = playerTarget == null
-            ? screen.centerZ + (mouseY - mapCenterY) * screen.scale : playerTarget.z();
+            ? screen.centerZ() + (mouseY - mapCenterY) * screen.scale() : playerTarget.z();
         final StructureIndex.Marker structure = playerTarget == null
             ? screen.hoveredStructure : null;
         final FullscreenMapLocationMenu.Point point = FullscreenMapLocationMenu.pointAt(

@@ -168,14 +168,14 @@ final class MapInfoLabels {
         return String.format(java.util.Locale.ROOT, "%.2f MiB", trafficBytes / 1_048_576.0);
     }
 
-    void drawScaleLabel(final GuiDraw draw) {
+    void drawScaleLabel(final GuiDraw draw, final MapFrameContext frame) {
         final String text = Texts.translatable(
-            "confluxmap.map.scale", FullscreenZoomLabel.format(screen.scale)
+            "confluxmap.map.scale", FullscreenZoomLabel.format(frame.scale())
         ).getString();
         final int textWidth = screen.font().getWidth(text);
-        final int x = screen.embeddedLayout == null
-            ? screen.width - MARGIN - textWidth
-            : screen.embeddedLayout.mapRightAlignedX(textWidth, MARGIN);
+        final int x = frame.embeddedSplitPass()
+            ? frame.splitLayout().mapRightAlignedX(textWidth, MARGIN)
+            : frame.viewportWidth() - MARGIN - textWidth;
         draw.drawTextWithShadow(screen.font(), text, x, MARGIN, TEXT_COLOR);
     }
     /**
@@ -183,7 +183,12 @@ final class MapInfoLabels {
      * (deliverable C) - that waypoint's own stored X/Y/Z instead. When not hovering a marker, the cursor's biome name
      * (see {@link #cursorBiomeName}) is appended if it can be resolved.
      */
-    void drawCursorCoords(final GuiDraw draw, final int mouseX, final int mouseY) {
+    void drawCursorCoords(
+        final GuiDraw draw,
+        final int mouseX,
+        final int mouseY,
+        final MapFrameContext frame
+    ) {
         final String text;
         if (screen.hoveredWaypoint != null) {
             text = (int) Math.floor(screen.hoveredWaypoint.x()) + ", "
@@ -198,16 +203,25 @@ final class MapInfoLabels {
         } else if (screen.hoveredStructure != null) {
             text = Texts.translatable(screen.hoveredStructure.translationKey()).getString()
                 + " · " + screen.hoveredStructure.blockX() + ", " + screen.hoveredStructure.blockZ();
-        } else if (screen.loadStateOverlay.showLevels()) {
-            text = screen.loadStateOverlay.chunkLoadStateCursorText(mouseX, mouseY);
+        } else if (screen.loadStateOverlay.showLevels(frame, screen.config, screen.chunkLoadStates)) {
+            text = screen.loadStateOverlay.chunkLoadStateCursorText(
+                mouseX, mouseY, frame, screen.config, screen.chunkLoadStates
+            );
         } else {
-            final int blockX = (int) Math.floor(screen.centerX + (mouseX - screen.width / 2.0) * screen.scale);
-            final int blockZ = (int) Math.floor(screen.centerZ + (mouseY - screen.height / 2.0) * screen.scale);
+            final var cursor = frame.cursorWorld(mouseX, mouseY);
+            final int blockX = (int) Math.floor(cursor.x());
+            final int blockZ = (int) Math.floor(cursor.z());
             final String biomeName = cursorBiomeName(blockX, blockZ);
             text = blockX + ", " + blockZ + (biomeName == null ? "" : " · " + biomeName);
         }
         final int textWidth = screen.font().getWidth(text);
-        draw.drawTextWithShadow(screen.font(), text, screen.width / 2f - textWidth / 2f, screen.height - MARGIN - 10, TEXT_COLOR);
+        draw.drawTextWithShadow(
+            screen.font(),
+            text,
+            frame.viewportWidth() / 2f - textWidth / 2f,
+            frame.viewportHeight() - MARGIN - 10,
+            TEXT_COLOR
+        );
     }
     /**
      * Best-effort biome name at the given column, for the footer readout. Loaded real chunks win;
@@ -246,13 +260,19 @@ final class MapInfoLabels {
     }
 
     /** Bottom-right corner: a passive notice while a newer release is known (the chat line carries the clickable link). */
-    void drawUpdateBadge(final GuiDraw draw) {
+    void drawUpdateBadge(final GuiDraw draw, final MapFrameContext frame) {
         final Optional<UpdateCheckService.UpdateInfo> info = screen.updateCheck.available();
         if (info.isEmpty()) {
             return;
         }
         final String text = Texts.translatable("confluxmap.map.update_badge", info.get().latestVersion()).getString();
         final int textWidth = screen.font().getWidth(text);
-        draw.drawTextWithShadow(screen.font(), text, screen.width - MARGIN - textWidth, screen.height - MARGIN - 10, UPDATE_TEXT_COLOR);
+        draw.drawTextWithShadow(
+            screen.font(),
+            text,
+            frame.viewportWidth() - MARGIN - textWidth,
+            frame.viewportHeight() - MARGIN - 10,
+            UPDATE_TEXT_COLOR
+        );
     }
 }
