@@ -106,6 +106,7 @@ dependencies {
     // type. Restating main's output as a dependency puts it in the configuration both sides read.
     testImplementation sourceSets.main.output
     gametestImplementation sourceSets.main.output
+    gametestImplementation project(path: ':common', configuration: 'qualityElements')
 }
 test {
     useJUnitPlatform()
