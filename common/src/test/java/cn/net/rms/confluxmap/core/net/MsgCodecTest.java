@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import cn.net.rms.confluxmap.core.predict.FlatBaseline;
 import cn.net.rms.confluxmap.core.predict.QuadrantLayout;
 import cn.net.rms.confluxmap.core.predict.WorldPreset;
+import cn.net.rms.confluxmap.core.util.TileMath;
+import cn.net.rms.confluxmap.server.ProgressivePolicy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -827,8 +829,12 @@ class MsgCodecTest {
                     new HelloPolicyS2C.Budgets(rng.nextInt(1 << 16), rng.nextInt(16) + 1, rng.nextInt(5_000), rng.nextInt(5)),
                     randomDims(rng)
                 );
-            case 2:
-                return new MapViewReqC2S(rng.nextInt(), rng.nextInt(4), rng.nextInt(5), randomTiles(rng));
+            case 2: {
+                final int reqId = rng.nextInt();
+                final int dimIndex = rng.nextInt(4);
+                final int lod = rng.nextInt(TileMath.MAX_LOD + 1);
+                return new MapViewReqC2S(reqId, dimIndex, lod, randomTiles(rng, lod));
+            }
             case 3: {
                 final byte[] presence = new byte[Proto.PATCH_PRESENCE_BYTES];
                 rng.nextBytes(presence);
@@ -866,11 +872,14 @@ class MsgCodecTest {
         }
     }
 
-    private static List<MapViewReqC2S.TileReq> randomTiles(final Random rng) {
+    private static List<MapViewReqC2S.TileReq> randomTiles(final Random rng, final int lod) {
         final int n = rng.nextInt(Proto.MAX_TILES_PER_REQ) + 1;
         final MapViewReqC2S.TileReq[] tiles = new MapViewReqC2S.TileReq[n];
+        final int coordinateShift = lod >= ProgressivePolicy.MIN_LOD ? lod : 0;
         for (int i = 0; i < n; i++) {
-            tiles[i] = new MapViewReqC2S.TileReq(rng.nextInt(), rng.nextInt(), rng.nextLong());
+            tiles[i] = new MapViewReqC2S.TileReq(
+                rng.nextInt() >> coordinateShift, rng.nextInt() >> coordinateShift, rng.nextLong()
+            );
         }
         return Arrays.asList(tiles);
     }
