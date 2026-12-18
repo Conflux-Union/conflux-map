@@ -6,7 +6,11 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.Test;
@@ -14,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PortalServiceTest {
@@ -92,5 +97,124 @@ class PortalServiceTest {
         } finally {
             executors.shutdown(2000L);
         }
+    }
+
+    @Test
+    void unchangedSessionEndDoesNotWaitOnBlockedIoQueue() throws Exception {
+        final WorldIdentity world = new WorldIdentity("server", "unchanged");
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            blockIo(executors, releaseIo);
+            final PortalService service = new PortalService(tempDir, executors, LOGGER);
+            service.onSessionChanged(session(1L, world, DimensionId.OVERWORLD));
+            assertFalse(service.hasUnsavedChanges());
+
+            assertTimeoutPreemptively(
+                Duration.ofMillis(200),
+                () -> service.onSessionChanged(SessionGuard.Session.NONE)
+            );
+        } finally {
+            releaseIo.countDown();
+            executors.shutdown(2000L);
+        }
+    }
+
+    @Test
+    void savedSessionEndDoesNotWaitOnBlockedIoQueue() throws Exception {
+        final WorldIdentity world = new WorldIdentity("server", "saved");
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final PortalService service = new PortalService(tempDir, executors, LOGGER);
+            service.onSessionChanged(session(1L, world, DimensionId.OVERWORLD));
+            service.applyChunkScan(DimensionId.OVERWORLD, 6, 6, List.of(
+                new PortalMarker(DimensionId.OVERWORLD, 6, 6, PortalKind.NETHER_PORTAL, 100, 100)
+            ));
+            assertTrue(service.flushAsync().get(2L, TimeUnit.SECONDS));
+            assertFalse(service.hasUnsavedChanges());
+
+            blockIo(executors, releaseIo);
+            assertTimeoutPreemptively(
+                Duration.ofMillis(200),
+                () -> service.onSessionChanged(SessionGuard.Session.NONE)
+            );
+            assertEquals(
+                List.of(new PortalMarker(DimensionId.OVERWORLD, 6, 6, PortalKind.NETHER_PORTAL, 100, 100)),
+                PortalIo.load(tempDir.resolve("server").resolve("saved.json"), LOGGER)
+                    .get(DimensionId.OVERWORLD)
+            );
+        } finally {
+            releaseIo.countDown();
+            executors.shutdown(2000L);
+        }
+    }
+
+    @Test
+    void flushAsyncPersistsLatestMutationAndDoesNotBlockCaller() throws Exception {
+        final WorldIdentity world = new WorldIdentity("server", "flush");
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final PortalService service = new PortalService(tempDir, executors, LOGGER);
+            service.onSessionChanged(session(1L, world, DimensionId.OVERWORLD));
+            blockIo(executors, releaseIo);
+            service.applyChunkScan(DimensionId.OVERWORLD, 6, 6, List.of(
+                new PortalMarker(DimensionId.OVERWORLD, 6, 6, PortalKind.NETHER_PORTAL, 100, 100)
+            ));
+            assertTrue(service.hasUnsavedChanges());
+
+            final CompletableFuture<Boolean> flush = assertTimeoutPreemptively(
+                Duration.ofMillis(200), service::flushAsync
+            );
+            assertFalse(flush.isDone());
+            releaseIo.countDown();
+            assertTrue(flush.get(2L, TimeUnit.SECONDS));
+            assertFalse(service.hasUnsavedChanges());
+            assertEquals(
+                List.of(new PortalMarker(DimensionId.OVERWORLD, 6, 6, PortalKind.NETHER_PORTAL, 100, 100)),
+                PortalIo.load(tempDir.resolve("server").resolve("flush.json"), LOGGER)
+                    .get(DimensionId.OVERWORLD)
+            );
+        } finally {
+            releaseIo.countDown();
+            executors.shutdown(2000L);
+        }
+    }
+
+    @Test
+    void flushAsyncReportsWriteFailure() throws Exception {
+        final Path blocked = tempDir.resolve("blocked");
+        Files.writeString(blocked, "preserve");
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final PortalService service = new PortalService(blocked, executors, LOGGER);
+            service.onSessionChanged(session(
+                1L, new WorldIdentity("server", "world"), DimensionId.OVERWORLD
+            ));
+            service.applyChunkScan(DimensionId.OVERWORLD, 6, 6, List.of(
+                new PortalMarker(DimensionId.OVERWORLD, 6, 6, PortalKind.NETHER_PORTAL, 100, 100)
+            ));
+
+            assertFalse(service.flushAsync().get(2L, TimeUnit.SECONDS));
+            assertTrue(service.hasUnsavedChanges());
+            assertEquals("preserve", Files.readString(blocked));
+        } finally {
+            executors.shutdown(2000L);
+        }
+    }
+
+    private static void blockIo(final MapExecutors executors, final CountDownLatch releaseIo)
+        throws InterruptedException {
+        final CountDownLatch ioBlocked = new CountDownLatch(1);
+        executors.io().execute(() -> {
+            ioBlocked.countDown();
+            try {
+                releaseIo.await();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(ioBlocked.await(1L, TimeUnit.SECONDS));
     }
 }

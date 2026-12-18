@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.core.waypoint;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -11,8 +12,10 @@ import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.apache.logging.log4j.LogManager;
@@ -478,6 +481,126 @@ class WaypointServiceTest {
         } finally {
             executors.shutdown(1000L);
         }
+    }
+
+    @Test
+    void unchangedSessionEndDoesNotWaitOnBlockedIoQueue(@TempDir final Path tempDir) throws Exception {
+        final WorldIdentity world = new WorldIdentity("server", "unchanged");
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            blockIo(executors, releaseIo);
+            final WaypointService service = new WaypointService(tempDir, executors, LOGGER);
+            service.onSessionChanged(new SessionGuard.Session(1L, world, DimensionId.OVERWORLD));
+            assertFalse(service.hasUnsavedChanges());
+
+            assertTimeoutPreemptively(
+                Duration.ofMillis(200),
+                () -> service.onSessionChanged(SessionGuard.Session.NONE)
+            );
+            assertFalse(service.hasUnsavedChanges());
+        } finally {
+            releaseIo.countDown();
+            executors.shutdown(1000L);
+        }
+    }
+
+    @Test
+    void savedSessionEndDoesNotWaitOnBlockedIoQueue(@TempDir final Path tempDir) throws Exception {
+        final WorldIdentity world = new WorldIdentity("server", "saved");
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final WaypointService service = new WaypointService(tempDir, executors, LOGGER);
+            service.onSessionChanged(new SessionGuard.Session(1L, world, DimensionId.OVERWORLD));
+            service.current().add(Waypoint.create(
+                "Saved", DimensionId.OVERWORLD, 1.0, 64.0, 2.0, 0xFFFFFFFF, "", Waypoint.Type.NORMAL
+            ));
+            assertTrue(service.flushAsync().get(2L, TimeUnit.SECONDS));
+            assertFalse(service.hasUnsavedChanges());
+
+            blockIo(executors, releaseIo);
+            assertTimeoutPreemptively(
+                Duration.ofMillis(200),
+                () -> service.onSessionChanged(SessionGuard.Session.NONE)
+            );
+            assertEquals(
+                List.of("Saved"),
+                WaypointIo.load(tempDir.resolve("server").resolve("saved.json"), LOGGER).stream()
+                    .map(waypoint -> waypoint.name).toList()
+            );
+        } finally {
+            releaseIo.countDown();
+            executors.shutdown(1000L);
+        }
+    }
+
+    @Test
+    void flushAsyncPersistsLatestMutationAndDoesNotBlockCaller(@TempDir final Path tempDir) throws Exception {
+        final WorldIdentity world = new WorldIdentity("server", "flush");
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final WaypointService service = new WaypointService(tempDir, executors, LOGGER);
+            service.onSessionChanged(new SessionGuard.Session(1L, world, DimensionId.OVERWORLD));
+            blockIo(executors, releaseIo);
+            service.current().add(Waypoint.create(
+                "Latest", DimensionId.OVERWORLD, 1.0, 64.0, 2.0, 0xFFFFFFFF, "", Waypoint.Type.NORMAL
+            ));
+            assertTrue(service.hasUnsavedChanges());
+
+            final CompletableFuture<Boolean> flush = assertTimeoutPreemptively(
+                Duration.ofMillis(200), service::flushAsync
+            );
+            assertFalse(flush.isDone());
+            releaseIo.countDown();
+            assertTrue(flush.get(2L, TimeUnit.SECONDS));
+            assertFalse(service.hasUnsavedChanges());
+            assertEquals(
+                List.of("Latest"),
+                WaypointIo.load(tempDir.resolve("server").resolve("flush.json"), LOGGER).stream()
+                    .map(waypoint -> waypoint.name).toList()
+            );
+        } finally {
+            releaseIo.countDown();
+            executors.shutdown(1000L);
+        }
+    }
+
+    @Test
+    void flushAsyncReportsWriteFailure(@TempDir final Path tempDir) throws Exception {
+        final Path blocked = tempDir.resolve("blocked");
+        Files.writeString(blocked, "preserve");
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final WaypointService service = new WaypointService(blocked, executors, LOGGER);
+            service.onSessionChanged(new SessionGuard.Session(
+                1L, new WorldIdentity("server", "world"), DimensionId.OVERWORLD
+            ));
+            service.current().add(Waypoint.create(
+                "Home", DimensionId.OVERWORLD, 1.0, 64.0, 2.0, 0xFFFFFFFF, "", Waypoint.Type.NORMAL
+            ));
+
+            assertFalse(service.flushAsync().get(2L, TimeUnit.SECONDS));
+            assertTrue(service.hasUnsavedChanges());
+            assertEquals("preserve", Files.readString(blocked));
+        } finally {
+            executors.shutdown(1000L);
+        }
+    }
+
+    private static void blockIo(final MapExecutors executors, final CountDownLatch releaseIo)
+        throws InterruptedException {
+        final CountDownLatch ioBlocked = new CountDownLatch(1);
+        executors.io().execute(() -> {
+            ioBlocked.countDown();
+            try {
+                releaseIo.await();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(ioBlocked.await(1L, TimeUnit.SECONDS));
     }
 
     private static Path createSave(final Path root) throws IOException {

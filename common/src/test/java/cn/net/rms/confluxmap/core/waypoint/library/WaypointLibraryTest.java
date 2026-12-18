@@ -9,10 +9,14 @@ import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -247,6 +251,112 @@ final class WaypointLibraryTest {
         assertTrue(legacy.resourceItems().isEmpty());
         assertThrows(IllegalArgumentException.class, () -> new WaypointMetadata("", Set.of(), false, Set.of(), Set.of("../file")));
         assertThrows(IllegalArgumentException.class, () -> new WaypointMetadata("", Set.of(), false, Set.of(), Set.of("mod:Bad Id")));
+    }
+
+    @Test
+    void unchangedSessionEndDoesNotWaitOnBlockedIoQueue() throws Exception {
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        final MapExecutors executors = new MapExecutors(1);
+        try {
+            blockIo(executors, releaseIo);
+            final WaypointLibraryService service = service(executors);
+            service.onSessionChanged(session(1, "unchanged"));
+            assertFalse(service.hasUnsavedChanges());
+
+            assertTimeoutPreemptively(
+                Duration.ofMillis(200),
+                () -> service.onSessionChanged(SessionGuard.Session.NONE)
+            );
+        } finally {
+            releaseIo.countDown();
+            executors.shutdown(1000);
+        }
+    }
+
+    @Test
+    void savedSessionEndDoesNotWaitOnBlockedIoQueue() throws Exception {
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        final MapExecutors executors = new MapExecutors(1);
+        try {
+            final WaypointLibraryService service = service(executors);
+            service.onSessionChanged(session(1, "saved"));
+            service.library().putCollection(collection("Home"));
+            service.save();
+            assertTrue(service.flushAsync().get(2L, TimeUnit.SECONDS));
+            assertFalse(service.hasUnsavedChanges());
+
+            blockIo(executors, releaseIo);
+            assertTimeoutPreemptively(
+                Duration.ofMillis(200),
+                () -> service.onSessionChanged(SessionGuard.Session.NONE)
+            );
+            assertTrue(Files.readString(temp.resolve("server").resolve("saved.json")).contains("Home"));
+        } finally {
+            releaseIo.countDown();
+            executors.shutdown(1000);
+        }
+    }
+
+    @Test
+    void flushAsyncPersistsLatestMutationAndDoesNotBlockCaller() throws Exception {
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        final MapExecutors executors = new MapExecutors(1);
+        try {
+            final WaypointLibraryService service = service(executors);
+            service.onSessionChanged(session(1, "flush"));
+            blockIo(executors, releaseIo);
+            service.library().putCollection(collection("Home"));
+            service.save();
+            assertTrue(service.hasUnsavedChanges());
+
+            final CompletableFuture<Boolean> flush = assertTimeoutPreemptively(
+                Duration.ofMillis(200), service::flushAsync
+            );
+            assertFalse(flush.isDone());
+            releaseIo.countDown();
+            assertTrue(flush.get(2L, TimeUnit.SECONDS));
+            assertFalse(service.hasUnsavedChanges());
+            assertTrue(Files.readString(temp.resolve("server").resolve("flush.json")).contains("Home"));
+        } finally {
+            releaseIo.countDown();
+            executors.shutdown(1000);
+        }
+    }
+
+    @Test
+    void flushAsyncReportsWriteFailureAndRetainsDirtyState() throws Exception {
+        final Path blocked = temp.resolve("not-a-directory");
+        Files.writeString(blocked, "preserve");
+        final MapExecutors executors = new MapExecutors(1);
+        try {
+            final WaypointLibraryService service = new WaypointLibraryService(
+                blocked, executors, LogManager.getLogger()
+            );
+            service.onSessionChanged(session(1, "first"));
+            service.library().putCollection(collection("Home"));
+            service.save();
+
+            assertFalse(service.flushAsync().get(2L, TimeUnit.SECONDS));
+            assertTrue(service.hasUnsavedChanges());
+            assertFalse(service.writable());
+            assertEquals("preserve", Files.readString(blocked));
+        } finally {
+            executors.shutdown(1000);
+        }
+    }
+
+    private static void blockIo(final MapExecutors executors, final CountDownLatch releaseIo)
+        throws InterruptedException {
+        final CountDownLatch ioBlocked = new CountDownLatch(1);
+        executors.io().execute(() -> {
+            ioBlocked.countDown();
+            try {
+                releaseIo.await();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(ioBlocked.await(1L, TimeUnit.SECONDS));
     }
 
     private WaypointLibraryService service(final MapExecutors executors) {
