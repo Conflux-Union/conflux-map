@@ -1,7 +1,6 @@
 package cn.net.rms.confluxmap.mc.radar;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -29,23 +28,6 @@ final class RadarIconSourceTest {
     }
 
     @Test
-    void portraitsComeFromTheLiveModelInsteadOfALookupTable() throws IOException {
-        final String manager = Files.readString(findProjectRoot().resolve(
-            "src/main/java/cn/net/rms/confluxmap/mc/radar/EntityIconManager.java"
-        ));
-
-        assertFalse(manager.contains("BUNDLED"), "no bundled sprite-sheet lookup may return");
-        assertTrue(
-            manager.contains("EntityHeadGeometry.projectNeutral("),
-            "portraits must keep being baked from the entity's own neutral model geometry"
-        );
-        assertTrue(
-            manager.contains("OffscreenCanvas.atlasDrawPlaneZ()"),
-            "portrait baking must use the canvas depth valid outside a GUI pass"
-        );
-    }
-
-    @Test
     void documentsNoThirdPartyIconAssets() throws IOException {
         final Path root = findProjectRoot();
 
@@ -60,8 +42,7 @@ final class RadarIconSourceTest {
     private static Path findProjectRoot() {
         Path current = Path.of("").toAbsolutePath().normalize();
         while (current != null) {
-            if (Files.isRegularFile(current.resolve("common.gradle"))
-                && Files.isDirectory(current.resolve("src/main/java"))) {
+            if (Files.isRegularFile(current.resolve("common.gradle"))) {
                 return current;
             }
             current = current.getParent();

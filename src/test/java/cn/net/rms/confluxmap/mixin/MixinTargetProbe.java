@@ -17,7 +17,7 @@ import org.objectweb.asm.Opcodes;
  * dozen Minecraft versions from one source tree, so a descriptor that drifted on one of them would
  * otherwise ship as a crash on that version alone.
  */
-final class MixinTargetProbe {
+public final class MixinTargetProbe {
     private MixinTargetProbe() {
     }
 
@@ -100,6 +100,16 @@ final class MixinTargetProbe {
                     return null;
                 }
             }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        }
+        return descriptors;
+    }
+
+    /** {@link #methodDescriptors(String, String)} for a loaded class and every superclass. */
+    public static List<String> methodDescriptors(final Class<?> owner, final String methodName)
+        throws IOException {
+        final List<String> descriptors = new ArrayList<>();
+        for (Class<?> type = owner; type != null; type = type.getSuperclass()) {
+            descriptors.addAll(methodDescriptors(type.getName().replace('.', '/'), methodName));
         }
         return descriptors;
     }

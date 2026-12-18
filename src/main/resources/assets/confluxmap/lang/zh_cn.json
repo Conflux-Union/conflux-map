@@ -288,7 +288,6 @@
   "confluxmap.fullsync.stalled": "全量同步已超过 60 秒无进展，自动取消；可重新执行命令重试。",
   "confluxmap.screen.waypoint.create": "新建路径点",
   "confluxmap.screen.waypoint.create_public": "新建共享路径点",
-  "confluxmap.screen.waypoint.create_chat": "在聊天中分享坐标",
   "confluxmap.screen.waypoint.edit": "编辑路径点",
   "confluxmap.screen.waypoint.name": "名称",
   "confluxmap.screen.waypoint.coords": "X / Y / Z",

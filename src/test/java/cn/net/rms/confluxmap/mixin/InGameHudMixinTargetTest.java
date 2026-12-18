@@ -5,10 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cn.net.rms.confluxmap.testsupport.BytecodeMethods;
+
 import java.io.IOException;
-import java.net.URISyntaxException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
@@ -134,32 +133,17 @@ final class InGameHudMixinTargetTest {
 
     //#if MC<11900
     @Test
-    void waypointItemRenderRestoresTheLegacyCrosshairAtlas() throws Exception {
-        final String source = Files.readString(preprocessedSource());
-
-        assertTrue(source.contains(
-            "RenderSystem.setShaderTexture(0, DrawableHelper.GUI_ICONS_TEXTURE);"
-        ));
-    }
-
-    private static Path preprocessedSource() throws URISyntaxException {
-        Path current = Path.of(
-            InGameHudMixinTargetTest.class.getProtectionDomain().getCodeSource().getLocation().toURI()
+    void waypointItemRenderRestoresTheLegacyCrosshairAtlas() throws IOException {
+        // The restore binds the field itself, so it is one field read immediately followed by
+        // the bind, and nothing may bind another texture after it.
+        final List<String> body = BytecodeMethods.trace(
+            InGameHudMixin.class, "confluxmap$renderWaypointItemsBeforeCrosshair"
         );
-        while (current != null && !"build".equals(current.getFileName().toString())) {
-            current = current.getParent();
-        }
-        if (current == null) {
-            throw new IllegalStateException("Could not locate the version build directory");
-        }
-        final Path preprocessed = current.resolve(
-            "preprocessed/main/java/cn/net/rms/confluxmap/mixin/InGameHudMixin.java"
-        );
-        if (Files.exists(preprocessed)) {
-            return preprocessed;
-        }
-        return current.getParent().getParent().getParent().resolve(
-            "src/main/java/cn/net/rms/confluxmap/mixin/InGameHudMixin.java"
+        final int iconsAt = body.lastIndexOf("GUI_ICONS_TEXTURE");
+
+        assertTrue(
+            iconsAt >= 0 && iconsAt + 1 == body.lastIndexOf("setShaderTexture"),
+            "the waypoint item pass must leave the GUI icons texture bound for the crosshair"
         );
     }
     //#endif

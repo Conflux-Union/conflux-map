@@ -113,7 +113,7 @@ final class FabricWebMapBackend extends AbstractWebMapBackend {
         final Consumer<byte[]> response
     ) {
         server.execute(() -> companion.summaries().request(
-            server, clientId, request, requestBytes, true, sender(response)
+            server, clientId, request, requestBytes, true, MessageSender.forwardingTo(response)
         ));
     }
 
@@ -124,19 +124,13 @@ final class FabricWebMapBackend extends AbstractWebMapBackend {
         final Consumer<byte[]> response
     ) {
         server.execute(() -> companion.summaries().subscribeRegions(
-            server, clientId, request, sender(response)
+            server, clientId, request, MessageSender.forwardingTo(response)
         ));
     }
 
     @Override
     public void removeClient(final UUID clientId) {
         server.execute(() -> companion.summaries().remove(clientId));
-    }
-
-    private static MessageSender sender(
-        final Consumer<byte[]> response
-    ) {
-        return MessageSender.forwardingTo(response);
     }
 
     void gameChat(ServerPlayerEntity player,String text){if(!companion.config().webMap.enableChat||!companion.config().webMap.showGameChat)return;features.gameChat(player.getUuid(),player.getName().getString(),text,skin(player));}

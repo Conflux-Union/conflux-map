@@ -519,6 +519,17 @@ class RegionDiskCacheFlushTest {
         final short height,
         final SampleSource source
     ) {
+        putChunk(chunkX, chunkZ, sessionToken, height, source, 5L);
+    }
+
+    private void putChunk(
+        final int chunkX,
+        final int chunkZ,
+        final long sessionToken,
+        final short height,
+        final SampleSource source,
+        final long sourceRevision
+    ) {
         final short[] surfaceY = new short[ChunkSnapshot.COLUMNS];
         Arrays.fill(surfaceY, height);
         final String[] biomeId = new String[ChunkSnapshot.COLUMNS];
@@ -529,7 +540,7 @@ class RegionDiskCacheFlushTest {
         Arrays.fill(kind, (byte) SurfaceKind.LAND.ordinal());
         mapWorlds.current().put(
             MapLayer.SURFACE,
-            new ChunkSnapshot(chunkX, chunkZ, sessionToken, 5L,
+            new ChunkSnapshot(chunkX, chunkZ, sessionToken, sourceRevision,
                 surfaceY, biomeId, new byte[ChunkSnapshot.COLUMNS],
                 color, color, new int[ChunkSnapshot.COLUMNS], kind,
                 new byte[ChunkSnapshot.COLUMNS]),
@@ -684,5 +695,160 @@ class RegionDiskCacheFlushTest {
         corruptCache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 1).join();
         assertTrue(Files.exists(corrupt.resolveSibling("r.0.1.cfr.bad")),
             "a genuinely corrupt region file is quarantined");
+    }
+
+    @Test
+    void midBackfillDimensionSwitchPreservesUnmergedDiskChunksOnSessionEndFlush() throws Exception {
+        final Path root = tempDir.resolve("cache-mid-backfill-switch");
+        final var logger = LogManager.getLogger("mid-backfill-switch-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+
+        // Session 1 persists three chunks (0,0), (1,0), (2,0) into r.0.0.cfr.
+        putChunk(0, 0, session.token(), (short) 60);
+        putChunk(1, 0, session.token(), (short) 61);
+        putChunk(2, 0, session.token(), (short) 62);
+        final var session2 = new SessionGuard.Session(TOKEN + 1, session.world(), session.dimension());
+        cache.onSessionChanged(session2);
+        executors.io().submit(() -> {}).get();
+
+        // Session 2 captures live chunk (3,0) so RegionColumns(0,0) exists in memory.
+        putChunk(3, 0, session2.token(), (short) 93);
+        final var region = mapWorlds.current().store(MapLayer.SURFACE).region(0, 0);
+
+        final CountDownLatch switchQueued = new CountDownLatch(1);
+        final Thread switcher = new Thread(() -> {
+            switchQueued.countDown();
+            cache.onSessionChanged(new SessionGuard.Session(TOKEN + 2, session.world(), DimensionId.NETHER));
+        }, "mid-backfill-dimension-switcher");
+
+        // Hold the RegionColumns monitor so loadRegion passes mapWorlds.ifCurrent(token) and parks
+        // inside the first chunk's putChunkFromDisk while holding MapWorld.lifecycle.readLock().
+        synchronized (region) {
+            cache.current().ensureRegionLoaded(MapLayer.SURFACE.type(), 0, 0);
+            // The switch must land inside the chunk loop, so wait for the IO thread to park.
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            boolean ioBlocked = false;
+            while (!ioBlocked && System.nanoTime() < deadline) {
+                ioBlocked = Thread.getAllStackTraces().entrySet().stream().anyMatch(entry ->
+                    entry.getKey().getName().startsWith("ConfluxMap-IO")
+                        && entry.getKey().getState() == Thread.State.BLOCKED
+                );
+                if (!ioBlocked) {
+                    Thread.sleep(5L);
+                }
+            }
+            assertTrue(ioBlocked, "the IO thread must be blocked on the region monitor before the switch");
+            // Start the dimension switch thread so it queues on MapWorld.lifecycle.writeLock().
+            switcher.start();
+            assertTrue(switchQueued.await(5, TimeUnit.SECONDS));
+            final long switchDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (switcher.getState() != Thread.State.WAITING && System.nanoTime() < switchDeadline) {
+                Thread.sleep(5L);
+            }
+        }
+        switcher.join(5_000L);
+        assertFalse(switcher.isAlive(), "dimension switch must complete once region lock is released");
+        executors.io().submit(() -> {}).get();
+
+        // Re-read r.0.0.cfr from disk: all three original chunks plus live (3,0) must survive.
+        final Path regionFile = liveRegion(root, 0, 0);
+        try (InputStream in = Files.newInputStream(regionFile)) {
+            final RegionFileCodec.RegionData data =
+                RegionFileCodec.decode(in, 0, 0, MapLayer.SURFACE.type().ordinal());
+            assertEquals(SampleSource.REAL_LIVE, SampleSource.byOrdinal(data.chunkSourceOrdinal()[0]), "chunk (0,0)");
+            assertEquals(SampleSource.REAL_LIVE, SampleSource.byOrdinal(data.chunkSourceOrdinal()[1]), "chunk (1,0)");
+            assertEquals(SampleSource.REAL_LIVE, SampleSource.byOrdinal(data.chunkSourceOrdinal()[2]), "chunk (2,0)");
+            assertEquals(SampleSource.REAL_LIVE, SampleSource.byOrdinal(data.chunkSourceOrdinal()[3]), "chunk (3,0)");
+            assertEquals((short) 60, data.surfaceY()[0]);
+            assertEquals((short) 61, data.surfaceY()[16]);
+            assertEquals((short) 62, data.surfaceY()[32]);
+            assertEquals((short) 93, data.surfaceY()[48]);
+        }
+    }
+
+    @Test
+    void diskBackfillPreservesFreshRealLiveAcrossArrivalOrdersAndRevisions() throws Exception {
+        final Path root = tempDir.resolve("cache-backfill-admission");
+        final var logger = LogManager.getLogger("backfill-admission-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+
+        // Persist four REAL_LIVE chunks on disk:
+        // (0,0): legacy no-revision (Long.MIN_VALUE), y=64
+        // (1,0): revision 100, y=64
+        // (2,0): revision 200, y=80
+        // (3,0): untouched by live capture, y=64
+        putChunk(0, 0, session.token(), (short) 64, SampleSource.REAL_LIVE, Long.MIN_VALUE);
+        putChunk(1, 0, session.token(), (short) 64, SampleSource.REAL_LIVE, 100L);
+        putChunk(2, 0, session.token(), (short) 80, SampleSource.REAL_LIVE, 200L);
+        putChunk(3, 0, session.token(), (short) 64, SampleSource.REAL_LIVE, 100L);
+        final var session2 = new SessionGuard.Session(TOKEN + 1, session.world(), session.dimension());
+        cache.onSessionChanged(session2);
+        executors.io().submit(() -> {}).get();
+
+        // Order A: live writes arrive BEFORE disk backfill completes.
+        // (0,0): fresh REAL_LIVE without revision -> must beat legacy disk REAL_LIVE
+        // (1,0): fresh REAL_LIVE with revision 150 -> must beat older disk revision 100
+        // (2,0): lower revision than disk (100 vs 200), as after a world rollback -> must still win
+        // (3,0): lower-priority IMPORTED -> higher-priority disk REAL_LIVE should win
+        putChunk(0, 0, session2.token(), (short) 95, SampleSource.REAL_LIVE, Long.MIN_VALUE);
+        putChunk(1, 0, session2.token(), (short) 96, SampleSource.REAL_LIVE, 150L);
+        putChunk(2, 0, session2.token(), (short) 50, SampleSource.REAL_LIVE, 100L);
+        putChunk(3, 0, session2.token(), (short) 40, SampleSource.IMPORTED, 300L);
+
+        cache.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+
+        final var region = mapWorlds.current().store(MapLayer.SURFACE).region(0, 0);
+        assertEquals((short) 95, region.surfaceYAt(0, 0), "legacy disk REAL_LIVE must not overwrite fresh live sample");
+        assertEquals((short) 96, region.surfaceYAt(16, 0), "older disk revision must not overwrite newer live revision");
+        assertEquals((short) 50, region.surfaceYAt(32, 0),
+            "a newer disk revision must not replace the live session's same-priority chunk");
+        assertEquals((short) 64, region.surfaceYAt(48, 0), "higher-priority disk REAL_LIVE must beat lower-priority IMPORTED");
+        assertEquals(SampleSource.REAL_LIVE, region.chunkSource(3, 0));
+
+        // Order B: next session, the flushed region loads FIRST, then live capture refreshes it.
+        final var session3 = new SessionGuard.Session(TOKEN + 2, session.world(), session.dimension());
+        cache.onSessionChanged(session3);
+        executors.io().submit(() -> {}).get();
+        cache.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
+        final var reloaded = mapWorlds.current().store(MapLayer.SURFACE).region(0, 0);
+        assertEquals((short) 95, reloaded.surfaceYAt(0, 0),
+            "next session must reload the live capture over legacy disk data");
+        assertEquals((short) 96, reloaded.surfaceYAt(16, 0),
+            "next session must reload the live capture over the older disk revision");
+        assertEquals((short) 50, reloaded.surfaceYAt(32, 0),
+            "next session must reload the live capture over the newer disk revision");
+        putChunk(0, 0, session3.token(), (short) 110, SampleSource.REAL_LIVE, Long.MIN_VALUE);
+        assertEquals((short) 110, mapWorlds.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0),
+            "live capture must still refresh same-priority REAL_LIVE after disk load");
+    }
+
+    @Test
+    void flushForSnapshotAndSaveSnapshotRejectSessionTokenMismatch() throws Exception {
+        final Path root = tempDir.resolve("cache-token-mismatch");
+        final var logger = LogManager.getLogger("token-mismatch-test");
+        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        cache.onSessionChanged(session);
+        putChunk(0, 0, session.token(), (short) 70);
+
+        final RegionDiskCache disk = cache.current();
+        assertThrows(IOException.class, () -> disk.flushForSnapshot(null),
+            "flushForSnapshot(null) must fail instead of silently succeeding");
+
+        // Rotate MapWorldService directly to simulate a token mismatch between cache and live MapWorld.
+        final var rotated = new SessionGuard.Session(TOKEN + 1, session.world(), DimensionId.OVERWORLD);
+        mapWorlds.switchSession(rotated);
+        putChunk(0, 0, rotated.token(), (short) 88);
+
+        assertThrows(IOException.class, () -> disk.flushForSnapshot(mapWorlds.current()),
+            "flushForSnapshot with mismatched session token must fail instead of silently succeeding");
+        assertThrows(CompletionException.class, () -> cache.saveSnapshot(session.world()).join(),
+            "saveSnapshot must fail when live MapWorld token does not match RegionDiskCache token");
+        assertTrue(cache.snapshots(session.world()).join().isEmpty(),
+            "failed snapshot save due to token mismatch must not publish a snapshot");
     }
 }

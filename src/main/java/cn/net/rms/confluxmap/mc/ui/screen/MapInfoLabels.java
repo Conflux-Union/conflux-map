@@ -229,7 +229,7 @@ final class MapInfoLabels {
             if (ClientChunkLookup.isLoaded(world, blockX, blockZ)) {
                 final Identifier biomeId = Regs.biomeIdAt(world, pos);
                 if (biomeId != null) {
-                    return translatedBiomeName(biomeId);
+                    return BiomeLabels.displayName(biomeId);
                 }
             }
         }
@@ -242,17 +242,7 @@ final class MapInfoLabels {
         if (predicted.isEmpty()) {
             return null;
         }
-        return predictedBiomeName(predicted.getAsInt());
-    }
-
-    /**
-     * A predicted biome only knows its cubiomes id, whose canonical vanilla name is the 1.17-era
-     * one; biomes renamed since have no translation under the old key on modern versions, so the
-     * chain in {@link BiomeLabels#predictedDisplayName} also tries the datapack set and finally
-     * the canonical registry id instead of leaking a raw {@code biome.minecraft.snowy_tundra}.
-     */
-    private static String predictedBiomeName(final int cubiomesId) {
-        return BiomeLabels.predictedDisplayName(cubiomesId);
+        return BiomeLabels.predictedDisplayName(predicted.getAsInt());
     }
 
     /** Bottom-right corner: a passive notice while a newer release is known (the chat line carries the clickable link). */
@@ -264,9 +254,5 @@ final class MapInfoLabels {
         final String text = Texts.translatable("confluxmap.map.update_badge", info.get().latestVersion()).getString();
         final int textWidth = screen.font().getWidth(text);
         draw.drawTextWithShadow(screen.font(), text, screen.width - MARGIN - textWidth, screen.height - MARGIN - 10, UPDATE_TEXT_COLOR);
-    }
-
-    private static String translatedBiomeName(final Identifier biomeId) {
-        return BiomeLabels.displayName(biomeId);
     }
 }

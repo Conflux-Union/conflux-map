@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.core.cache;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.store.RegionColumns;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -146,83 +147,27 @@ public final class MapCacheMigration {
         final RegionFileCodec.RegionData target,
         final RegionFileCodec.RegionData source
     ) {
-        final byte[] chunkSource = target.chunkSourceOrdinal().clone();
-        final int[] chunkUpdateSeconds = target.chunkUpdateEpochSeconds().clone();
-        final long[] chunkSourceRevision = target.chunkSourceRevision().clone();
-        final short[] surfaceY = target.surfaceY().clone();
-        final byte[] fluidDepth = target.fluidDepth().clone();
-        final byte[] kind = target.kind().clone();
-        final String[] biomeId = target.biomeId().clone();
-        final int[] baseArgb = target.baseArgb().clone();
-        final int[] xaeroBaseArgb = target.xaeroBaseArgb().clone();
-        final int[] biomeTint = target.biomeTint().clone();
-        final int[] overlayArgb = target.overlayArgb().clone();
-        final int[] xaeroOverlayArgb = target.xaeroOverlayArgb().clone();
-        final byte[] light = target.light().clone();
+        final RegionFileCodec.RegionData merged = target.copy(
+            Math.max(target.lastWriteEpochMs(), source.lastWriteEpochMs())
+        );
         int migratedChunks = 0;
 
         for (int chunkIndex = 0; chunkIndex < RegionFileCodec.CHUNK_TABLE_ENTRIES; chunkIndex++) {
-            final SampleSource existing = SampleSource.byOrdinal(chunkSource[chunkIndex]);
+            final SampleSource existing = SampleSource.byOrdinal(merged.chunkSourceOrdinal()[chunkIndex]);
             final SampleSource incoming = SampleSource.byOrdinal(source.chunkSourceOrdinal()[chunkIndex]);
             if (incoming.priority() <= existing.priority()
                 || existing.priority() >= SampleSource.REAL_CACHED.priority()) {
                 continue;
             }
-            copyChunk(
-                chunkIndex, source, surfaceY, fluidDepth, kind, biomeId,
-                baseArgb, xaeroBaseArgb, biomeTint, overlayArgb, xaeroOverlayArgb, light
+            RegionFileCodec.copyChunkColumns(
+                source, merged, chunkIndex % RegionColumns.CHUNKS, chunkIndex / RegionColumns.CHUNKS
             );
-            chunkSource[chunkIndex] = source.chunkSourceOrdinal()[chunkIndex];
-            chunkUpdateSeconds[chunkIndex] = source.chunkUpdateEpochSeconds()[chunkIndex];
-            chunkSourceRevision[chunkIndex] = source.chunkSourceRevision()[chunkIndex];
             migratedChunks++;
         }
         if (migratedChunks == 0) {
             return new MergeResult(target, 0);
         }
-        return new MergeResult(
-            new RegionFileCodec.RegionData(
-                target.rx(), target.rz(), Math.max(target.lastWriteEpochMs(), source.lastWriteEpochMs()),
-                chunkSource, chunkUpdateSeconds, chunkSourceRevision,
-                surfaceY, fluidDepth, kind, biomeId,
-                baseArgb, xaeroBaseArgb, biomeTint, overlayArgb, xaeroOverlayArgb, light
-            ),
-            migratedChunks
-        );
-    }
-
-    private static void copyChunk(
-        final int chunkIndex,
-        final RegionFileCodec.RegionData source,
-        final short[] surfaceY,
-        final byte[] fluidDepth,
-        final byte[] kind,
-        final String[] biomeId,
-        final int[] baseArgb,
-        final int[] xaeroBaseArgb,
-        final int[] biomeTint,
-        final int[] overlayArgb,
-        final int[] xaeroOverlayArgb,
-        final byte[] light
-    ) {
-        final int chunkX = chunkIndex % 16;
-        final int chunkZ = chunkIndex / 16;
-        final int baseX = chunkX * 16;
-        final int baseZ = chunkZ * 16;
-        for (int z = 0; z < 16; z++) {
-            final int from = (baseZ + z) * 256 + baseX;
-            final int to = from;
-            System.arraycopy(source.surfaceY(), from, surfaceY, to, 16);
-            System.arraycopy(source.fluidDepth(), from, fluidDepth, to, 16);
-            System.arraycopy(source.kind(), from, kind, to, 16);
-            System.arraycopy(source.biomeId(), from, biomeId, to, 16);
-            System.arraycopy(source.baseArgb(), from, baseArgb, to, 16);
-            System.arraycopy(source.xaeroBaseArgb(), from, xaeroBaseArgb, to, 16);
-            System.arraycopy(source.biomeTint(), from, biomeTint, to, 16);
-            System.arraycopy(source.overlayArgb(), from, overlayArgb, to, 16);
-            System.arraycopy(source.xaeroOverlayArgb(), from, xaeroOverlayArgb, to, 16);
-            System.arraycopy(source.light(), from, light, to, 16);
-        }
+        return new MergeResult(merged, migratedChunks);
     }
 
     private static void copyAtomic(final Path source, final Path target) throws IOException {

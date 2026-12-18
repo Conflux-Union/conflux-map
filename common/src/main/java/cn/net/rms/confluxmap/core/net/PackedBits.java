@@ -14,9 +14,6 @@ public final class PackedBits {
             throw new IllegalArgumentException("invalid packed-bit arguments");
         }
         final int perWord = 64 / bits;
-        if (perWord == 0) {
-            throw new IllegalArgumentException("bits must be <= 64");
-        }
         final int wordIndex = index / perWord;
         if (wordIndex >= words.length) {
             throw new IndexOutOfBoundsException("packed index " + index + " outside " + words.length * perWord);
@@ -24,16 +21,5 @@ public final class PackedBits {
         final int shift = (index % perWord) * bits;
         final long mask = (1L << bits) - 1L;
         return (int) ((words[wordIndex] >>> shift) & mask);
-    }
-
-    public static int[] decodeAll(final long[] words, final int bits, final int count) {
-        if (count < 0) {
-            throw new IllegalArgumentException("negative count");
-        }
-        final int[] result = new int[count];
-        for (int i = 0; i < count; i++) {
-            result[i] = decode(words, bits, i);
-        }
-        return result;
     }
 }

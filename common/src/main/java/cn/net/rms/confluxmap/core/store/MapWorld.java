@@ -12,6 +12,13 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * session ends; the session token ties every queued job to this instance.
  */
 public final class MapWorld {
+    /** Outcome of a guarded write into a {@link MapWorld}. */
+    public enum PutResult {
+        ACCEPTED,
+        IGNORED,
+        SESSION_INACTIVE
+    }
+
     private final SessionGuard.Session session;
     private final ConcurrentHashMap<String, ColumnStore> stores = new ConcurrentHashMap<>();
     private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock();
@@ -40,6 +47,22 @@ public final class MapWorld {
                 return false;
             }
             return store(layer).put(snapshot, source);
+        } finally {
+            lifecycle.readLock().unlock();
+        }
+    }
+
+    /**
+     * Disk-backfill write through the session boundary, distinguishing session deactivation from
+     * priority/freshness rejection so callers never treat an interrupted backfill as complete.
+     */
+    public PutResult putFromDisk(final MapLayer layer, final ChunkSnapshot snapshot, final SampleSource source) {
+        lifecycle.readLock().lock();
+        try {
+            if (!active || snapshot.sessionToken != session.token()) {
+                return PutResult.SESSION_INACTIVE;
+            }
+            return store(layer).putFromDisk(snapshot, source) ? PutResult.ACCEPTED : PutResult.IGNORED;
         } finally {
             lifecycle.readLock().unlock();
         }

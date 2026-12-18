@@ -13,6 +13,8 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * Column samples for one dimension+layer, grouped into 256x256-column regions
  * (one region backs one LOD-0 tile). Writes obey the source priority rule:
  * higher-priority data always wins, lower priority only fills UNKNOWN chunks.
+ * Equal priority is settled by the writer: a live capture replaces the stored
+ * chunk, disk backfill never does.
  * Thread-safe: region cells are guarded by the region monitor.
  */
 public final class ColumnStore {
@@ -51,6 +53,24 @@ public final class ColumnStore {
         }
     }
 
+    /**
+     * Merge a disk-backfilled chunk snapshot using {@link RegionColumns#putChunkFromDisk}.
+     */
+    boolean putFromDisk(final ChunkSnapshot snapshot, final SampleSource source) {
+        lifecycle.readLock().lock();
+        try {
+            final int regionX = snapshot.chunkX >> 4;
+            final int regionZ = snapshot.chunkZ >> 4;
+            final RegionColumns region = regions.computeIfAbsent(
+                key(regionX, regionZ),
+                ignored -> new RegionColumns(regionX, regionZ)
+            );
+            return region.putChunkFromDisk(snapshot, source);
+        } finally {
+            lifecycle.readLock().unlock();
+        }
+    }
+
     /** The region backing the LOD-0 tile at (regionX, regionZ), or null if untouched. */
     public RegionColumns region(final int regionX, final int regionZ) {
         return regions.get(key(regionX, regionZ));
@@ -64,15 +84,6 @@ public final class ColumnStore {
     public boolean hasRealChunk(final int chunkX, final int chunkZ) {
         final RegionColumns region = region(chunkX >> 4, chunkZ >> 4);
         return region != null && region.chunkSource(chunkX & 15, chunkZ & 15).isExplored();
-    }
-
-    /** Comparable Minecraft world revision, or {@link Long#MIN_VALUE} for legacy cached chunks. */
-    public long realChunkSourceRevision(final int chunkX, final int chunkZ) {
-        final RegionColumns region = region(chunkX >> 4, chunkZ >> 4);
-        if (region == null || !region.chunkSource(chunkX & 15, chunkZ & 15).isExplored()) {
-            return Long.MIN_VALUE;
-        }
-        return region.chunkSourceRevision(chunkX & 15, chunkZ & 15);
     }
 
     /** Highest sampled surface block at one world column, or empty when that column is unknown. */

@@ -1,0 +1,8 @@
+# Tests that read this repository's production sources on purpose (CONTRIBUTING rule 10).
+# One fully-qualified test class per line; everything after '#' is a comment. Per-version
+# guards assert through reflection and bytecode instead (MixinTargetProbe, BytecodeMethods)
+# — register a test here only when the raw source text is itself what it audits.
+cn.net.rms.confluxmap.core.i18n.LanguageResourceTest  # lang-key coverage, including keys only a //#if branch reaches
+cn.net.rms.confluxmap.preprocess.MainProjectPreprocessorBranchTest  # preprocessor branch shape, which exists only before preprocessing
+cn.net.rms.confluxmap.mc.ui.ButtonWidgetTextureHeightTest  # evaluates ButtonWidget height expressions from the compiler AST
+cn.net.rms.confluxmap.mc.ui.world.WaypointWorldRendererVersionFreeTest  # asserts the absence of //#if gates, which preprocessing removes
