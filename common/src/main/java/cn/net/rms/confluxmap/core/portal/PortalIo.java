@@ -91,15 +91,18 @@ public final class PortalIo {
         }
     }
 
-    public static void save(
+    /** Returns true only after the snapshot was atomically written; failures are logged and reported false. */
+    public static boolean save(
         final Path file,
         final Map<DimensionId, List<PortalMarker>> markers,
         final Logger logger
     ) {
         try {
             saveChecked(file, markers);
-        } catch (final IOException e) {
+            return true;
+        } catch (final IOException | RuntimeException e) {
             logger.error("Failed to save portal markers to {}", file, e);
+            return false;
         }
     }
 

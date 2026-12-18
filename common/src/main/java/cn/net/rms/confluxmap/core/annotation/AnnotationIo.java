@@ -94,10 +94,11 @@ public final class AnnotationIo {
         }
     }
 
-    public static void save(final Path file, final AnnotationStore.State state, final Logger logger) {
+    /** Returns true only after the snapshot was atomically written; failures are logged and reported false. */
+    public static boolean save(final Path file, final AnnotationStore.State state, final Logger logger) {
         if (!state.persistenceWritable()) {
             logger.warn("Refusing to overwrite read-only future-schema annotation file {}", file);
-            return;
+            return false;
         }
         try {
             Files.createDirectories(file.getParent());
@@ -110,8 +111,10 @@ public final class AnnotationIo {
             final Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
             Files.writeString(temporary, GSON.toJson(shape), StandardCharsets.UTF_8);
             move(temporary, file);
+            return true;
         } catch (final IOException | RuntimeException e) {
             logger.error("Failed to save annotations to {}", file, e);
+            return false;
         }
     }
 
