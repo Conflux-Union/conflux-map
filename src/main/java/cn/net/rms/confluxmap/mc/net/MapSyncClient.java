@@ -257,11 +257,8 @@ public final class MapSyncClient {
         final long now = millisClock.getAsLong();
         corrections.flushIfDue(now);
         expireStalledRequests(now);
-        try {
-            reportViewportBody(dimension, lod, minX, maxX, minZ, maxZ, now);
-        } finally {
-            pumpFullSync(now);
-        }
+        reportViewportBody(dimension, lod, minX, maxX, minZ, maxZ, now);
+        pumpFullSync(now);
     }
 
     private void reportViewportBody(
@@ -430,11 +427,8 @@ public final class MapSyncClient {
         final long now = millisClock.getAsLong();
         corrections.flushIfDue(now);
         expireStalledRegionRequests(now);
-        try {
-            reportRegionViewportBody(dimension, lod, chunks, excludedChunks, now);
-        } finally {
-            pumpFullSync(now);
-        }
+        reportRegionViewportBody(dimension, lod, chunks, excludedChunks, now);
+        pumpFullSync(now);
     }
 
     private void reportRegionViewportBody(
