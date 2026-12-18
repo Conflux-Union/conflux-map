@@ -33,11 +33,14 @@ import cn.net.rms.confluxmap.core.predict.PredictionState;
 import cn.net.rms.confluxmap.core.predict.PredictionDimensions;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.predict.CorrectionStore;
+import cn.net.rms.confluxmap.core.predict.CubiomesBiomeIds;
 import cn.net.rms.confluxmap.core.radar.RadarViewRange;
 import cn.net.rms.confluxmap.core.radar.ServerPlayerRadarState;
 import cn.net.rms.confluxmap.core.shared.SharedWaypoint;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.NamespaceAdoption;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.task.CpuTopology;
 import cn.net.rms.confluxmap.core.task.CpuTopologyDetector;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
@@ -134,6 +137,8 @@ public final class ConfluxMapClient implements ClientModInitializer {
     private ServerAliasResolver serverAliasResolver;
     private GameBridge gameBridge;
     private MapWorldService mapWorlds;
+    private WorldMutationBus mutations;
+    private ViewportPinRegistry viewportPins;
     private TileService tileService;
     private RegionCacheService regionCache;
     private SpriteColorSampler spriteColorSampler;
@@ -334,11 +339,14 @@ public final class ConfluxMapClient implements ClientModInitializer {
             return java.util.concurrent.CompletableFuture.allOf(cacheMove, mediaMove, screenshotMove);
         });
         mapWorlds = new MapWorldService();
+        mutations = new WorldMutationBus();
+        viewportPins = new ViewportPinRegistry();
         daylightModel = new DaylightModel();
-        tileService = new TileService(mapWorlds, executors, config, daylightModel);
+        tileService = new TileService(mapWorlds, executors, config, daylightModel, viewportPins);
+        mutations.subscribe(tileService);
         regionCache = new RegionCacheService(
             cacheRoot,
-            mapWorlds, executors, tileService, ConfluxMapMod.LOGGER
+            mapWorlds, executors, mutations, viewportPins, ConfluxMapMod.LOGGER
         );
         tileService.bindRegionCache(regionCache);
 
@@ -395,11 +403,13 @@ public final class ConfluxMapClient implements ClientModInitializer {
         );
         ClientTickEvents.END_CLIENT_TICK.register(ignored -> mapExportService.tick());
         xaeroImportService = new XaeroImportService(
-            mapWorlds, regionCache, tileService, cacheRoot, new XaeroSnapshotBaker(client), ConfluxMapMod.LOGGER
+            mapWorlds, regionCache, mutations, cacheRoot, new XaeroSnapshotBaker(client), ConfluxMapMod.LOGGER
         );
         mcaBackfillService = new McaBackfillService(
-            mapWorlds, regionCache, tileService, executors, config,
-            new ClientMcaRegionScanner(client), new McaSnapshotBaker(client), ConfluxMapMod.LOGGER
+            mapWorlds, regionCache, mutations, executors, config,
+            new ClientMcaRegionScanner(client), new McaSnapshotBaker(client),
+            id -> CubiomesBiomeIds.nameForId(id).map(name -> "minecraft:" + name).orElse(null),
+            ConfluxMapMod.LOGGER
         );
         clientNetworking.bindMapSync(mapSyncClient);
         clientNetworking.bindChunkLoadStates(chunkLoadStateClient);
@@ -434,7 +444,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         layerSelector = new LayerSelector(client, config, gameBridge);
 
         chunkCapture = new ChunkCaptureService(
-            client, gameBridge, config, mapWorlds, executors, tileService, predictionTileService,
+            client, gameBridge, config, mapWorlds, executors, mutations, predictionTileService,
             companionSession::serverViewDistance,
             regionCache, spriteColorSampler, biomeTintResolver, layerSelector
         );

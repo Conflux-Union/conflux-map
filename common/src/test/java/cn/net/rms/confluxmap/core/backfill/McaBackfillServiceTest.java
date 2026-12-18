@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.cache.RegionCacheService;
-import cn.net.rms.confluxmap.core.color.DaylightModel;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -17,10 +16,11 @@ import cn.net.rms.confluxmap.core.net.SummaryCodec;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -48,7 +48,7 @@ class McaBackfillServiceTest {
 
     private MapExecutors executors;
     private MapWorldService mapWorlds;
-    private TileService tiles;
+    private WorldMutationBus mutations;
     private ConfluxConfig config;
     private FakeScanner scanner;
     private AtomicLong clock;
@@ -121,7 +121,7 @@ class McaBackfillServiceTest {
     void setUp() {
         executors = new MapExecutors();
         mapWorlds = new MapWorldService();
-        tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        mutations = new WorldMutationBus();
         config = new ConfluxConfig();
         scanner = new FakeScanner();
         clock = new AtomicLong(1_000_000L);
@@ -129,18 +129,20 @@ class McaBackfillServiceTest {
             SESSION_TOKEN, new WorldIdentity("local", "backfill-test"), DimensionId.OVERWORLD
         );
         final RegionCacheService regionCaches = new RegionCacheService(
-            tempDir, mapWorlds, executors, tiles, LogManager.getLogger("McaBackfillServiceTest")
+            tempDir, mapWorlds, executors, mutations, new ViewportPinRegistry(),
+            LogManager.getLogger("McaBackfillServiceTest")
         );
         regionCaches.onSessionChanged(session);
         mapWorlds.switchSession(session);
         service = new McaBackfillService(
             mapWorlds,
             regionCaches,
-            tiles,
+            mutations,
             executors,
             config,
             scanner,
             new FakeBaker(),
+            id -> id == 1 ? "minecraft:plains" : null,
             LogManager.getLogger("McaBackfillServiceTest"),
             clock::get
         );

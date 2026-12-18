@@ -9,6 +9,8 @@ import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.TileService;
@@ -40,6 +42,8 @@ public final class FullscreenMapBrowseService {
 
     private final Path cacheRoot;
     private final MapWorldService mapWorlds = new MapWorldService();
+    private final WorldMutationBus mutations = new WorldMutationBus();
+    private final ViewportPinRegistry viewportPins = new ViewportPinRegistry();
     private final TileService tiles;
     private final RegionCacheService cache;
     private final TileTextureManager textures;
@@ -58,9 +62,10 @@ public final class FullscreenMapBrowseService {
         final PredictionTileService predictionTiles
     ) {
         this.cacheRoot = cacheRoot;
-        tiles = new TileService(mapWorlds, executors, config, daylightModel);
+        tiles = new TileService(mapWorlds, executors, config, daylightModel, viewportPins);
+        mutations.subscribe(tiles);
         cache = new RegionCacheService(
-            cacheRoot, mapWorlds, executors, tiles, ConfluxMapMod.LOGGER, true
+            cacheRoot, mapWorlds, executors, mutations, viewportPins, ConfluxMapMod.LOGGER, true
         );
         tiles.bindRegionCache(cache);
         textures = new TileTextureManager(config, tiles, predictionTiles, daylightModel);

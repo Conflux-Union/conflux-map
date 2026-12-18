@@ -8,15 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import cn.net.rms.confluxmap.core.color.DaylightModel;
-import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -222,11 +219,8 @@ class RegionCacheAwaitRecursionTest {
         );
         final MapWorldService mapWorlds = new MapWorldService();
         mapWorlds.switchSession(session);
-        final TileService tiles = new TileService(
-            mapWorlds, executors, new ConfluxConfig(), new DaylightModel()
-        );
         return new RegionDiskCache(
-            tempDir, session, mapWorlds, io, tiles,
+            tempDir, session, mapWorlds, io, null, null,
             LogManager.getLogger("RegionCacheAwaitRecursionTest")
         );
     }

@@ -10,18 +10,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.cache.RegionFileCodec;
 import cn.net.rms.confluxmap.core.cache.RegionFileWriter;
-import cn.net.rms.confluxmap.core.color.DaylightModel;
-import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -99,10 +98,10 @@ class XaeroImportServiceTest {
         final MapExecutors executors = new MapExecutors();
         try {
             final MapWorldService mapWorlds = new MapWorldService();
-            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, tiles, LOGGER);
+            final WorldMutationBus mutations = new WorldMutationBus();
+            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, mutations, new ViewportPinRegistry(), LOGGER);
             final XaeroImportService service = new XaeroImportService(
-                mapWorlds, cache, tiles, tempDir, BAKER, LOGGER);
+                mapWorlds, cache, mutations, tempDir, BAKER, LOGGER);
 
             final XaeroImportService.ScanResult result = service.scan(tempDir, "127.0.0.1:25565", false);
             assertNotNull(result);
@@ -132,10 +131,10 @@ class XaeroImportServiceTest {
         final MapExecutors executors = new MapExecutors();
         try {
             final MapWorldService mapWorlds = new MapWorldService();
-            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, tiles, LOGGER);
+            final WorldMutationBus mutations = new WorldMutationBus();
+            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, mutations, new ViewportPinRegistry(), LOGGER);
             final XaeroImportService service = new XaeroImportService(
-                mapWorlds, cache, tiles, tempDir, BAKER, LOGGER);
+                mapWorlds, cache, mutations, tempDir, BAKER, LOGGER);
             final WorldIdentity world = WorldIdentity.multiplayer("127.0.0.1:25565");
             // Live session is in the overworld; the nether plan must take the disk path.
             mapWorlds.switchSession(new SessionGuard.Session(1L, world, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD));
@@ -187,10 +186,10 @@ class XaeroImportServiceTest {
         final MapExecutors executors = new MapExecutors();
         try {
             final MapWorldService mapWorlds = new MapWorldService();
-            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, tiles, LOGGER);
+            final WorldMutationBus mutations = new WorldMutationBus();
+            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, mutations, new ViewportPinRegistry(), LOGGER);
             final XaeroImportService service = new XaeroImportService(
-                mapWorlds, cache, tiles, tempDir, BAKER, LOGGER);
+                mapWorlds, cache, mutations, tempDir, BAKER, LOGGER);
             final WorldIdentity world = WorldIdentity.multiplayer("127.0.0.1:25565");
             mapWorlds.switchSession(new SessionGuard.Session(1L, world, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD));
 
@@ -305,10 +304,10 @@ class XaeroImportServiceTest {
         final MapExecutors executors = new MapExecutors();
         try {
             final MapWorldService mapWorlds = new MapWorldService();
-            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, tiles, LOGGER);
+            final WorldMutationBus mutations = new WorldMutationBus();
+            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, mutations, new ViewportPinRegistry(), LOGGER);
             final XaeroImportService service = new XaeroImportService(
-                mapWorlds, cache, tiles, tempDir, BAKER, LOGGER);
+                mapWorlds, cache, mutations, tempDir, BAKER, LOGGER);
             mapWorlds.switchSession(new SessionGuard.Session(
                 1L, world, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD));
 
@@ -345,8 +344,8 @@ class XaeroImportServiceTest {
         final MapExecutors executors = new MapExecutors();
         try {
             final MapWorldService mapWorlds = new MapWorldService();
-            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-            final RegionCacheService cache = new RegionCacheService(cacheRoot, mapWorlds, executors, tiles, LOGGER);
+            final WorldMutationBus mutations = new WorldMutationBus();
+            final RegionCacheService cache = new RegionCacheService(cacheRoot, mapWorlds, executors, mutations, new ViewportPinRegistry(), LOGGER);
 
             // Case 1: Live-dimension (Overworld) import switches from Server A to Server B mid-bake.
             final AtomicBoolean switchedLive = new AtomicBoolean();
@@ -359,7 +358,7 @@ class XaeroImportServiceTest {
                 return BAKER.bake(column, worldX, worldZ, waterDepth, biomeId, ceiling);
             };
             final XaeroImportService liveService = new XaeroImportService(
-                mapWorlds, cache, tiles, cacheRoot, liveSwitchingBaker, LOGGER
+                mapWorlds, cache, mutations, cacheRoot, liveSwitchingBaker, LOGGER
             );
             cache.onSessionChanged(new SessionGuard.Session(
                 1L, serverA, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD
@@ -393,7 +392,7 @@ class XaeroImportServiceTest {
                 return BAKER.bake(column, worldX, worldZ, waterDepth, biomeId, ceiling);
             };
             final XaeroImportService diskService = new XaeroImportService(
-                mapWorlds, cache, tiles, cacheRoot, diskSwitchingBaker, LOGGER
+                mapWorlds, cache, mutations, cacheRoot, diskSwitchingBaker, LOGGER
             );
             cache.onSessionChanged(new SessionGuard.Session(
                 3L, serverA, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD
@@ -431,8 +430,8 @@ class XaeroImportServiceTest {
         final MapExecutors executors = new MapExecutors();
         try {
             final MapWorldService mapWorlds = new MapWorldService();
-            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-            final RegionCacheService cache = new RegionCacheService(cacheRoot, mapWorlds, executors, tiles, LOGGER);
+            final WorldMutationBus mutations = new WorldMutationBus();
+            final RegionCacheService cache = new RegionCacheService(cacheRoot, mapWorlds, executors, mutations, new ViewportPinRegistry(), LOGGER);
 
             final AtomicBoolean disconnected = new AtomicBoolean();
             final XaeroColumnBaker disconnectingBaker = (column, worldX, worldZ, waterDepth, biomeId, ceiling) -> {
@@ -442,7 +441,7 @@ class XaeroImportServiceTest {
                 return BAKER.bake(column, worldX, worldZ, waterDepth, biomeId, ceiling);
             };
             final XaeroImportService service = new XaeroImportService(
-                mapWorlds, cache, tiles, cacheRoot, disconnectingBaker, LOGGER
+                mapWorlds, cache, mutations, cacheRoot, disconnectingBaker, LOGGER
             );
             cache.onSessionChanged(new SessionGuard.Session(
                 1L, serverA, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD

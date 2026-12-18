@@ -3,15 +3,17 @@ package cn.net.rms.confluxmap.core.cache;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.RegionCoord;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,10 +44,10 @@ import org.apache.logging.log4j.Logger;
  * Owns the on-disk region cache for one world session (see {@link RegionCacheService}, which
  * creates/discards instances of this class as sessions rotate). Only {@link MapLayer.Type#persistent()}
  * layers are ever touched - {@link #ensureRegionLoaded} no-ops immediately for a non-persistent
- * layer type, and every call site that drives it (the live-capture touch point, {@link
- * cn.net.rms.confluxmap.core.tile.TileService#requestTile}) additionally gates on {@link
- * MapLayer.Type#persistent()} itself before calling in, so dynamic layers (CAVE_AUTO,
- * NETHER_CURRENT, the Y-slices) never reach disk IO at all. The periodic sweep ({@link #tick})
+ * layer type, and every call site that drives it (the live-capture touch point, the tile demand
+ * path) additionally gates on {@link MapLayer.Type#persistent()} itself before calling in, so
+ * dynamic layers (CAVE_AUTO, NETHER_CURRENT, the Y-slices) never reach disk IO at all. The
+ * periodic sweep ({@link #tick})
  * and the final flush walk every persistent layer type generically, so a newly-captured
  * persistent layer (SURFACE, NETHER_CEILING, END_SURFACE) just needs to start writing chunks to
  * start getting cached.
@@ -54,7 +56,7 @@ import org.apache.logging.log4j.Logger;
  * ATOMIC_MOVE}); unreadable or corrupt files are quarantined to {@code *.bad} and treated as empty
  * rather than crashing anything, mirroring {@code core.config.ConfigIo}.
  */
-public final class RegionDiskCache {
+public final class RegionDiskCache implements RegionLoadAccess {
     private static final long FLUSH_INTERVAL_MS = 30_000L;
     private static final long READ_ONLY_SWEEP_INTERVAL_MS = 2_000L;
     private static final int EVICT_DISTANCE_REGIONS = 6;
@@ -92,7 +94,8 @@ public final class RegionDiskCache {
     private final DimensionId dimension;
     private final MapWorldService mapWorlds;
     private final Executor io;
-    private final TileService tiles;
+    private final WorldMutationBus mutations;
+    private final ViewportPinRegistry viewportPins;
     private final Logger logger;
     private final boolean quarantineCorruptFiles;
     private final boolean readOnly;
@@ -126,10 +129,11 @@ public final class RegionDiskCache {
         final SessionGuard.Session session,
         final MapWorldService mapWorlds,
         final MapExecutors executors,
-        final TileService tiles,
+        final WorldMutationBus mutations,
+        final ViewportPinRegistry viewportPins,
         final Logger logger
     ) {
-        this(root, session, mapWorlds, executors.io(), tiles, logger, true, false);
+        this(root, session, mapWorlds, executors.io(), mutations, viewportPins, logger, true, false);
     }
 
     RegionDiskCache(
@@ -137,10 +141,11 @@ public final class RegionDiskCache {
         final SessionGuard.Session session,
         final MapWorldService mapWorlds,
         final Executor io,
-        final TileService tiles,
+        final WorldMutationBus mutations,
+        final ViewportPinRegistry viewportPins,
         final Logger logger
     ) {
-        this(root, session, mapWorlds, io, tiles, logger, true, false);
+        this(root, session, mapWorlds, io, mutations, viewportPins, logger, true, false);
     }
 
     RegionDiskCache(
@@ -148,7 +153,8 @@ public final class RegionDiskCache {
         final SessionGuard.Session session,
         final MapWorldService mapWorlds,
         final Executor io,
-        final TileService tiles,
+        final WorldMutationBus mutations,
+        final ViewportPinRegistry viewportPins,
         final Logger logger,
         final boolean migrateLegacyStorage,
         final boolean readOnly
@@ -156,20 +162,22 @@ public final class RegionDiskCache {
         this(session, migrateLegacyStorage
             ? WorldStorageMigration.directory(root, session.world(), logger)
             : root.resolve(session.world().serverId()).resolve(session.world().worldId()),
-            mapWorlds, io, tiles, logger, !readOnly, readOnly, Files::newInputStream);
+            mapWorlds, io, mutations, viewportPins, logger, !readOnly, readOnly, Files::newInputStream);
     }
 
     RegionDiskCache(
         final SessionGuard.Session session, final Path worldDir, final MapWorldService mapWorlds,
-        final Executor io, final TileService tiles, final Logger logger,
-        final boolean quarantineCorruptFiles, final boolean readOnly, final RegionInputOpener openRegionInput
+        final Executor io, final WorldMutationBus mutations, final ViewportPinRegistry viewportPins,
+        final Logger logger, final boolean quarantineCorruptFiles, final boolean readOnly,
+        final RegionInputOpener openRegionInput
     ) {
         this.baseDir = worldDir.resolve(session.dimension().fileName());
         this.token = session.token();
         this.dimension = session.dimension();
         this.mapWorlds = mapWorlds;
         this.io = io;
-        this.tiles = tiles;
+        this.mutations = mutations == null ? new WorldMutationBus() : mutations;
+        this.viewportPins = viewportPins == null ? new ViewportPinRegistry() : viewportPins;
         this.logger = logger;
         this.quarantineCorruptFiles = quarantineCorruptFiles;
         this.readOnly = readOnly;
@@ -189,10 +197,11 @@ public final class RegionDiskCache {
      * SampleSource#REAL_CACHED}. Cheap and safe to call repeatedly for the same region - only the
      * first caller wins the race and actually schedules work.
      */
-    public synchronized boolean ensureRegionLoaded(
+    @Override
+    public synchronized void ensureRegionLoaded(
         final MapLayer.Type layerType, final int regionX, final int regionZ
     ) {
-        return ensureRegionLoadedAsync(layerType, regionX, regionZ) != null;
+        ensureRegionLoadedAsync(layerType, regionX, regionZ);
     }
 
     /**
@@ -251,14 +260,15 @@ public final class RegionDiskCache {
      * across the whole offer prevents the IO drain from splitting one viewport slice into a run
      * of single-region invalidations.
      */
+    @Override
     public synchronized List<CompletableFuture<Void>> ensureRegionsLoadedAsync(
         final MapLayer.Type layerType,
-        final List<TileService.RegionUnit> regions
+        final List<RegionCoord> regions
     ) {
         final List<CompletableFuture<Void>> accepted = new ArrayList<>(regions.size());
-        for (final TileService.RegionUnit region : regions) {
+        for (final RegionCoord region : regions) {
             final CompletableFuture<Void> completion = ensureRegionLoadedAsync(
-                layerType, region.x(), region.z()
+                layerType, region.regionX(), region.regionZ()
             );
             if (completion == null) {
                 break;
@@ -279,7 +289,7 @@ public final class RegionDiskCache {
                 batch = new ArrayList<>(queuedRegionLoads);
                 queuedRegionLoads.clear();
             }
-            final Map<MapLayer.Type, List<TileService.RegionUnit>> merged =
+            final Map<MapLayer.Type, List<RegionCoord>> merged =
                 new EnumMap<>(MapLayer.Type.class);
             final Map<RegionSlot, RuntimeException> failures = new java.util.HashMap<>();
             int unflushed = 0;
@@ -287,7 +297,7 @@ public final class RegionDiskCache {
                 try {
                     if (loadRegion(slot.layer, slot.regionX, slot.regionZ)) {
                         merged.computeIfAbsent(slot.layer, ignored -> new ArrayList<>())
-                            .add(new TileService.RegionUnit(slot.regionX, slot.regionZ));
+                            .add(new RegionCoord(slot.regionX, slot.regionZ));
                     }
                 } catch (final RuntimeException e) {
                     failures.put(slot, e);
@@ -367,13 +377,13 @@ public final class RegionDiskCache {
     }
 
     /** One tile-invalidation wave covering the regions decoded since the previous flush. */
-    private void flushStoredRegions(final Map<MapLayer.Type, List<TileService.RegionUnit>> merged) {
+    private void flushStoredRegions(final Map<MapLayer.Type, List<RegionCoord>> merged) {
         if (merged.isEmpty()) {
             return;
         }
-        for (final Map.Entry<MapLayer.Type, List<TileService.RegionUnit>> entry : merged.entrySet()) {
-            tiles.markRegionsStored(
-                token, dimension, new MapLayer(entry.getKey(), 0), entry.getValue()
+        for (final Map.Entry<MapLayer.Type, List<RegionCoord>> entry : merged.entrySet()) {
+            mutations.fireRegionsLoaded(
+                token, dimension, new MapLayer(entry.getKey(), 0), List.copyOf(entry.getValue())
             );
         }
         merged.clear();
@@ -422,6 +432,7 @@ public final class RegionDiskCache {
      * Loads a square of regions one at a time. Cancelling the returned future stops scheduling
      * after the currently active region read, which keeps large non-viewport consumers bounded.
      */
+    @Override
     public CompletableFuture<Void> awaitRegionsLoaded(
         final MapLayer.Type layerType,
         final int baseRegionX,
@@ -618,6 +629,7 @@ public final class RegionDiskCache {
     }
 
     /** Monotonic counter bumped whenever {@link #sweep} evicts any region back to disk. */
+    @Override
     public long evictionEpoch() {
         return evictionEpoch.get();
     }
@@ -650,12 +662,13 @@ public final class RegionDiskCache {
             final ColumnStore store = world.store(new MapLayer(type, 0));
             for (final RegionColumns region : store.allRegions()) {
                 final boolean farAway = chebyshev(region.regionX, region.regionZ, playerRegionX, playerRegionZ) > EVICT_DISTANCE_REGIONS;
-                final boolean pinnedByViewport = tiles.isRegionInActiveViewport(type, region.regionX, region.regionZ);
+                final boolean pinnedByViewport = viewportPins.isPinned(type, region.regionX, region.regionZ);
                 if (readOnly) {
                     if (farAway && !pinnedByViewport && store.evictIfUnchanged(region, region.version())) {
                         final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
                         regionMergedFromDisk.remove(slot);
                         regionLoadCompletions.remove(slot);
+                        mutations.fireRegionEvicted(token, dimension, type, region.regionX, region.regionZ);
                         evicted++;
                     }
                     continue;
@@ -668,6 +681,7 @@ public final class RegionDiskCache {
                     flushedVersion.remove(slot);
                     regionMergedFromDisk.remove(slot);
                     regionLoadCompletions.remove(slot);
+                    mutations.fireRegionEvicted(token, dimension, type, region.regionX, region.regionZ);
                     evicted++;
                 }
             }

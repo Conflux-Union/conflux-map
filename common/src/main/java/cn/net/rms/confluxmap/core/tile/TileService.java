@@ -1,11 +1,13 @@
 package cn.net.rms.confluxmap.core.tile;
 
 import cn.net.rms.confluxmap.core.cache.RegionCacheService;
-import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
+import cn.net.rms.confluxmap.core.cache.RegionLoadAccess;
 import cn.net.rms.confluxmap.core.color.DaylightModel;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.RegionCoord;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.net.CorrectionProfile;
 import cn.net.rms.confluxmap.core.predict.CorrectionTile;
@@ -23,9 +25,12 @@ import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch;
 import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch.LayerViewportRect;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationListener;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.util.ChunkViewport;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -34,6 +39,7 @@ import java.util.concurrent.CancellationException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * The real plane's facade: capture events, viewport demand, texture notifications, and
@@ -50,11 +56,12 @@ import java.util.function.Predicate;
  * int, int, int)}): the fullscreen map and the minimap publish independently and the demand
  * registry unions their windows, so one surface's publish never evicts the other's.
  */
-public final class TileService {
+public final class TileService implements WorldMutationListener {
 
     private final MapWorldService mapWorlds;
     private final MapExecutors executors;
     private final DaylightModel daylightModel;
+    private final ViewportPinRegistry viewportPins;
 
     /** Bounded upload queue with partial updates merged per key; an eviction recomposes the key. */
     private final UploadMailbox uploads;
@@ -67,12 +74,10 @@ public final class TileService {
     private final TilePyramid pyramid;
 
     /**
-     * Late-bound instead of a constructor parameter: {@link RegionCacheService} itself needs a
-     * {@link TileService} reference (to mark tiles dirty after a disk-cache merge), so the two
-     * can't both take each other as constructor arguments. The composition root wires this once
-     * after constructing both.
+     * Late-bound downward port to the disk cache, which completes after this facade exists;
+     * the composition root binds it once after constructing both.
      */
-    private volatile RegionCacheService regionCache;
+    private volatile Supplier<? extends RegionLoadAccess> regionLoadAccess = () -> null;
     /**
      * The disk-preload cursor, owned by {@link ViewportRegionPrefetch}; this facade offers
      * each published viewport to it and clears it with the session state.
@@ -100,13 +105,30 @@ public final class TileService {
         final ConfluxConfig config,
         final DaylightModel daylightModel
     ) {
+        this(mapWorlds, executors, config, daylightModel, new ViewportPinRegistry());
+    }
+
+    /**
+     * @param viewportPins shared with the session's disk cache so fullscreen viewports pin
+     *     their covered regions against eviction
+     */
+    public TileService(
+        final MapWorldService mapWorlds,
+        final MapExecutors executors,
+        final ConfluxConfig config,
+        final DaylightModel daylightModel,
+        final ViewportPinRegistry viewportPins
+    ) {
         this.mapWorlds = mapWorlds;
         this.executors = executors;
         this.daylightModel = daylightModel;
+        this.viewportPins = viewportPins == null ? new ViewportPinRegistry() : viewportPins;
         this.uploads = new UploadMailbox(this::recomposeEvicted);
-        this.realCoverageMask = new RealCoverageMask(mapWorlds::current);
+        this.realCoverageMask = new RealCoverageMask(
+            mapWorlds::current, mapWorlds::localAuthorityViewport
+        );
         this.viewportRegionPrefetch =
-            new ViewportRegionPrefetch(() -> regionCache == null ? null : regionCache.current());
+            new ViewportRegionPrefetch(() -> regionLoadAccess.get());
         // The facade's constructor signature is part of its public contract, so config stays a
         // parameter; the compose machinery reads it through RealTileSource.
         this.source = new RealTileSource(mapWorlds, config, daylightModel);
@@ -120,7 +142,50 @@ public final class TileService {
     }
 
     public void bindRegionCache(final RegionCacheService regionCache) {
-        this.regionCache = regionCache;
+        if (regionCache == null) {
+            bindRegionLoadAccess(() -> null);
+        } else {
+            bindRegionLoadAccess(regionCache::current);
+        }
+    }
+
+    /** Late-binds the narrow region-load port used by snapshot and prefetch paths. */
+    public void bindRegionLoadAccess(final Supplier<? extends RegionLoadAccess> access) {
+        regionLoadAccess = access == null ? () -> null : access;
+    }
+
+    @Override
+    public void onChunksChanged(
+        final long sessionToken,
+        final DimensionId dimension,
+        final MapLayer layer,
+        final List<ChunkDelta> chunks
+    ) {
+        if (chunks == null || chunks.isEmpty()) {
+            return;
+        }
+        final List<RegionUnit> units = new ArrayList<>(chunks.size());
+        for (final ChunkDelta chunk : chunks) {
+            units.add(new RegionUnit(chunk.chunkX(), chunk.chunkZ()));
+        }
+        markChunksStored(sessionToken, dimension, layer, units);
+    }
+
+    @Override
+    public void onRegionsLoaded(
+        final long sessionToken,
+        final DimensionId dimension,
+        final MapLayer layer,
+        final List<RegionCoord> regions
+    ) {
+        if (regions == null || regions.isEmpty()) {
+            return;
+        }
+        final List<RegionUnit> units = new ArrayList<>(regions.size());
+        for (final RegionCoord region : regions) {
+            units.add(new RegionUnit(region.regionX(), region.regionZ()));
+        }
+        markRegionsStored(sessionToken, dimension, layer, units);
     }
 
     /** Registers the prediction-plane invalidator for newly available real-map coverage. */
@@ -165,7 +230,7 @@ public final class TileService {
 
     /** Publishes the server send-distance snapshot used for local source authority. */
     public void setLocalAuthorityViewport(final ChunkViewport viewport) {
-        realCoverageMask.setLocalAuthorityViewport(viewport);
+        mapWorlds.setLocalAuthorityViewport(viewport);
     }
 
     /**
@@ -198,7 +263,8 @@ public final class TileService {
         uploads.clear();
         viewportRegionPrefetch.reset();
         fullscreenViewport = null;
-        realCoverageMask.clearLocalAuthorityViewport();
+        viewportPins.unpin(DemandRegistry.FULLSCREEN);
+        mapWorlds.clearLocalAuthorityViewport();
     }
 
     /** Where the viewer currently is, for the ring band's distance priority. */
@@ -255,6 +321,7 @@ public final class TileService {
             new LayerViewportRect(layer.type(), lod, minTileX, maxTileX, minTileZ, maxTileZ);
         if (DemandRegistry.FULLSCREEN.equals(consumerId)) {
             fullscreenViewport = rect;
+            viewportPins.pin(DemandRegistry.FULLSCREEN, pinnedRegionBounds(rect));
         }
         viewportRegionPrefetch.offer(rect);
         pyramid.setDemand(
@@ -274,8 +341,28 @@ public final class TileService {
     public void clearViewport(final String consumerId) {
         if (DemandRegistry.FULLSCREEN.equals(consumerId)) {
             fullscreenViewport = null;
+            viewportPins.unpin(DemandRegistry.FULLSCREEN);
         }
         pyramid.clearDemand(consumerId);
+    }
+
+    /**
+     * Converts a tile viewport into the inclusive LOD-0 region rectangle it covers. Mirrors
+     * {@code regionX >> lod inside [minTileX, maxTileX]} for negative coordinates too:
+     * arithmetic shifts floor, so {@code rx >= minTileX << lod} and
+     * {@code rx <= ((maxTileX + 1) << lod) - 1} hold exactly when the old test did.
+     */
+    private static ViewportPinRegistry.RegionBounds pinnedRegionBounds(
+        final LayerViewportRect rect
+    ) {
+        final int lod = rect.lod();
+        return new ViewportPinRegistry.RegionBounds(
+            rect.layerType(),
+            rect.minTileX() << lod,
+            ((rect.maxTileX() + 1) << lod) - 1,
+            rect.minTileZ() << lod,
+            ((rect.maxTileZ() + 1) << lod) - 1
+        );
     }
 
     /**
@@ -296,7 +383,7 @@ public final class TileService {
         }
         final long token = world.session().token();
         final MapLayer layer = MapLayer.parse(BiomeTileKeys.realLayerId(key.layerId()));
-        final RegionDiskCache cache = regionCache == null ? null : regionCache.current();
+        final RegionLoadAccess cache = regionLoadAccess.get();
         final CompletableFuture<Void> loaded;
         if (cache != null && layer.type().persistent()) {
             final int regionsPerSide = 1 << key.lod();
