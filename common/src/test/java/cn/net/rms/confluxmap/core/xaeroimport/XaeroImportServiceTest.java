@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.core.xaeroimport;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -28,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.Test;
@@ -320,6 +322,145 @@ class XaeroImportServiceTest {
 
             assertEquals(XaeroImportService.State.FAILED, service.progress().state());
             assertArrayEquals(corrupt, Files.readAllBytes(regionFile));
+        } finally {
+            executors.shutdown(1000L);
+        }
+    }
+
+    @Test
+    void switchingServersMidImportCancelsAndNeverWritesToNewServerLiveOrDisk() throws Exception {
+        final Path overworldLayer = tempDir.resolve("xaero/world-map/Multiplayer_a.example.net/null/mw$default");
+        final Path netherLayer = tempDir.resolve("xaero/world-map/Multiplayer_a.example.net/DIM-1/mw$default");
+        Files.createDirectories(overworldLayer);
+        Files.createDirectories(netherLayer);
+        writeXaeroRegion(overworldLayer, 0, 0, 0, 0, 70);
+        writeXaeroRegion(overworldLayer, 1, 0, 0, 0, 71);
+        writeXaeroRegion(netherLayer, 0, 0, 0, 0, 80);
+        writeXaeroRegion(netherLayer, 1, 0, 0, 0, 81);
+
+        final WorldIdentity serverA = WorldIdentity.multiplayer("a.example.net:25565");
+        final WorldIdentity serverB = WorldIdentity.multiplayer("b.example.net:25565");
+        final Path cacheRoot = tempDir.resolve("cache-switch-server");
+
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+            final RegionCacheService cache = new RegionCacheService(cacheRoot, mapWorlds, executors, tiles, LOGGER);
+
+            // Case 1: Live-dimension (Overworld) import switches from Server A to Server B mid-bake.
+            final AtomicBoolean switchedLive = new AtomicBoolean();
+            final XaeroColumnBaker liveSwitchingBaker = (column, worldX, worldZ, waterDepth, biomeId, ceiling) -> {
+                if (switchedLive.compareAndSet(false, true)) {
+                    cache.onSessionChanged(new SessionGuard.Session(
+                        2L, serverB, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD
+                    ));
+                }
+                return BAKER.bake(column, worldX, worldZ, waterDepth, biomeId, ceiling);
+            };
+            final XaeroImportService liveService = new XaeroImportService(
+                mapWorlds, cache, tiles, cacheRoot, liveSwitchingBaker, LOGGER
+            );
+            cache.onSessionChanged(new SessionGuard.Session(
+                1L, serverA, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD
+            ));
+            final XaeroImportService.ScanResult scan = liveService.scan(tempDir, "a.example.net:25565", false);
+            assertNotNull(scan);
+            final XaeroImportService.DimensionPlan overworldPlan = scan.dimensions().stream()
+                .filter(p -> p.dimension().equals(cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD))
+                .findFirst().orElseThrow();
+
+            liveService.start(overworldPlan);
+            awaitTerminal(liveService);
+            executors.io().submit(() -> {}).get();
+
+            assertEquals(XaeroImportService.State.CANCELLED, liveService.progress().state(),
+                "live-dimension import must cancel when the player switches servers");
+            assertEquals(0, mapWorlds.current().totalRegions(),
+                "Server B live MapWorld must remain empty after Server A import cancels");
+            final Path serverBDir = WorldStorageMigration.directory(cacheRoot, serverB, LOGGER);
+            assertFalse(Files.exists(serverBDir.resolve("minecraft_overworld")),
+                "Server B overworld disk cache must remain empty");
+
+            // Case 2: Off-session (Nether) disk import switches from Server A to Server B mid-bake.
+            final AtomicBoolean switchedDisk = new AtomicBoolean();
+            final XaeroColumnBaker diskSwitchingBaker = (column, worldX, worldZ, waterDepth, biomeId, ceiling) -> {
+                if (switchedDisk.compareAndSet(false, true)) {
+                    cache.onSessionChanged(new SessionGuard.Session(
+                        4L, serverB, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD
+                    ));
+                }
+                return BAKER.bake(column, worldX, worldZ, waterDepth, biomeId, ceiling);
+            };
+            final XaeroImportService diskService = new XaeroImportService(
+                mapWorlds, cache, tiles, cacheRoot, diskSwitchingBaker, LOGGER
+            );
+            cache.onSessionChanged(new SessionGuard.Session(
+                3L, serverA, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD
+            ));
+            final XaeroImportService.DimensionPlan netherPlan = scan.dimensions().stream()
+                .filter(p -> p.dimension().equals(cn.net.rms.confluxmap.core.model.DimensionId.NETHER))
+                .findFirst().orElseThrow();
+
+            diskService.start(netherPlan);
+            awaitTerminal(diskService);
+            executors.io().submit(() -> {}).get();
+
+            assertEquals(XaeroImportService.State.CANCELLED, diskService.progress().state(),
+                "off-session disk import must cancel when the player switches servers");
+            assertFalse(Files.exists(serverBDir.resolve("minecraft_the_nether")),
+                "Server B nether disk cache must remain empty");
+            final Path serverADir = WorldStorageMigration.directory(cacheRoot, serverA, LOGGER);
+            assertFalse(Files.exists(serverADir.resolve("minecraft_the_nether")),
+                "aborted region must not write to Server A disk cache after session switch");
+        } finally {
+            executors.shutdown(1000L);
+        }
+    }
+
+    @Test
+    void disconnectingMidImportCancelsInsteadOfReportingDone() throws Exception {
+        final Path netherLayer = tempDir.resolve("xaero/world-map/Multiplayer_a.example.net/DIM-1/mw$default");
+        Files.createDirectories(netherLayer);
+        writeXaeroRegion(netherLayer, 0, 0, 0, 0, 80);
+        writeXaeroRegion(netherLayer, 1, 0, 0, 0, 81);
+
+        final WorldIdentity serverA = WorldIdentity.multiplayer("a.example.net:25565");
+        final Path cacheRoot = tempDir.resolve("cache-disconnect");
+
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+            final RegionCacheService cache = new RegionCacheService(cacheRoot, mapWorlds, executors, tiles, LOGGER);
+
+            final AtomicBoolean disconnected = new AtomicBoolean();
+            final XaeroColumnBaker disconnectingBaker = (column, worldX, worldZ, waterDepth, biomeId, ceiling) -> {
+                if (disconnected.compareAndSet(false, true)) {
+                    cache.onSessionChanged(SessionGuard.Session.NONE);
+                }
+                return BAKER.bake(column, worldX, worldZ, waterDepth, biomeId, ceiling);
+            };
+            final XaeroImportService service = new XaeroImportService(
+                mapWorlds, cache, tiles, cacheRoot, disconnectingBaker, LOGGER
+            );
+            cache.onSessionChanged(new SessionGuard.Session(
+                1L, serverA, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD
+            ));
+            final XaeroImportService.ScanResult scan = service.scan(tempDir, "a.example.net:25565", false);
+            assertNotNull(scan);
+            final XaeroImportService.DimensionPlan netherPlan = scan.dimensions().stream()
+                .filter(p -> p.dimension().equals(cn.net.rms.confluxmap.core.model.DimensionId.NETHER))
+                .findFirst().orElseThrow();
+
+            service.start(netherPlan);
+            awaitTerminal(service);
+
+            assertEquals(XaeroImportService.State.CANCELLED, service.progress().state(),
+                "disconnecting mid-import must report CANCELLED, never DONE");
+            final Path serverADir = WorldStorageMigration.directory(cacheRoot, serverA, LOGGER);
+            assertFalse(Files.exists(serverADir.resolve("minecraft_the_nether")),
+                "aborted region must not be written to disk after disconnect");
         } finally {
             executors.shutdown(1000L);
         }
