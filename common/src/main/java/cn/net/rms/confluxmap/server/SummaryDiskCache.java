@@ -103,32 +103,6 @@ public final class SummaryDiskCache {
         return region != null && region.sourceMcaMtimeMs() > 0L ? region : null;
     }
 
-    /**
-     * Loads only a region's chunk-generation flags, reading the fixed-size header and stopping
-     * before the deflated column body. Used by coarse presence answers, which span far too many
-     * regions to decode in full.
-     *
-     * <p>A partial summary written by {@link #saveLiveChunks} answers here too, and reports only
-     * the slots captured so far. Under-reporting presence is the same tolerance the coarse path
-     * already accepts for a stale summary; over-reporting is what it must never do.
-     */
-    public synchronized SummaryCodec.Generated loadGenerated(final String dimension, final int regionX, final int regionZ) {
-        final Path path = pathFor(dimension, regionX, regionZ);
-        if (!Files.isRegularFile(path)) {
-            return null;
-        }
-        try (InputStream in = new BufferedInputStream(Files.newInputStream(path))) {
-            final SummaryCodec.Generated generated = SummaryCodec.decodeGenerated(in);
-            if (generated.rx() != regionX || generated.rz() != regionZ) {
-                throw new ProtoException("summary coordinates do not match file name");
-            }
-            return generated;
-        } catch (IOException | ProtoException e) {
-            quarantine(path);
-            return null;
-        }
-    }
-
     public synchronized void save(final String dimension, final SummaryCodec.Region region) throws IOException {
         final Path path = pathFor(dimension, region.rx(), region.rz());
         Files.createDirectories(path.getParent());
@@ -198,13 +172,6 @@ public final class SummaryDiskCache {
             }
         }
         save(dimension, new SummaryCodec.Region(regionX, regionZ, -sourceMcaMtimeMs, chunks));
-    }
-
-    public boolean isStale(final String dimension, final int regionX, final int regionZ, final long sourceMcaMtimeMs) {
-        final SummaryCodec.Region region = load(dimension, regionX, regionZ);
-        return sourceMcaMtimeMs <= 0L || region == null
-            || region.sourceMcaMtimeMs() <= 0L
-            || sourceMcaMtimeMs != region.sourceMcaMtimeMs();
     }
 
     private static long absoluteMtime(final long value) {

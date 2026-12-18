@@ -169,6 +169,10 @@ public final class RegionDiskCache {
         this.openRegionInput = openRegionInput;
     }
 
+    long token() {
+        return token;
+    }
+
     /**
      * Main/worker thread: the capture or tile path just touched {@code (regionX, regionZ)} in
      * {@code layerType}. No-ops immediately for a non-persistent layer type (belt-and-suspenders;
@@ -413,12 +417,19 @@ public final class RegionDiskCache {
                     continue;
                 }
                 final ChunkSnapshot snapshot = extractChunkSnapshot(data, chunkLocalX, chunkLocalZ, token);
-                if (world.put(layer, snapshot, stored)) {
+                final MapWorld.PutResult outcome = world.putFromDisk(layer, snapshot, stored);
+                if (outcome == MapWorld.PutResult.SESSION_INACTIVE) {
+                    return false;
+                }
+                if (outcome == MapWorld.PutResult.ACCEPTED) {
                     merged++;
                 }
             }
         }
-        regionMergedFromDisk.add(new RegionSlot(layerType, regionX, regionZ));
+        if (mapWorlds.ifCurrent(token) != world) {
+            return false;
+        }
+        regionMergedFromDisk.add(slot);
         if (merged > 0) {
             logger.info("cache: loaded region r.{}.{} layer={} ({} chunks) from disk", regionX, regionZ, layerType.id(), merged);
             return true;
@@ -571,7 +582,7 @@ public final class RegionDiskCache {
      */
     void flushForSnapshot(final MapWorld world) throws IOException {
         if (world == null || world.session().token() != token) {
-            return;
+            throw new IOException("Session changed before region cache could flush for snapshot");
         }
         for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
             for (final RegionColumns region : world.store(new MapLayer(type, 0)).allRegions()) {

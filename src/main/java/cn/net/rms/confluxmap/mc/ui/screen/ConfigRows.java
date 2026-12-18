@@ -49,8 +49,8 @@ final class ConfigRows {
      * One built row: every widget that fades together during a tab switch or the open
      * stagger, in build order. The slot carries the row's current fade alpha so the
      * drawn labels beside it read the exact value the widgets render with — button rows
-     * keep {@link RowButton#rowAlpha()} in lockstep, rows without a button have the
-     * screen drive their widgets' alpha and this field together.
+     * drive their widgets through {@link RowButton#setRowAlpha(float)}, rows without a
+     * button have the screen drive their widgets' alpha and this field together.
      */
     static final class RowSlot {
         private final int y;

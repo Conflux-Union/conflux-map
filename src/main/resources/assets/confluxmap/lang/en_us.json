@@ -288,7 +288,6 @@
   "confluxmap.fullsync.stalled": "Full sync made no progress for 60s and was cancelled; run the command again to retry.",
   "confluxmap.screen.waypoint.create": "New Waypoint",
   "confluxmap.screen.waypoint.create_public": "New Shared Waypoint",
-  "confluxmap.screen.waypoint.create_chat": "Share Coordinates in Chat",
   "confluxmap.screen.waypoint.edit": "Edit Waypoint",
   "confluxmap.screen.waypoint.name": "Name",
   "confluxmap.screen.waypoint.coords": "X / Y / Z",

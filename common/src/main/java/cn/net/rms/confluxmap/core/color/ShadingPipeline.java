@@ -38,7 +38,6 @@ public final class ShadingPipeline {
     private static final double K_ALONE = 1.8;
     private static final double K_WITH_SLOPE = 3.0;
     private static final double SLOPE_STEP = 1.0 / 8.0;
-    private static final double BLOCKS_PER_FULL_SLOPE = 8.0;
     private static final double DETAILED_HEIGHT_STRENGTH = 0.65;
     private static final double RELIEF_CONTRAST = 0.30;
     private static final float SEAFLOOR_DARKEN_RANGE_BLOCKS = 48f;
@@ -197,43 +196,6 @@ public final class ShadingPipeline {
             return -SLOPE_STEP;
         }
         return 0.0;
-    }
-
-    /**
-     * Continuous form of {@link #slopeShade} for interpolated or aggregated height fields.
-     * The centered difference between the lit-side and dark-side diagonal samples is normalized
-     * by their two-pixel LOD distance. A normalized rise of {@value #BLOCKS_PER_FULL_SLOPE}
-     * reaches the same maximum shade as the discrete map slope; smaller differences remain
-     * proportional instead of turning every one-block quantization boundary into a full-strength
-     * contour line.
-     */
-    public static double continuousSlopeShade(
-        final Integer litSideHeight,
-        final Integer darkSideHeight,
-        final int blocksPerPixel
-    ) {
-        if (litSideHeight == null || darkSideHeight == null) {
-            return 0.0;
-        }
-        if (blocksPerPixel <= 0) {
-            throw new IllegalArgumentException("blocksPerPixel must be positive");
-        }
-        final double risePerBlock = (litSideHeight - darkSideHeight) / (2.0 * blocksPerPixel);
-        final double normalized = Math.max(-1.0, Math.min(1.0, risePerBlock / BLOCKS_PER_FULL_SLOPE));
-        return normalized * SLOPE_STEP;
-    }
-
-    /** Sum of the active height/slope terms, per §4's "layered on top of" combination. */
-    public static double combinedShade(
-        final boolean heightEnabled,
-        final boolean slopeEnabled,
-        final int columnHeight,
-        final int referenceHeight,
-        final Integer neighborHeight
-    ) {
-        final double slope = slopeEnabled ? slopeShade(columnHeight, neighborHeight) : 0.0;
-        final double height = heightEnabled ? heightShade(columnHeight, referenceHeight, slopeEnabled) : 0.0;
-        return slope + height;
     }
 
     /**

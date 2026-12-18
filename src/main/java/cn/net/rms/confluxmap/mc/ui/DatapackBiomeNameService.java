@@ -85,10 +85,4 @@ public final class DatapackBiomeNameService implements SimpleSynchronousResource
     public void shutdown() {
         localReader.shutdown();
     }
-
-    /** Directory seam visible to tests. */
-    @Nullable
-    Path singleplayerDatapacks() {
-        return singleplayerDatapacks;
-    }
 }

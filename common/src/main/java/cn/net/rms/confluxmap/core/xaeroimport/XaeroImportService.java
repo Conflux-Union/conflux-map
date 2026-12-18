@@ -363,40 +363,22 @@ public final class XaeroImportService {
                 chunksToReport = countImportedChunks(imported);
             } else {
                 int importedChunks = 0;
-                final byte[] chunkSource = existing.chunkSourceOrdinal().clone();
-                final int[] chunkUpdateSeconds = existing.chunkUpdateEpochSeconds().clone();
-                final long[] chunkSourceRevision = existing.chunkSourceRevision().clone();
-                final short[] surfaceY = existing.surfaceY().clone();
-                final byte[] fluidDepth = existing.fluidDepth().clone();
-                final byte[] kind = existing.kind().clone();
-                final String[] biomeId = existing.biomeId().clone();
-                final int[] baseArgb = existing.baseArgb().clone();
-                final int[] xaeroBaseArgb = existing.xaeroBaseArgb().clone();
-                final int[] biomeTint = existing.biomeTint().clone();
-                final int[] overlayArgb = existing.overlayArgb().clone();
-                final int[] xaeroOverlayArgb = existing.xaeroOverlayArgb().clone();
-                final byte[] light = existing.light().clone();
+                final RegionFileCodec.RegionData merged = existing.copy(System.currentTimeMillis());
+                final byte[] chunkSource = merged.chunkSourceOrdinal();
                 for (int chunkIndex = 0; chunkIndex < chunkSource.length; chunkIndex++) {
                     if (SampleSource.byOrdinal(chunkSource[chunkIndex]).isExplored()
                         || SampleSource.byOrdinal(imported.chunkSourceOrdinal()[chunkIndex]) != SampleSource.IMPORTED) {
                         continue;
                     }
-                    copyChunk(chunkIndex, imported, surfaceY, fluidDepth, kind, biomeId, baseArgb,
-                        xaeroBaseArgb, biomeTint, overlayArgb, xaeroOverlayArgb, light);
-                    chunkSource[chunkIndex] = imported.chunkSourceOrdinal()[chunkIndex];
-                    chunkUpdateSeconds[chunkIndex] = imported.chunkUpdateEpochSeconds()[chunkIndex];
-                    chunkSourceRevision[chunkIndex] = imported.chunkSourceRevision()[chunkIndex];
+                    RegionFileCodec.copyChunkColumns(
+                        imported, merged, chunkIndex % RegionColumns.CHUNKS, chunkIndex / RegionColumns.CHUNKS
+                    );
                     importedChunks++;
                 }
                 if (importedChunks == 0) {
                     return 0;
                 }
-                toWrite = new RegionFileCodec.RegionData(
-                    imported.rx(), imported.rz(), System.currentTimeMillis(),
-                    chunkSource, chunkUpdateSeconds, chunkSourceRevision,
-                    surfaceY, fluidDepth, kind, biomeId, baseArgb, xaeroBaseArgb,
-                    biomeTint, overlayArgb, xaeroOverlayArgb, light
-                );
+                toWrite = merged;
                 chunksToReport = importedChunks;
             }
             if (cancelRequested || !isSessionCurrent(boundSession)) {
@@ -415,37 +397,6 @@ public final class XaeroImportService {
             }
         }
         return count;
-    }
-
-    private static void copyChunk(
-        final int chunkIndex,
-        final RegionFileCodec.RegionData source,
-        final short[] surfaceY,
-        final byte[] fluidDepth,
-        final byte[] kind,
-        final String[] biomeId,
-        final int[] baseArgb,
-        final int[] xaeroBaseArgb,
-        final int[] biomeTint,
-        final int[] overlayArgb,
-        final int[] xaeroOverlayArgb,
-        final byte[] light
-    ) {
-        final int baseX = (chunkIndex % RegionColumns.CHUNKS) * 16;
-        final int baseZ = (chunkIndex / RegionColumns.CHUNKS) * 16;
-        for (int z = 0; z < 16; z++) {
-            final int from = (baseZ + z) * RegionColumns.SIZE + baseX;
-            System.arraycopy(source.surfaceY(), from, surfaceY, from, 16);
-            System.arraycopy(source.fluidDepth(), from, fluidDepth, from, 16);
-            System.arraycopy(source.kind(), from, kind, from, 16);
-            System.arraycopy(source.biomeId(), from, biomeId, from, 16);
-            System.arraycopy(source.baseArgb(), from, baseArgb, from, 16);
-            System.arraycopy(source.xaeroBaseArgb(), from, xaeroBaseArgb, from, 16);
-            System.arraycopy(source.biomeTint(), from, biomeTint, from, 16);
-            System.arraycopy(source.overlayArgb(), from, overlayArgb, from, 16);
-            System.arraycopy(source.xaeroOverlayArgb(), from, xaeroOverlayArgb, from, 16);
-            System.arraycopy(source.light(), from, light, from, 16);
-        }
     }
 
     private RegionFileCodec.RegionData readExisting(
