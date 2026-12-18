@@ -791,7 +791,7 @@ class RegionDiskCacheFlushTest {
         // Order A: live writes arrive BEFORE disk backfill completes.
         // (0,0): fresh REAL_LIVE without revision -> must beat legacy disk REAL_LIVE
         // (1,0): fresh REAL_LIVE with revision 150 -> must beat older disk revision 100
-        // (2,0): older REAL_LIVE with revision 100 -> strictly newer disk revision 200 should win
+        // (2,0): lower revision than disk (100 vs 200), as after a world rollback -> must still win
         // (3,0): lower-priority IMPORTED -> higher-priority disk REAL_LIVE should win
         putChunk(0, 0, session2.token(), (short) 95, SampleSource.REAL_LIVE, Long.MIN_VALUE);
         putChunk(1, 0, session2.token(), (short) 96, SampleSource.REAL_LIVE, 150L);
@@ -803,16 +803,23 @@ class RegionDiskCacheFlushTest {
         final var region = mapWorlds.current().store(MapLayer.SURFACE).region(0, 0);
         assertEquals((short) 95, region.surfaceYAt(0, 0), "legacy disk REAL_LIVE must not overwrite fresh live sample");
         assertEquals((short) 96, region.surfaceYAt(16, 0), "older disk revision must not overwrite newer live revision");
-        assertEquals((short) 80, region.surfaceYAt(32, 0), "strictly newer disk revision should update same-priority chunk");
+        assertEquals((short) 50, region.surfaceYAt(32, 0),
+            "a newer disk revision must not replace the live session's same-priority chunk");
         assertEquals((short) 64, region.surfaceYAt(48, 0), "higher-priority disk REAL_LIVE must beat lower-priority IMPORTED");
         assertEquals(SampleSource.REAL_LIVE, region.chunkSource(3, 0));
 
-        // Order B: disk loads FIRST, then live capture refreshes the same REAL_LIVE chunk.
+        // Order B: next session, the flushed region loads FIRST, then live capture refreshes it.
         final var session3 = new SessionGuard.Session(TOKEN + 2, session.world(), session.dimension());
         cache.onSessionChanged(session3);
         executors.io().submit(() -> {}).get();
         cache.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
-        assertEquals((short) 95, mapWorlds.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0));
+        final var reloaded = mapWorlds.current().store(MapLayer.SURFACE).region(0, 0);
+        assertEquals((short) 95, reloaded.surfaceYAt(0, 0),
+            "next session must reload the live capture over legacy disk data");
+        assertEquals((short) 96, reloaded.surfaceYAt(16, 0),
+            "next session must reload the live capture over the older disk revision");
+        assertEquals((short) 50, reloaded.surfaceYAt(32, 0),
+            "next session must reload the live capture over the newer disk revision");
         putChunk(0, 0, session3.token(), (short) 110, SampleSource.REAL_LIVE, Long.MIN_VALUE);
         assertEquals((short) 110, mapWorlds.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0),
             "live capture must still refresh same-priority REAL_LIVE after disk load");

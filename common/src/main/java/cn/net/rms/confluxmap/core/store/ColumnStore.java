@@ -13,6 +13,8 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * Column samples for one dimension+layer, grouped into 256x256-column regions
  * (one region backs one LOD-0 tile). Writes obey the source priority rule:
  * higher-priority data always wins, lower priority only fills UNKNOWN chunks.
+ * Equal priority is settled by the writer: a live capture replaces the stored
+ * chunk, disk backfill never does.
  * Thread-safe: region cells are guarded by the region monitor.
  */
 public final class ColumnStore {

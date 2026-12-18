@@ -61,26 +61,17 @@ public final class RegionColumns {
     }
 
     /**
-     * Merges a chunk loaded from the on-disk region cache. Higher-priority disk data still wins
-     * over lower-priority in-memory data, while same-priority disk data only replaces the live
-     * session's chunk when both sides carry comparable revisions and the disk copy is strictly
-     * newer.
+     * Merges a chunk loaded from the on-disk region cache. Disk data only fills a lower-priority
+     * chunk; a same-priority chunk in memory wins regardless of revisions, which are game time
+     * and run backwards after a world rollback.
      */
     synchronized boolean putChunkFromDisk(final ChunkSnapshot snapshot, final SampleSource source) {
         final int chunkLocalX = snapshot.chunkX & (CHUNKS - 1);
         final int chunkLocalZ = snapshot.chunkZ & (CHUNKS - 1);
         final int chunkIndex = chunkLocalZ * CHUNKS + chunkLocalX;
         final SampleSource existing = SampleSource.byOrdinal(chunkSource[chunkIndex]);
-        if (source.priority() < existing.priority()) {
+        if (source.priority() <= existing.priority()) {
             return false;
-        }
-        if (source.priority() == existing.priority()) {
-            final long existingRevision = chunkSourceRevision[chunkIndex];
-            if (snapshot.sourceRevision == Long.MIN_VALUE
-                || existingRevision == Long.MIN_VALUE
-                || snapshot.sourceRevision <= existingRevision) {
-                return false;
-            }
         }
         return writeChunk(chunkLocalX, chunkLocalZ, chunkIndex, snapshot, source, existing);
     }
