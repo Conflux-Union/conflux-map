@@ -20,6 +20,7 @@ import cn.net.rms.confluxmap.core.export.MapExportBounds;
 import cn.net.rms.confluxmap.core.export.MapExportRequest;
 import cn.net.rms.confluxmap.core.export.MapExportResolution;
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
+import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.TileKey;
@@ -130,11 +131,13 @@ import net.minecraft.util.math.MathHelper;
 /**
  * Fullscreen, panning/zooming explorable map. Opened and closed by the
  * {@code open_map} keybind (M by default); always north-locked (no rotation).
- * View state is continuous: {@link #centerX}/{@link #centerZ} is the world
- * point at screen center, {@link #scale} is blocks-per-screen-pixel, clamped
- * to the configured fullscreen-map zoom limits. The displayed LOD is derived from
- * scale ({@link #currentLod()}) so zooming out smoothly walks up the tile
- * pyramid {@link TileService} composes in core/.
+ * View state is continuous: the persistent {@link #camera} holds the world point at
+ * viewport center and the blocks-per-pixel zoom, clamped to the configured
+ * fullscreen-map zoom limits. The displayed LOD is derived from that scale
+ * ({@link #currentLod()}) so zooming out smoothly walks up the tile
+ * pyramid {@link TileService} composes in core/. Each rendered pass reads an
+ * immutable {@link MapFrameContext}, so split-map and coordinate-jump backdrop
+ * passes never rewrite this screen's fields.
  *
  * <p>Never calls {@link TileTextureManager#beginFrame()} on the live manager - that owner call
  * belongs to the HUD's {@code MinimapTilePainter.beginFrame}. {@link #renderContents} joins the
@@ -296,11 +299,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private InitialFocus initialFocus;
     final WaypointHighlightState waypointHighlightState;
 
-    /** World point currently at screen center, and blocks-per-pixel; all mutable, panned/zoomed by input. */
-    double centerX;
-    double centerZ;
-    double scale;
-    SplitMapLayout embeddedLayout;
+    /** Persistent camera: world point at viewport center, blocks-per-pixel zoom and reserved oblique state. */
+    final MapCameraState camera = new MapCameraState();
 
     /** Recomputed every frame by {@link #drawWaypoints} - the marker nearest the cursor within {@link #HOVER_RADIUS_PX}, or none. */
     private final MapScreenshotOverlay screenshotOverlay = new MapScreenshotOverlay();
@@ -333,7 +333,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     final MapLocationMenuController locationMenu;
     final MapExportSelectionController exportControls;
     final MapLoadStateOverlay loadStateOverlay;
-    private final MapLoadedRangeOverlay loadedRange = new MapLoadedRangeOverlay(this);
+    private final MapLoadedRangeOverlay loadedRange = new MapLoadedRangeOverlay();
+    private final MapScreenHost screenHost = new Host();
+    private final MapTargetAccess targetAccess = new TargetAccess();
     private MapIconButton coordinateJumpButton;
     private MapCoordinateJumpScreen coordinateJump;
     private final MapInfoLabels infoLabels;
@@ -422,8 +424,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         this.selectors = new MapTargetSelectors(this);
         this.annotations = new MapAnnotationController(this, app.measureState());
         this.locationMenu = new MapLocationMenuController(this);
-        this.exportControls = new MapExportSelectionController(this);
-        this.loadStateOverlay = new MapLoadStateOverlay(this);
+        this.exportControls = new MapExportSelectionController(screenHost);
+        this.loadStateOverlay = new MapLoadStateOverlay();
         this.infoLabels = new MapInfoLabels(this);
 
         final DimensionId dimension = gameBridge.session().dimension();
@@ -434,9 +436,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             player.isPresent() ? player.get().z() : 0.0,
             DEFAULT_SCALE
         );
-        centerX = initialView.centerX();
-        centerZ = initialView.centerZ();
-        scale = config.clampFullscreenMapScale(initialView.scale());
+        camera.setCenter(initialView.centerX(), initialView.centerZ());
+        camera.setScale(config.clampFullscreenMapScale(initialView.scale()));
     }
 
     @Override
@@ -480,7 +481,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     @Override
     protected void init() {
         mapViewReleased = false;
-        scale = config.clampFullscreenMapScale(scale);
+        camera.setScale(config.clampFullscreenMapScale(camera.scale()));
         if (applyServerRestriction()) {
             return;
         }
@@ -500,9 +501,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             selectViewTarget(new FullscreenMapBrowseService.Target(
                 gameBridge.session().world(), requestedFocus.dimension()
             ));
-            centerX = requestedFocus.x();
-            centerZ = requestedFocus.z();
-            scale = config.clampFullscreenMapScale(Math.min(scale, DEFAULT_SCALE));
+            camera.setCenter(requestedFocus.x(), requestedFocus.z());
+            camera.setScale(config.clampFullscreenMapScale(Math.min(camera.scale(), DEFAULT_SCALE)));
         }
         if (exportControls.selecting()) {
             exportControls.rebuildExportSelectionControls();
@@ -600,7 +600,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 default -> throw new IllegalStateException("Unhandled tool group: " + openGroup);
             }
         }
-        loadStateOverlay.addLoadStateDetailControl();
+        loadStateOverlay.addLoadStateDetailControl(screenHost);
         if (locationMenu.isOpen()) {
             locationMenu.addLocationMenuButtons();
         }
@@ -643,16 +643,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     void renderCoordinateJumpBackdrop(final GuiDraw draw, final int width, final int height, final float tickDelta) {
-        final int previousWidth = this.width;
-        final int previousHeight = this.height;
-        this.width = width;
-        this.height = height;
-        try {
-            renderContents(draw, -1, -1, tickDelta);
-        } finally {
-            this.width = previousWidth;
-            this.height = previousHeight;
-        }
+        renderContents(draw, -1, -1, tickDelta, frameForViewport(width, height));
     }
 
     void coordinateJumpRemoved(final MapCoordinateJumpScreen dialog, final boolean returnedToMap) {
@@ -667,8 +658,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     void jumpToCoordinates(final int blockX, final int blockZ) {
-        centerX = blockX + 0.5;
-        centerZ = blockZ + 0.5;
+        camera.setCenter(blockX + 0.5, blockZ + 0.5);
         waypointHover.clear();
     }
 
@@ -1179,8 +1169,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         mapBrowser.tick(
-            TileMath.blockToTile((int) Math.floor(centerX)),
-            TileMath.blockToTile((int) Math.floor(centerZ))
+            TileMath.blockToTile((int) Math.floor(camera.centerX())),
+            TileMath.blockToTile((int) Math.floor(camera.centerZ()))
         );
         if (timeline != null) {
             if (timeline.sessionChanged()) {
@@ -1206,7 +1196,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             rebuildWaypointControls();
             return;
         }
-        loadedRange.refresh();
+        loadedRange.refresh(currentFrameContext(), config, predictionTiles);
         refreshDisplayModeButton();
         final SharedWaypointAvailability availability = viewSharedAvailability();
         if (sharedAvailability == null || availability.visible() != sharedAvailability.visible()) {
@@ -1299,7 +1289,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         mapViewReleased = true;
         MapChildLifecycle.mapClosed(this);
-        viewState.rememberScale(viewSession().dimension(), scale);
+        viewState.rememberScale(viewSession().dimension(), camera.scale());
         tiles.clearViewport();
         mapBrowser.tiles().clearViewport();
         predictionTiles.clearViewport();
@@ -1507,7 +1497,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         //#else
         final KeybindAction action = keybinds.mapAction(keyCode, scanCode, controlDown, altDown);
         //#endif
-        if (action != null && canNavigateMap()) {
+        if (action != null && canNavigateMap(false)) {
             if (action != KeybindAction.MAP_ZOOM_IN && (controlDown || altDown)) {
                 keyboard.cancelShift(shiftActive);
             }
@@ -1555,13 +1545,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         return keyboard.release(key, action -> bindings.mapChordContains(action, key));
     }
 
-    private boolean canNavigateMap() {
+    private boolean canNavigateMap(final boolean embeddedSplitPass) {
         return !isClosing() && !selectors.dropdownOpen() && !locationMenu.isOpen()
             && !annotations.isColorMenuOpen() && !exportControls.selecting()
-            && !isPointerInteracting() && coordinateJump == null && embeddedLayout == null;
+            && !isPointerInteracting() && coordinateJump == null && !embeddedSplitPass;
     }
 
-    private void updateKeyboard() {
+    private void updateKeyboard(final boolean embeddedSplitPass) {
         if (!MinecraftClient.getInstance().isWindowFocused()) {
             keyboard.reset();
             locationMenu.onFocusLost();
@@ -1570,15 +1560,16 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             regionSelectDragging = false;
             return;
         }
-        if (!canNavigateMap()) {
+        if (!canNavigateMap(embeddedSplitPass)) {
             keyboard.clearMotion();
             return;
         }
         final MapKeyboard.Motion motion = keyboard.advance(System.nanoTime());
         if (motion == null) return;
-        centerX += motion.x() * scale;
-        centerZ += motion.z() * scale;
-        scale = config.clampFullscreenMapScale(scale * Math.pow(ZOOM_STEP, motion.zoomSteps()));
+        camera.panByScreenDelta(-motion.x(), -motion.z(), width, height);
+        camera.setScale(config.clampFullscreenMapScale(
+            camera.scale() * Math.pow(ZOOM_STEP, motion.zoomSteps())
+        ));
     }
 
     /**
@@ -1813,8 +1804,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             regionSelectPress = false;
             if (regionSelectDragging) {
                 regionSelectDragging = false;
-                final int cursorX = (int) Math.floor(centerX + (mouseX - width / 2.0) * scale);
-                final int cursorZ = (int) Math.floor(centerZ + (mouseY - height / 2.0) * scale);
+                final MapProjection.WorldPoint cursor = camera.projection(width, height)
+                    .screenToWorldAtReferenceY(mouseX, mouseY);
+                final int cursorX = (int) Math.floor(cursor.x());
+                final int cursorZ = (int) Math.floor(cursor.z());
                 regionSelection = ChunkSelectionMath.betweenBlocks(
                     regionSelectAnchorX, regionSelectAnchorZ, cursorX, cursorZ
                 );
@@ -1874,15 +1867,16 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             if (!regionSelectDragging
                 && Math.hypot(mouseX - regionSelectPressX, mouseY - regionSelectPressY) >= CLICK_DRAG_TOLERANCE_PX) {
                 regionSelectDragging = true;
-                regionSelectAnchorX = (int) Math.floor(centerX + (regionSelectPressX - width / 2.0) * scale);
-                regionSelectAnchorZ = (int) Math.floor(centerZ + (regionSelectPressY - height / 2.0) * scale);
+                final MapProjection.WorldPoint anchor = camera.projection(width, height)
+                    .screenToWorldAtReferenceY(regionSelectPressX, regionSelectPressY);
+                regionSelectAnchorX = (int) Math.floor(anchor.x());
+                regionSelectAnchorZ = (int) Math.floor(anchor.z());
             }
             return true;
         }
         if (button == MouseButtons.LEFT && mapPointerPress) {
             // Opposite the drag direction, 1:1 in world-space at the current scale.
-            centerX -= deltaX * scale;
-            centerZ -= deltaY * scale;
+            camera.panByScreenDelta(deltaX, deltaY, width, height);
             return true;
         }
         //#if MC>=12109
@@ -1958,31 +1952,17 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (amount == 0) {
             return false;
         }
-        return zoomAt(mouseX, mouseY, width / 2.0, height / 2.0, amount);
-    }
-
-    private boolean zoomAt(
-        final double mouseX,
-        final double mouseY,
-        final double viewportCenterX,
-        final double viewportCenterY,
-        final double amount
-    ) {
-        final double oldScale = scale;
-        final double newScale = config.clampFullscreenMapScale(
-            oldScale * (amount > 0 ? 1.0 / ZOOM_STEP : ZOOM_STEP)
+        camera.zoomAtCursor(
+            mouseX, mouseY, width, height, amount, ZOOM_STEP, config::clampFullscreenMapScale
         );
-        if (newScale != oldScale) {
-            // Cursor-anchored: keep the world point under the cursor fixed on screen.
-            final double cursorWorldX = centerX + (mouseX - viewportCenterX) * oldScale;
-            final double cursorWorldZ = centerZ + (mouseY - viewportCenterY) * oldScale;
-            centerX = cursorWorldX - (mouseX - viewportCenterX) * newScale;
-            centerZ = cursorWorldZ - (mouseY - viewportCenterY) * newScale;
-            scale = newScale;
-        }
         return true;
     }
 
+    /**
+     * Renders the map into a split-map pane. Builds an immutable embedded frame with the
+     * pane's shifted render center; the persistent camera and the screen's width/height are
+     * never rewritten.
+     */
     void renderEmbedded(
         final GuiDraw draw,
         final int mouseX,
@@ -1990,25 +1970,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final float tickDelta,
         final SplitMapLayout layout
     ) {
-        final int previousWidth = width;
-        final int previousHeight = height;
-        final double previousCenterX = centerX;
-        final SplitMapLayout previousEmbeddedLayout = embeddedLayout;
-        width = layout.mapRenderWidth();
-        height = layout.mapHeight();
-        centerX = layout.renderCenterX(centerX, scale);
-        embeddedLayout = layout;
+        final MapFrameContext frame = embeddedFrame(layout);
         final boolean pointerInside = layout.containsMap(mouseX, mouseY);
         final int mapMouseX = pointerInside ? mouseX : (int) layout.mapCenterX();
         final int mapMouseY = pointerInside ? mouseY : (int) layout.mapCenterY();
-        try {
-            renderContents(draw, mapMouseX, mapMouseY, tickDelta);
-        } finally {
-            embeddedLayout = previousEmbeddedLayout;
-            centerX = previousCenterX;
-            width = previousWidth;
-            height = previousHeight;
-        }
+        renderContents(draw, mapMouseX, mapMouseY, tickDelta, frame);
     }
 
     boolean renderEmbeddedPanelBlur(final GuiDraw draw, final SplitMapLayout layout) {
@@ -2024,27 +1990,17 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final MatrixStack matrices,
         final SplitMapLayout layout
     ) {
-        final int previousWidth = width;
-        final int previousHeight = height;
-        final double previousCenterX = centerX;
-        width = layout.mapRenderWidth();
-        height = layout.mapHeight();
-        centerX = layout.renderCenterX(centerX, scale);
-        try {
-            GuiShapes.fillRect(matrices, 0, 0, width, height, BACKGROUND_COLOR);
-            // Same frame as the embedded map's join, so uploads only - never a second roll.
-            viewTextures().syncUploads();
-            drawTiles(matrices, false);
-        } finally {
-            centerX = previousCenterX;
-            width = previousWidth;
-            height = previousHeight;
-        }
+        final MapFrameContext frame = embeddedFrame(layout);
+        GuiShapes.fillRect(
+            matrices, 0, 0, frame.viewportWidth(), frame.viewportHeight(), BACKGROUND_COLOR
+        );
+        // Same frame as the embedded map's join, so uploads only - never a second roll.
+        viewTextures().syncUploads();
+        drawTiles(matrices, false, frame);
     }
 
     void panEmbedded(final double deltaX, final double deltaY) {
-        centerX -= deltaX * scale;
-        centerZ -= deltaY * scale;
+        camera.panByScreenDelta(deltaX, deltaY, width, height);
     }
 
     boolean zoomEmbedded(
@@ -2053,16 +2009,42 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final double amount,
         final SplitMapLayout layout
     ) {
-        return zoomAt(mouseX, mouseY, layout.mapCenterX(), layout.mapCenterY(), amount);
+        final double oldScale = camera.scale();
+        final double newScale = config.clampFullscreenMapScale(
+            oldScale * (amount > 0 ? 1.0 / ZOOM_STEP : ZOOM_STEP)
+        );
+        if (newScale == oldScale) {
+            return true;
+        }
+        // Anchor through the same rendered frame the embedded pass draws with, then translate
+        // the shifted result back into the persistent (unshifted) camera center.
+        final MapFrameContext frame = embeddedFrame(layout);
+        final MapProjection.WorldPoint anchored = frame.projection().zoomAnchoredCenter(
+            mouseX, mouseY, frame.viewportWidth() / 2.0, frame.viewportHeight() / 2.0, newScale
+        );
+        final double shift = layout.mapRenderWidth() / 2.0 - layout.mapCenterX();
+        camera.setCenter(anchored.x() - shift * newScale, anchored.z());
+        camera.setScale(newScale);
+        return true;
     }
 
     @Override
     protected void renderContents(final GuiDraw draw, final int mouseX, final int mouseY, final float tickDelta) {
+        renderContents(draw, mouseX, mouseY, tickDelta, currentFrameContext());
+    }
+
+    private void renderContents(
+        final GuiDraw draw,
+        final int mouseX,
+        final int mouseY,
+        final float tickDelta,
+        final MapFrameContext frame
+    ) {
         if (!companion.worldMapAllowed()) {
             return;
         }
         final MatrixStack matrices = draw.matrices();
-        updateKeyboard();
+        updateKeyboard(frame.embeddedSplitPass());
         applyToolGroupFlight();
         final TileService visibleTiles = viewTiles();
         if (mapBrowser.browsing()) {
@@ -2070,8 +2052,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         // Once per frame; where the HUD owner is skipped (a hidden GUI on 26.1+) this call rolls and relights.
         viewTextures().joinFrame();
-        visibleTiles.setViewpoint((int) Math.floor(centerX), (int) Math.floor(centerZ));
-        predictionTiles.setViewpoint((int) Math.floor(centerX), (int) Math.floor(centerZ));
+        visibleTiles.setViewpoint((int) Math.floor(frame.centerX()), (int) Math.floor(frame.centerZ()));
+        predictionTiles.setViewpoint((int) Math.floor(frame.centerX()), (int) Math.floor(frame.centerZ()));
         // This screen owns radarViewRange while it's open (MinimapHudRenderer stops writing it -
         // see its render() javadoc).
         final Optional<PlayerView> radarObserver = viewingLiveSession()
@@ -2080,58 +2062,70 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (radarObserver.isPresent()) {
             final PlayerView observer = radarObserver.get();
             radarViewRange.setForAxisAlignedViewport(
-                observer.x(), observer.z(), centerX, centerZ, width, height, scale
+                observer.x(), observer.z(), frame.centerX(), frame.centerZ(),
+                frame.viewportWidth(), frame.viewportHeight(), frame.scale()
             );
         } else {
             radarViewRange.set(0);
         }
 
-        GuiShapes.fillRect(matrices, 0, 0, width, height, BACKGROUND_COLOR);
-        drawTiles(matrices);
+        GuiShapes.fillRect(
+            matrices, 0, 0, frame.viewportWidth(), frame.viewportHeight(), BACKGROUND_COLOR
+        );
+        drawTiles(matrices, true, frame);
         if (timeline != null) {
-            drawChunkGrid(matrices, mouseX, mouseY);
+            drawChunkGrid(matrices, mouseX, mouseY, frame);
             infoLabels.drawDimensionLabel(draw);
-            infoLabels.drawScaleLabel(draw);
+            infoLabels.drawScaleLabel(draw, frame);
             timeline.draw(draw, mouseX, mouseY);
             return;
         }
-        if (embeddedLayout == null && !exportControls.selecting()) loadedRange.draw(matrices);
-        if (loadStateMode()) {
-            loadStateOverlay.drawChunkLoadStateOverlay(draw);
-        } else if (timingOverlay.enabled()) {
-            timingOverlay.drawCells(draw);
+        if (!frame.embeddedSplitPass() && !exportControls.selecting()) {
+            loadedRange.draw(matrices, frame, config, predictionTiles);
         }
-        drawChunkGrid(matrices, mouseX, mouseY);
-        drawPlayerTrail(matrices);
-        annotations.drawAnnotations(draw, mouseX, mouseY);
-        drawStructures(draw, mouseX, mouseY);
-        drawPortals(draw, mouseX, mouseY);
-        MapNavigationOverlay.draw(this, draw, mouseX, mouseY);
-        drawRadar(draw, tickDelta, mouseX, mouseY);
+        if (frame.loadStateMode()) {
+            loadStateOverlay.drawChunkLoadStateOverlay(
+                draw, frame, config, chunkLoadStates, font(),
+                companion.serverViewDistance(), gameBridge.session()
+            );
+        } else if (timingOverlay.enabled()) {
+            timingOverlay.drawCells(draw, frame);
+        }
+        drawChunkGrid(matrices, mouseX, mouseY, frame);
+        drawPlayerTrail(matrices, frame);
+        annotations.drawAnnotations(draw, mouseX, mouseY, frame);
+        drawStructures(draw, mouseX, mouseY, frame);
+        drawPortals(draw, mouseX, mouseY, frame);
+        MapNavigationOverlay.draw(
+            draw, mouseX, mouseY, frame, font(), companion.waypointsAllowed(),
+            this::mapOverlayIntersectsUi
+        );
+        drawRadar(draw, tickDelta, mouseX, mouseY, frame);
 
-        mapPhotoMarkers.beginFrame(width, height);
+        mapPhotoMarkers.beginFrame(frame.viewportWidth(), frame.viewportHeight());
         waypointPhotoOverlay.beginFrame(viewingLiveWorld() && gameBridge.session().active() ? viewSession().world() : null);
-        screenshotOverlay.draw(draw, this, mapPhotoMarkers, this.textRenderer, viewSession(),
-            width, height, centerX, centerZ, scale, mouseX, mouseY);
-        drawWaypoints(draw, mouseX, mouseY, radarObserver);
-        drawCustomMarkers(draw);
-        drawCameraMarker(matrices, radarObserver);
-        drawPlayerMarker(matrices, tickDelta);
-        drawRegionSelection(draw, mouseX, mouseY);
-        annotations.drawMeasureOverlay(draw, mouseX, mouseY);
-        exportControls.drawExportSelection(draw, mouseX, mouseY);
+        screenshotOverlay.draw(draw, this, mapPhotoMarkers, this.textRenderer, frame.viewSession(),
+            frame.viewportWidth(), frame.viewportHeight(),
+            frame.centerX(), frame.centerZ(), frame.scale(), mouseX, mouseY);
+        drawWaypoints(draw, mouseX, mouseY, radarObserver, frame);
+        drawCustomMarkers(draw, frame);
+        drawCameraMarker(matrices, radarObserver, frame);
+        drawPlayerMarker(matrices, tickDelta, frame);
+        drawRegionSelection(draw, mouseX, mouseY, frame);
+        annotations.drawMeasureOverlay(draw, mouseX, mouseY, frame);
+        exportControls.drawExportSelection(draw, mouseX, mouseY, frame);
         infoLabels.drawDimensionLabel(draw);
         infoLabels.drawLayerLabel(draw);
         infoLabels.drawPredictionLabel(draw);
         infoLabels.drawServerSyncLabel(draw);
-        if (loadStateOverlay.showLevels()) {
-            loadStateOverlay.drawChunkLoadStateLegend(draw);
+        if (loadStateOverlay.showLevels(frame, config, chunkLoadStates)) {
+            loadStateOverlay.drawChunkLoadStateLegend(draw, frame, config, chunkLoadStates, font());
         } else if (timingOverlay.enabled()) {
-            timingOverlay.drawBanner(draw);
+            timingOverlay.drawBanner(draw, frame);
         }
-        infoLabels.drawScaleLabel(draw);
-        infoLabels.drawCursorCoords(draw, mouseX, mouseY);
-        infoLabels.drawUpdateBadge(draw);
+        infoLabels.drawScaleLabel(draw, frame);
+        infoLabels.drawCursorCoords(draw, mouseX, mouseY, frame);
+        infoLabels.drawUpdateBadge(draw, frame);
         locationMenu.drawLocationMenu(draw);
     }
 
@@ -2141,11 +2135,17 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      * sizes labeled at its center. The rectangle stays highlighted after release until the next
      * input anywhere on this screen clears {@link #regionSelection}.
      */
-    private void drawRegionSelection(final GuiDraw draw, final int mouseX, final int mouseY) {
+    private void drawRegionSelection(
+        final GuiDraw draw,
+        final int mouseX,
+        final int mouseY,
+        final MapFrameContext frame
+    ) {
         final MapExportBounds bounds;
         if (regionSelectDragging) {
-            final int cursorX = (int) Math.floor(centerX + (mouseX - width / 2.0) * scale);
-            final int cursorZ = (int) Math.floor(centerZ + (mouseY - height / 2.0) * scale);
+            final MapProjection.WorldPoint cursor = frame.cursorWorld(mouseX, mouseY);
+            final int cursorX = (int) Math.floor(cursor.x());
+            final int cursorZ = (int) Math.floor(cursor.z());
             bounds = ChunkSelectionMath.betweenBlocks(
                 regionSelectAnchorX, regionSelectAnchorZ, cursorX, cursorZ
             );
@@ -2154,24 +2154,32 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         } else {
             return;
         }
-        final float left = (float) (width / 2.0 + (bounds.minX() - centerX) / scale);
-        final float top = (float) (height / 2.0 + (bounds.minZ() - centerZ) / scale);
-        final float right = (float) (width / 2.0 + ((long) bounds.maxX() + 1L - centerX) / scale);
-        final float bottom = (float) (height / 2.0 + ((long) bounds.maxZ() + 1L - centerZ) / scale);
+        final MapProjection projection = frame.projection();
+        final MapProjection.ScreenPoint topLeft = projection.projectAtReferenceY(bounds.minX(), bounds.minZ());
+        final MapProjection.ScreenPoint bottomRight = projection.projectAtReferenceY(
+            (long) bounds.maxX() + 1L, (long) bounds.maxZ() + 1L
+        );
+        final float left = topLeft.x();
+        final float top = topLeft.y();
+        final float right = bottomRight.x();
+        final float bottom = bottomRight.y();
         final MatrixStack matrices = draw.matrices();
         GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, REGION_SELECT_FILL);
         GuiShapes.fillRect(matrices, left, top, right - left, 1f, REGION_SELECT_BORDER);
         GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, REGION_SELECT_BORDER);
         GuiShapes.fillRect(matrices, left, top, 1f, bottom - top, REGION_SELECT_BORDER);
         GuiShapes.fillRect(matrices, right - 1f, top, 1f, bottom - top, REGION_SELECT_BORDER);
-        drawRegionSelectionLabel(draw, (left + right) / 2.0, (top + bottom) / 2.0, bounds);
+        drawRegionSelectionLabel(
+            draw, (left + right) / 2.0, (top + bottom) / 2.0, bounds, frame
+        );
     }
 
     private void drawRegionSelectionLabel(
         final GuiDraw draw,
         final double x,
         final double y,
-        final MapExportBounds bounds
+        final MapExportBounds bounds,
+        final MapFrameContext frame
     ) {
         final String chunks = Texts.translatable(
             "confluxmap.map.selection.chunks",
@@ -2192,7 +2200,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final float plateLeft = (float) (x - plateWidth / 2.0);
         final float plateTop = (float) (y - plateHeight / 2.0);
         if (plateLeft < 0.0f || plateTop < 0.0f
-            || plateLeft + plateWidth > width || plateTop + plateHeight > height) {
+            || plateLeft + plateWidth > frame.viewportWidth()
+            || plateTop + plateHeight > frame.viewportHeight()) {
             return;
         }
         if (mapOverlayIntersectsUi(
@@ -2224,7 +2233,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         );
     }
 
-    private void drawPlayerTrail(final MatrixStack matrices) {
+    private void drawPlayerTrail(final MatrixStack matrices, final MapFrameContext frame) {
         if (!config.playerTrailEnabled || !viewingLiveSession()) {
             return;
         }
@@ -2232,7 +2241,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             matrices,
             playerTrail,
             new PlayerTrailProjection(
-                centerX, centerZ, width / 2.0, height / 2.0, scale, 0.0, width, height
+                frame.centerX(), frame.centerZ(),
+                frame.viewportWidth() / 2.0, frame.viewportHeight() / 2.0,
+                frame.scale(), 0.0, frame.viewportWidth(), frame.viewportHeight()
             ),
             config.playerTrailDurationSeconds,
             config.playerTrailDotSize,
@@ -2623,8 +2634,76 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
     }
 
+    MapCameraState camera() {
+        return camera;
+    }
+
+    double centerX() {
+        return camera.centerX();
+    }
+
+    double centerZ() {
+        return camera.centerZ();
+    }
+
+    double scale() {
+        return camera.scale();
+    }
+
+    /** Immutable frame for the regular fullscreen viewport. */
+    MapFrameContext currentFrameContext() {
+        return buildFrame(camera.centerX(), camera.centerZ(), width, height, false, null);
+    }
+
+    /** Immutable frame for an alternate fullscreen-sized backdrop (coordinate jump dialog). */
+    private MapFrameContext frameForViewport(final int viewportWidth, final int viewportHeight) {
+        return buildFrame(camera.centerX(), camera.centerZ(), viewportWidth, viewportHeight, false, null);
+    }
+
+    /**
+     * Immutable frame for a split-map pane: the render center is shifted into the pane rect
+     * and the viewport covers the full render width, with the persistent camera untouched.
+     */
+    private MapFrameContext embeddedFrame(final SplitMapLayout layout) {
+        return buildFrame(
+            layout.renderCenterX(camera.centerX(), camera.scale()),
+            camera.centerZ(),
+            layout.mapRenderWidth(),
+            layout.mapHeight(),
+            true,
+            layout
+        );
+    }
+
+    private MapFrameContext buildFrame(
+        final double frameCenterX,
+        final double frameCenterZ,
+        final int viewportWidth,
+        final int viewportHeight,
+        final boolean embeddedSplitPass,
+        final SplitMapLayout splitLayout
+    ) {
+        return new MapFrameContext(
+            camera.projection(frameCenterX, frameCenterZ, viewportWidth, viewportHeight),
+            viewportWidth,
+            viewportHeight,
+            frameCenterX,
+            frameCenterZ,
+            camera.scale(),
+            TileMath.lodForScale(camera.scale(), config.mapQuality),
+            embeddedSplitPass,
+            mapBrowser.browsing(),
+            timeline != null,
+            viewSession(),
+            viewLayer(),
+            displayMode(),
+            targetAccess,
+            splitLayout
+        );
+    }
+
     int currentLod() {
-        return TileMath.lodForScale(scale, this.config.mapQuality);
+        return TileMath.lodForScale(camera.scale(), this.config.mapQuality);
     }
 
     /**
@@ -2633,7 +2712,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      * rendered frame reports the matching viewport to {@code PredictionTileService}.
      */
     public void setScaleForTest(final double blocksPerPixel) {
-        scale = config.clampFullscreenMapScale(blocksPerPixel);
+        camera.setScale(config.clampFullscreenMapScale(blocksPerPixel));
     }
 
     /** Test hook: the plan the most recent {@code drawTiles} pass drew from; do not mutate it. */
@@ -2660,9 +2739,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (targetChanged) {
             cancelRegionSelection();
         }
-        viewState.rememberScale(previous.dimension(), scale);
-        final double previousCenterX = centerX;
-        final double previousCenterZ = centerZ;
+        viewState.rememberScale(previous.dimension(), camera.scale());
+        final double previousCenterX = camera.centerX();
+        final double previousCenterZ = camera.centerZ();
         final SessionGuard.Session live = gameBridge.session();
         if (!target.world().equals(previous.world())) {
             timeline = null;
@@ -2676,15 +2755,15 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             toolPanel.close();
             annotations.resetForTargetChange();
         }
-        centerX = DimensionScale.convertHorizontal(
-            previousCenterX, previous.dimension(), selected.dimension()
+        camera.setCenter(
+            DimensionScale.convertHorizontal(previousCenterX, previous.dimension(), selected.dimension()),
+            DimensionScale.convertHorizontal(previousCenterZ, previous.dimension(), selected.dimension())
         );
-        centerZ = DimensionScale.convertHorizontal(
-            previousCenterZ, previous.dimension(), selected.dimension()
-        );
-        scale = config.clampFullscreenMapScale(
-            viewState.viewForOpening(selected.dimension(), centerX, centerZ, DEFAULT_SCALE).scale()
-        );
+        camera.setScale(config.clampFullscreenMapScale(
+            viewState.viewForOpening(
+                selected.dimension(), camera.centerX(), camera.centerZ(), DEFAULT_SCALE
+            ).scale()
+        ));
         tiles.clearViewport();
         mapBrowser.tiles().clearViewport();
         predictionTiles.clearViewport();
@@ -2791,23 +2870,26 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      * authoritative data is newer, contains synchronized pixels where the server is newer, and
      * falls back to prediction only where neither real source has coverage.
      */
-    private void drawTiles(final MatrixStack matrices) {
-        drawTiles(matrices, true);
-    }
-
-    private void drawTiles(final MatrixStack matrices, final boolean updateViewport) {
-        final int lod = currentLod();
-        final double pxPerBlock = 1.0 / scale;
-        final TileViewport viewport = TileViewport.covering(centerX, centerZ, width, height, scale, lod);
+    private void drawTiles(
+        final MatrixStack matrices,
+        final boolean updateViewport,
+        final MapFrameContext frame
+    ) {
+        final int lod = frame.lod();
+        final double pxPerBlock = 1.0 / frame.scale();
+        final TileViewport viewport = TileViewport.covering(
+            frame.centerX(), frame.centerZ(), frame.viewportWidth(), frame.viewportHeight(),
+            frame.scale(), lod
+        );
         final int firstTileX = viewport.minTileX();
         final int lastTileX = viewport.maxTileX();
         final int firstTileZ = viewport.minTileZ();
         final int lastTileZ = viewport.maxTileZ();
 
-        final SessionGuard.Session session = viewSession();
-        final MapLayer layer = viewLayer();
+        final SessionGuard.Session session = frame.viewSession();
+        final MapLayer layer = frame.viewLayer();
         final String layerId = layer.cacheId();
-        final boolean biomeMode = biomeMode();
+        final boolean biomeMode = frame.biomeMode();
         final boolean predictionActive = predictionActive(layer, session, biomeMode);
         final boolean syncActive = predictionActive(layer, session, false);
         // The padded ring is prefetch. It is ordered *after* this frame's visible tiles have been
@@ -2832,7 +2914,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 );
                 if (syncActive) {
                     final ChunkViewport mapChunks = ChunkViewport.covering(
-                        centerX, centerZ, width, height, scale
+                        frame.centerX(), frame.centerZ(),
+                        frame.viewportWidth(), frame.viewportHeight(), frame.scale()
                     );
                     final ChunkViewport playerView;
                     if (this.client.player == null) {
@@ -2899,8 +2982,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         // the reapply restores the flat shader drawTintedQuad switches away.
         TextureBinds.beginTexturedQuads();
         MapTileRenderer.draw(plan, drawTextures::bind, TextureBinds::beginTexturedQuads, op -> {
-            final float screenX = (float) (width / 2.0 + (op.blockX() - centerX) * pxPerBlock);
-            final float screenY = (float) (height / 2.0 + (op.blockZ() - centerZ) * pxPerBlock);
+            final float screenX = (float) (frame.viewportWidth() / 2.0 + (op.blockX() - frame.centerX()) * pxPerBlock);
+            final float screenY = (float) (frame.viewportHeight() / 2.0 + (op.blockZ() - frame.centerZ()) * pxPerBlock);
             final float quadSize = (float) (op.sizeBlocks() * pxPerBlock);
             if (op.plane() == FramePlanner.Plane.PREDICTED) {
                 GuiShapes.drawTintedQuad(
@@ -2950,7 +3033,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final GuiDraw draw,
         final float tickDelta,
         final int mouseX,
-        final int mouseY
+        final int mouseY,
+        final MapFrameContext frame
     ) {
         hoveredRadarPlayer = null;
         if (!viewingLiveWorld() || this.client.world == null) {
@@ -2962,7 +3046,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         final PlayerView player = playerView.get();
         final long nowMs = System.currentTimeMillis();
-        final double pxPerBlock = 1.0 / scale;
+        final double pxPerBlock = 1.0 / frame.scale();
+        final int viewportWidth = frame.viewportWidth();
+        final int viewportHeight = frame.viewportHeight();
         final List<RadarMarkerRenderer.Marker> markers = new ArrayList<>();
         final DimensionId viewedDimension = viewSession().dimension();
         final List<RadarEntry> entries = ServerPlayerRadarEntries.merge(
@@ -3001,27 +3087,27 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 yDelta = (int) Math.round(live.getY() - player.y());
             }
 
-            float screenX = (float) (width / 2.0 + (ex - centerX) * pxPerBlock);
-            float screenY = (float) (height / 2.0 + (ez - centerZ) * pxPerBlock);
+            float screenX = (float) (frame.viewportWidth() / 2.0 + (ex - frame.centerX()) * pxPerBlock);
+            float screenY = (float) (frame.viewportHeight() / 2.0 + (ez - frame.centerZ()) * pxPerBlock);
             final boolean highlighted = entry.playerId() != null
                 && serverPlayerRadar.isHighlighted(entry.playerId());
             final boolean outside =
-                screenX < -RADAR_CULL_MARGIN || screenX > width + RADAR_CULL_MARGIN
-                    || screenY < -RADAR_CULL_MARGIN || screenY > height + RADAR_CULL_MARGIN;
+                screenX < -RADAR_CULL_MARGIN || screenX > viewportWidth + RADAR_CULL_MARGIN
+                    || screenY < -RADAR_CULL_MARGIN || screenY > viewportHeight + RADAR_CULL_MARGIN;
             if (outside) {
                 if (!highlighted) {
                     continue;
                 }
-                final float dx = screenX - width / 2f;
-                final float dy = screenY - height / 2f;
-                final float xLimit = width / 2f - Math.max(8f, config.radarIconSize);
-                final float yLimit = height / 2f - Math.max(8f, config.radarIconSize);
+                final float dx = screenX - viewportWidth / 2f;
+                final float dy = screenY - viewportHeight / 2f;
+                final float xLimit = viewportWidth / 2f - Math.max(8f, config.radarIconSize);
+                final float yLimit = viewportHeight / 2f - Math.max(8f, config.radarIconSize);
                 final float factor = Math.min(
                     dx == 0f ? Float.POSITIVE_INFINITY : xLimit / Math.abs(dx),
                     dy == 0f ? Float.POSITIVE_INFINITY : yLimit / Math.abs(dy)
                 );
-                screenX = width / 2f + dx * factor;
-                screenY = height / 2f + dy * factor;
+                screenX = viewportWidth / 2f + dx * factor;
+                screenY = viewportHeight / 2f + dy * factor;
             }
             final boolean ghost = highlight.isPresent()
                 && highlight.get().ghost()
@@ -3073,19 +3159,24 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         return mapOverlayIntersectsUi(bounds);
     }
 
-    private void drawStructures(final GuiDraw draw, final int mouseX, final int mouseY) {
+    private void drawStructures(
+        final GuiDraw draw,
+        final int mouseX,
+        final int mouseY,
+        final MapFrameContext frame
+    ) {
         hoveredStructure = null;
         if (!viewingLiveWorld()
             || !companion.structureSearchAllowed() || !config.predictionShowStructures
-            || FullscreenZoomLabel.isAtOrBelow(scale, config.predictionStructureIconHideZoom)
+            || FullscreenZoomLabel.isAtOrBelow(frame.scale(), config.predictionStructureIconHideZoom)
             || !predictionState.seedKnown()) {
             return;
         }
-        final int minX = (int) Math.floor(centerX - width / 2.0 * scale);
-        final int maxX = (int) Math.ceil(centerX + width / 2.0 * scale);
-        final int minZ = (int) Math.floor(centerZ - height / 2.0 * scale);
-        final int maxZ = (int) Math.ceil(centerZ + height / 2.0 * scale);
-        final double pxPerBlock = 1.0 / scale;
+        final int minX = (int) Math.floor(frame.centerX() - frame.viewportWidth() / 2.0 * frame.scale());
+        final int maxX = (int) Math.ceil(frame.centerX() + frame.viewportWidth() / 2.0 * frame.scale());
+        final int minZ = (int) Math.floor(frame.centerZ() - frame.viewportHeight() / 2.0 * frame.scale());
+        final int maxZ = (int) Math.ceil(frame.centerZ() + frame.viewportHeight() / 2.0 * frame.scale());
+        final double pxPerBlock = 1.0 / frame.scale();
         final DimensionId dimension = viewSession().dimension();
         final java.util.EnumSet<StructureIndex.StructureType> visibleTypes =
             config.predictionStructureVisibility.visibleTypes(
@@ -3093,14 +3184,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 dimension,
                 structureMarkers.availableTypes(dimension)
             );
-        final int cellSize = StructureMarkerGrid.cellSize(scale);
+        final int cellSize = StructureMarkerGrid.cellSize(frame.scale());
         final List<StructureIndex.Marker> visibleMarkers = StructureMarkerGrid.select(
             structureMarkers.queryViewport(
                 StructureMarkerGrid.minimum(minX, cellSize),
                 StructureMarkerGrid.maximum(maxX, cellSize),
                 StructureMarkerGrid.minimum(minZ, cellSize),
                 StructureMarkerGrid.maximum(maxZ, cellSize),
-                scale, visibleTypes
+                frame.scale(), visibleTypes
             ),
             cellSize
         );
@@ -3112,8 +3203,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final int verifiedBorderArgb = config.predictionStructureVerifiedBorderColor.argb();
         double bestHoverDistance = Math.max(8.0, iconHalf);
         for (final StructureIndex.Marker marker : visibleMarkers) {
-            final float screenX = (float) (width / 2.0 + (marker.blockX() - centerX) * pxPerBlock);
-            final float screenY = (float) (height / 2.0 + (marker.blockZ() - centerZ) * pxPerBlock);
+            final float screenX = (float) (frame.viewportWidth() / 2.0 + (marker.blockX() - frame.centerX()) * pxPerBlock);
+            final float screenY = (float) (frame.viewportHeight() / 2.0 + (marker.blockZ() - frame.centerZ()) * pxPerBlock);
             if (mapOverlayIntersectsUi(MapOverlayBounds.structureIcon(screenX, screenY, iconSize))) {
                 continue;
             }
@@ -3124,10 +3215,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
         }
         for (final StructureIndex.Marker marker : visibleMarkers) {
-            final float screenX = (float) (width / 2.0 + (marker.blockX() - centerX) * pxPerBlock);
-            final float screenY = (float) (height / 2.0 + (marker.blockZ() - centerZ) * pxPerBlock);
-            if (screenX < -iconHalf || screenX > width + iconHalf
-                || screenY < -iconHalf || screenY > height + iconHalf) {
+            final float screenX = (float) (frame.viewportWidth() / 2.0 + (marker.blockX() - frame.centerX()) * pxPerBlock);
+            final float screenY = (float) (frame.viewportHeight() / 2.0 + (marker.blockZ() - frame.centerZ()) * pxPerBlock);
+            if (screenX < -iconHalf || screenX > frame.viewportWidth() + iconHalf
+                || screenY < -iconHalf || screenY > frame.viewportHeight() + iconHalf) {
                 continue;
             }
             final boolean hovered = marker.equals(hoveredStructure);
@@ -3163,7 +3254,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      * client-observed facts, so unlike predicted structures they need no seed
      * or companion permission - only a live world to belong to.
      */
-    private void drawPortals(final GuiDraw draw, final int mouseX, final int mouseY) {
+    private void drawPortals(
+        final GuiDraw draw,
+        final int mouseX,
+        final int mouseY,
+        final MapFrameContext frame
+    ) {
         if (!viewingLiveWorld() || !config.portalMarkersEnabled) {
             return;
         }
@@ -3171,17 +3267,18 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (markers.isEmpty()) {
             return;
         }
-        final double pxPerBlock = 1.0 / scale;
+        final double pxPerBlock = 1.0 / frame.scale();
         if (config.portalChunkHighlightEnabled) {
             final java.util.HashSet<Long> filledChunks = new java.util.HashSet<>();
             for (final PortalMarker marker : markers) {
                 if (!filledChunks.add(((long) marker.chunkX() << 32) ^ marker.chunkZ() & 0xFFFFFFFFL)) {
                     continue;
                 }
-                final float left = (float) (width / 2.0 + (marker.chunkX() * 16.0 - centerX) * pxPerBlock);
-                final float top = (float) (height / 2.0 + (marker.chunkZ() * 16.0 - centerZ) * pxPerBlock);
+                final float left = (float) (frame.viewportWidth() / 2.0 + (marker.chunkX() * 16.0 - frame.centerX()) * pxPerBlock);
+                final float top = (float) (frame.viewportHeight() / 2.0 + (marker.chunkZ() * 16.0 - frame.centerZ()) * pxPerBlock);
                 final float sizePx = (float) (16.0 * pxPerBlock);
-                if (sizePx < 2f || left > width || top > height || left + sizePx < 0f || top + sizePx < 0f) {
+                if (sizePx < 2f || left > frame.viewportWidth() || top > frame.viewportHeight()
+                    || left + sizePx < 0f || top + sizePx < 0f) {
                     continue;
                 }
                 GuiShapes.fillRect(
@@ -3190,16 +3287,17 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
         }
         if (!config.portalIconsEnabled
-            || FullscreenZoomLabel.isAtOrBelow(scale, config.portalIconHideZoom)) {
+            || FullscreenZoomLabel.isAtOrBelow(frame.scale(), config.portalIconHideZoom)) {
             return;
         }
         PortalMarker hovered = null;
         double bestHoverDistance = 8.0;
         for (final PortalMarker marker : markers) {
             if (!config.fullscreenPortalIconVisible(marker.kind())) continue;
-            final float screenX = (float) (width / 2.0 + (marker.anchorX() + 0.5 - centerX) * pxPerBlock);
-            final float screenY = (float) (height / 2.0 + (marker.anchorZ() + 0.5 - centerZ) * pxPerBlock);
-            if (screenX < -16 || screenX > width + 16 || screenY < -16 || screenY > height + 16) {
+            final float screenX = (float) (frame.viewportWidth() / 2.0 + (marker.anchorX() + 0.5 - frame.centerX()) * pxPerBlock);
+            final float screenY = (float) (frame.viewportHeight() / 2.0 + (marker.anchorZ() + 0.5 - frame.centerZ()) * pxPerBlock);
+            if (screenX < -16 || screenX > frame.viewportWidth() + 16
+                || screenY < -16 || screenY > frame.viewportHeight() + 16) {
                 continue;
             }
             final double hoverDistance = Math.hypot(mouseX - screenX, mouseY - screenY);
@@ -3210,9 +3308,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         for (final PortalMarker marker : markers) {
             if (!config.fullscreenPortalIconVisible(marker.kind())) continue;
-            final float screenX = (float) (width / 2.0 + (marker.anchorX() + 0.5 - centerX) * pxPerBlock);
-            final float screenY = (float) (height / 2.0 + (marker.anchorZ() + 0.5 - centerZ) * pxPerBlock);
-            if (screenX < -16 || screenX > width + 16 || screenY < -16 || screenY > height + 16) {
+            final float screenX = (float) (frame.viewportWidth() / 2.0 + (marker.anchorX() + 0.5 - frame.centerX()) * pxPerBlock);
+            final float screenY = (float) (frame.viewportHeight() / 2.0 + (marker.anchorZ() + 0.5 - frame.centerZ()) * pxPerBlock);
+            if (screenX < -16 || screenX > frame.viewportWidth() + 16
+                || screenY < -16 || screenY > frame.viewportHeight() + 16) {
                 continue;
             }
             final boolean isHovered = marker.equals(hovered);
@@ -3248,12 +3347,17 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      * tinted to {@link ConfluxConfig#fullmapChunkGridOpacity}, and skipped once a chunk would
      * render under {@link #MIN_CHUNK_GRID_SPACING_PX} wide, to avoid moire noise when zoomed far out.
      */
-    private void drawChunkGrid(final MatrixStack matrices, final int mouseX, final int mouseY) {
+    private void drawChunkGrid(
+        final MatrixStack matrices,
+        final int mouseX,
+        final int mouseY,
+        final MapFrameContext frame
+    ) {
         if (!config.fullmapChunkGrid && !regionSelectDragging) {
             return;
         }
         final int chunkGridColor = Argb.withAlphaPercent(0x000000, config.fullmapChunkGridOpacity);
-        final double pxPerBlock = 1.0 / scale;
+        final double pxPerBlock = 1.0 / frame.scale();
         final double chunkSpacingPx = 16.0 * pxPerBlock;
         if (!regionSelectDragging && chunkSpacingPx < MIN_CHUNK_GRID_SPACING_PX) {
             return;
@@ -3262,32 +3366,45 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
         // Floor/ceil-then-blockToChunk (arithmetic shift) keeps lines exact on chunk borders
         // for negative world coordinates too.
-        final int firstChunkX = TileMath.blockToChunk((int) Math.floor(centerX - width / 2.0 * scale));
-        final int lastChunkX = TileMath.blockToChunk((int) Math.ceil(centerX + width / 2.0 * scale));
+        final int firstChunkX = TileMath.blockToChunk(
+            (int) Math.floor(frame.centerX() - frame.viewportWidth() / 2.0 * frame.scale())
+        );
+        final int lastChunkX = TileMath.blockToChunk(
+            (int) Math.ceil(frame.centerX() + frame.viewportWidth() / 2.0 * frame.scale())
+        );
         for (int cx = Math.floorDiv(firstChunkX, stride) * stride; cx <= lastChunkX + 1; cx += stride) {
-            final float screenX = (float) (width / 2.0 + (cx * 16.0 - centerX) * pxPerBlock);
-            GuiShapes.fillRect(matrices, screenX, 0f, 1f, height, chunkGridColor);
+            final float screenX = (float) (frame.viewportWidth() / 2.0 + (cx * 16.0 - frame.centerX()) * pxPerBlock);
+            GuiShapes.fillRect(matrices, screenX, 0f, 1f, frame.viewportHeight(), chunkGridColor);
         }
-        final int firstChunkZ = TileMath.blockToChunk((int) Math.floor(centerZ - height / 2.0 * scale));
-        final int lastChunkZ = TileMath.blockToChunk((int) Math.ceil(centerZ + height / 2.0 * scale));
+        final int firstChunkZ = TileMath.blockToChunk(
+            (int) Math.floor(frame.centerZ() - frame.viewportHeight() / 2.0 * frame.scale())
+        );
+        final int lastChunkZ = TileMath.blockToChunk(
+            (int) Math.ceil(frame.centerZ() + frame.viewportHeight() / 2.0 * frame.scale())
+        );
         for (int cz = Math.floorDiv(firstChunkZ, stride) * stride; cz <= lastChunkZ + 1; cz += stride) {
-            final float screenY = (float) (height / 2.0 + (cz * 16.0 - centerZ) * pxPerBlock);
-            GuiShapes.fillRect(matrices, 0f, screenY, width, 1f, chunkGridColor);
+            final float screenY = (float) (frame.viewportHeight() / 2.0 + (cz * 16.0 - frame.centerZ()) * pxPerBlock);
+            GuiShapes.fillRect(matrices, 0f, screenY, frame.viewportWidth(), 1f, chunkGridColor);
         }
 
         if (chunkSpacingPx >= MIN_CHUNK_GRID_SPACING_PX) {
-            drawHoveredChunkHighlight(matrices, mouseX, mouseY, pxPerBlock);
+            drawHoveredChunkHighlight(matrices, mouseX, mouseY, pxPerBlock, frame);
         }
     }
 
     /** Fills the 16x16-block chunk under the cursor and outlines it, layered on top of the grid lines drawn just above. */
-    private void drawHoveredChunkHighlight(final MatrixStack matrices, final int mouseX, final int mouseY, final double pxPerBlock) {
-        final double hoverWorldX = centerX + (mouseX - width / 2.0) * scale;
-        final double hoverWorldZ = centerZ + (mouseY - height / 2.0) * scale;
-        final int chunkX = TileMath.blockToChunk((int) Math.floor(hoverWorldX));
-        final int chunkZ = TileMath.blockToChunk((int) Math.floor(hoverWorldZ));
-        final float screenX = (float) (width / 2.0 + (chunkX * 16.0 - centerX) * pxPerBlock);
-        final float screenY = (float) (height / 2.0 + (chunkZ * 16.0 - centerZ) * pxPerBlock);
+    private void drawHoveredChunkHighlight(
+        final MatrixStack matrices,
+        final int mouseX,
+        final int mouseY,
+        final double pxPerBlock,
+        final MapFrameContext frame
+    ) {
+        final MapProjection.WorldPoint hover = frame.cursorWorld(mouseX, mouseY);
+        final int chunkX = TileMath.blockToChunk((int) Math.floor(hover.x()));
+        final int chunkZ = TileMath.blockToChunk((int) Math.floor(hover.z()));
+        final float screenX = (float) (frame.viewportWidth() / 2.0 + (chunkX * 16.0 - frame.centerX()) * pxPerBlock);
+        final float screenY = (float) (frame.viewportHeight() / 2.0 + (chunkZ * 16.0 - frame.centerZ()) * pxPerBlock);
         final float sizePx = (float) (16.0 * pxPerBlock);
 
         GuiShapes.fillRect(matrices, screenX, screenY, sizePx, sizePx, CHUNK_HIGHLIGHT_FILL);
@@ -3300,7 +3417,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     /** Draws a translucent marker at the detached camera's world position. */
     private void drawCameraMarker(
         final MatrixStack matrices,
-        final Optional<PlayerView> viewpoint
+        final Optional<PlayerView> viewpoint,
+        final MapFrameContext frame
     ) {
         if (!viewingLiveSession() || !gameBridge.isCameraDetached()) {
             return;
@@ -3308,10 +3426,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (viewpoint.isEmpty()) {
             return;
         }
-        final PlayerView camera = viewpoint.get();
-        final double pxPerBlock = 1.0 / scale;
-        final float screenX = (float) (width / 2.0 + (camera.x() - centerX) * pxPerBlock);
-        final float screenY = (float) (height / 2.0 + (camera.z() - centerZ) * pxPerBlock);
+        final PlayerView viewpointPlayer = viewpoint.get();
+        final double pxPerBlock = 1.0 / frame.scale();
+        final float screenX = (float) (frame.viewportWidth() / 2.0 + (viewpointPlayer.x() - frame.centerX()) * pxPerBlock);
+        final float screenY = (float) (frame.viewportHeight() / 2.0 + (viewpointPlayer.z() - frame.centerZ()) * pxPerBlock);
         PlayerMarkerRenderer.draw(
             this.client,
             matrices,
@@ -3319,14 +3437,18 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             config.playerMarkerStyle,
             screenX,
             screenY,
-            camera.yawDegrees() + 180f,
+            viewpointPlayer.yawDegrees() + 180f,
             PLAYER_MARKER_COLOR,
             0.5f
         );
     }
 
     /** Always north-locked, so only the arrow itself rotates with the player's facing (mirrors {@code MinimapHudRenderer}'s north-locked mode). */
-    private void drawPlayerMarker(final MatrixStack matrices, final float tickDelta) {
+    private void drawPlayerMarker(
+        final MatrixStack matrices,
+        final float tickDelta,
+        final MapFrameContext frame
+    ) {
         if (!viewingLiveSession()) {
             return;
         }
@@ -3335,9 +3457,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         final PlayerView player = playerView.get();
-        final double pxPerBlock = 1.0 / scale;
-        final float screenX = (float) (width / 2.0 + (player.x() - centerX) * pxPerBlock);
-        final float screenY = (float) (height / 2.0 + (player.z() - centerZ) * pxPerBlock);
+        final double pxPerBlock = 1.0 / frame.scale();
+        final float screenX = (float) (frame.viewportWidth() / 2.0 + (player.x() - frame.centerX()) * pxPerBlock);
+        final float screenY = (float) (frame.viewportHeight() / 2.0 + (player.z() - frame.centerZ()) * pxPerBlock);
         PlayerMarkerRenderer.draw(
             this.client,
             matrices,
@@ -3363,19 +3485,20 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final GuiDraw draw,
         final int mouseX,
         final int mouseY,
-        final Optional<PlayerView> playerView
+        final Optional<PlayerView> playerView,
+        final MapFrameContext frame
     ) {
-        final DimensionId currentDimension = viewSession().dimension();
+        final DimensionId currentDimension = frame.viewSession().dimension();
         final float markerHalfSize = config.waypointMapIconSize * 0.5f;
         final double hoverRadius = Math.max(HOVER_RADIUS_PX, markerHalfSize + 1.5);
-        final double pxPerBlock = 1.0 / scale;
+        final double pxPerBlock = 1.0 / frame.scale();
         final List<ScreenMarker> markers = new ArrayList<>();
         final List<WaypointRenderEntry> waypoints = waypointsForRender(currentDimension);
         for (final WaypointRenderEntry waypoint : waypoints) {
-            final float screenX = (float) (width / 2.0 + (waypoint.x() - centerX) * pxPerBlock);
-            final float screenY = (float) (height / 2.0 + (waypoint.z() - centerZ) * pxPerBlock);
-            if (screenX < -markerHalfSize || screenX > width + markerHalfSize
-                || screenY < -markerHalfSize || screenY > height + markerHalfSize) {
+            final float screenX = (float) (frame.viewportWidth() / 2.0 + (waypoint.x() - frame.centerX()) * pxPerBlock);
+            final float screenY = (float) (frame.viewportHeight() / 2.0 + (waypoint.z() - frame.centerZ()) * pxPerBlock);
+            if (screenX < -markerHalfSize || screenX > frame.viewportWidth() + markerHalfSize
+                || screenY < -markerHalfSize || screenY > frame.viewportHeight() + markerHalfSize) {
                 continue;
             }
             markers.add(new ScreenMarker(waypoint, screenX, screenY));
@@ -3423,7 +3546,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
             waypointPhotoOverlay.draw(draw, this, mapPhotoMarkers, this.textRenderer, waypoint,
                 marker.screenX(), marker.screenY(), mouseX, mouseY);
-            if (scale <= NAME_LABEL_MAX_SCALE || isHovered) {
+            if (frame.scale() <= NAME_LABEL_MAX_SCALE || isHovered) {
                 final float labelX = marker.screenX() + markerHalfSize + 2;
                 final float labelY = marker.screenY() - 4;
                 final float labelRight = labelX + this.textRenderer.getWidth(waypoint.name());
@@ -3532,20 +3655,20 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      * label threshold as {@link #drawWaypoints}, but no hover/selection state - external
      * markers are informational, not navigation targets.
      */
-    private void drawCustomMarkers(final GuiDraw draw) {
+    private void drawCustomMarkers(final GuiDraw draw, final MapFrameContext frame) {
         final List<WaypointRenderEntry> entries = customMarkers.renderEntries(
-            viewSession().dimension(), false
+            frame.viewSession().dimension(), false
         );
         if (entries.isEmpty()) {
             return;
         }
         final float markerHalfSize = config.waypointMapIconSize * 0.5f;
-        final double pxPerBlock = 1.0 / scale;
+        final double pxPerBlock = 1.0 / frame.scale();
         for (final WaypointRenderEntry marker : entries) {
-            final float screenX = (float) (width / 2.0 + (marker.x() - centerX) * pxPerBlock);
-            final float screenY = (float) (height / 2.0 + (marker.z() - centerZ) * pxPerBlock);
-            if (screenX < -markerHalfSize || screenX > width + markerHalfSize
-                || screenY < -markerHalfSize || screenY > height + markerHalfSize) {
+            final float screenX = (float) (frame.viewportWidth() / 2.0 + (marker.x() - frame.centerX()) * pxPerBlock);
+            final float screenY = (float) (frame.viewportHeight() / 2.0 + (marker.z() - frame.centerZ()) * pxPerBlock);
+            if (screenX < -markerHalfSize || screenX > frame.viewportWidth() + markerHalfSize
+                || screenY < -markerHalfSize || screenY > frame.viewportHeight() + markerHalfSize) {
                 continue;
             }
             if (!mapOverlayIntersectsUi(
@@ -3557,7 +3680,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     markerHalfSize, 1f, false, WaypointVerticalRelation.NONE
                 );
             }
-            if (scale <= NAME_LABEL_MAX_SCALE) {
+            if (frame.scale() <= NAME_LABEL_MAX_SCALE) {
                 final String label = marker.name();
                 final float labelX = screenX + markerHalfSize + 2;
                 final float labelY = screenY - 4;
@@ -3613,11 +3736,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     int centerBlockX() {
-        return (int) Math.floor(centerX);
+        return (int) Math.floor(camera.centerX());
     }
 
     int centerBlockZ() {
-        return (int) Math.floor(centerZ);
+        return (int) Math.floor(camera.centerZ());
     }
 
     SearchCenter searchCenter() {
@@ -3627,15 +3750,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     void focusStructure(final StructureIndex.Marker marker) {
-        centerX = marker.blockX();
-        centerZ = marker.blockZ();
-        scale = config.clampFullscreenMapScale(Math.min(scale, DEFAULT_SCALE));
+        camera.setCenter(marker.blockX(), marker.blockZ());
+        camera.setScale(config.clampFullscreenMapScale(Math.min(camera.scale(), DEFAULT_SCALE)));
     }
 
     void focusBiome(final BiomeCandidateSearch.Candidate candidate) {
-        centerX = candidate.blockX();
-        centerZ = candidate.blockZ();
-        scale = config.clampFullscreenMapScale(Math.min(scale, DEFAULT_SCALE));
+        camera.setCenter(candidate.blockX(), candidate.blockZ());
+        camera.setScale(config.clampFullscreenMapScale(Math.min(camera.scale(), DEFAULT_SCALE)));
     }
 
     void createWaypointForStructure(
@@ -3701,6 +3822,114 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     static int candidateWaypointY(final OptionalInt surfaceY, final OptionalInt playerY) {
         return surfaceY.orElseGet(() -> playerY.orElse(DEFAULT_CANDIDATE_WAYPOINT_Y));
+    }
+
+    private final class Host implements MapScreenHost {
+        @Override
+        public FullscreenMapScreen screen() {
+            return FullscreenMapScreen.this;
+        }
+
+        @Override
+        public MapFrameContext currentFrameContext() {
+            return FullscreenMapScreen.this.currentFrameContext();
+        }
+
+        @Override
+        public int currentLod() {
+            return FullscreenMapScreen.this.currentLod();
+        }
+
+        @Override
+        public TextRenderer font() {
+            return FullscreenMapScreen.this.font();
+        }
+
+        @Override
+        public ConfluxConfig config() {
+            return FullscreenMapScreen.this.config;
+        }
+
+        @Override
+        public DaylightModel daylightModel() {
+            return FullscreenMapScreen.this.daylightModel;
+        }
+
+        @Override
+        public PredictionTileService predictionTiles() {
+            return FullscreenMapScreen.this.predictionTiles;
+        }
+
+        @Override
+        public ChunkLoadStateClient chunkLoadStates() {
+            return FullscreenMapScreen.this.chunkLoadStates;
+        }
+
+        @Override
+        public boolean loadStateLevelsShown() {
+            return loadStateOverlay.showLevels(currentFrameContext(), config, chunkLoadStates);
+        }
+
+        @Override
+        public <T extends ClickableWidget> T addWidget(final T widget) {
+            return FullscreenMapScreen.this.addWidget(widget);
+        }
+
+        @Override
+        public void clearMapWidgets() {
+            FullscreenMapScreen.this.clearMapWidgets();
+        }
+
+        @Override
+        public void openChildScreen(final Screen child) {
+            FullscreenMapScreen.this.openChildScreen(child);
+        }
+
+        @Override
+        public void rebuildToolbar() {
+            rebuildWaypointControls();
+        }
+
+        @Override
+        public void clearMapPointerPress() {
+            mapPointerPress = false;
+        }
+
+        @Override
+        public void cancelAnnotationPointer() {
+            annotations.cancelPointer();
+        }
+    }
+
+    private final class TargetAccess implements MapTargetAccess {
+        @Override
+        public MapWorld currentMapWorld() {
+            return viewMapWorlds().current();
+        }
+
+        @Override
+        public AnnotationStore annotationStore() {
+            return viewAnnotationStore();
+        }
+
+        @Override
+        public boolean predictionActive(
+            final MapLayer layer,
+            final SessionGuard.Session session,
+            final boolean biomeMode
+        ) {
+            return FullscreenMapScreen.this.predictionActive(layer, session, biomeMode);
+        }
+
+        @Override
+        public boolean viewingLiveWorld() {
+            return FullscreenMapScreen.this.viewingLiveWorld();
+        }
+
+        @Override
+        public boolean viewingLiveSession() {
+            return FullscreenMapScreen.this.viewingLiveSession();
+        }
     }
 
     private record InitialFocus(DimensionId dimension, double x, double z) {

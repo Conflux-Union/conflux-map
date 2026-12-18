@@ -1,8 +1,11 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
+import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig.LoadedRangeStyle;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.oblique.MapProjection;
+import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.core.util.TileViewport;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
@@ -12,48 +15,61 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 
-/** Highlights provenance from the map's own captured and synchronized terrain. */
+/**
+ * Highlights provenance from the map's own captured and synchronized terrain.
+ * Holds only cached coverage; every draw/refresh takes the frame and the services it needs,
+ * so it never reaches back into a {@link FullscreenMapScreen}.
+ */
 final class MapLoadedRangeOverlay {
     private static final int DASH_LENGTH = 4;
     private static final int DASH_PERIOD = 7;
     private static final int WHITE = 0xFFFFFFFF;
 
-    private final FullscreenMapScreen map;
     private ChunkLoadCoverage coverage;
     private List<ChunkLoadCoverage.Edge> edges;
 
-    MapLoadedRangeOverlay(final FullscreenMapScreen map) {
-        this.map = map;
-    }
-
-    void refresh() {
-        if (!map.config.fullscreenLoadedRangeVisible) {
+    void refresh(
+        final MapFrameContext frame,
+        final ConfluxConfig config,
+        final PredictionTileService predictionTiles
+    ) {
+        if (!config.fullscreenLoadedRangeVisible) {
             clear();
             return;
         }
-        refresh(window());
+        refresh(window(frame), frame, predictionTiles);
     }
 
-    private ChunkLoadCoverage.Window window() {
-        return ChunkLoadCoverage.Window.covering(map.centerX, map.centerZ, map.width, map.height, map.scale);
+    private static ChunkLoadCoverage.Window window(final MapFrameContext frame) {
+        return ChunkLoadCoverage.Window.covering(
+            frame.centerX(), frame.centerZ(), frame.viewportWidth(), frame.viewportHeight(), frame.scale()
+        );
     }
 
-    private void refresh(final ChunkLoadCoverage.Window window) {
+    private void refresh(
+        final ChunkLoadCoverage.Window window,
+        final MapFrameContext frame,
+        final PredictionTileService predictionTiles
+    ) {
         final var next = new ChunkLoadCoverage(window);
-        final var world = map.viewMapWorlds().current();
-        final MapLayer layer = map.viewLayer();
-        final var session = map.viewSession();
+        final var target = frame.targetAccess();
+        final var world = target.currentMapWorld();
+        final MapLayer layer = frame.viewLayer();
+        final var session = frame.viewSession();
         if (world != null && world.session().world().equals(session.world())
             && world.session().dimension().equals(session.dimension())) {
             world.store(layer).allRegions().forEach(next::addRegion);
         }
-        if (map.predictionActive(layer, session, false)) {
-            final int lod = map.currentLod();
-            final TileViewport tiles = TileViewport.covering(map.centerX, map.centerZ, map.width, map.height, map.scale, lod);
+        if (target.predictionActive(layer, session, false)) {
+            final int lod = frame.lod();
+            final TileViewport tiles = TileViewport.covering(
+                frame.centerX(), frame.centerZ(), frame.viewportWidth(), frame.viewportHeight(),
+                frame.scale(), lod
+            );
             for (int z = tiles.minTileZ(); z <= tiles.maxTileZ(); z++) {
                 for (int x = tiles.minTileX(); x <= tiles.maxTileX(); x++) {
                     final var key = new TileKey(session.world(), session.dimension(), layer.cacheId(), lod, x, z);
-                    final byte[] received = map.predictionTiles.synchronizedCoverage(key);
+                    final byte[] received = predictionTiles.synchronizedCoverage(key);
                     if (received != null) addSynchronized(next, key, BitSet.valueOf(received));
                 }
             }
@@ -84,19 +100,29 @@ final class MapLoadedRangeOverlay {
         edges = null;
     }
 
-    void draw(final MatrixStack matrices) {
-        if (!map.config.fullscreenLoadedRangeVisible) return;
-        final var window = window();
-        if (coverage == null || !window.equals(coverage.window())) refresh(window);
+    void draw(
+        final MatrixStack matrices,
+        final MapFrameContext frame,
+        final ConfluxConfig config,
+        final PredictionTileService predictionTiles
+    ) {
+        if (!config.fullscreenLoadedRangeVisible) return;
+        final var window = window(frame);
+        if (coverage == null || !window.equals(coverage.window())) {
+            refresh(window, frame, predictionTiles);
+        }
+        final MapProjection projection = frame.projection();
         final Projection view = new Projection(
-            map.width / 2.0 - map.centerX / map.scale,
-            map.height / 2.0 - map.centerZ / map.scale,
-            16.0 * window.stride() / map.scale, map.width, map.height
+            projection.screenCenterX() - projection.centerX() * projection.pxPerUnit(),
+            projection.screenCenterY() - projection.centerZ() * projection.pxPerUnit(),
+            16.0 * window.stride() / frame.scale(),
+            frame.viewportWidth(),
+            frame.viewportHeight()
         );
         final List<ColoredRect> rects = new ArrayList<>();
-        final int alpha = Math.round(255.0f * (100 - map.config.fullscreenUnloadedBrightnessPercent) / 100);
+        final int alpha = Math.round(255.0f * (100 - config.fullscreenUnloadedBrightnessPercent) / 100);
         if (alpha > 0) appendDimmed(rects, view, alpha << 24);
-        if (map.config.fullscreenLoadedRangeStyle == LoadedRangeStyle.DASHED) {
+        if (config.fullscreenLoadedRangeStyle == LoadedRangeStyle.DASHED) {
             if (edges == null) edges = coverage.outline();
             appendOutlines(rects, view, window);
         }
