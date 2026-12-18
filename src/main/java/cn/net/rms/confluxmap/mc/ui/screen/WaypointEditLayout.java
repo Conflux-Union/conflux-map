@@ -3,11 +3,11 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 /**
  * Pure row geometry for the waypoint edit form, kept free of Minecraft types
  * so the spacing invariants are unit-testable. The form is a stack of labeled
- * control rows (name, coordinates, an optional set/group cycler, the color
- * swatch grid, an options row, and an optional marker row) that must clear a
- * footer pinned at {@code height - 32}.
+ * control rows (name, coordinates, the set/group cycler, the color swatch
+ * grid, an options row, and a marker row) that must clear a footer pinned at
+ * {@code height - 32}.
  *
- * <p>The row gap is a single value derived from the GUI height. The full form
+ * <p>The row gap is a single value derived from the GUI height. The form
  * holds 165px of controls and captions plus five row gaps, so at the 320x240
  * minimum the uniform gap bottoms out at 1px; from 285px up it reaches 8px,
  * and it caps at 12px. Every height gets the same overlap-free rhythm instead
@@ -112,24 +112,15 @@ final class WaypointEditLayout {
 
     static DetailsRows detailsRows(int screenHeight, boolean images) {
         int bottom = footerY(screenHeight) - STATUS_FOOTER_OFFSET;
-        Rows base = rows(screenHeight - 2 * (FIELD_HEIGHT + ATTACHMENT_GAP) - STATUS_FOOTER_OFFSET, true, images);
+        Rows base = rows(screenHeight - 2 * (FIELD_HEIGHT + ATTACHMENT_GAP) - STATUS_FOOTER_OFFSET, images);
         int note = (images ? base.imageY() : base.markerY()) + FIELD_HEIGHT + ATTACHMENT_GAP;
         int products = note + FIELD_HEIGHT + ATTACHMENT_GAP;
         int top = base.titleY() + LABEL_HEIGHT + 2;
         return new DetailsRows(base, note, products, top, bottom, Math.max(0, products + FIELD_HEIGHT - bottom));
     }
 
-    /**
-     * @param fullForm false for the chat target, which drops the set/group
-     *     cycler and the marker row; the remaining rows tighten instead of
-     *     leaving holes at the dropped positions.
-     */
-    static Rows rows(final int screenHeight, final boolean fullForm) {
-        return rows(screenHeight, fullForm, false);
-    }
-
-    static Rows rows(final int screenHeight, final boolean fullForm, final boolean images) {
-        final int labeledRows = fullForm ? 5 : 3;
+    static Rows rows(final int screenHeight, final boolean images) {
+        final int labeledRows = 5;
         final int blockHeight = labeledRows * LABELED_ROW_HEIGHT + FIELD_HEIGHT;
         final int gapCount = labeledRows;
         final int available =
@@ -146,13 +137,8 @@ final class WaypointEditLayout {
         y += LABELED_ROW_HEIGHT + gap;
         final int coordsY = y;
         y += LABELED_ROW_HEIGHT + gap;
-        // The chat form never shows the group or marker rows. Their widgets are
-        // parked in the next slot and stay invisible (visibility also gates
-        // interaction), so the visible rows close up over the dropped ones.
         final int groupY = y;
-        if (fullForm) {
-            y += LABELED_ROW_HEIGHT + gap;
-        }
+        y += LABELED_ROW_HEIGHT + gap;
         final int swatchesY = y;
         // The options row carries no caption, so it follows the grid at the plain row gap.
         y += FIELD_HEIGHT + gap;
@@ -161,7 +147,7 @@ final class WaypointEditLayout {
         y += LABEL_HEIGHT + LABEL_CONTROL_GAP;
         final int markerY = y;
         final int imageY = images ? markerY + FIELD_HEIGHT + Math.max(3, gap) : -1;
-        final int contentBottom = images ? imageY + FIELD_HEIGHT : fullForm ? markerY + FIELD_HEIGHT : optionsY + FIELD_HEIGHT;
+        final int contentBottom = images ? imageY + FIELD_HEIGHT : markerY + FIELD_HEIGHT;
         // At the 240px floor the form consumes the reserved status slot; the line
         // then follows the last row and may touch the footer top edge instead of
         // hiding behind widgets, which is where the old pre-widget draw put it.
@@ -198,13 +184,11 @@ final class WaypointEditLayout {
     }
 
     /**
-     * Options row width: the custom color button, and on the full form the
-     * cross-dimension toggle with its Y override field. Both dimension controls
-     * occupy fixed slots so flipping the toggle never reflows the form.
+     * Options row width: the custom color button plus the cross-dimension
+     * toggle with its Y override field. Both dimension controls occupy fixed
+     * slots so flipping the toggle never reflows the form.
      */
-    static int optionsRowWidth(final boolean fullForm) {
-        return fullForm
-            ? CUSTOM_COLOR_WIDTH + OPTION_GAP + CROSS_DIMENSION_WIDTH + OPTION_GAP + CROSS_DIMENSION_Y_WIDTH
-            : CUSTOM_COLOR_WIDTH;
+    static int optionsRowWidth() {
+        return CUSTOM_COLOR_WIDTH + OPTION_GAP + CROSS_DIMENSION_WIDTH + OPTION_GAP + CROSS_DIMENSION_Y_WIDTH;
     }
 }

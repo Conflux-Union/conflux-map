@@ -8,7 +8,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 final class WaypointEditLayoutTest {
-    /** The narrowest supported GUI size; the full form bottoms out its rhythm here. */
+    /** The narrowest supported GUI size; the form bottoms out its rhythm here. */
     private static final int MIN_GUI_HEIGHT = 240;
     private static final int MAX_GUI_HEIGHT = 480;
 
@@ -28,8 +28,8 @@ final class WaypointEditLayoutTest {
     }
 
     @Test
-    void fullFormAtMinimumSizeStaysSeparateAndClearsTheFooter() {
-        final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(MIN_GUI_HEIGHT, true);
+    void formAtMinimumSizeStaysSeparateAndClearsTheFooter() {
+        final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(MIN_GUI_HEIGHT, false);
 
         assertEquals(1, rows.gap());
         assertEquals(34, rows.nameFieldY());
@@ -44,8 +44,8 @@ final class WaypointEditLayoutTest {
     }
 
     @Test
-    void fullFormAtComfortableSizeSpreadsToACappedRhythm() {
-        final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(300, true);
+    void formAtComfortableSizeSpreadsToACappedRhythm() {
+        final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(300, false);
 
         assertEquals(11, rows.gap());
         assertEquals(34, rows.nameFieldY());
@@ -58,39 +58,25 @@ final class WaypointEditLayoutTest {
     }
 
     @Test
-    void chatFormTightensOverTheDroppedRowsInsteadOfKeepingHoles() {
-        final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(MIN_GUI_HEIGHT, false);
-
-        assertEquals(12, rows.gap());
-        assertEquals(34, rows.nameFieldY());
-        assertEquals(76, rows.coordsY());
-        assertEquals(118, rows.swatchesY());
-        assertEquals(150, rows.optionsY());
-        assertEquals(196, rows.statusY());
-    }
-
-    @Test
     void everySupportedHeightKeepsVisibleRowsApartAndInsideTheFooterClearance() {
         for (int height = MIN_GUI_HEIGHT; height <= MAX_GUI_HEIGHT; height++) {
-            for (final boolean fullForm : new boolean[] {true, false}) {
-                final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(height, fullForm);
-                final List<int[]> spans = visibleSpans(rows, fullForm);
-                for (int i = 1; i < spans.size(); i++) {
-                    assertTrue(spans.get(i)[0] > spans.get(i - 1)[1],
-                        "elements touch or overlap at height " + height + ", fullForm " + fullForm);
-                }
-                final int contentBottom = spans.get(spans.size() - 1)[1];
-                final int footerTop = WaypointEditLayout.footerY(height);
-                assertTrue(contentBottom <= footerTop - WaypointEditLayout.FOOTER_CLEARANCE,
-                    "footer clearance broken at height " + height + ", fullForm " + fullForm);
-                assertTrue(rows.statusY() >= contentBottom + WaypointEditLayout.STATUS_GAP,
-                    "status line covers the form at height " + height + ", fullForm " + fullForm);
-                // Below 242 the form consumes the reserved slot; the line then crowds
-                // the footer edge by at most two pixels instead of the form itself.
-                if (height >= 242) {
-                    assertTrue(rows.statusY() + WaypointEditLayout.LABEL_HEIGHT <= footerTop,
-                        "status line covers the footer at height " + height + ", fullForm " + fullForm);
-                }
+            final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(height, false);
+            final List<int[]> spans = visibleSpans(rows);
+            for (int i = 1; i < spans.size(); i++) {
+                assertTrue(spans.get(i)[0] > spans.get(i - 1)[1],
+                    "elements touch or overlap at height " + height);
+            }
+            final int contentBottom = spans.get(spans.size() - 1)[1];
+            final int footerTop = WaypointEditLayout.footerY(height);
+            assertTrue(contentBottom <= footerTop - WaypointEditLayout.FOOTER_CLEARANCE,
+                "footer clearance broken at height " + height);
+            assertTrue(rows.statusY() >= contentBottom + WaypointEditLayout.STATUS_GAP,
+                "status line covers the form at height " + height);
+            // Below 242 the form consumes the reserved slot; the line then crowds
+            // the footer edge by at most two pixels instead of the form itself.
+            if (height >= 242) {
+                assertTrue(rows.statusY() + WaypointEditLayout.LABEL_HEIGHT <= footerTop,
+                    "status line covers the footer at height " + height);
             }
         }
     }
@@ -99,7 +85,7 @@ final class WaypointEditLayoutTest {
     void rowRhythmIsUniformAndGrowsWithTheAvailableHeight() {
         int previousGap = 0;
         for (int height = MIN_GUI_HEIGHT; height <= MAX_GUI_HEIGHT; height++) {
-            final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(height, true);
+            final WaypointEditLayout.Rows rows = WaypointEditLayout.rows(height, false);
             final int labeledPitch =
                 WaypointEditLayout.LABEL_HEIGHT + WaypointEditLayout.LABEL_CONTROL_GAP
                     + WaypointEditLayout.FIELD_HEIGHT + rows.gap();
@@ -116,21 +102,19 @@ final class WaypointEditLayoutTest {
             assertTrue(rows.gap() <= WaypointEditLayout.MAX_ROW_GAP);
             previousGap = rows.gap();
         }
-        assertEquals(8, WaypointEditLayout.rows(285, true).gap());
-        assertEquals(WaypointEditLayout.MAX_ROW_GAP, WaypointEditLayout.rows(305, true).gap());
+        assertEquals(8, WaypointEditLayout.rows(285, false).gap());
+        assertEquals(WaypointEditLayout.MAX_ROW_GAP, WaypointEditLayout.rows(305, false).gap());
     }
 
     @Test
     void centeredRowsStayInsideThe320pxMinimumWidth() {
         final int centerX = 160;
         assertEquals(228, WaypointEditLayout.swatchRowWidth(8));
-        assertEquals(228, WaypointEditLayout.optionsRowWidth(true));
-        assertEquals(68, WaypointEditLayout.optionsRowWidth(false));
+        assertEquals(228, WaypointEditLayout.optionsRowWidth());
         final int[] rowWidths = {
             WaypointEditLayout.FORM_WIDTH,
             WaypointEditLayout.swatchRowWidth(8),
-            WaypointEditLayout.optionsRowWidth(true),
-            WaypointEditLayout.optionsRowWidth(false)
+            WaypointEditLayout.optionsRowWidth()
         };
         for (final int rowWidth : rowWidths) {
             final int left = centerX - rowWidth / 2;
@@ -155,7 +139,7 @@ final class WaypointEditLayoutTest {
         assertEquals(w, WaypointEditLayout.COORD_WIDTH * 3 + WaypointEditLayout.COORD_GAP * 2,
             "coordinate triple");
         assertEquals(w, WaypointEditLayout.swatchRowWidth(8), "swatch grid");
-        assertEquals(w, WaypointEditLayout.optionsRowWidth(true), "options row");
+        assertEquals(w, WaypointEditLayout.optionsRowWidth(), "options row");
         assertEquals(w, WaypointEditLayout.MARKER_MODE_WIDTH + WaypointEditLayout.MARKER_GAP
                 + WaypointEditLayout.MARKER_CONTROL_WIDTH, "marker row");
         assertEquals(WaypointEditLayout.MARKER_CONTROL_WIDTH,
@@ -190,18 +174,14 @@ final class WaypointEditLayoutTest {
         assertTrue(small.form(small.maxScroll()).statusY() < WaypointEditLayout.footerY(240));
     }
 
-    private static List<int[]> visibleSpans(final WaypointEditLayout.Rows rows, final boolean fullForm) {
+    private static List<int[]> visibleSpans(final WaypointEditLayout.Rows rows) {
         final List<int[]> spans = new ArrayList<>();
         spans.add(new int[] {WaypointEditLayout.TITLE_Y, WaypointEditLayout.TITLE_Y + WaypointEditLayout.LABEL_HEIGHT});
-        final int[] controlTops = fullForm
-            ? new int[] {
-                rows.nameFieldY(), rows.coordsY(), rows.groupY(),
-                rows.swatchesY(), rows.optionsY(), rows.markerY()
-            }
-            : new int[] {rows.nameFieldY(), rows.coordsY(), rows.swatchesY(), rows.optionsY()};
-        final boolean[] labeled = fullForm
-            ? new boolean[] {true, true, true, true, false, true}
-            : new boolean[] {true, true, true, false};
+        final int[] controlTops = {
+            rows.nameFieldY(), rows.coordsY(), rows.groupY(),
+            rows.swatchesY(), rows.optionsY(), rows.markerY()
+        };
+        final boolean[] labeled = {true, true, true, true, false, true};
         for (int i = 0; i < controlTops.length; i++) {
             if (labeled[i]) {
                 spans.add(new int[] {
