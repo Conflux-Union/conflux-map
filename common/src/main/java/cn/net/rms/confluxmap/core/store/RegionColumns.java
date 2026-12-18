@@ -57,6 +57,33 @@ public final class RegionColumns {
         if (!source.overrides(existing)) {
             return false;
         }
+        return writeChunk(chunkLocalX, chunkLocalZ, chunkIndex, snapshot, source, existing);
+    }
+
+    /**
+     * Merges a chunk loaded from the on-disk region cache. Disk data only fills a lower-priority
+     * chunk; a same-priority chunk in memory wins regardless of revisions, which are game time
+     * and run backwards after a world rollback.
+     */
+    synchronized boolean putChunkFromDisk(final ChunkSnapshot snapshot, final SampleSource source) {
+        final int chunkLocalX = snapshot.chunkX & (CHUNKS - 1);
+        final int chunkLocalZ = snapshot.chunkZ & (CHUNKS - 1);
+        final int chunkIndex = chunkLocalZ * CHUNKS + chunkLocalX;
+        final SampleSource existing = SampleSource.byOrdinal(chunkSource[chunkIndex]);
+        if (source.priority() <= existing.priority()) {
+            return false;
+        }
+        return writeChunk(chunkLocalX, chunkLocalZ, chunkIndex, snapshot, source, existing);
+    }
+
+    private boolean writeChunk(
+        final int chunkLocalX,
+        final int chunkLocalZ,
+        final int chunkIndex,
+        final ChunkSnapshot snapshot,
+        final SampleSource source,
+        final SampleSource existing
+    ) {
         final int baseX = chunkLocalX * 16;
         final int baseZ = chunkLocalZ * 16;
         if (existing == source && chunkContentMatches(baseX, baseZ, snapshot)) {
