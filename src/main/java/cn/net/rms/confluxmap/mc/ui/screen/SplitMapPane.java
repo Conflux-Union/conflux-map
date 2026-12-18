@@ -42,7 +42,7 @@ final class SplitMapPane {
     private UUID menuPlayerId;
     private StructureIndex.Marker menuStructure;
     private FullscreenMapLocationMenu.Action pendingMenuAction;
-    private boolean menuDeletePending;
+    private final DeleteConfirmationGuard deleteConfirm = new DeleteConfirmationGuard();
     private List<FullscreenMapLocationMenu.ButtonSpec> menuSpecs = List.of();
     /** Reveal of the embedded location menu panel; host state survives widget rebuilds. */
     private final PopupReveal menuReveal = new PopupReveal();
@@ -203,16 +203,24 @@ final class SplitMapPane {
      * the widget list that dispatch iterates.
      */
     void consumePendingMenuAction(final ConfluxScreen host) {
+        consumePendingMenuAction(host, null);
+    }
+
+    private void consumePendingMenuAction(final ConfluxScreen host, final Integer triggerKeyCode) {
         final FullscreenMapLocationMenu.Action action = pendingMenuAction;
         pendingMenuAction = null;
         if (action == null) {
             return;
         }
-        if (action == FullscreenMapLocationMenu.Action.DELETE_WAYPOINT && !menuDeletePending) {
-            menuDeletePending = true;
-            host.rebuildForEmbeddedLocationMenu();
-            host.clearFocusForOpenMenu();
-            return;
+        if (action == FullscreenMapLocationMenu.Action.DELETE_WAYPOINT) {
+            final boolean wasPending = deleteConfirm.isPending();
+            if (!deleteConfirm.tryConfirm(triggerKeyCode)) {
+                if (!wasPending) {
+                    host.rebuildForEmbeddedLocationMenu();
+                    host.clearFocusForOpenMenu();
+                }
+                return;
+            }
         }
         final FullscreenMapLocationMenu.Target target = menuTarget;
         final WaypointRenderEntry waypoint = menuWaypoint;
@@ -227,6 +235,7 @@ final class SplitMapPane {
         if (!menuOpen()) {
             return;
         }
+        final boolean menuDeletePending = deleteConfirm.isPending();
         final List<FullscreenMapLocationMenu.ButtonSpec> specs = map.locationMenuButtonSpecs(
             menuTarget, menuWaypoint, menuPlayerId, menuDeletePending, menuStructure
         );
@@ -261,8 +270,12 @@ final class SplitMapPane {
             return false;
         }
         pendingMenuAction = action;
-        consumePendingMenuAction(host);
+        consumePendingMenuAction(host, keyCode);
         return true;
+    }
+
+    void menuHotkeyReleased(final int keyCode) {
+        deleteConfirm.onKeyReleased(keyCode);
     }
 
     /** Draws the digit hints for the open menu on top of its rendered buttons. */
@@ -286,7 +299,7 @@ final class SplitMapPane {
         menuPlayerId = capture.playerId();
         menuStructure = capture.structure();
         pendingMenuAction = null;
-        menuDeletePending = false;
+        deleteConfirm.reset();
         menuReveal.setOpen(true);
         menuHost = host;
         host.rebuildForEmbeddedLocationMenu();
@@ -301,7 +314,7 @@ final class SplitMapPane {
         menuPlayerId = null;
         menuStructure = null;
         pendingMenuAction = null;
-        menuDeletePending = false;
+        deleteConfirm.reset();
         menuSpecs = List.of();
         menuReveal.setOpen(false);
         host.rebuildForEmbeddedLocationMenu();

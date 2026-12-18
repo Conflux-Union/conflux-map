@@ -548,6 +548,18 @@ public abstract class ConfluxScreen extends Screen {
         //#endif
     }
 
+    @Override
+    //#if MC>=12109
+    //$$ public boolean keyReleased(final KeyInput input) {
+    //$$     embeddedMenuHotkeyReleased(input.key());
+    //$$     return super.keyReleased(input);
+    //#else
+    public boolean keyReleased(final int keyCode, final int scanCode, final int modifiers) {
+        embeddedMenuHotkeyReleased(keyCode);
+        return super.keyReleased(keyCode, scanCode, modifiers);
+    //#endif
+    }
+
     /**
      * While a close fade is pending, keyboard input is swallowed so a dying screen cannot
      * trigger actions — except the interrupt keys, which cut the fade short: a rapid
@@ -659,6 +671,10 @@ public abstract class ConfluxScreen extends Screen {
      */
     protected boolean embeddedMenuHotkeyPressed(final int keyCode) {
         return false;
+    }
+
+    /** Releases a held menu hotkey so two-step confirmations require a distinct second press. */
+    protected void embeddedMenuHotkeyReleased(final int keyCode) {
     }
 
     /**

@@ -70,7 +70,7 @@ final class MapLocationMenuController {
     private StructureIndex.Marker locationMenuStructure;
     private List<FullscreenMapLocationMenu.ButtonSpec> locationMenuSpecs = List.of();
     private FullscreenMapLocationMenu.Action pendingLocationAction;
-    private boolean locationMenuDeletePending;
+    private final DeleteConfirmationGuard deleteConfirm = new DeleteConfirmationGuard();
     /** Reveal of the menu panel; lives here so widget-list rebuilds cannot drop it. */
     private final PopupReveal reveal = new PopupReveal();
     /** Panel geometry kept across a dismiss so the close fade keeps drawing it. */
@@ -101,8 +101,21 @@ final class MapLocationMenuController {
             return false;
         }
         pendingLocationAction = action;
-        performPendingLocationAction();
+        performPendingLocationAction(keyCode);
         return true;
+    }
+
+    void hotkeyReleased(final int keyCode) {
+        deleteConfirm.onKeyReleased(keyCode);
+    }
+
+    void onFocusLost() {
+        if (deleteConfirm.isPending()) {
+            deleteConfirm.reset();
+            if (isOpen()) {
+                screen.rebuildWaypointControls();
+            }
+        }
     }
 
     boolean isOpen() {
@@ -116,7 +129,7 @@ final class MapLocationMenuController {
         locationMenuPlayerId = null;
         locationMenuStructure = null;
         pendingLocationAction = null;
-        locationMenuDeletePending = false;
+        deleteConfirm.reset();
         // A reset invalidates the panel's whole context, so it snaps instead of fading.
         reveal.finishNow();
         fadingMenuBounds = null;
@@ -171,7 +184,7 @@ final class MapLocationMenuController {
         void addLocationMenuButtons() {
         final List<FullscreenMapLocationMenu.ButtonSpec> specs = locationMenuButtonSpecs(
             locationMenuTarget, locationMenuWaypoint, locationMenuPlayerId,
-            locationMenuDeletePending, locationMenuStructure
+            deleteConfirm.isPending(), locationMenuStructure
         );
         locationMenuSpecs = specs;
         for (int index = 0; index < specs.size(); index++) {
@@ -380,7 +393,7 @@ final class MapLocationMenuController {
         locationMenuPlayerId = capture.playerId();
         locationMenuStructure = capture.structure();
         pendingLocationAction = null;
-        locationMenuDeletePending = false;
+        deleteConfirm.reset();
         reveal.setOpen(true);
         screen.mapPointerPress = false;
         screen.rebuildWaypointControls();
@@ -426,6 +439,10 @@ final class MapLocationMenuController {
         );
     }
     void performPendingLocationAction() {
+        performPendingLocationAction(null);
+    }
+
+    private void performPendingLocationAction(final Integer triggerKeyCode) {
         final FullscreenMapLocationMenu.Action action = pendingLocationAction;
         final FullscreenMapLocationMenu.Target target = locationMenuTarget;
         final WaypointRenderEntry waypoint = locationMenuWaypoint;
@@ -434,12 +451,15 @@ final class MapLocationMenuController {
         if (action == null || target == null) {
             return;
         }
-        if (action == FullscreenMapLocationMenu.Action.DELETE_WAYPOINT
-            && !locationMenuDeletePending) {
-            pendingLocationAction = null;
-            locationMenuDeletePending = true;
-            screen.rebuildWaypointControls();
-            return;
+        if (action == FullscreenMapLocationMenu.Action.DELETE_WAYPOINT) {
+            final boolean wasPending = deleteConfirm.isPending();
+            if (!deleteConfirm.tryConfirm(triggerKeyCode)) {
+                pendingLocationAction = null;
+                if (!wasPending) {
+                    screen.rebuildWaypointControls();
+                }
+                return;
+            }
         }
         dismissLocationMenu();
         runLocationAction(action, target, waypoint, playerId, structure, screen);
@@ -695,7 +715,7 @@ final class MapLocationMenuController {
         locationMenuStructure = null;
         locationMenuSpecs = List.of();
         pendingLocationAction = null;
-        locationMenuDeletePending = false;
+        deleteConfirm.reset();
         reveal.setOpen(false);
         screen.rebuildWaypointControls();
     }
