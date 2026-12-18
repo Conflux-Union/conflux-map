@@ -8,11 +8,17 @@ import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.waypoint.SiblingWaypoint;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
+import cn.net.rms.confluxmap.core.waypoint.WaypointIo;
 import cn.net.rms.confluxmap.core.waypoint.WaypointSet;
 import cn.net.rms.confluxmap.core.waypoint.WaypointStore;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class LocalWaypointListModelTest {
     private static final WorldIdentity WORLD = new WorldIdentity("singleplayer", "world");
@@ -173,6 +179,22 @@ class LocalWaypointListModelTest {
             "X", DimensionId.OVERWORLD, 0, 0, 0, 0xFFFFFFFF,
             Waypoint.Type.NORMAL, "", "", false, null, ""
         )));
+    }
+
+    @Test
+    void partiallyRecoveredStoreReportsSkippedRecordsInsteadOfNewerFormat(@TempDir final Path tempDir)
+        throws IOException {
+        final Path file = tempDir.resolve("waypoints.json");
+        Files.writeString(file, "{\"schemaVersion\":2,\"waypoints\":[null]}");
+        final WaypointStore recovered = new WaypointStore(WORLD,
+            WaypointIo.loadState(file, LogManager.getLogger(LocalWaypointListModelTest.class)));
+        final LocalWaypointListModel localModel = new LocalWaypointListModel(
+            () -> recovered, List::of, () -> false, (key, args) -> key
+        );
+
+        assertEquals("confluxmap.screen.waypoints.partially_recovered_action", localModel.canCreateWaypoint().reasonKey());
+        assertEquals(LocalWaypointListModel.writePermission(recovered), localModel.canCreateGroup());
+        assertEquals("confluxmap.screen.waypoints.local_unavailable", LocalWaypointListModel.writePermission(null).reasonKey());
     }
 
     @Test

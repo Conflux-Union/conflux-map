@@ -1160,9 +1160,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
 
     private WaypointListModel.Permission localWritePermission() {
         if (explicitLocalStore) {
-            return boundLocalStore != null && boundLocalStore.persistenceWritable()
-                ? WaypointListModel.Permission.allow()
-                : WaypointListModel.Permission.denied("confluxmap.screen.waypoints.read_only");
+            return LocalWaypointListModel.writePermission(boundLocalStore);
         }
         return editingRow == null
             ? localModel.canCreateWaypoint()

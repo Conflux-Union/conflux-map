@@ -233,7 +233,8 @@ class WaypointIoTest {
 
         assertEquals(1, loaded.waypoints().size());
         assertEquals("Kept", loaded.waypoints().get(0).name);
-        assertTrue(loaded.persistenceWritable());
+        assertFalse(loaded.persistenceWritable());
+        assertTrue(Files.isRegularFile(file));
     }
 
     @Test
@@ -285,8 +286,144 @@ class WaypointIoTest {
         WaypointIo.save(file, store.state(), LOGGER);
 
         assertFalse(loaded.persistenceWritable());
+        assertEquals(0, store.skippedRecordCount());
         assertEquals(futureJson, Files.readString(file));
         assertTrue(Files.notExists(file.resolveSibling("future.json.bad")));
+    }
+
+    @Test
+    void singleBadRecordDoesNotHideTheValidWaypointsAndCollections(@TempDir final Path tempDir)
+        throws IOException {
+        final List<String> badRecords = List.of(
+            "null",
+            "{\"x\":\"oops\"}",
+            "\"not an object\"",
+            "{\"id\":\"not-a-uuid\",\"name\":\"Bad\",\"dimensionId\":\"minecraft:overworld\","
+                + "\"x\":2.0,\"y\":60.0,\"z\":2.0}"
+        );
+        for (int i = 0; i < badRecords.size(); i++) {
+            final Path file = tempDir.resolve("partial-" + i + ".json");
+            final String document = partiallyRecoverableDocument(badRecords.get(i));
+            Files.writeString(file, document);
+
+            final WaypointStore.State loaded = WaypointIo.loadState(file, LOGGER);
+
+            assertEquals(List.of("A"), loaded.waypoints().stream()
+                .map(waypoint -> waypoint.name).toList(), badRecords.get(i));
+            assertEquals(
+                List.of(WaypointSet.DEFAULT, new WaypointSet("Trips", true), new WaypointSet("Travel")),
+                loaded.sets()
+            );
+            assertFalse(loaded.persistenceWritable(), "a partially read file must stay read-only");
+            assertTrue(loaded.skippedRecordCount() > 0);
+            assertEquals(document, Files.readString(file), "the original must be kept as is");
+            assertTrue(Files.notExists(file.resolveSibling(file.getFileName() + ".bad")));
+        }
+    }
+
+    @Test
+    void skippedCollectionRecordDoesNotHideTheWaypoints(@TempDir final Path tempDir) throws IOException {
+        final Path file = tempDir.resolve("partial-sets.json");
+        final String document = "{\n"
+            + "  \"schemaVersion\": 2,\n"
+            + "  \"sets\": [{\"name\": \"Trips\", \"collapsed\": true}, {\"name\": \"Other\", \"collapsed\": {}}],\n"
+            + "  \"waypoints\": [{\n"
+            + "    \"id\": \"00000000-0000-0000-0000-000000000001\",\n"
+            + "    \"name\": \"A\",\n"
+            + "    \"dimensionId\": \"minecraft:overworld\",\n"
+            + "    \"x\": 1.0, \"y\": 60.0, \"z\": 1.0\n"
+            + "  }]\n"
+            + "}\n";
+        Files.writeString(file, document);
+
+        final WaypointStore.State loaded = WaypointIo.loadState(file, LOGGER);
+
+        assertEquals(List.of("A"), loaded.waypoints().stream().map(waypoint -> waypoint.name).toList());
+        assertEquals(List.of(WaypointSet.DEFAULT, new WaypointSet("Trips", true)), loaded.sets());
+        assertFalse(loaded.persistenceWritable());
+        assertEquals(document, Files.readString(file));
+        assertTrue(Files.notExists(file.resolveSibling("partial-sets.json.bad")));
+    }
+
+    @Test
+    void gsonCoercedValuesLoadWithoutTurningTheFileReadOnly(@TempDir final Path tempDir) throws IOException {
+        final Path file = tempDir.resolve("coerced.json");
+        Files.writeString(file, "{\n"
+            + "  \"schemaVersion\": 2,\n"
+            + "  \"sets\": [{\"name\": \"Trips\", \"collapsed\": \"true\"}],\n"
+            + "  \"waypoints\": [{\n"
+            + "    \"id\": \"00000000-0000-0000-0000-000000000001\",\n"
+            + "    \"name\": \"Home\",\n"
+            + "    \"dimensionId\": \"minecraft:overworld\",\n"
+            + "    \"x\": \"1.5\", \"y\": 60.0, \"z\": 2.0,\n"
+            + "    \"visible\": \"true\"\n"
+            + "  }]\n"
+            + "}\n");
+
+        final WaypointStore.State loaded = WaypointIo.loadState(file, LOGGER);
+
+        assertEquals(1, loaded.waypoints().size());
+        assertEquals(1.5, loaded.waypoints().get(0).x);
+        assertTrue(loaded.waypoints().get(0).visible);
+        assertEquals(List.of(WaypointSet.DEFAULT, new WaypointSet("Trips", true)), loaded.sets());
+        assertTrue(loaded.persistenceWritable());
+        assertEquals(0, loaded.skippedRecordCount());
+    }
+
+    @Test
+    void partiallyRecoveredStateIsNeverSavedOverTheOriginal(@TempDir final Path tempDir) throws IOException {
+        final Path file = tempDir.resolve("partial-save.json");
+        final String document = partiallyRecoverableDocument("{\"x\":\"oops\"}");
+        Files.writeString(file, document);
+        final WaypointStore.State loaded = WaypointIo.loadState(file, LOGGER);
+        final WaypointStore store = new WaypointStore(
+            new WorldIdentity("server", "world"), loaded
+        );
+
+        store.add(Waypoint.create(
+            "Must not persist", DimensionId.OVERWORLD, 0.0, 64.0, 0.0,
+            0xFFFFFFFF, "", Waypoint.Type.NORMAL
+        ));
+        WaypointIo.save(file, store.state(), LOGGER);
+
+        assertEquals(document, Files.readString(file));
+        assertEquals(List.of("A"), WaypointIo.load(file, LOGGER).stream()
+            .map(waypoint -> waypoint.name).toList());
+    }
+
+    @Test
+    void structuralCorruptionOutsideTheRecordsIsStillQuarantined(@TempDir final Path tempDir)
+        throws IOException {
+        final List<String> corruptDocuments = List.of(
+            "{\"schemaVersion\":2,\"waypoints\":null}",
+            "{\"schemaVersion\":2,\"waypoints\":{\"id\":\"00000000-0000-0000-0000-000000000001\"}}",
+            "{\"schemaVersion\":2,\"waypoints\":[],\"sets\":{\"name\":\"Trips\"}}"
+        );
+        for (int i = 0; i < corruptDocuments.size(); i++) {
+            final Path file = tempDir.resolve("corrupt-" + i + ".json");
+            Files.writeString(file, corruptDocuments.get(i));
+
+            final WaypointStore.State loaded = WaypointIo.loadState(file, LOGGER);
+
+            assertTrue(loaded.persistenceWritable());
+            assertTrue(loaded.waypoints().isEmpty());
+            assertTrue(Files.notExists(file));
+            assertEquals(corruptDocuments.get(i), Files.readString(file.resolveSibling(file.getFileName() + ".bad")));
+        }
+    }
+
+    private static String partiallyRecoverableDocument(final String badRecord) {
+        return "{\n"
+            + "  \"schemaVersion\": 2,\n"
+            + "  \"sets\": [{\"name\": \"Trips\", \"collapsed\": true}],\n"
+            + "  \"waypoints\": [{\n"
+            + "    \"id\": \"00000000-0000-0000-0000-000000000001\",\n"
+            + "    \"name\": \"A\",\n"
+            + "    \"dimensionId\": \"minecraft:overworld\",\n"
+            + "    \"x\": 1.0, \"y\": 60.0, \"z\": 1.0,\n"
+            + "    \"group\": \"Travel\"\n"
+            + "  }, " + badRecord + "]\n"
+            + "}\n";
     }
 
     @Test

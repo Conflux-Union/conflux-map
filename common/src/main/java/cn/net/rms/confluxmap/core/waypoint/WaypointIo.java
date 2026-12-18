@@ -4,10 +4,11 @@ import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.util.AtomicFiles;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +25,8 @@ import org.apache.logging.log4j.Logger;
  * {@link cn.net.rms.confluxmap.core.config.ConfigIo}'s pattern: atomic
  * writes (tmp + move) and a corrupt file is quarantined as {@code *.bad}
  * rather than wedging the mod.
+ * A file whose header is valid but holds records this build cannot read loads the
+ * readable ones and stays read-only ({@link WaypointStore.State#skippedRecordCount()}).
  *
  * <p>Deliberately does not serialize {@link Waypoint} with Gson's default
  * reflective adapter - the on-disk shape is an explicit, independent DTO
@@ -91,26 +94,47 @@ public final class WaypointIo {
                 logger.warn("Waypoint file {} uses a future schema; local waypoints are read-only", file);
                 return new WaypointStore.State(List.of(), List.of(), false);
             }
-            final FileShape shape = GSON.fromJson(root, FileShape.class);
-            if (shape == null || shape.waypoints == null) {
-                throw new JsonParseException("empty waypoint file");
-            }
-            final List<Waypoint> result = new ArrayList<>(shape.waypoints.size());
-            for (final Entry entry : shape.waypoints) {
-                final Waypoint waypoint = toWaypoint(entry, logger);
-                if (waypoint != null) {
-                    result.add(waypoint);
+            final JsonArray waypoints = records(root, "waypoints", false);
+            final JsonArray collections = records(root, "sets", true);
+            final List<Waypoint> result = new ArrayList<>(waypoints.size());
+            final List<WaypointSet> sets = new ArrayList<>(collections.size());
+            // Unreadable means Gson rejects the record; coerced values like a quoted number still load.
+            for (int index = 0; index < waypoints.size(); index++) {
+                try {
+                    final Waypoint waypoint = toWaypoint(
+                        GSON.fromJson(waypoints.get(index).getAsJsonObject(), Entry.class), logger
+                    );
+                    if (waypoint != null) {
+                        result.add(waypoint);
+                    }
+                } catch (final JsonParseException | IllegalStateException | IllegalArgumentException e) {
+                    logger.warn(
+                        "Waypoint file {}: skipping unreadable waypoints[{}]: {}", file, index, e.toString()
+                    );
                 }
             }
-            final List<WaypointSet> sets = new ArrayList<>();
-            if (shape.sets != null) {
-                for (final SetEntry entry : shape.sets) {
-                    // The default collection materializes as a set entry only while it
-                    // is folded (see saveChecked), so an empty name is meaningful there.
-                    if (entry != null && entry.name != null) {
+            for (int index = 0; index < collections.size(); index++) {
+                try {
+                    final SetEntry entry = GSON.fromJson(collections.get(index).getAsJsonObject(), SetEntry.class);
+                    // An empty name represents the default collection.
+                    if (entry.name != null) {
                         sets.add(new WaypointSet(entry.name, entry.collapsed));
                     }
+                } catch (final JsonParseException | IllegalStateException | IllegalArgumentException e) {
+                    logger.warn(
+                        "Waypoint file {}: skipping unreadable sets[{}]: {}", file, index, e.toString()
+                    );
                 }
+            }
+            final int skippedWaypoints = waypoints.size() - result.size();
+            final int skippedCollections = collections.size() - sets.size();
+            final int skippedRecords = skippedWaypoints + skippedCollections;
+            if (skippedRecords > 0) {
+                logger.warn(
+                    "Waypoint file {}: skipped {} waypoint and {} collection records; keeping the original read-only",
+                    file, skippedWaypoints, skippedCollections
+                );
+                return new WaypointStore.State(sets, result, skippedRecords);
             }
             return new WaypointStore.State(sets, result);
         } catch (final IOException | RuntimeException e) {
@@ -126,7 +150,7 @@ public final class WaypointIo {
 
     public static void save(final Path file, final WaypointStore.State state, final Logger logger) {
         if (!state.persistenceWritable()) {
-            logger.warn("Refusing to overwrite read-only future-schema waypoint file {}", file);
+            logger.warn("Refusing to overwrite read-only waypoint file {}", file);
             return;
         }
         try {
@@ -160,6 +184,17 @@ public final class WaypointIo {
         final Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
         Files.writeString(tmp, GSON.toJson(shape), StandardCharsets.UTF_8);
         AtomicFiles.moveReplacing(tmp, file);
+    }
+
+    private static JsonArray records(final JsonObject root, final String name, final boolean allowNull) {
+        final JsonElement value = root.get(name);
+        if (value == null || (allowNull && value.isJsonNull())) {
+            return new JsonArray();
+        }
+        if (!value.isJsonArray()) {
+            throw new JsonParseException("waypoint file " + name + " must be an array");
+        }
+        return value.getAsJsonArray();
     }
 
     private static Waypoint toWaypoint(final Entry entry, final Logger logger) {
