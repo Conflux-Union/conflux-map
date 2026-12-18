@@ -15,9 +15,12 @@ import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.awt.image.BufferedImage;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Arrays;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -47,6 +50,83 @@ final class MapExportServiceTest {
             final BufferedImage image = ImageIO.read(status.output().toFile());
             assertEquals(0xFF123456, image.getRGB(0, 0));
         }
+    }
+
+    @Test
+    void stalledTileTimesOutWithHealthyTicksAndReleasesTheExportSlot() throws Exception {
+        final SessionGuard guard = new SessionGuard();
+        final SessionGuard.Session session = guard.begin(new WorldIdentity("server", "world"), DimensionId.OVERWORLD);
+        final MapExportRequest request = request(session, MapExportBounds.between(-1, 0, -1, 0));
+        final CompletableFuture<Void> requested = new CompletableFuture<>();
+        final CompletableFuture<MapExportTile> stalled = new CompletableFuture<>();
+        try (MapExportService service = new MapExportService(temp, guard, next -> key -> {
+            if (next == request) {
+                requested.complete(null);
+                return stalled;
+            }
+            return CompletableFuture.completedFuture(solidTile());
+        }, Duration.ofMillis(300))) {
+            service.start(request);
+            requested.get(5L, TimeUnit.SECONDS);
+            final MapExportStatus timedOut = waitForTerminal(service);
+            assertEquals(MapExportStatus.State.FAILED, timedOut.state());
+            assertTrue(timedOut.error().contains("map tile (-1, 0), LOD 0 in minecraft:overworld"), timedOut.error());
+            assertTrue(timedOut.error().contains("retry the export"), timedOut.error());
+            assertNull(timedOut.output());
+            assertTrue(stalled.isCancelled());
+            try (var paths = Files.list(temp)) {
+                assertEquals(0L, paths.count());
+            }
+
+            service.start(request(session));
+            assertCompletedPng(waitForTerminal(service), 1);
+        }
+    }
+
+    @Test
+    void sourceTimeoutReportsTileAndRetryGuidance() throws Exception {
+        final SessionGuard guard = new SessionGuard();
+        final SessionGuard.Session session = guard.begin(new WorldIdentity("server", "world"), DimensionId.OVERWORLD);
+        try (MapExportService service = new MapExportService(temp, guard, request -> key ->
+            CompletableFuture.failedFuture(new TimeoutException("source deadline"))
+        )) {
+            service.start(request(session));
+            final MapExportStatus failed = waitForTerminal(service);
+            assertEquals(MapExportStatus.State.FAILED, failed.state());
+            assertTrue(failed.error().contains("map tile (0, 0), LOD 0 in minecraft:overworld"), failed.error());
+            assertTrue(failed.error().contains("retry the export"), failed.error());
+            assertNull(failed.output());
+            try (var paths = Files.list(temp)) {
+                assertEquals(0L, paths.count());
+            }
+        }
+    }
+
+    @Test
+    void slowTilesHaveSeparateDeadlines() throws Exception {
+        final SessionGuard guard = new SessionGuard();
+        final SessionGuard.Session session = guard.begin(new WorldIdentity("server", "world"), DimensionId.OVERWORLD);
+        try (MapExportService service = new MapExportService(temp, guard, request -> key ->
+            CompletableFuture.supplyAsync(MapExportServiceTest::solidTile,
+                CompletableFuture.delayedExecutor(500L, TimeUnit.MILLISECONDS)), Duration.ofMillis(1200L)
+        )) {
+            service.start(request(session, MapExportBounds.between(0, 0, 512, 0)));
+            assertCompletedPng(waitForTerminal(service), 513);
+        }
+    }
+
+    private static MapExportTile solidTile() {
+        final int[] pixels = new int[256 * 256];
+        Arrays.fill(pixels, 0xFF123456);
+        return new MapExportTile(pixels, null);
+    }
+
+    private static void assertCompletedPng(final MapExportStatus status, final int width) throws Exception {
+        assertEquals(MapExportStatus.State.COMPLETED, status.state(), status.error());
+        final BufferedImage image = ImageIO.read(status.output().toFile());
+        assertEquals(width, image.getWidth());
+        assertEquals(1, image.getHeight());
+        assertEquals(0xFF123456, image.getRGB(width - 1, 0));
     }
 
     @Test
@@ -183,10 +263,14 @@ final class MapExportServiceTest {
     }
 
     private static MapExportRequest request(final SessionGuard.Session session) {
+        return request(session, MapExportBounds.between(0, 0, 0, 0));
+    }
+
+    private static MapExportRequest request(final SessionGuard.Session session, final MapExportBounds bounds) {
         return new MapExportRequest(
             session,
             MapLayer.SURFACE,
-            MapExportBounds.between(0, 0, 0, 0),
+            bounds,
             MapExportResolution.ONE_BLOCK,
             FullscreenDisplayMode.TERRAIN,
             false,
@@ -202,6 +286,7 @@ final class MapExportServiceTest {
     private static MapExportStatus waitForTerminal(final MapExportService service) throws Exception {
         final long deadline = System.nanoTime() + 5_000_000_000L;
         while (!service.status().terminal() && System.nanoTime() < deadline) {
+            service.tick();
             Thread.sleep(5L);
         }
         assertTrue(service.status().terminal(), "export did not finish before timeout");
