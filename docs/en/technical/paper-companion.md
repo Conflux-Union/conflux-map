@@ -39,6 +39,14 @@ supported baseline fall back per response to authoritative absolute records. Thi
 wire contract and visual result without relying on Paper internals or version-specific NMS
 mappings.
 
+### Feature differences from Fabric
+
+- **Chunk timing monitoring is not supported on Paper**: the per-chunk tick timing overlay
+  (`ChunkTimingService` / chunk performance overlay, `#216`) requires Mixin instrumentation of the
+  server's chunk, entity, and block-entity tick loops. Because the Paper plugin uses only the public
+  Paper API, it does not collect chunk timings and does not advertise the chunk-timing capability
+  during handshake.
+
 ## Terrain access
 
 Loaded chunks are captured on the Paper main thread as immutable `ChunkSnapshot` values. Summary

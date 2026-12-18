@@ -100,13 +100,13 @@ public final class ConfluxMapCompanion {
                 FabricWebMapBackend backend = webMapBackend;
                 java.util.function.Consumer<byte[]> reply = data -> sendWebMapPacket(player, data);
                 java.util.function.BooleanSupplier operator =
-                    () -> cn.net.rms.confluxmap.compat.MinecraftAccess.hasPermission(player, 2);
+                    () -> cn.net.rms.confluxmap.compat.ServerAccess.hasPermission(player, 2);
                 if (cn.net.rms.confluxmap.server.web.ServerConfigControl.handle(
                     payload, config, operator.getAsBoolean(), this::saveWebMapConfig,
                     () -> applyServerSettings(server), reply
                 )) return;
                 if (backend != null && backend == current) backend.features().handle(
-                    player.getUuid(), cn.net.rms.confluxmap.compat.MinecraftAccess.playerName(player),
+                    player.getUuid(), cn.net.rms.confluxmap.compat.ServerAccess.playerName(player),
                     operator, () -> webMapBackend == backend && server.getPlayerManager().getPlayer(player.getUuid()) == player,
                     payload, reply, notice -> notifyImageOperators(server, notice)
                 );
@@ -182,6 +182,7 @@ public final class ConfluxMapCompanion {
     }
 
     private void onServerStarting(final MinecraftServer server) {
+        chunkTimings.clear();
         ServerChunkDirtyHandler.bind(null);
         config = configIo.load();
         if (server.isDedicated()) {
@@ -229,54 +230,61 @@ public final class ConfluxMapCompanion {
     }
 
     private void onServerStopping(final MinecraftServer server) {
-        final WebMapServer currentWebMap = webMap;
-        webMap = null;
-        webMapBackend = null;
-        webMapPrivacy = null;
-        if (currentWebMap != null) {
-            currentWebMap.close();
+        try {
+            final WebMapServer currentWebMap = webMap;
+            webMap = null;
+            webMapBackend = null;
+            webMapPrivacy = null;
+            if (currentWebMap != null) {
+                currentWebMap.close();
+            }
+            final ChunkLoadStateService loadStates = chunkLoadStates;
+            if (loadStates != null) {
+                loadStates.clear();
+            }
+            sharedWaypointNetworking.onServerStopping();
+            if (!runtime.isActive()) {
+                return;
+            }
+            final RegionSummaryService current = summaries;
+            if (current != null) {
+                current.prepareStop();
+            }
+            sharedWaypoints = null;
+            webMapPacketRateLimiter.clear();
+            ConfluxMapMod.LOGGER.info("[ConfluxMap] companion stopping");
+        } finally {
+            chunkTimings.clear();
         }
-        chunkTimings.clear();
-        final ChunkLoadStateService loadStates = chunkLoadStates;
-        if (loadStates != null) {
-            loadStates.clear();
-        }
-        sharedWaypointNetworking.onServerStopping();
-        if (!runtime.isActive()) {
-            return;
-        }
-        final RegionSummaryService current = summaries;
-        if (current != null) {
-            current.prepareStop();
-        }
-        sharedWaypoints = null;
-        webMapPacketRateLimiter.clear();
-        ConfluxMapMod.LOGGER.info("[ConfluxMap] companion stopping");
     }
 
     private void onServerStopped(final MinecraftServer server) {
-        ServerChunkDirtyHandler.bind(null);
-        final boolean wasActive = runtime.isActive();
-        final RegionSummaryService current = summaries;
-        if (wasActive && current != null) {
-            current.close(server);
-        }
-        final DatapackLangService langs = datapackLangs;
-        if (langs != null) {
-            langs.shutdown();
-        }
-        networking.shutdown();
-        datapackLangs = null;
-        summaries = null;
-        quadraLayouts = Map.of();
-        localLoadStates = null;
-        chunkLoadStates = null;
-        sharedWaypoints = null;
-        webMapBackend = null;
-        runtime.deactivate();
-        if (wasActive) {
-            worldIds.forget(server);
-            ConfluxMapMod.LOGGER.info("[ConfluxMap] companion stopped");
+        try {
+            ServerChunkDirtyHandler.bind(null);
+            final boolean wasActive = runtime.isActive();
+            final RegionSummaryService current = summaries;
+            if (wasActive && current != null) {
+                current.close(server);
+            }
+            final DatapackLangService langs = datapackLangs;
+            if (langs != null) {
+                langs.shutdown();
+            }
+            networking.shutdown();
+            datapackLangs = null;
+            summaries = null;
+            quadraLayouts = Map.of();
+            localLoadStates = null;
+            chunkLoadStates = null;
+            sharedWaypoints = null;
+            webMapBackend = null;
+            runtime.deactivate();
+            if (wasActive) {
+                worldIds.forget(server);
+                ConfluxMapMod.LOGGER.info("[ConfluxMap] companion stopped");
+            }
+        } finally {
+            chunkTimings.clear();
         }
     }
 
@@ -356,10 +364,10 @@ public final class ConfluxMapCompanion {
     cn.net.rms.confluxmap.server.web.WebMapFeatures webFeatures(){return webMapBackend==null?null:webMapBackend.features();}
     private void notifyImageOperators(MinecraftServer server,String notice){
         String[] parts=notice.split(" \\| ");
-        for(var player:server.getPlayerManager().getPlayerList())if(cn.net.rms.confluxmap.compat.MinecraftAccess.hasPermission(player,2)){
+        for(var player:server.getPlayerManager().getPlayerList())if(cn.net.rms.confluxmap.compat.ServerAccess.hasPermission(player,2)){
             var text=cn.net.rms.confluxmap.compat.Texts.literal(parts[0]+" ");
             if(parts.length==3){text.append(cn.net.rms.confluxmap.compat.Texts.literal("[同意] ").styled(style->style.withClickEvent(cn.net.rms.confluxmap.compat.Texts.runCommand(parts[1]))));text.append(cn.net.rms.confluxmap.compat.Texts.literal("[拒绝]").styled(style->style.withClickEvent(cn.net.rms.confluxmap.compat.Texts.runCommand(parts[2]))));}
-            cn.net.rms.confluxmap.compat.MinecraftAccess.sendSystemMessage(player, text);
+            cn.net.rms.confluxmap.compat.ServerAccess.sendSystemMessage(player, text);
         }
     }
     public UUID instanceId() {

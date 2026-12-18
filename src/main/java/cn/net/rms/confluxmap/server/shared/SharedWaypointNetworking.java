@@ -2,7 +2,7 @@ package cn.net.rms.confluxmap.server.shared;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.compat.Ids;
-import cn.net.rms.confluxmap.compat.MinecraftAccess;
+import cn.net.rms.confluxmap.compat.ServerAccess;
 import cn.net.rms.confluxmap.compat.PlayNetworking;
 import cn.net.rms.confluxmap.core.net.shared.SharedWaypointCodec;
 import cn.net.rms.confluxmap.core.net.shared.SharedWaypointMessage;
@@ -139,7 +139,7 @@ public final class SharedWaypointNetworking {
         ConfluxMapMod.LOGGER.warn(
             "[ConfluxMap] shared-waypoint: dropped malformed {}-byte payload from {} (strike {}/{}, reason={})",
             payloadBytes,
-            MinecraftAccess.playerName(player),
+            ServerAccess.playerName(player),
             outcome.strikes(),
             SharedWaypointSessionHandler.MAX_MALFORMED_STRIKES,
             reason == null ? "decode failure" : reason
@@ -147,7 +147,7 @@ public final class SharedWaypointNetworking {
         if (outcome.newlyMuted()) {
             ConfluxMapMod.LOGGER.warn(
                 "[ConfluxMap] shared-waypoint: muted malformed packets from {} until disconnect",
-                MinecraftAccess.playerName(player)
+                ServerAccess.playerName(player)
             );
         }
     }
@@ -196,8 +196,8 @@ public final class SharedWaypointNetworking {
     private static SharedWaypointSessionHandler.Peer peer(final ServerPlayerEntity player) {
         return new SharedWaypointSessionHandler.Peer(
             player.getUuid(),
-            MinecraftAccess.playerName(player),
-            MinecraftAccess.hasPermission(player, 2)
+            ServerAccess.playerName(player),
+            ServerAccess.hasPermission(player, 2)
         );
     }
 
@@ -219,7 +219,7 @@ public final class SharedWaypointNetworking {
             ConfluxMapMod.LOGGER.error(
                 "[ConfluxMap] shared-waypoint: failed to encode {} for {}",
                 message.getClass().getSimpleName(),
-                MinecraftAccess.playerName(player),
+                ServerAccess.playerName(player),
                 e
             );
             return;
