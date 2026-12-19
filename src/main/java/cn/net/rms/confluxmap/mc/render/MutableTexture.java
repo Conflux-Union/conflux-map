@@ -70,9 +70,19 @@ public final class MutableTexture implements AutoCloseable {
     //$$     // Sampling is selected explicitly when the render pass binds the texture.
     //$$ }
     //$$
+    //$$ public void configureLinearClamp() {
+    //$$     // Sampling is selected explicitly when the render pass binds the texture.
+    //$$ }
+    //$$
     //$$ public void bind() {
     //$$     if (!closed) {
     //$$         TextureBinds.bindTexture(textureView);
+    //$$     }
+    //$$ }
+    //$$
+    //$$ public void bindLinear() {
+    //$$     if (!closed) {
+    //$$         TextureBinds.bindTextureLinear(textureView);
     //$$     }
     //$$ }
     //$$
@@ -88,6 +98,8 @@ public final class MutableTexture implements AutoCloseable {
     //$$ }
     //#else
     private final NativeImageBackedTexture backing;
+    private boolean filterConfigured;
+    private boolean filterLinear;
 
     public MutableTexture(final String label, final int width, final int height) {
         //#if MC>=12105
@@ -103,6 +115,7 @@ public final class MutableTexture implements AutoCloseable {
 
     public void upload() {
         backing.upload();
+        filterConfigured = false;
     }
 
     /** Keep tile edges independent: repeat/linear state can leak from another texture or shader. */
@@ -119,15 +132,59 @@ public final class MutableTexture implements AutoCloseable {
         GlStateManager._texParameter(3553, 10243, 33071);
         //#endif
         //#endif
+        filterConfigured = true;
+        filterLinear = false;
+    }
+
+    /** Linear + CLAMP_TO_EDGE filter for 2.5D shadow overlays and minified base tiles. */
+    public void configureLinearClamp() {
+        //#if MC>=12111
+        //$$ // Sampling is selected explicitly when the render pass binds the texture.
+        //#else
+        backing.setFilter(true, false);
+        //#if MC>=12105
+        //$$ backing.setClamp(true);
+        //#else
+        GlStateManager._bindTexture(backing.getGlId());
+        GlStateManager._texParameter(3553, 10242, 33071);
+        GlStateManager._texParameter(3553, 10243, 33071);
+        //#endif
+        //#endif
+        filterConfigured = true;
+        filterLinear = true;
     }
 
     public void bind() {
+        //#if MC>=12111
+        //$$ TextureBinds.bindTexture(backing.getGlTextureView());
+        //#else
+        if (!filterConfigured || filterLinear) {
+            configureNearestClamp();
+        }
         //#if MC>=12108
         //$$ TextureBinds.bindTexture(backing.getGlTextureView());
         //#elseif MC>=12105
         //$$ TextureBinds.bindTexture(backing.getGlTexture());
         //#else
         TextureBinds.bindTexture(backing.getGlId());
+        //#endif
+        //#endif
+    }
+
+    public void bindLinear() {
+        //#if MC>=12111
+        //$$ TextureBinds.bindTextureLinear(backing.getGlTextureView());
+        //#else
+        if (!filterConfigured || !filterLinear) {
+            configureLinearClamp();
+        }
+        //#if MC>=12108
+        //$$ TextureBinds.bindTexture(backing.getGlTextureView());
+        //#elseif MC>=12105
+        //$$ TextureBinds.bindTexture(backing.getGlTexture());
+        //#else
+        TextureBinds.bindTexture(backing.getGlId());
+        //#endif
         //#endif
     }
 

@@ -353,6 +353,23 @@ public final class TilePyramid<K extends TileCacheKey> {
         dispatchWork(requested);
     }
 
+    /** Marks all tracked nodes matching {@code predicate} stale without creating new nodes. */
+    public void markStaleMatching(final java.util.function.Predicate<K> predicate) {
+        final List<TileNode<K>> requested = new ArrayList<>();
+        synchronized (this) {
+            for (final TileNode<K> node : nodes.values()) {
+                if (!predicate.test(node.key)) {
+                    continue;
+                }
+                node.stale = true;
+                if (node.demand != 0 && node.work == TileNode.Work.IDLE && !node.uploadQueued) {
+                    requested.add(node);
+                }
+            }
+        }
+        dispatchWork(requested);
+    }
+
     /** Bump only; no sweep: every stale discovery is a version comparison. */
     public void invalidateAll(final InputEpochs.Input input) {
         epochs.bump(input);

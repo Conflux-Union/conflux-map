@@ -623,6 +623,56 @@ public final class RegionColumns {
     }
 
     /**
+     * Raw per-column sample for read-only spatial queries. Keeps every plane-specific summary
+     * (2D relief, 2.5D K=1 fallback) in its own package - this store stays the bottom layer.
+     */
+    public record RawColumn(
+        boolean explored,
+        SurfaceKind kind,
+        short surfaceY,
+        int baseArgb,
+        int xaeroBaseArgb,
+        int tintArgb,
+        int overlayArgb,
+        int xaeroOverlayArgb,
+        int fluidDepth,
+        byte light
+    ) {
+        public static final RawColumn UNEXPLORED = new RawColumn(
+            false, SurfaceKind.UNKNOWN, ChunkSnapshot.NO_SURFACE, 0, 0, 0, 0, 0, 0, (byte) 0
+        );
+
+        public int baseArgb(final boolean xaero) {
+            return xaero ? xaeroBaseArgb : baseArgb;
+        }
+
+        public int overlayArgb(final boolean xaero) {
+            return xaero ? xaeroOverlayArgb : overlayArgb;
+        }
+    }
+
+    /** Read-only raw column sample under the region monitor; callers copy the values out. */
+    public synchronized RawColumn rawColumn(final int localX, final int localZ) {
+        final int chunkIndex = (localZ >> 4) * CHUNKS + (localX >> 4);
+        if (!SampleSource.byOrdinal(chunkSource[chunkIndex]).isExplored()) {
+            return RawColumn.UNEXPLORED;
+        }
+        final int index = localZ * SIZE + localX;
+        return new RawColumn(
+            true,
+            SurfaceKind.byOrdinal(kind[index]),
+            surfaceY[index],
+            baseArgb[index],
+            xaeroBaseArgb[index],
+            tintArgb[index],
+            overlayArgb[index],
+            xaeroOverlayArgb[index],
+            fluidDepth[index] & 0xFF,
+            light[index]
+        );
+    }
+
+    /**
      * Terrain height used by the detailed relief stencil. Land always uses its visible surface;
      * water/ice optionally expose the recorded floor so bathymetry can shade independently below
      * a flat water surface. Void/unknown columns carry no usable height - the same rule

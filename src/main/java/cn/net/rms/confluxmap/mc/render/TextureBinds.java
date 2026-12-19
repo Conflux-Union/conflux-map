@@ -63,6 +63,20 @@ public final class TextureBinds {
     //$$     );
     //$$ }
     //$$
+    //$$ /** Linear + CLAMP_TO_EDGE bind path for 2.5D shadow overlays and minified base tiles. */
+    //$$ public static void bindTextureLinear(final GpuTextureView texture) {
+    //$$     bindTexture(
+    //$$         texture,
+    //$$         RenderSystem.getSamplerCache().get(
+    //$$             AddressMode.CLAMP_TO_EDGE,
+    //$$             AddressMode.CLAMP_TO_EDGE,
+    //$$             FilterMode.LINEAR,
+    //$$             FilterMode.LINEAR,
+    //$$             false
+    //$$         )
+    //$$     );
+    //$$ }
+    //$$
     //$$ public static void bindTexture(final GpuTextureView texture, final GpuSampler sampler) {
     //$$     boundTexture = texture;
     //$$     boundSampler = sampler;
