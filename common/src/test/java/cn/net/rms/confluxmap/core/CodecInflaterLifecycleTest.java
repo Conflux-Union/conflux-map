@@ -101,7 +101,8 @@ final class CodecInflaterLifecycleProbe {
         RegionFileCodec.encode(encoded, 0, emptyRegion());
         final byte[] input = encoded.toByteArray();
         if (corrupt) {
-            input[RegionFileCodec.HEADER_SIZE + RegionFileCodec.CHUNK_TABLE_SIZE] ^= (byte) 0xFF;
+            // Skip v8 u32 v7CompressedLen (4 bytes) so we corrupt the Frame 1 Deflate stream itself
+            input[RegionFileCodec.HEADER_SIZE + RegionFileCodec.CHUNK_TABLE_SIZE + 4] ^= (byte) 0xFF;
         }
         return () -> {
             try {

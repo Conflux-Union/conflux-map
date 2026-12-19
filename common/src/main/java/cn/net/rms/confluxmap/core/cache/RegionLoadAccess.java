@@ -14,9 +14,10 @@ public interface RegionLoadAccess {
     );
 
     /** Triggers lazy second-stage shell decompression; no-op where shells are not used. */
-    default void ensureShellLoadedAsync(
+    default CompletableFuture<Void> ensureShellLoadedAsync(
         final MapLayer.Type layerType, final int regionX, final int regionZ
     ) {
+        return CompletableFuture.completedFuture(null);
     }
 
     CompletableFuture<Void> awaitRegionsLoaded(

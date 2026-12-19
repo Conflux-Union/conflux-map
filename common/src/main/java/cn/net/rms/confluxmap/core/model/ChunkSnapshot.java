@@ -37,6 +37,8 @@ public final class ChunkSnapshot {
      * {@link #baseArgb} at snapshot time.
      */
     public final byte[] light;
+    /** Optional immutable multi-layer 2.5D surface shell; null for K=1/legacy/network sources. */
+    public final ChunkShell shell;
 
     public ChunkSnapshot(
         final int chunkX,
@@ -52,7 +54,8 @@ public final class ChunkSnapshot {
         final int[] overlayArgb,
         final int[] xaeroOverlayArgb,
         final byte[] kind,
-        final byte[] light
+        final byte[] light,
+        final ChunkShell shell
     ) {
         if (surfaceY.length != COLUMNS || biomeId.length != COLUMNS || fluidDepth.length != COLUMNS
             || baseArgb.length != COLUMNS || xaeroBaseArgb.length != COLUMNS
@@ -75,6 +78,29 @@ public final class ChunkSnapshot {
         this.xaeroOverlayArgb = xaeroOverlayArgb;
         this.kind = kind;
         this.light = light;
+        this.shell = shell;
+    }
+
+    public ChunkSnapshot(
+        final int chunkX,
+        final int chunkZ,
+        final long sessionToken,
+        final long sourceRevision,
+        final short[] surfaceY,
+        final String[] biomeId,
+        final byte[] fluidDepth,
+        final int[] baseArgb,
+        final int[] xaeroBaseArgb,
+        final int[] tintArgb,
+        final int[] overlayArgb,
+        final int[] xaeroOverlayArgb,
+        final byte[] kind,
+        final byte[] light
+    ) {
+        this(
+            chunkX, chunkZ, sessionToken, sourceRevision, surfaceY, biomeId, fluidDepth,
+            baseArgb, xaeroBaseArgb, tintArgb, overlayArgb, xaeroOverlayArgb, kind, light, null
+        );
     }
 
     public ChunkSnapshot(

@@ -3,6 +3,9 @@ package cn.net.rms.confluxmap.core.oblique;
 import cn.net.rms.confluxmap.core.color.ShadingPipeline;
 import cn.net.rms.confluxmap.core.util.Argb;
 import java.util.Arrays;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
+import cn.net.rms.confluxmap.core.model.ShellShape;
+import cn.net.rms.confluxmap.core.model.ShellShapeGeometry;
 
 /**
  * 0.2.0 Lite Mode CPU oblique 2.5D tile rasterizer (Section 5.2).

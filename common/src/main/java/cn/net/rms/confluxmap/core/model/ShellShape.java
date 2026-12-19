@@ -1,4 +1,4 @@
-package cn.net.rms.confluxmap.core.oblique;
+package cn.net.rms.confluxmap.core.model;
 
 /**
  * Whitelisted vanilla block shapes encoded in {@link ChunkShell} nodes (Section 2.2).

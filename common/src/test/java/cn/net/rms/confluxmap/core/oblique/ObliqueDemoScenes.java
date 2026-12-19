@@ -1,5 +1,7 @@
 package cn.net.rms.confluxmap.core.oblique;
 
+import cn.net.rms.confluxmap.core.model.ChunkShell;
+import cn.net.rms.confluxmap.core.model.ShellShape;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 
 /**

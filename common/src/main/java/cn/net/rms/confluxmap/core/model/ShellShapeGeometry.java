@@ -1,4 +1,4 @@
-package cn.net.rms.confluxmap.core.oblique;
+package cn.net.rms.confluxmap.core.model;
 
 import java.util.ArrayList;
 import java.util.List;

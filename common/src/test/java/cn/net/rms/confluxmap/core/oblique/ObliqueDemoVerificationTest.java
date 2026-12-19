@@ -6,6 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cn.net.rms.confluxmap.core.model.ChunkShell;
+import cn.net.rms.confluxmap.core.model.ShellShape;
+import cn.net.rms.confluxmap.core.model.ShellShapeGeometry;
+import cn.net.rms.confluxmap.core.model.SurfaceShellCodec;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;

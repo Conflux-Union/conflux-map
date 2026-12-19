@@ -1,5 +1,7 @@
 package cn.net.rms.confluxmap.core.oblique;
 
+import cn.net.rms.confluxmap.core.model.ChunkShell;
+
 /**
  * Unified read-only spatial query contract consumed by {@link ObliqueTileRasterizer},
  * {@link ObliqueShadowCache}, and {@link ObliqueProjection}.
