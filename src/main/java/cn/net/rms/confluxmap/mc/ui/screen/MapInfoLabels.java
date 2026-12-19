@@ -6,6 +6,8 @@ import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.net.MapSyncProgress;
+import cn.net.rms.confluxmap.core.oblique.MapProjection;
+import cn.net.rms.confluxmap.core.oblique.ObliqueProjection;
 import cn.net.rms.confluxmap.core.predict.PredictionDimensions;
 import cn.net.rms.confluxmap.core.predict.WorldPreset;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -207,6 +209,20 @@ final class MapInfoLabels {
             text = screen.loadStateOverlay.chunkLoadStateCursorText(
                 mouseX, mouseY, frame, screen.config, screen.chunkLoadStates
             );
+        } else if (frame.projection().isOblique()) {
+            final ObliqueProjection.PickHit hit = screen.cursorPickHit(mouseX, mouseY);
+            if (hit != null) {
+                final String biomeName = cursorBiomeName(hit.blockX(), hit.blockZ());
+                text = hit.blockX() + ", " + hit.blockY() + ", " + hit.blockZ()
+                    + (biomeName == null ? "" : " · " + biomeName);
+            } else {
+                final MapProjection.WorldPoint cursor =
+                    frame.projection().screenToWorldAtReferenceY(mouseX, mouseY);
+                final int blockX = (int) Math.floor(cursor.x());
+                final int blockZ = (int) Math.floor(cursor.z());
+                final String biomeName = cursorBiomeName(blockX, blockZ);
+                text = blockX + ", " + blockZ + (biomeName == null ? "" : " · " + biomeName);
+            }
         } else {
             final var cursor = frame.cursorWorld(mouseX, mouseY);
             final int blockX = (int) Math.floor(cursor.x());

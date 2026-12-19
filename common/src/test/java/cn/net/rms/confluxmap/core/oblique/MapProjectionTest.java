@@ -1,7 +1,10 @@
 package cn.net.rms.confluxmap.core.oblique;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cn.net.rms.confluxmap.core.predict.StructureIndex;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -81,5 +84,17 @@ final class MapProjectionTest {
         assertEquals(5, pts.size(), "32 blocks / 8-block step = 4 segments (5 vertices)");
         // Middle vertex sits 40 blocks higher -> 40 * 0.75 = 30px higher (smaller screen Y!)
         assertEquals(pts.get(0).y() - 30.0f, pts.get(2).y(), 1e-3f);
+    }
+
+    @Test
+    void structureDepthEstimatorSeparatesSubterraneanAndSurfaceStructures() {
+        final var ancientCity = StructureDepthEstimator.estimate(StructureIndex.StructureType.ANCIENT_CITY);
+        assertTrue(ancientCity.subterranean());
+        assertEquals(StructureDepthEstimator.Confidence.ESTIMATED, ancientCity.confidence());
+        assertTrue(ancientCity.typicalY() < 0);
+
+        final var village = StructureDepthEstimator.estimate(StructureIndex.StructureType.VILLAGE);
+        assertFalse(village.subterranean());
+        assertEquals(StructureDepthEstimator.Confidence.SURFACE, village.confidence());
     }
 }
