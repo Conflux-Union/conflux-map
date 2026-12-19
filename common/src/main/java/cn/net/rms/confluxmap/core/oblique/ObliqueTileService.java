@@ -56,8 +56,9 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final ObliqueShadowCache.TileShadowSlots slots = new ObliqueShadowCache.TileShadowSlots();
         final AtomicLong revision = new AtomicLong(1L);
 
-        ShadowTileState(final ObliqueTileRasterizer.SurfaceHitBuffer hitBuffer) {
+        ShadowTileState(final ObliqueTileRasterizer.SurfaceHitBuffer hitBuffer, final long initialRevision) {
             this.hitBuffer = hitBuffer;
+            this.revision.set(initialRevision);
         }
 
         public boolean isSlotComputed(final int slot) {
@@ -104,6 +105,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     private final TickAccelerationLock tickAccelerationLock = new TickAccelerationLock();
     private final AtomicBoolean shadowWorkerScheduled = new AtomicBoolean(false);
     private final AtomicLong sessionEpoch = new AtomicLong(1L);
+    private final AtomicLong nextShadowRevision = new AtomicLong(1L);
 
     private volatile CompositeColumnView.PredictedSource overridePredictedSource;
     private volatile PredictedKey cachedPredictedKey;
@@ -394,7 +396,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         boolean allPrevReady = prevDisplay >= 0 && prevDisplay < DaylightAtmosphere.SHADOW_SLOT_COUNT;
 
         for (final ObliqueTileKey key : visible) {
-            if (key.lod() > 1) {
+            if (key.lod() > ObliqueShadowCache.MAX_SHADOW_LOD) {
                 continue;
             }
             final ShadowTileState state = shadowStates.get(key);
@@ -447,7 +449,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final DaylightAtmosphere.HourPreset atmospherePreset,
         final int displaySlot
     ) {
-        if (key == null || key.lod() > 1) {
+        if (key == null || key.lod() > ObliqueShadowCache.MAX_SHADOW_LOD) {
             return null;
         }
         final ShadowTileState state = shadowStates.get(key);
@@ -595,7 +597,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final ObliqueTileKey key,
         final ObliqueTileRasterizer.SurfaceHitBuffer hitBuffer
     ) {
-        shadowStates.put(key, new ShadowTileState(hitBuffer));
+        shadowStates.put(key, new ShadowTileState(hitBuffer, nextShadowRevision.getAndIncrement()));
         if (shadowsEnabled) {
             scheduleShadowWorker();
         }
@@ -638,7 +640,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             }
             if (tileIntersectsWorldBox(key, minWx, minY, minWz, maxWx, maxY, maxWz, vScale, shadowPad)) {
                 entry.getValue().slots.invalidateAll();
-                entry.getValue().revision.incrementAndGet();
+                entry.getValue().revision.set(nextShadowRevision.getAndIncrement());
                 anyCleared = true;
             }
         }
@@ -717,7 +719,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                         next.state.hitBuffer
                     );
                     if (committed) {
-                        next.state.revision.incrementAndGet();
+                        next.state.revision.set(nextShadowRevision.getAndIncrement());
                     }
                 }
             }
@@ -743,7 +745,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
 
         // Tier 1: visible tiles missing current target slot
         for (final ObliqueTileKey key : visible) {
-            if (key.lod() > 1) {
+            if (key.lod() > ObliqueShadowCache.MAX_SHADOW_LOD) {
                 continue;
             }
             final ShadowTileState st = shadowStates.get(key);
@@ -753,7 +755,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         }
         // Tier 2: visible tiles missing next clockwise slot
         for (final ObliqueTileKey key : visible) {
-            if (key.lod() > 1) {
+            if (key.lod() > ObliqueShadowCache.MAX_SHADOW_LOD) {
                 continue;
             }
             final ShadowTileState st = shadowStates.get(key);

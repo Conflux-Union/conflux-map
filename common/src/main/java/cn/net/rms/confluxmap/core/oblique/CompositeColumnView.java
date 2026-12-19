@@ -58,6 +58,11 @@ public final class CompositeColumnView implements ObliqueColumnSource {
             return col.water() ? col.floorY() : col.surfaceY();
         }
 
+        /** Coarse-LOD height probe for zoomed-out shadow ray-marching. */
+        default int sampleSolidTopY(final int wx, final int wz, final int sampleLod) {
+            return sampleSolidTopY(wx, wz);
+        }
+
         /**
          * Optional direct 256x256 region solid-top height array indexed by {@code (lz << 8) | lx},
          * with {@link Short#MIN_VALUE} for unknown/void columns. Eliminates per-step map lookups

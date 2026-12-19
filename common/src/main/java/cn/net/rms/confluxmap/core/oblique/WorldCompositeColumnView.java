@@ -221,7 +221,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
             }
         }
         if (predictedSource != null) {
-            final int solidTop = predictedSource.sampleSolidTopY(wx, wz);
+            final int solidTop = predictedSource.sampleSolidTopY(wx, wz, predictedSampleLod);
             return solidTop != Integer.MIN_VALUE && wy <= solidTop + 1.0f;
         }
         return false;
@@ -345,21 +345,32 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
         final int rawBase = raw.baseArgb(useXaero);
         final int tint = raw.tintArgb();
         final int rawOverlay = raw.overlayArgb(useXaero);
-        int topArgb = Argb.multiply(rawBase, tint);
-        if (Argb.alpha(rawOverlay) > 0) {
-            topArgb = Argb.blendOver(topArgb, rawOverlay);
-        }
         final int bl = raw.light() & 0xF;
         if (k == SurfaceKind.WATER) {
+            // In ChunkSnapshot (§5), baseArgb * tint holds the water surface color, while
+            // overlayArgb is repurposed for the pre-composited opaque seafloor beneath it.
+            final int waterRgb = Argb.multiply(rawBase, tint);
             final int depth = Math.max(1, raw.fluidDepth());
             final int floorY = sy - depth;
-            final int waterArgb = (0xA8 << 24) | (topArgb & 0x00FFFFFF);
-            final int floorArgb = rawOverlay != 0
-                ? (0xFF000000 | (rawBase & 0x00FFFFFF))
+            final int waterArgb = (0xA8 << 24) | (waterRgb & 0x00FFFFFF);
+            final int floorArgb = Argb.alpha(rawOverlay) > 0
+                ? (0xFF000000 | (rawOverlay & 0x00FFFFFF))
                 : 0xFFC2A876;
             return new CompositeColumnView.K1Column(
                 true, false, sy, waterArgb, waterArgb, true, depth, floorY, floorArgb, bl
             );
+        }
+        int topArgb = Argb.multiply(rawBase, tint);
+        if (k == SurfaceKind.ICE) {
+            // Same §5 contract: overlayArgb is the seafloor beneath ice, not a cover on top of it.
+            if (Argb.alpha(rawOverlay) > 0) {
+                topArgb = Argb.blendOver(
+                    0xFF000000 | (rawOverlay & 0x00FFFFFF),
+                    (0xC8 << 24) | (topArgb & 0x00FFFFFF)
+                );
+            }
+        } else if (Argb.alpha(rawOverlay) > 0) {
+            topArgb = Argb.blendOver(topArgb, rawOverlay);
         }
         final int sideArgb;
         if (k == SurfaceKind.LAND && (tint & 0x00FFFFFF) != 0x00FFFFFF) {

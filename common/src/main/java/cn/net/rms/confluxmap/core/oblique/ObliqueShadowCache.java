@@ -26,6 +26,8 @@ public final class ObliqueShadowCache {
     public static final int BYTES_PER_SLOT = (APRON_BITS + 7) / 8; // 2,113 bytes
     public static final int TOTAL_RAM_BYTES_PER_TILE = BYTES_PER_SLOT * DaylightAtmosphere.SHADOW_SLOT_COUNT; // 10,565 B
     public static final int MAX_SHADOW_STEPS = 32;
+    /** Highest 2.5D tile LOD that carries decoupled 128x128 shadows (LOD 0..3). */
+    public static final int MAX_SHADOW_LOD = 3;
     private static final float STEP_SIZE = 1.0f;
     private static final int MAX_STEPS = MAX_SHADOW_STEPS;
 
@@ -102,9 +104,10 @@ public final class ObliqueShadowCache {
         final int expectedGen = entry.generation();
         final byte[] localBits = new byte[BYTES_PER_SLOT];
         final DaylightAtmosphere.SunDirection sun = DaylightAtmosphere.sunDirection(slot);
-        final float stepX = sun.dx() * STEP_SIZE;
-        final float stepY = sun.dy() * STEP_SIZE;
-        final float stepZ = sun.dz() * STEP_SIZE;
+        final float stepScale = key.lod() <= 1 ? 1.0f : (float) (1 << (key.lod() - 1));
+        final float stepX = sun.dx() * STEP_SIZE * stepScale;
+        final float stepY = sun.dy() * STEP_SIZE * stepScale;
+        final float stepZ = sun.dz() * STEP_SIZE * stepScale;
 
         final float originU = key.originU();
         final float originV = key.originV();
@@ -146,9 +149,9 @@ public final class ObliqueShadowCache {
 
                 // Small normal/sun bias to avoid self-intersection on flat surfaces
                 final boolean shadowed = marchShadowRay(
-                    wx + sun.dx() * 0.45f,
-                    wy + 0.22f + sun.dy() * 0.45f,
-                    wz + sun.dz() * 0.45f,
+                    wx + sun.dx() * (0.45f * stepScale),
+                    wy + (0.22f * stepScale) + sun.dy() * (0.45f * stepScale),
+                    wz + sun.dz() * (0.45f * stepScale),
                     stepX, stepY, stepZ, maxWorldY, probe
                 );
                 if (shadowed) {
@@ -426,7 +429,7 @@ public final class ObliqueShadowCache {
             this.widthR = Math.max(1, maxRx - minRx + 1);
             this.heightR = Math.max(1, maxRz - minRz + 1);
             int predMaxY = Integer.MIN_VALUE;
-            if (pred != null && widthR * heightR <= 64) {
+            if (pred != null && key.lod() <= 1 && widthR * heightR <= 64) {
                 this.predSolidRegions = new short[widthR * heightR][];
                 this.predSurfaceRegions = new short[widthR * heightR][];
                 for (int drz = 0; drz < heightR; drz++) {

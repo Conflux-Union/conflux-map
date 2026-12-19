@@ -187,7 +187,15 @@ final class ObliqueTileServiceTest {
             assertTrue(awaitUpload(uploadBus, lod2Key, drained));
             assertEquals(RegionColumns.ShellLoadState.NOT_LOADED, reg.shellLoadState(),
                 "LOD 2-6 MUST NEVER trigger lazy Frame 2 shell hydration");
-            assertNull(oblique.shadowState(lod2Key), "LOD 2-6 must never allocate 5-slot shadow buffers");
+            assertNotNull(oblique.shadowState(lod2Key),
+                "LOD 2 within MAX_SHADOW_LOD captures K=1 shadow hits without hydrating Frame 2");
+            final ObliqueTileKey lod4Key = new ObliqueTileKey(
+                WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 4, 0, -1
+            );
+            oblique.requestTile(lod4Key);
+            assertTrue(awaitUpload(uploadBus, lod4Key, drained));
+            assertNull(oblique.shadowState(lod4Key),
+                "LODs above MAX_SHADOW_LOD must never allocate 5-slot shadow buffers");
 
             // 4. Rasterize LOD 0 detail tile -> MUST trigger lazy Frame 2 hydration to LOADED!
             final ObliqueTileKey lod0Key = new ObliqueTileKey(

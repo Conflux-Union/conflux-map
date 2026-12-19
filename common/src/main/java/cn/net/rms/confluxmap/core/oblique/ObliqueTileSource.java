@@ -69,7 +69,7 @@ public final class ObliqueTileSource implements TileSource<ObliqueTileKey> {
             return null;
         }
         final ObliqueProjection projection = ObliqueProjection.liteDefault(key.yaw());
-        final boolean captureHits = key.lod() <= 1;
+        final boolean captureHits = key.lod() <= ObliqueShadowCache.MAX_SHADOW_LOD;
         final long startEpoch = sessionEpoch.getAsLong();
         final ObliqueTileRasterizer.BaseTileResult result = ObliqueTileRasterizer.rasterizeBaseTile(
             key, projection, view, scratchLocal.get(), captureHits,

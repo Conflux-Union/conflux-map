@@ -48,23 +48,30 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         CachedTile(final BaselineGrid baseline, final DerivedGrid derived) {
             this.baseline = baseline;
             this.derived = derived;
-            final short[] topY = new short[BaselineGrid.SIZE * BaselineGrid.SIZE];
-            final short[] surfY = new short[BaselineGrid.SIZE * BaselineGrid.SIZE];
+            // Pack interior 256x256 without BaselineGrid's 1-pixel margin so direct region lookups
+            // indexed by ((wz & 255) << 8) | (wx & 255) align with zero stride shear.
+            final short[] topY = new short[BaselineGrid.PIXELS * BaselineGrid.PIXELS];
+            final short[] surfY = new short[BaselineGrid.PIXELS * BaselineGrid.PIXELS];
             int maxY = Integer.MIN_VALUE;
-            for (int i = 0; i < topY.length; i++) {
-                final SurfaceKind kind = SurfaceKind.byOrdinal(derived.kind[i]);
-                if (kind == SurfaceKind.UNKNOWN || kind == SurfaceKind.VOID) {
-                    topY[i] = Short.MIN_VALUE;
-                    surfY[i] = Short.MIN_VALUE;
-                } else {
-                    final int sy = derived.surfaceY[i];
-                    final int solid = kind == SurfaceKind.WATER
-                        ? (sy - Math.max(1, derived.fluidDepth[i]))
-                        : sy;
-                    topY[i] = (short) solid;
-                    surfY[i] = (short) sy;
-                    if (solid > maxY) {
-                        maxY = solid;
+            for (int lz = 0; lz < BaselineGrid.PIXELS; lz++) {
+                final int outRow = lz << 8;
+                for (int lx = 0; lx < BaselineGrid.PIXELS; lx++) {
+                    final int srcIdx = BaselineGrid.index(lx, lz);
+                    final int dstIdx = outRow | lx;
+                    final SurfaceKind kind = SurfaceKind.byOrdinal(derived.kind[srcIdx]);
+                    if (kind == SurfaceKind.UNKNOWN || kind == SurfaceKind.VOID) {
+                        topY[dstIdx] = Short.MIN_VALUE;
+                        surfY[dstIdx] = Short.MIN_VALUE;
+                    } else {
+                        final int sy = derived.surfaceY[srcIdx];
+                        final int solid = kind == SurfaceKind.WATER
+                            ? (sy - Math.max(1, derived.fluidDepth[srcIdx]))
+                            : sy;
+                        topY[dstIdx] = (short) solid;
+                        surfY[dstIdx] = (short) sy;
+                        if (solid > maxY) {
+                            maxY = solid;
+                        }
                     }
                 }
             }
@@ -142,7 +149,12 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
 
     @Override
     public int sampleSolidTopY(final int wx, final int wz) {
-        return sampleSolidTopYInternal(wx, wz, false);
+        return sampleSolidTopYInternal(wx, wz, 0, false);
+    }
+
+    @Override
+    public int sampleSolidTopY(final int wx, final int wz, final int sampleLod) {
+        return sampleSolidTopYInternal(wx, wz, sampleLod, false);
     }
 
     @Override
@@ -175,17 +187,22 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         return sampleColumnInternal(wx, wz, sampleLod, false);
     }
 
-    private int sampleSolidTopYInternal(final int wx, final int wz, final boolean cacheOnlyMode) {
-        final int tx = Math.floorDiv(wx, 256);
-        final int tz = Math.floorDiv(wz, 256);
+    private int sampleSolidTopYInternal(
+        final int wx, final int wz, final int requestedLod, final boolean cacheOnlyMode
+    ) {
+        final int lod = Math.max(0, Math.min(MAX_SAMPLE_LOD, requestedLod));
+        final int tileSpan = 256 << lod;
+        final int tx = Math.floorDiv(wx, tileSpan);
+        final int tz = Math.floorDiv(wz, tileSpan);
         final CachedTile tile = cacheOnlyMode
-            ? getCachedTile(0, tx, tz)
-            : getOrSampleTile(0, tx, tz);
+            ? getCachedTile(lod, tx, tz)
+            : getOrSampleTile(lod, tx, tz);
         if (tile == null) {
             return Integer.MIN_VALUE;
         }
-        final int idx = BaselineGrid.index(Math.floorMod(wx, 256), Math.floorMod(wz, 256));
-        final short y = tile.solidTopY[idx];
+        final int lx = Math.floorMod(wx, tileSpan) >> lod;
+        final int lz = Math.floorMod(wz, tileSpan) >> lod;
+        final short y = tile.solidTopY[(lz << 8) | lx];
         return y == Short.MIN_VALUE ? Integer.MIN_VALUE : y;
     }
 
@@ -339,7 +356,12 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
 
         @Override
         public int sampleSolidTopY(final int wx, final int wz) {
-            return sampleSolidTopYInternal(wx, wz, true);
+            return sampleSolidTopYInternal(wx, wz, 0, true);
+        }
+
+        @Override
+        public int sampleSolidTopY(final int wx, final int wz, final int sampleLod) {
+            return sampleSolidTopYInternal(wx, wz, sampleLod, true);
         }
 
         @Override

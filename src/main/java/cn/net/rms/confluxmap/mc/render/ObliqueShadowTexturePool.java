@@ -74,25 +74,21 @@ public final class ObliqueShadowTexturePool {
         final DaylightAtmosphere.HourPreset atmospherePreset,
         final int displaySlot
     ) {
-        if (key == null || key.lod() > 1 || service == null) {
+        if (key == null || key.lod() > ObliqueShadowCache.MAX_SHADOW_LOD || service == null) {
             return 0f;
         }
-        final ObliqueTileService.ShadowTileState state = service.shadowState(key);
-        if (state == null || !state.isSlotComputed(displaySlot)) {
-            return 0f;
-        }
-
-        final long rev = state.revision();
-        final int hourIdx = atmospherePreset.index();
         Entry entry = entries.get(key);
-        final boolean needsUpload = entry == null
-            || !entry.ready
-            || entry.uploadedHourIndex != hourIdx
-            || entry.uploadedShadowSlot != displaySlot
-            || entry.uploadedRevision != rev;
+        final ObliqueTileService.ShadowTileState state = service.shadowState(key);
+        if (state != null && state.isSlotComputed(displaySlot)) {
+            final long rev = state.revision();
+            final int hourIdx = atmospherePreset.index();
+            final boolean needsUpload = entry == null
+                || !entry.ready
+                || entry.uploadedHourIndex != hourIdx
+                || entry.uploadedShadowSlot != displaySlot
+                || entry.uploadedRevision != rev;
 
-        if (needsUpload) {
-            if (uploadsThisFrame < MAX_UPLOADS_PER_FRAME) {
+            if (needsUpload && uploadsThisFrame < MAX_UPLOADS_PER_FRAME) {
                 final int[] rgba = service.unpackShadowOverlay(key, atmospherePreset, displaySlot);
                 if (rgba != null) {
                     if (entry == null) {

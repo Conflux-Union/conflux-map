@@ -131,7 +131,7 @@ public final class ObliqueTileRasterizer {
             return null;
         }
         if (key.lod() >= 2) {
-            return rasterizeCoarseK1Tile(key, projection, view, scratch, cancelled);
+            return rasterizeCoarseK1Tile(key, projection, view, scratch, captureHits, cancelled);
         }
 
         scratch.reset();
@@ -657,6 +657,7 @@ public final class ObliqueTileRasterizer {
         final ObliqueProjection projection,
         final ObliqueColumnSource view,
         final Scratch scratch,
+        final boolean captureHits,
         final BooleanSupplier cancelled
     ) {
         final int[] out = new int[BASE_PIXELS];
@@ -696,6 +697,10 @@ public final class ObliqueTileRasterizer {
             }
         }
 
+        final SurfaceHitBuffer hits = captureHits ? new SurfaceHitBuffer() : null;
+        if (hits != null) {
+            hits.clear();
+        }
         for (int px = 0; px < BASE_SIZE; px++) {
             if (cancelled.getAsBoolean()) {
                 return null;
@@ -784,6 +789,29 @@ public final class ObliqueTileRasterizer {
                     for (int py = effTopEnd; py < drawEnd; py++) {
                         out[py * BASE_SIZE + px] = sideOpaque;
                     }
+                    if (hits != null && (px & 1) == 0) {
+                        final int sx = px >>> 1;
+                        final byte baseFlags = (byte) (SurfaceHitBuffer.HIT_VALID
+                            | (col.water() ? SurfaceHitBuffer.HIT_WATER : 0));
+                        final byte bl = (byte) (col.blockLight() & 0xF);
+                        final float topHitY = col.water() ? (topY + 14.0f / 16.0f) : (topY + 1.0f);
+                        final int firstEvenPy = (drawStart & 1) == 0 ? drawStart : drawStart + 1;
+                        for (int py = firstEvenPy; py < drawEnd; py += 2) {
+                            final int sIdx = (py >>> 1) * SHADOW_SIZE + sx;
+                            final float vCenter = originV + (py + 0.5f) * upp;
+                            final float hitY = py < effTopEnd
+                                ? topHitY
+                                : Math.min(topHitY, rzCenter - vCenter * invVScale);
+                            final float hitRz = vCenter * invVScale + hitY;
+                            hits.hitWx[sIdx] = yaw.viewToWorldX(uCenter, hitRz);
+                            hits.hitWy[sIdx] = hitY;
+                            hits.hitWz[sIdx] = yaw.viewToWorldZ(uCenter, hitRz);
+                            hits.blockLight[sIdx] = bl;
+                            hits.surfaceFlags[sIdx] = py < effTopEnd
+                                ? baseFlags
+                                : (byte) (baseFlags | SurfaceHitBuffer.HIT_FRONT_FACE);
+                        }
+                    }
                 }
 
                 if (drawStart < horizonPy) {
@@ -793,7 +821,7 @@ public final class ObliqueTileRasterizer {
                 prevTopY = topY;
             }
         }
-        return new BaseTileResult(key, out, null, 0);
+        return new BaseTileResult(key, out, hits, 0);
     }
 
     /**

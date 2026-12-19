@@ -153,7 +153,7 @@ public final class CpuObliqueBackend {
             obliqueService.setViewport(
                 baseLayer, yaw, lod, minU, maxU, minV, maxV,
                 (float) projection.centerU(), (float) projection.centerV(),
-                lod <= 1 ? visibleSlots : List.of(),
+                lod <= cn.net.rms.confluxmap.core.oblique.ObliqueShadowCache.MAX_SHADOW_LOD ? visibleSlots : List.of(),
                 regionBounds
             );
             shadowPool.beginFrame();
@@ -217,13 +217,14 @@ public final class CpuObliqueBackend {
             }
         );
 
-        // Pass 2: Decoupled 128x128 RGBA8 soft shadow, AO, and warm night-glow overlay (LOD 0-1 only).
+        // Pass 2: Decoupled 128x128 RGBA8 soft shadow, AO, and warm night-glow overlay (LOD 0..MAX_SHADOW_LOD).
         // Skip on embedded/backdrop passes (updateViewport == false) where shadowPool.beginFrame() was not called.
         int readyShadows = 0;
-        if (updateViewport && config.obliqueShowShadows && lod <= 1) {
+        if (updateViewport && config.obliqueShowShadows
+            && lod <= cn.net.rms.confluxmap.core.oblique.ObliqueShadowCache.MAX_SHADOW_LOD) {
             for (final FramePlanner.DrawOp<ObliqueTileKey> op : plan.real()) {
                 final ObliqueTileKey key = op.source();
-                if (key.lod() > 1) {
+                if (key.lod() > cn.net.rms.confluxmap.core.oblique.ObliqueShadowCache.MAX_SHADOW_LOD) {
                     continue;
                 }
                 final float fadeAlpha = shadowPool.bindAndFadeAlpha(
