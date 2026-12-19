@@ -261,20 +261,17 @@ public final class ObliqueShadowCache {
                 final int ax = sx + 1;
                 final int idx = row + sx;
 
-                // 1. 3x3 Gaussian PCF soft shadow from 130x130 1-bit apron
+                // 1. Crisp 5-tap center-weighted PCF from 130x130 1-bit apron (pairs with GPU LINEAR
+                //    filtering without double-blurring high-zoom shadows into wide blobs).
                 float pcfShadow = 0.0f;
                 if (hasShadowBits) {
                     int acc = 0;
-                    if (entry.getBit(slot, ax - 1, ay - 1)) acc += 1;
-                    if (entry.getBit(slot, ax,     ay - 1)) acc += 2;
-                    if (entry.getBit(slot, ax + 1, ay - 1)) acc += 1;
-                    if (entry.getBit(slot, ax - 1, ay    )) acc += 2;
+                    if (entry.getBit(slot, ax,     ay - 1)) acc += 1;
+                    if (entry.getBit(slot, ax - 1, ay    )) acc += 1;
                     if (entry.getBit(slot, ax,     ay    )) acc += 4;
-                    if (entry.getBit(slot, ax + 1, ay    )) acc += 2;
-                    if (entry.getBit(slot, ax - 1, ay + 1)) acc += 1;
-                    if (entry.getBit(slot, ax,     ay + 1)) acc += 2;
-                    if (entry.getBit(slot, ax + 1, ay + 1)) acc += 1;
-                    pcfShadow = acc * (1.0f / 16.0f);
+                    if (entry.getBit(slot, ax + 1, ay    )) acc += 1;
+                    if (entry.getBit(slot, ax,     ay + 1)) acc += 1;
+                    pcfShadow = acc * (1.0f / 8.0f);
                 }
 
                 // 2. ChunkShell local AO + blockLight deduction

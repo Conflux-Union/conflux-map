@@ -373,7 +373,9 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
             topArgb = Argb.blendOver(topArgb, rawOverlay);
         }
         final int sideArgb;
-        if (k == SurfaceKind.LAND && (tint & 0x00FFFFFF) != 0x00FFFFFF) {
+        if (k == SurfaceKind.FOLIAGE) {
+            sideArgb = 0xFF6B5133; // bark-brown trunk/understory side beneath green canopy lip
+        } else if (k == SurfaceKind.LAND && (tint & 0x00FFFFFF) != 0x00FFFFFF) {
             sideArgb = 0xFF866043; // classic dirt side under biome-tinted grass lip
         } else {
             sideArgb = CompositeColumnView.darkenSide(topArgb);

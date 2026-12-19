@@ -58,8 +58,8 @@ import net.minecraft.client.world.ClientWorld;
 public final class ChunkCaptureService {
     private static final int LOG_INTERVAL_TICKS = 100;
     private static final long FLOOR_FINISH_BUDGET_NANOS = 2_000_000L;
-    /** Strict <= 0.45 ms/tick main-thread budget for sliced 2.5D ChunkShell capture (Section 2.3). */
-    private static final long SHELL_TICK_BUDGET_NANOS = 450_000L;
+    /** Bounded ~1.2 ms/tick main-thread budget for sliced 2.5D ChunkShell capture (Section 2.3). */
+    private static final long SHELL_TICK_BUDGET_NANOS = 1_200_000L;
 
     private final MinecraftClient client;
     private final GameBridge gameBridge;
