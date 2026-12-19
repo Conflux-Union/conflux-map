@@ -106,19 +106,16 @@ final class KeybindActionHandler {
                 handled = openScreen(new ConfigScreen());
                 break;
             case CYCLE_PREDICTION:
-                if (!predictionAllowed()) {
+                // The controller enforces the server gate and persists the change itself.
+                if (!ConfluxMapClient.get().appearance().cyclePredictionViewMode()) {
                     return false;
                 }
-                config.predictionViewMode = config.predictionViewMode.next();
-                ConfluxMapClient.get().predictionTileService().setViewMode(config.predictionViewMode);
-                configChanged = true;
                 handled = true;
                 break;
             case RELOAD_PREDICTION:
-                if (!predictionAllowed()) {
+                if (!ConfluxMapClient.get().appearance().reloadPredictionTiles()) {
                     return false;
                 }
-                ConfluxMapClient.get().reloadPredictionTiles();
                 handled = true;
                 break;
             default:
@@ -136,10 +133,6 @@ final class KeybindActionHandler {
 
     private static boolean waypointsAllowed() {
         return ConfluxMapClient.get().companionSession().waypointsAllowed();
-    }
-
-    private static boolean predictionAllowed() {
-        return ConfluxMapClient.get().companionSession().predictionAllowed();
     }
 
     private boolean toggleMapScreen() {
