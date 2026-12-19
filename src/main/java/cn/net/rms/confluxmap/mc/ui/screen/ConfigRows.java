@@ -12,7 +12,6 @@ import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.mc.net.WebMapClient;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
-import cn.net.rms.confluxmap.nativepredict.GpuBackend;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -454,38 +453,28 @@ final class ConfigRows {
                 y = addToggleRow(
                     y, "confluxmap.config.map.bedrock_thickness_shading",
                     () -> config.showNetherCeilingBedrockThickness,
-                    v -> {
-                        config.showNetherCeilingBedrockThickness = v;
-                        ConfluxMapClient.get().onNetherCeilingBedrockThicknessChanged();
-                    }
+                    v -> ConfluxMapClient.get().appearance().setNetherCeilingBedrockThickness(v, false)
                 );
                 y = addEnumRow(
                     y, "confluxmap.config.map.color_style", MapColorStyle.values(),
                     () -> config.mapColorStyle,
-                    v -> {
-                        config.mapColorStyle = v;
-                        ConfluxMapClient.get().onMapColorStyleChanged();
-                    },
+                    v -> ConfluxMapClient.get().appearance().setMapColorStyle(v, false),
                     ConfigValueLabels::mapColorStyleKey
                 );
                 y = addEnumRow(
                     y, "confluxmap.config.map.void_color", ConfluxConfig.VoidColumnColor.values(),
                     () -> config.voidColumnColor,
-                    v -> {
-                        config.voidColumnColor = v;
-                        ConfluxMapClient.get().onVoidColumnColorChanged();
-                    },
+                    v -> ConfluxMapClient.get().appearance().setVoidColumnColor(v, false),
                     ConfigValueLabels::voidColumnColorKey
                 );
                 y = addIntSliderRow(
                     y, "confluxmap.config.map.quality", 0, ConfluxConfig.MapQuality.values().length - 1,
                     () -> config.mapQuality.ordinal(),
                     v -> {
-                        config.mapQuality = ConfluxConfig.MapQuality.values()[Math.max(0, Math.min(ConfluxConfig.MapQuality.values().length - 1, v))];
-                        final ConfluxMapClient client = ConfluxMapClient.get();
-                        if (client != null && client.predictionTileService() != null) {
-                            client.predictionTileService().setMapQuality(config.mapQuality);
-                        }
+                        final ConfluxConfig.MapQuality[] qualities = ConfluxConfig.MapQuality.values();
+                        ConfluxMapClient.get().appearance().setMapQuality(
+                            qualities[Math.max(0, Math.min(qualities.length - 1, v))], false
+                        );
                     },
                     ConfigValueLabels::mapQualitySliderText
                 );
@@ -862,25 +851,15 @@ final class ConfigRows {
                 y = addEnumRow(
                     y, "confluxmap.config.prediction.view_mode", PredictionViewMode.values(),
                     () -> config.predictionViewMode,
-                    v -> {
-                        config.predictionViewMode = v;
-                        ConfluxMapClient.get().predictionTileService().setViewMode(v);
-                    }, ConfigValueLabels::predictionViewModeKey,
+                    v -> ConfluxMapClient.get().appearance().setPredictionViewMode(v, false),
+                    ConfigValueLabels::predictionViewModeKey,
                     underlayReason == null, underlayReason
                 );
                 y = addEnumRow(
                     y, "confluxmap.config.prediction.backend", PredictionBackend.values(),
                     () -> config.predictionBackend,
-                    v -> {
-                        config.predictionBackend = v;
-                        // AUTO stores as the user's choice but configures the engine with the
-                        // resolved verdict, and a switch to AUTO starts the benchmark if this
-                        // process has not run it yet.
-                        GpuBackend.configure(GpuBackend.resolved(v));
-                        if (v == PredictionBackend.AUTO) {
-                            ConfluxMapClient.get().ensureAutoBenchmark();
-                        }
-                    }, ConfigValueLabels::predictionBackendKey,
+                    v -> ConfluxMapClient.get().appearance().setPredictionBackend(v, false),
+                    ConfigValueLabels::predictionBackendKey,
                     true, null
                 );
                 y = addIntSliderRow(
