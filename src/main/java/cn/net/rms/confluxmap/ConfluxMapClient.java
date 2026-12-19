@@ -105,6 +105,7 @@ import cn.net.rms.confluxmap.mc.world.ClientMultiworldService;
 import cn.net.rms.confluxmap.mc.world.ClientSessionCoordinator;
 import cn.net.rms.confluxmap.mc.world.LayerSelector;
 import cn.net.rms.confluxmap.mc.world.MapAppearanceController;
+import cn.net.rms.confluxmap.mc.world.MapTileStack;
 import cn.net.rms.confluxmap.mc.world.FullscreenMapBrowseService;
 import cn.net.rms.confluxmap.mc.world.McDaylightTracker;
 import cn.net.rms.confluxmap.mc.world.WorldSessionTracker;
@@ -342,17 +343,15 @@ public final class ConfluxMapClient implements ClientModInitializer {
                 mapScreenshotIndex.adoptNamespaceAsync(identity, legacyWorldId);
             return java.util.concurrent.CompletableFuture.allOf(cacheMove, mediaMove, screenshotMove);
         });
-        mapWorlds = new MapWorldService();
-        mutations = new WorldMutationBus();
-        viewportPins = new ViewportPinRegistry();
         daylightModel = new DaylightModel();
-        tileService = new TileService(mapWorlds, executors, config, daylightModel, viewportPins);
-        mutations.subscribe(tileService);
-        regionCache = new RegionCacheService(
-            cacheRoot,
-            mapWorlds, executors, mutations, viewportPins, ConfluxMapMod.LOGGER
+        final MapTileStack liveTileStack = MapTileStack.createLive(
+            cacheRoot, executors, config, daylightModel, ConfluxMapMod.LOGGER
         );
-        tileService.bindRegionCache(regionCache);
+        mapWorlds = liveTileStack.mapWorlds();
+        mutations = liveTileStack.mutations();
+        viewportPins = liveTileStack.viewportPins();
+        tileService = liveTileStack.tiles();
+        regionCache = liveTileStack.cache();
 
         predictionState = new PredictionState();
         spriteColorSampler = new SpriteColorSampler(client);
@@ -492,7 +491,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         groundTeleportService = new ClientGroundTeleportService(client, config, this::resolveUnknownLanding);
 
         predictionPaletteBuilder = new PredictionPaletteBuilder(client, predictionState, spriteColorSampler);
-        tileTextureManager = new TileTextureManager(config, tileService, predictionTileService, daylightModel);
+        tileTextureManager = new TileTextureManager(config, liveTileStack.uploadBus(), daylightModel);
         fullscreenMapBrowseService = new FullscreenMapBrowseService(
             cacheRoot,
             waypointRoot,
@@ -502,6 +501,10 @@ public final class ConfluxMapClient implements ClientModInitializer {
             daylightModel,
             predictionTileService
         );
+        appearance.addStyleInvalidationListener(() -> {
+            fullscreenMapBrowseService.tiles().reloadMapColorStyle();
+            fullscreenMapBrowseService.tiles().reloadVoidColumnColor();
+        });
         manualSeedService = new ManualSeedService(
             config,
             configIo,

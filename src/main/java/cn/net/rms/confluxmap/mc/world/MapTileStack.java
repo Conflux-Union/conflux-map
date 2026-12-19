@@ -47,6 +47,17 @@ public final class MapTileStack {
         tiles.bindRegionCache(cache);
     }
 
+    /** Writable live session stack; extra planes (prediction, 2.5D) register on {@link #uploadBus()}. */
+    public static MapTileStack createLive(
+        final Path cacheRoot,
+        final MapExecutors executors,
+        final ConfluxConfig config,
+        final DaylightModel daylightModel,
+        final Logger logger
+    ) {
+        return new MapTileStack(cacheRoot, executors, config, daylightModel, logger, false);
+    }
+
     /** Read-only archive stack used while the fullscreen map browses a non-live session. */
     public static MapTileStack createReadOnlyBrowse(
         final Path cacheRoot,
