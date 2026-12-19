@@ -10,6 +10,8 @@ import cn.net.rms.confluxmap.core.annotation.AnnotationTool;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.navigation.RoutePlanner;
 import cn.net.rms.confluxmap.core.navigation.TravelNode;
+import cn.net.rms.confluxmap.core.oblique.MapProjection;
+import cn.net.rms.confluxmap.core.oblique.ObliqueProjection;
 import cn.net.rms.confluxmap.core.predict.StructureIndex;
 import cn.net.rms.confluxmap.core.radar.ServerPlayerRadarState;
 import cn.net.rms.confluxmap.core.store.ColumnStore;
@@ -386,7 +388,8 @@ final class MapLocationMenuController {
         }
         final FullscreenMapLocationMenu.Capture capture = captureLocationMenu(
             mouseX, mouseY, screen.width / 2.0, screen.height / 2.0,
-            screen.width - MARGIN - CONTROL_SIZE - CONTROL_GAP, screen.height
+            screen.width - MARGIN - CONTROL_SIZE - CONTROL_GAP, screen.height,
+            screen.isObliqueMode()
         );
         locationMenuBounds = capture.bounds();
         locationMenuTarget = capture.target();
@@ -405,13 +408,30 @@ final class MapLocationMenuController {
         final double mapCenterX,
         final double mapCenterY,
         final int viewportWidth,
-        final int viewportHeight
+        final int viewportHeight,
+        final boolean oblique
     ) {
         final ServerPlayerRadarState.PlayerView playerTarget = screen.hoveredRadarPlayer;
-        final double worldX = playerTarget == null
-            ? screen.centerX() + (mouseX - mapCenterX) * screen.scale() : playerTarget.x();
-        final double worldZ = playerTarget == null
-            ? screen.centerZ() + (mouseY - mapCenterY) * screen.scale() : playerTarget.z();
+        final ObliqueProjection.PickHit obliqueHit = oblique && playerTarget == null
+            ? screen.cursorPickHit((int) Math.floor(mouseX), (int) Math.floor(mouseY))
+            : null;
+        final double worldX;
+        final double worldZ;
+        if (playerTarget != null) {
+            worldX = playerTarget.x();
+            worldZ = playerTarget.z();
+        } else if (obliqueHit != null) {
+            worldX = obliqueHit.blockX() + 0.5;
+            worldZ = obliqueHit.blockZ() + 0.5;
+        } else if (oblique) {
+            final MapProjection.WorldPoint wp =
+                screen.projection().screenToWorldAtReferenceY(mouseX, mouseY);
+            worldX = wp.x();
+            worldZ = wp.z();
+        } else {
+            worldX = screen.centerX() + (mouseX - mapCenterX) * screen.scale();
+            worldZ = screen.centerZ() + (mouseY - mapCenterY) * screen.scale();
+        }
         final StructureIndex.Marker structure = playerTarget == null
             ? screen.hoveredStructure : null;
         final FullscreenMapLocationMenu.Point point = FullscreenMapLocationMenu.pointAt(
@@ -424,13 +444,21 @@ final class MapLocationMenuController {
             (int) Math.floor(mouseX), (int) Math.floor(mouseY), viewportWidth, viewportHeight,
             menuActions(waypoint, playerTarget == null ? null : playerTarget.playerId(), structure, false).size()
         );
+        final ColumnStore.SurfaceLookup surfaceLookup;
+        if (playerTarget != null) {
+            surfaceLookup = new ColumnStore.SurfaceLookup(
+                true, OptionalInt.of((int) Math.floor(playerTarget.y()) - 1)
+            );
+        } else if (obliqueHit != null && structure == null) {
+            surfaceLookup = new ColumnStore.SurfaceLookup(
+                true, OptionalInt.of(obliqueHit.blockY())
+            );
+        } else {
+            surfaceLookup = screen.groundAt(blockX, blockZ);
+        }
         final FullscreenMapLocationMenu.Target target = FullscreenMapLocationMenu.targetAt(
             blockX,
-            playerTarget == null
-                ? screen.groundAt(blockX, blockZ)
-                : new ColumnStore.SurfaceLookup(
-                    true, OptionalInt.of((int) Math.floor(playerTarget.y()) - 1)
-                ),
+            surfaceLookup,
             blockZ
         );
         return new FullscreenMapLocationMenu.Capture(

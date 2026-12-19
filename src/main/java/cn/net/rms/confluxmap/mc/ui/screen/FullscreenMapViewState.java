@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.util.HashMap;
 import java.util.Map;
@@ -25,6 +26,24 @@ public final class FullscreenMapViewState {
 
     private final Map<DimensionId, Double> scalePerDimension = new HashMap<>();
     private WorldIdentity currentWorld;
+    private boolean obliqueMode;
+    private CardinalYaw obliqueYaw = CardinalYaw.NORTH;
+
+    public boolean obliqueMode() {
+        return obliqueMode;
+    }
+
+    public void rememberObliqueMode(final boolean obliqueMode) {
+        this.obliqueMode = obliqueMode;
+    }
+
+    public CardinalYaw obliqueYaw() {
+        return obliqueYaw;
+    }
+
+    public void rememberObliqueYaw(final CardinalYaw obliqueYaw) {
+        this.obliqueYaw = obliqueYaw == null ? CardinalYaw.NORTH : obliqueYaw;
+    }
 
     public View viewForOpening(
         final DimensionId dimension,

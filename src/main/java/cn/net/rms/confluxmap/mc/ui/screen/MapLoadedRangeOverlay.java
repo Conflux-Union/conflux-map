@@ -41,6 +41,22 @@ final class MapLoadedRangeOverlay {
     }
 
     private static ChunkLoadCoverage.Window window(final MapFrameContext frame) {
+        if (frame.projection().isOblique()) {
+            int stride = 1;
+            while (stride * 16 < frame.scale()) {
+                stride *= 2;
+            }
+            final int blocks = stride * 16;
+            final MapProjection.WorldBlockBounds wb =
+                frame.projection().visibleWorldBlockBounds(-64, 320);
+            final int x = Math.floorDiv(wb.minX(), blocks) - 1;
+            final int z = Math.floorDiv(wb.minZ(), blocks) - 1;
+            final int endX = Math.floorDiv(wb.maxX(), blocks) + 2;
+            final int endZ = Math.floorDiv(wb.maxZ(), blocks) + 2;
+            return new ChunkLoadCoverage.Window(
+                x, z, Math.max(1, endX - x), Math.max(1, endZ - z), stride
+            );
+        }
         return ChunkLoadCoverage.Window.covering(
             frame.centerX(), frame.centerZ(), frame.viewportWidth(), frame.viewportHeight(), frame.scale()
         );
@@ -112,6 +128,10 @@ final class MapLoadedRangeOverlay {
             refresh(window, frame, predictionTiles);
         }
         final MapProjection projection = frame.projection();
+        if (projection.isOblique()) {
+            drawOblique(matrices, frame, window, config);
+            return;
+        }
         final Projection view = new Projection(
             projection.screenCenterX() - projection.centerX() * projection.pxPerUnit(),
             projection.screenCenterY() - projection.centerZ() * projection.pxPerUnit(),
@@ -125,6 +145,90 @@ final class MapLoadedRangeOverlay {
         if (config.fullscreenLoadedRangeStyle == LoadedRangeStyle.DASHED) {
             if (edges == null) edges = coverage.outline();
             appendOutlines(rects, view, window);
+        }
+        GuiShapes.fillRects(matrices, rects);
+    }
+
+    private void drawOblique(
+        final MatrixStack matrices,
+        final MapFrameContext frame,
+        final ChunkLoadCoverage.Window window,
+        final ConfluxConfig config
+    ) {
+        final MapProjection proj = frame.projection();
+        final double refY = proj.centerY();
+        final int width = frame.viewportWidth();
+        final int height = frame.viewportHeight();
+        final int cellBlocks = window.stride() * 16;
+        final List<ColoredRect> rects = new ArrayList<>();
+        final int alpha = Math.round(
+            255.0f * (100 - config.fullscreenUnloadedBrightnessPercent) / 100
+        );
+        if (alpha > 0) {
+            final int color = alpha << 24;
+            final BitSet loaded = coverage.loaded();
+            for (int row = 0; row < window.height(); row++) {
+                final int rowStart = row * window.width();
+                final double wz0 = (window.z() + row) * (double) cellBlocks;
+                final double wz1 = wz0 + cellBlocks;
+                int col = 0;
+                while (col < window.width()) {
+                    if (loaded.get(rowStart + col)) {
+                        col++;
+                        continue;
+                    }
+                    final int runStart = col;
+                    while (col < window.width() && !loaded.get(rowStart + col)) {
+                        col++;
+                    }
+                    final double wx0 = (window.x() + runStart) * (double) cellBlocks;
+                    final double wx1 = (window.x() + col) * (double) cellBlocks;
+                    final float[] r = proj.projectWorldRectAtY(wx0, wz0, wx1, wz1, refY);
+                    final float left = Math.max(0f, r[0]);
+                    final float top = Math.max(0f, r[1]);
+                    final float right = Math.min(width, r[2]);
+                    final float bottom = Math.min(height, r[3]);
+                    if (right > left && bottom > top) {
+                        rects.add(new ColoredRect(left, top, right - left, bottom - top, color));
+                    }
+                }
+            }
+        }
+        if (config.fullscreenLoadedRangeStyle == LoadedRangeStyle.DASHED) {
+            if (edges == null) {
+                edges = coverage.outline();
+            }
+            for (final var edge : edges) {
+                final double wx0;
+                final double wz0;
+                final double wx1;
+                final double wz1;
+                if (edge.horizontal()) {
+                    wz0 = (window.z() + edge.axis()) * (double) cellBlocks;
+                    wz1 = wz0;
+                    wx0 = (window.x() + edge.start()) * (double) cellBlocks;
+                    wx1 = (window.x() + edge.end()) * (double) cellBlocks;
+                } else {
+                    wx0 = (window.x() + edge.axis()) * (double) cellBlocks;
+                    wx1 = wx0;
+                    wz0 = (window.z() + edge.start()) * (double) cellBlocks;
+                    wz1 = (window.z() + edge.end()) * (double) cellBlocks;
+                }
+                final MapProjection.ScreenPoint a = proj.project(wx0, refY, wz0);
+                final MapProjection.ScreenPoint b = proj.project(wx1, refY, wz1);
+                final float minX = Math.max(0f, Math.min(a.x(), b.x()));
+                final float minY = Math.max(0f, Math.min(a.y(), b.y()));
+                final float maxX = Math.min(width, Math.max(a.x(), b.x()));
+                final float maxY = Math.min(height, Math.max(a.y(), b.y()));
+                if (maxX >= minX && maxY >= minY) {
+                    rects.add(new ColoredRect(
+                        minX, minY,
+                        Math.max(1f, maxX - minX),
+                        Math.max(1f, maxY - minY),
+                        WHITE
+                    ));
+                }
+            }
         }
         GuiShapes.fillRects(matrices, rects);
     }
