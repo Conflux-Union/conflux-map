@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.cache;
 
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
@@ -144,9 +145,12 @@ public final class MapCacheMigration {
         final RegionFileCodec.RegionData target,
         final RegionFileCodec.RegionData source
     ) {
-        final RegionFileCodec.RegionData merged = target.copy(
+        final RegionFileCodec.RegionData base = target.copy(
             Math.max(target.lastWriteEpochMs(), source.lastWriteEpochMs())
         );
+        final RegionFileCodec.RegionData merged = base.chunkShells() == null && source.chunkShells() != null
+            ? base.withChunkShells(new ChunkShell[RegionFileCodec.CHUNK_TABLE_ENTRIES])
+            : base;
         int migratedChunks = 0;
 
         for (int chunkIndex = 0; chunkIndex < RegionFileCodec.CHUNK_TABLE_ENTRIES; chunkIndex++) {

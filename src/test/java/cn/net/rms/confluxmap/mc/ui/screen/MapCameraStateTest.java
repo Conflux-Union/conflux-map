@@ -89,4 +89,61 @@ final class MapCameraStateTest {
         camera.setObliqueYaw(null);
         assertEquals(CardinalYaw.NORTH, camera.obliqueYaw());
     }
+
+    @Test
+    void explicitObliqueFlagKeepsStoredPreferenceWhileForcing2dPasses() {
+        final MapCameraState camera = new MapCameraState(256.0, -128.0, 0.5);
+        camera.setObliqueMode(true);
+        camera.setObliqueYaw(CardinalYaw.EAST);
+
+        final MapProjection forced2d = camera.projection(false, 256.0, -128.0, 1280, 720);
+        assertFalse(forced2d.isOblique());
+        assertEquals(MapProjection.world2d(256.0, -128.0, 1280, 720, 0.5).mode(), forced2d.mode());
+
+        // The stored 2.5D preference survives embedded/timeline/biome fallbacks untouched.
+        assertTrue(camera.obliqueMode());
+        assertEquals(CardinalYaw.EAST, camera.obliqueYaw());
+        assertTrue(camera.projection(true, 256.0, -128.0, 1280, 720).isOblique());
+        assertTrue(camera.projection(1280, 720).isOblique());
+    }
+
+    @Test
+    void obliquePanAndZoomFollowTheRotatedProjection() {
+        final MapCameraState camera = new MapCameraState(256.0, -128.0, 0.5);
+        camera.setObliqueCenterY(72.0);
+        camera.setObliqueMode(true);
+        camera.setObliqueYaw(CardinalYaw.EAST);
+        final MapProjection before = camera.projection(1280, 720);
+        final MapProjection.WorldPoint expected = before.screenPanToWorldDelta(-20.0, -30.0);
+
+        camera.panByScreenDelta(20.0, 30.0, 1280, 720, true);
+        assertEquals(256.0 + expected.x(), camera.centerX(), 1e-9);
+        assertEquals(-128.0 + expected.z(), camera.centerZ(), 1e-9);
+
+        final double mouseX = 812.0;
+        final double mouseY = 245.0;
+        final MapProjection.WorldPoint underCursor =
+            camera.projection(1280, 720).screenToWorldAtReferenceY(mouseX, mouseY);
+        assertTrue(camera.zoomAtCursor(
+            mouseX, mouseY, 1280, 720, 1.0, 1.26, s -> s * 0.8, true
+        ));
+        final MapProjection.ScreenPoint after = camera.projection(1280, 720)
+            .projectAtReferenceY(underCursor.x(), underCursor.z());
+        assertEquals(mouseX, after.x(), 0.05);
+        assertEquals(mouseY, after.y(), 0.05);
+    }
+
+    @Test
+    void pickCacheIsScopedToCursorAndInvalidatedByCameraChanges() {
+        final MapCameraState camera = new MapCameraState(0.0, 0.0, 1.0);
+        assertFalse(camera.hasCachedPick(10, 20));
+        camera.rememberPick(10, 20, null);
+        assertTrue(camera.hasCachedPick(10, 20));
+        assertFalse(camera.hasCachedPick(11, 20));
+        camera.setObliqueMode(true);
+        assertFalse(camera.hasCachedPick(10, 20));
+        camera.rememberPick(10, 20, null);
+        camera.setCenter(5.0, 6.0);
+        assertFalse(camera.hasCachedPick(10, 20));
+    }
 }

@@ -506,7 +506,7 @@ public final class XaeroImportService {
                 regionX, regionZ, System.currentTimeMillis(),
                 chunkSource, chunkUpdateSeconds, chunkSourceRevision,
                 surfaceY, fluidDepth, kind, biomeId, baseArgb, xaeroBaseArgb,
-                tintArgb, overlayArgb, xaeroOverlayArgb, light
+                tintArgb, overlayArgb, xaeroOverlayArgb, light, null
             );
         }
 

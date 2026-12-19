@@ -4,6 +4,7 @@ import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.loadstate.ChunkLoadDetailMode;
 import cn.net.rms.confluxmap.core.loadstate.ChunkLoadDisplay;
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.portal.PortalKind;
 import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.core.survey.SurveyReminderSchedule;
@@ -22,7 +23,7 @@ import java.util.UUID;
  * {@link #SCHEMA_VERSION} and adding a migration in {@link ConfigIo}.
  */
 public final class ConfluxConfig {
-    public static final int SCHEMA_VERSION = 13;
+    public static final int SCHEMA_VERSION = 14;
     public static final String DEFAULT_TELEPORT_COMMAND = "execute in {dimension} run tp @s {x} {y} {z}";
     public static final int DEFAULT_MINIMAP_SIZE = 90;
     public static final int MINIMAP_ZOOM_LEVEL_COUNT = 5;
@@ -515,6 +516,19 @@ public final class ConfluxConfig {
     /** Permanent local opt-out selected through the survey reminder's chat action. */
     public boolean surveyReminderDismissed;
 
+    /** 2.5D Lite Mode shell capture detail tier (Section 2.2: COMPACT / STANDARD / DEEP). */
+    public ChunkShell.QualityTier obliqueQualityTier = ChunkShell.QualityTier.STANDARD;
+    /** 2.5D Lite Mode decoupled 5-slot dynamic shadow + AO + warm night glow overlay. */
+    public boolean obliqueShowShadows = true;
+    /** 2.5D Lite Mode unexplored cubiomes 2.5D terrain & 2-layer water continuation. */
+    public boolean obliqueShowPrediction = true;
+    /** 2.5D Lite Mode automatic world-clock 12-hour daylight atmosphere tracking. */
+    public boolean obliqueAutoDaylight = true;
+    /** 2.5D Lite Mode manual daylight hour (0..22 even step) when {@link #obliqueAutoDaylight} is off. */
+    public int obliqueManualHour = 14;
+    /** 2.5D Lite Mode terrain modification diff overlay comparing explored surface vs raw cubiomes baseline. */
+    public boolean obliqueTerrainDiff;
+
     public ConfluxConfig copy() {
         final ConfluxConfig c = new ConfluxConfig();
         c.schemaVersion = schemaVersion;
@@ -650,6 +664,12 @@ public final class ConfluxConfig {
         c.surveyReminderGameOpenMillis = surveyReminderGameOpenMillis;
         c.surveyReminderNextPromptAtMillis = surveyReminderNextPromptAtMillis;
         c.surveyReminderDismissed = surveyReminderDismissed;
+        c.obliqueQualityTier = obliqueQualityTier;
+        c.obliqueShowShadows = obliqueShowShadows;
+        c.obliqueShowPrediction = obliqueShowPrediction;
+        c.obliqueAutoDaylight = obliqueAutoDaylight;
+        c.obliqueManualHour = obliqueManualHour;
+        c.obliqueTerrainDiff = obliqueTerrainDiff;
         return c;
     }
 
@@ -1029,6 +1049,10 @@ public final class ConfluxConfig {
         if (surveyReminderNextPromptAtMillis <= 0L) {
             surveyReminderNextPromptAtMillis = SurveyReminderSchedule.FIRST_DELAY_MILLIS;
         }
+        if (obliqueQualityTier == null) {
+            obliqueQualityTier = ChunkShell.QualityTier.STANDARD;
+        }
+        obliqueManualHour = clamp(obliqueManualHour, 0, 22) & ~1;
     }
 
     private static int clamp(final int v, final int min, final int max) {

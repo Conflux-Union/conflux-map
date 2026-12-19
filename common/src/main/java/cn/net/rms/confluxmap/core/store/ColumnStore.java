@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.store;
 
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.util.TileMath;
@@ -66,6 +67,30 @@ public final class ColumnStore {
                 ignored -> new RegionColumns(regionX, regionZ)
             );
             return region.putChunkFromDisk(snapshot, source);
+        } finally {
+            lifecycle.readLock().unlock();
+        }
+    }
+
+    /**
+     * Merges a live-captured 2.5D {@link ChunkShell} into the chunk's region without blocking
+     * or altering 2D column arrays.
+     */
+    boolean putChunkShell(
+        final int chunkX,
+        final int chunkZ,
+        final ChunkShell shell,
+        final int[] outOldNewBounds4
+    ) {
+        lifecycle.readLock().lock();
+        try {
+            final int regionX = chunkX >> 4;
+            final int regionZ = chunkZ >> 4;
+            final RegionColumns region = regions.computeIfAbsent(
+                key(regionX, regionZ),
+                ignored -> new RegionColumns(regionX, regionZ)
+            );
+            return region.putChunkShell(chunkX & 15, chunkZ & 15, shell, outOldNewBounds4);
         } finally {
             lifecycle.readLock().unlock();
         }

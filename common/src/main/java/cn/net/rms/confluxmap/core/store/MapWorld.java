@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.store;
 
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
@@ -63,6 +64,29 @@ public final class MapWorld {
                 return PutResult.SESSION_INACTIVE;
             }
             return store(layer).putFromDisk(snapshot, source) ? PutResult.ACCEPTED : PutResult.IGNORED;
+        } finally {
+            lifecycle.readLock().unlock();
+        }
+    }
+
+    /**
+     * Merges a live-captured 2.5D {@link ChunkShell} through the session boundary.
+     * Optionally writes {@code [oldMinY, oldMaxY, newMinY, newMaxY]} into {@code outOldNewBounds4}.
+     */
+    public boolean putChunkShell(
+        final MapLayer layer,
+        final long sessionToken,
+        final int chunkX,
+        final int chunkZ,
+        final ChunkShell shell,
+        final int[] outOldNewBounds4
+    ) {
+        lifecycle.readLock().lock();
+        try {
+            if (!active || sessionToken != session.token()) {
+                return false;
+            }
+            return store(layer).putChunkShell(chunkX, chunkZ, shell, outOldNewBounds4);
         } finally {
             lifecycle.readLock().unlock();
         }

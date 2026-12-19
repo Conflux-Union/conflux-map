@@ -85,7 +85,8 @@ final class MapExportSelectionController {
     void openMapExport() {
         final MapFrameContext frame = host.currentFrameContext();
         // visibleWorldBlockBounds' max edge is exclusive (ceil), matching the old "- 1" here.
-        final MapProjection.WorldBlockBounds visible = frame.projection().visibleWorldBlockBounds(0.0, 0.0);
+        final MapProjection.WorldBlockBounds visible = frame.projection()
+            .visibleWorldBlockBounds(-64.0, 320.0);
         final int minX = visible.minX();
         final int minZ = visible.minZ();
         final int maxX = visible.maxX() - 1;
@@ -224,14 +225,13 @@ final class MapExportSelectionController {
         final int maxX = preview.maxX();
         final int maxZ = preview.maxZ();
         final MapProjection projection = frame.projection();
-        final MapProjection.ScreenPoint topLeft = projection.projectAtReferenceY(minX, minZ);
-        final MapProjection.ScreenPoint bottomRight = projection.projectAtReferenceY(
-            (long) maxX + 1L, (long) maxZ + 1L
+        final float[] rect = projection.projectWorldRectAtY(
+            minX, minZ, (long) maxX + 1L, (long) maxZ + 1L, projection.centerY()
         );
-        final float left = topLeft.x();
-        final float top = topLeft.y();
-        final float right = bottomRight.x();
-        final float bottom = bottomRight.y();
+        final float left = rect[0];
+        final float top = rect[1];
+        final float right = rect[2];
+        final float bottom = rect[3];
         final MatrixStack matrices = draw.matrices();
         GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, 0x303399FF);
         GuiShapes.fillRect(matrices, left, top, right - left, 1f, 0xFF66CCFF);
