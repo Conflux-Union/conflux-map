@@ -1,4 +1,4 @@
-package cn.net.rms.confluxmap.core.oblique;
+package cn.net.rms.confluxmap.core.model;
 
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.SampleSource;

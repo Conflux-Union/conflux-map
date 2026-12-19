@@ -1,5 +1,9 @@
 package cn.net.rms.confluxmap.core.oblique;
 
+import cn.net.rms.confluxmap.core.model.ChunkShell;
+import cn.net.rms.confluxmap.core.model.ShellShape;
+import cn.net.rms.confluxmap.core.model.ShellShapeGeometry;
+import cn.net.rms.confluxmap.core.model.SurfaceShellCodec;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.util.ChunkKeys;

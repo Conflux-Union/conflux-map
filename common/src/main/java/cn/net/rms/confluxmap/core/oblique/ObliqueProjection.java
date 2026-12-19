@@ -1,5 +1,9 @@
 package cn.net.rms.confluxmap.core.oblique;
 
+import cn.net.rms.confluxmap.core.model.ChunkShell;
+import cn.net.rms.confluxmap.core.model.ShellShape;
+import cn.net.rms.confluxmap.core.model.ShellShapeGeometry;
+
 /**
  * Single source of truth for 2.5D Lite Mode fixed-45-degree oblique projection, inverse
  * visibility bounds, and exact geometry-consistent {@link #pickBlock} ray picking (Section 5.2).

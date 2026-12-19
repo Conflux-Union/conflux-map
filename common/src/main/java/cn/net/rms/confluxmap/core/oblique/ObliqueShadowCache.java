@@ -2,6 +2,9 @@ package cn.net.rms.confluxmap.core.oblique;
 
 import cn.net.rms.confluxmap.core.util.Argb;
 import java.util.Arrays;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
+import cn.net.rms.confluxmap.core.model.ShellShape;
+import cn.net.rms.confluxmap.core.model.ShellShapeGeometry;
 
 /**
  * Decoupled 5-slot 1-bit RAM shadow cache + {@code 128x128} {@code RGBA8} shadow/AO/glow unpacker

@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.store;
 
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
@@ -8,13 +9,30 @@ import java.util.Arrays;
 /**
  * 256x256 columns of map samples covering 16x16 chunks. Column arrays are
  * indexed {@code localZ * 256 + localX}; chunk-granular metadata (source,
- * update time) is indexed {@code chunkZ * 16 + chunkX} within the region.
- * All access to the data arrays must hold the instance monitor; readers
- * copy out under the lock (see {@link #copyChunkRows}).
+ * update time, multi-layer 2.5D shell, and Y envelope) is indexed
+ * {@code chunkZ * 16 + chunkX} within the region. All access to the data
+ * arrays must hold the instance monitor; readers copy out under the lock
+ * (see {@link #copyChunkRows}).
  */
 public final class RegionColumns {
     public static final int SIZE = 256;
     public static final int CHUNKS = 16;
+
+    /**
+     * Disk-backed 2.5D Frame 2 hydration state (Section 3.1).
+     * Cleanly separates "never hydrated yet" ({@link #NOT_LOADED}) from "confirmed absent on disk"
+     * ({@link #ABSENT_ON_DISK}) and "corrupt Frame 2 awaiting rewrite" ({@link #CORRUPT_FALLBACK}).
+     */
+    public enum ShellLoadState {
+        ABSENT_ON_DISK,
+        NOT_LOADED,
+        LOADED,
+        CORRUPT_FALLBACK
+    }
+
+    /** Atomic point-in-time flush metadata returned by {@link #copyForFlush}. */
+    public record FlushSnapshot(int version, ShellLoadState shellLoadState) {
+    }
 
     public final int regionX;
     public final int regionZ;
@@ -35,6 +53,13 @@ public final class RegionColumns {
     private final byte[] chunkSource = new byte[CHUNKS * CHUNKS];
     private final int[] chunkUpdateSeconds = new int[CHUNKS * CHUNKS];
     private final long[] chunkSourceRevision = new long[CHUNKS * CHUNKS];
+    private final ChunkShell[] chunkShells = new ChunkShell[CHUNKS * CHUNKS];
+    private final short[] chunkMinY = new short[CHUNKS * CHUNKS];
+    private final short[] chunkMaxY = new short[CHUNKS * CHUNKS];
+    private int regionMinY = Integer.MAX_VALUE;
+    private int regionMaxY = Integer.MIN_VALUE;
+    private long shellEstimatedBytes;
+    private volatile ShellLoadState shellLoadState = ShellLoadState.ABSENT_ON_DISK;
     private volatile int version;
 
     public RegionColumns(final int regionX, final int regionZ) {
@@ -42,11 +67,228 @@ public final class RegionColumns {
         this.regionZ = regionZ;
         Arrays.fill(surfaceY, ChunkSnapshot.NO_SURFACE);
         Arrays.fill(chunkSourceRevision, Long.MIN_VALUE);
+        Arrays.fill(chunkMinY, ChunkSnapshot.NO_SURFACE);
+        Arrays.fill(chunkMaxY, ChunkSnapshot.NO_SURFACE);
     }
 
     /** Monotonic change counter; bumps on every accepted write. */
     public int version() {
         return version;
+    }
+
+    public ShellLoadState shellLoadState() {
+        return shellLoadState;
+    }
+
+    public synchronized long shellEstimatedBytes() {
+        return shellEstimatedBytes;
+    }
+
+    public synchronized ChunkShell chunkShell(final int chunkLocalX, final int chunkLocalZ) {
+        return chunkShells[chunkLocalZ * CHUNKS + chunkLocalX];
+    }
+
+    public synchronized boolean chunkYBounds(final int chunkLocalX, final int chunkLocalZ, final int[] outMinMax) {
+        final int idx = chunkLocalZ * CHUNKS + chunkLocalX;
+        if (chunkMinY[idx] == ChunkSnapshot.NO_SURFACE) {
+            return false;
+        }
+        outMinMax[0] = chunkMinY[idx];
+        outMinMax[1] = chunkMaxY[idx];
+        return true;
+    }
+
+    public synchronized boolean regionYBounds(final int[] outMinMax) {
+        if (regionMinY > regionMaxY) {
+            return false;
+        }
+        outMinMax[0] = regionMinY;
+        outMinMax[1] = regionMaxY;
+        return true;
+    }
+
+    /** True when this chunk slot has either explored v7 columns or a populated 2.5D shell. */
+    public synchronized boolean isChunkExplored(final int chunkLocalX, final int chunkLocalZ) {
+        final int idx = chunkLocalZ * CHUNKS + chunkLocalX;
+        return SampleSource.byOrdinal(chunkSource[idx]).isExplored() || chunkShells[idx] != null;
+    }
+
+    /**
+     * Merges a live-captured {@link ChunkShell} into one chunk slot without touching or delaying
+     * the 2D v7 planes. Writes {@code [oldMinY, oldMaxY, newMinY, newMaxY]} into
+     * {@code outOldNewBounds4} when non-null (using {@link ChunkSnapshot#NO_SURFACE} when empty).
+     *
+     * @return {@code true} if the stored shell changed (and {@link #version} was incremented)
+     */
+    public synchronized boolean putChunkShell(
+        final int chunkLocalX,
+        final int chunkLocalZ,
+        final ChunkShell shell,
+        final int[] outOldNewBounds4
+    ) {
+        if (shell == null) {
+            return false;
+        }
+        final int chunkIndex = chunkLocalZ * CHUNKS + chunkLocalX;
+        final short oldMin = chunkMinY[chunkIndex];
+        final short oldMax = chunkMaxY[chunkIndex];
+        if (outOldNewBounds4 != null && outOldNewBounds4.length >= 4) {
+            outOldNewBounds4[0] = oldMin;
+            outOldNewBounds4[1] = oldMax;
+            outOldNewBounds4[2] = oldMin;
+            outOldNewBounds4[3] = oldMax;
+        }
+        final ChunkShell existing = chunkShells[chunkIndex];
+        if (existing != null) {
+            final int incPri = shell.shellSource().priority();
+            final int extPri = existing.shellSource().priority();
+            if (incPri < extPri) {
+                return false;
+            }
+            if (incPri == extPri
+                && shell.shellSource() == existing.shellSource()
+                && shell.shellRevision() < existing.shellRevision()) {
+                return false;
+            }
+            if (existing.contentEquals(shell)
+                && existing.isProvisionalBorder() == shell.isProvisionalBorder()) {
+                return false;
+            }
+        }
+        setChunkShellLocked(chunkIndex, shell);
+        updateChunkYEnvelopeFromShellOrColumnsLocked(chunkIndex);
+        recomputeRegionYBoundsLocked();
+        if (outOldNewBounds4 != null && outOldNewBounds4.length >= 4) {
+            outOldNewBounds4[2] = chunkMinY[chunkIndex];
+            outOldNewBounds4[3] = chunkMaxY[chunkIndex];
+        }
+        version++;
+        return true;
+    }
+
+    /**
+     * Records the disk Frame 2 availability observed by 2D {@code decodeColumnsOnly}.
+     * Only upgrades {@link ShellLoadState#ABSENT_ON_DISK} -> {@link ShellLoadState#NOT_LOADED}
+     * so already-hydrated or fallback states are never regressed. Never bumps {@link #version}.
+     */
+    public synchronized void markDiskShellPresence(final boolean hasSurfaceShellOnDisk) {
+        if (hasSurfaceShellOnDisk && shellLoadState == ShellLoadState.ABSENT_ON_DISK) {
+            shellLoadState = ShellLoadState.NOT_LOADED;
+        }
+    }
+
+    /**
+     * Transitions this region to {@link ShellLoadState#CORRUPT_FALLBACK} after Frame 2 corruption
+     * and explicitly increments {@link #version} so the next flush rewrites a clean v8 file.
+     */
+    public synchronized void markShellCorruptFallback() {
+        if (shellLoadState != ShellLoadState.CORRUPT_FALLBACK) {
+            shellLoadState = ShellLoadState.CORRUPT_FALLBACK;
+        }
+        version++;
+    }
+
+    /**
+     * Applies post-flush state transitions (Section 3.1 rules c/d/f):
+     * <ul>
+     *   <li>{@code NOT_LOADED} stays {@code NOT_LOADED} (disk Frame 2 was preserved on the flush copy
+     *       only; memory shells were NOT hydrated).</li>
+     *   <li>{@code ABSENT_ON_DISK} becomes {@code LOADED} once written with shells.</li>
+     *   <li>{@code CORRUPT_FALLBACK} recovers to {@code LOADED} or {@code ABSENT_ON_DISK} without an
+     *       extra {@code version++}.</li>
+     * </ul>
+     */
+    public synchronized void onFlushSucceeded(final ShellLoadState copiedState, final boolean wroteShells) {
+        if (copiedState == ShellLoadState.ABSENT_ON_DISK
+            && wroteShells
+            && shellLoadState == ShellLoadState.ABSENT_ON_DISK) {
+            shellLoadState = ShellLoadState.LOADED;
+        } else if (copiedState == ShellLoadState.CORRUPT_FALLBACK
+            && shellLoadState == ShellLoadState.CORRUPT_FALLBACK) {
+            shellLoadState = wroteShells ? ShellLoadState.LOADED : ShellLoadState.ABSENT_ON_DISK;
+        }
+    }
+
+    /**
+     * Hydrates lazily decoded Frame 2 shells into memory without touching any v7 column plane and
+     * without bumping {@link #version} (Section 3.2.2). Existing shells of strictly higher priority
+     * or newer same-source revision (e.g. {@code REAL_LIVE} captured while Frame 2 was loading) are
+     * preserved.
+     *
+     * @return number of chunks whose shell slot was populated or upgraded
+     */
+    public synchronized int mergeDiskShells(final ChunkShell[] diskShells, final ShellLoadState targetState) {
+        int merged = 0;
+        if (diskShells != null) {
+            for (int i = 0; i < CHUNKS * CHUNKS; i++) {
+                final ChunkShell incoming = diskShells[i];
+                if (incoming == null) {
+                    continue;
+                }
+                final ChunkShell existing = chunkShells[i];
+                if (existing != null && !shouldShellReplace(existing, incoming.shellSource(), incoming.shellRevision())) {
+                    continue;
+                }
+                // Also protect a newer or higher-priority live K=1 chunk written while NOT_LOADED
+                if (existing == null) {
+                    final SampleSource liveChunkSrc = SampleSource.byOrdinal(chunkSource[i]);
+                    if (liveChunkSrc.priority() > incoming.shellSource().priority()) {
+                        continue;
+                    }
+                    if (liveChunkSrc == incoming.shellSource()
+                        && chunkSourceRevision[i] != Long.MIN_VALUE
+                        && chunkSourceRevision[i] > incoming.shellRevision()) {
+                        continue;
+                    }
+                }
+                setChunkShellLocked(i, incoming);
+                updateChunkYEnvelopeFromShellOrColumnsLocked(i);
+                merged++;
+            }
+            if (merged > 0) {
+                recomputeRegionYBoundsLocked();
+            }
+        }
+        shellLoadState = targetState;
+        return merged;
+    }
+
+    /**
+     * Strictly uses {@link SampleSource#priority()} (never {@link Enum#ordinal()}) and same-source
+     * revision to decide whether an incoming write supersedes an existing shell (Section 3.2.4).
+     */
+    public static boolean shouldClearExistingShell(
+        final ChunkShell existing,
+        final SampleSource incomingSource,
+        final long incomingRevision
+    ) {
+        final int incPri = incomingSource.priority();
+        final int extPri = existing.shellSource().priority();
+        if (incPri > extPri) {
+            return true;
+        }
+        return incomingSource == existing.shellSource()
+            && incomingRevision != Long.MIN_VALUE
+            && incomingRevision > existing.shellRevision();
+    }
+
+    public static boolean shouldShellReplace(
+        final ChunkShell existing,
+        final SampleSource incomingSource,
+        final long incomingRevision
+    ) {
+        final int incPri = incomingSource.priority();
+        final int extPri = existing.shellSource().priority();
+        if (incPri > extPri) {
+            return true;
+        }
+        if (incPri < extPri) {
+            return false;
+        }
+        if (incomingSource != existing.shellSource()) {
+            return false;
+        }
+        return incomingRevision > existing.shellRevision();
     }
 
     synchronized boolean putChunk(final ChunkSnapshot snapshot, final SampleSource source) {
@@ -84,11 +326,28 @@ public final class RegionColumns {
         final SampleSource source,
         final SampleSource existing
     ) {
+        final ChunkShell existingShell = chunkShells[chunkIndex];
+        final ChunkShell resolvedShell;
+        if (snapshot.shell != null) {
+            if (existingShell != null
+                && existingShell.shellSource().priority() > snapshot.shell.shellSource().priority()) {
+                resolvedShell = existingShell;
+            } else {
+                resolvedShell = snapshot.shell;
+            }
+        } else if (existingShell != null) {
+            resolvedShell = shouldClearExistingShell(existingShell, source, snapshot.sourceRevision)
+                ? null
+                : existingShell;
+        } else {
+            resolvedShell = null;
+        }
+
         final int baseX = chunkLocalX * 16;
         final int baseZ = chunkLocalZ * 16;
-        if (existing == source && chunkContentMatches(baseX, baseZ, snapshot)) {
+        if (existing == source && chunkContentMatches(baseX, baseZ, chunkIndex, snapshot, resolvedShell)) {
             // Block updates below the captured surface re-mark chunks dirty forever; a
-            // byte-identical recapture would bump the version and invalidate tiles for nothing.
+            // byte-identical recapture (including shell content) would bump the version for nothing.
             return false;
         }
         if (xaeroBaseArgb == baseArgb && !Arrays.equals(snapshot.baseArgb, snapshot.xaeroBaseArgb)) {
@@ -118,12 +377,100 @@ public final class RegionColumns {
         chunkSource[chunkIndex] = (byte) source.ordinal();
         chunkUpdateSeconds[chunkIndex] = (int) (System.currentTimeMillis() / 1000L);
         chunkSourceRevision[chunkIndex] = snapshot.sourceRevision;
+        setChunkShellLocked(chunkIndex, resolvedShell);
+        updateChunkYEnvelopeFromShellOrColumnsLocked(chunkIndex);
+        recomputeRegionYBoundsLocked();
         version++;
         return true;
     }
 
-    /** Caller must hold the monitor: whether the chunk block already stores byte-identical content. */
-    private boolean chunkContentMatches(final int baseX, final int baseZ, final ChunkSnapshot snapshot) {
+    private void setChunkShellLocked(final int chunkIndex, final ChunkShell next) {
+        final ChunkShell prev = chunkShells[chunkIndex];
+        if (prev == next) {
+            return;
+        }
+        if (prev != null) {
+            shellEstimatedBytes -= prev.estimatedBytes();
+        }
+        chunkShells[chunkIndex] = next;
+        if (next != null) {
+            shellEstimatedBytes += next.estimatedBytes();
+        }
+    }
+
+    private void updateChunkYEnvelopeFromShellOrColumnsLocked(final int chunkIndex) {
+        final ChunkShell shell = chunkShells[chunkIndex];
+        if (shell != null) {
+            if (shell.isEmpty()) {
+                chunkMinY[chunkIndex] = ChunkSnapshot.NO_SURFACE;
+                chunkMaxY[chunkIndex] = ChunkSnapshot.NO_SURFACE;
+            } else {
+                chunkMinY[chunkIndex] = shell.minY();
+                chunkMaxY[chunkIndex] = shell.maxY();
+            }
+            return;
+        }
+        final int chunkLocalX = chunkIndex & (CHUNKS - 1);
+        final int chunkLocalZ = chunkIndex / CHUNKS;
+        final int baseX = chunkLocalX * 16;
+        final int baseZ = chunkLocalZ * 16;
+        int min = Integer.MAX_VALUE;
+        int max = Integer.MIN_VALUE;
+        for (int z = 0; z < 16; z++) {
+            final int row = (baseZ + z) * SIZE + baseX;
+            for (int x = 0; x < 16; x++) {
+                final int idx = row + x;
+                final short y = surfaceY[idx];
+                final byte k = kind[idx];
+                if (y == ChunkSnapshot.NO_SURFACE
+                    || k == SurfaceKind.UNKNOWN.ordinal()
+                    || k == SurfaceKind.VOID.ordinal()) {
+                    continue;
+                }
+                int low = y;
+                if (k == SurfaceKind.WATER.ordinal() || k == SurfaceKind.ICE.ordinal()) {
+                    low = Math.max(Short.MIN_VALUE + 1, y - (fluidDepth[idx] & 0xFF));
+                }
+                if (low < min) min = low;
+                if (y > max) max = y;
+            }
+        }
+        if (min > max) {
+            chunkMinY[chunkIndex] = ChunkSnapshot.NO_SURFACE;
+            chunkMaxY[chunkIndex] = ChunkSnapshot.NO_SURFACE;
+        } else {
+            chunkMinY[chunkIndex] = (short) min;
+            chunkMaxY[chunkIndex] = (short) max;
+        }
+    }
+
+    private void recomputeRegionYBoundsLocked() {
+        int min = Integer.MAX_VALUE;
+        int max = Integer.MIN_VALUE;
+        for (int i = 0; i < CHUNKS * CHUNKS; i++) {
+            if (chunkMinY[i] != ChunkSnapshot.NO_SURFACE) {
+                if (chunkMinY[i] < min) min = chunkMinY[i];
+                if (chunkMaxY[i] > max) max = chunkMaxY[i];
+            }
+        }
+        this.regionMinY = min;
+        this.regionMaxY = max;
+    }
+
+    /** Caller must hold the monitor: whether the chunk block already stores byte-identical content + shell. */
+    private boolean chunkContentMatches(
+        final int baseX,
+        final int baseZ,
+        final int chunkIndex,
+        final ChunkSnapshot snapshot,
+        final ChunkShell resolvedShell
+    ) {
+        final ChunkShell curShell = chunkShells[chunkIndex];
+        if (curShell != resolvedShell) {
+            if (curShell == null || resolvedShell == null || !curShell.contentEquals(resolvedShell)) {
+                return false;
+            }
+        }
         for (int z = 0; z < 16; z++) {
             final int from = z * 16;
             final int to = (baseZ + z) * SIZE + baseX;
@@ -341,11 +688,39 @@ public final class RegionColumns {
     }
 
     /**
-     * Copy every column row together with the chunk table (source + update time),
-     * all under one lock, so a disk-cache flush captures a single consistent
-     * point-in-time snapshot of the whole region instead of two separately-locked
-     * reads that could straddle a concurrent {@link #putChunk}.
+     * Atomically captures every column row, chunk table, immutable {@link ChunkShell} array,
+     * {@link ShellLoadState}, and {@link #version()} under a single region monitor acquisition
+     * (Section 3.2.1).
      */
+    public synchronized FlushSnapshot copyForFlushWithShells(
+        final short[] outSurfaceY,
+        final String[] outBiomeId,
+        final byte[] outFluidDepth,
+        final int[] outBaseArgb,
+        final int[] outXaeroBaseArgb,
+        final int[] outTintArgb,
+        final int[] outOverlayArgb,
+        final int[] outXaeroOverlayArgb,
+        final byte[] outKind,
+        final byte[] outLight,
+        final byte[] outChunkSource,
+        final int[] outChunkUpdateSeconds,
+        final long[] outChunkSourceRevision,
+        final ChunkShell[] outChunkShells
+    ) {
+        copyChunkRows(
+            0, SIZE, outSurfaceY, outBiomeId, outFluidDepth,
+            outBaseArgb, outXaeroBaseArgb, outTintArgb, outOverlayArgb, outXaeroOverlayArgb,
+            outKind, outLight
+        );
+        System.arraycopy(chunkSource, 0, outChunkSource, 0, chunkSource.length);
+        System.arraycopy(chunkUpdateSeconds, 0, outChunkUpdateSeconds, 0, chunkUpdateSeconds.length);
+        System.arraycopy(chunkSourceRevision, 0, outChunkSourceRevision, 0, chunkSourceRevision.length);
+        System.arraycopy(chunkShells, 0, outChunkShells, 0, chunkShells.length);
+        return new FlushSnapshot(version, shellLoadState);
+    }
+
+    /** Legacy v7-only flush snapshot overload kept for backward compatibility. */
     public synchronized int copyForFlush(
         final short[] outSurfaceY,
         final String[] outBiomeId,
