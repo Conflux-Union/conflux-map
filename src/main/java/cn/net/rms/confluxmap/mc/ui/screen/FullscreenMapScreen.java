@@ -257,16 +257,16 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private final TileService tiles;
     private final TileTextureManager textures;
     /** Plans the main viewport's draw; its stand-in memory must not mix with the embedded backdrop's. */
-    private final FramePlanner framePlanner = new FramePlanner();
+    private final FramePlanner<TileKey> framePlanner = new FramePlanner<>();
     /** Plans the split-screen embedded backdrop, whose temporary viewport never publishes a demand. */
-    private final FramePlanner backdropPlanner = new FramePlanner();
+    private final FramePlanner<TileKey> backdropPlanner = new FramePlanner<>();
     /**
      * The plan the most recent {@code drawTiles} pass drew from, read-only for the exposure
      * gametest. Written on the render thread after every {@link FramePlanner#plan} call; the
      * gametest drives only the non-split fullscreen path, so this single field covers both
      * planners.
      */
-    private volatile FramePlanner.FramePlan lastPlanForTest;
+    private volatile FramePlanner.FramePlan<TileKey> lastPlanForTest;
     private final SplitMapBlur embeddedBlur = new SplitMapBlur();
     final DaylightModel daylightModel;
     final PredictionState predictionState;
@@ -2716,7 +2716,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     /** Test hook: the plan the most recent {@code drawTiles} pass drew from; do not mutate it. */
-    public FramePlanner.FramePlan lastPlanForTest() {
+    public FramePlanner.FramePlan<TileKey> lastPlanForTest() {
         return lastPlanForTest;
     }
 
@@ -2956,8 +2956,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 }
             }
         }
-        final FramePlanner planner = updateViewport ? framePlanner : backdropPlanner;
-        final FramePlanner.FramePlan plan = planner.plan(
+        final FramePlanner<TileKey> planner = updateViewport ? framePlanner : backdropPlanner;
+        final FramePlanner.FramePlan<TileKey> plan = planner.plan(
             realSlots, predictedSlots, drawTextures, predictionTiles::compositionCurrent
         );
         lastPlanForTest = plan;

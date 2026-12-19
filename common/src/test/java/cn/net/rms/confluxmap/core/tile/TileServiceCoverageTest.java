@@ -308,8 +308,8 @@ class TileServiceCoverageTest {
         final long deadline = System.nanoTime() + 5_000_000_000L;
         while (System.nanoTime() < deadline && found.size() < keys.size()) {
             for (final TileUpdate update : tiles.drainUploads(64)) {
-                if (keys.contains(update.key())) {
-                    found.put(update.key(), update);
+                if (keys.contains(update.world2dKey())) {
+                    found.put(update.world2dKey(), update);
                 }
             }
             Thread.sleep(10L);

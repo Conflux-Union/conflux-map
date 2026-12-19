@@ -42,10 +42,10 @@ class FramePlannerTest {
         lookup.add(slot);
         lookup.complete.add(slot);
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(1, plan.real().size());
-        final FramePlanner.DrawOp op = plan.real().get(0);
+        final FramePlanner.DrawOp<TileKey> op = plan.real().get(0);
         assertEquals(slot, op.source());
         assertEquals(FramePlanner.Plane.REAL, op.plane());
         assertArrayEquals(new float[]{0f, 0f, 1f, 1f}, uv(op));
@@ -62,10 +62,10 @@ class FramePlannerTest {
         lookup.add(real(3, 0, 0));
         lookup.complete.add(real(3, 0, 0));
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(1, plan.real().size());
-        final FramePlanner.DrawOp op = plan.real().get(0);
+        final FramePlanner.DrawOp<TileKey> op = plan.real().get(0);
         assertEquals(real(3, 0, 0), op.source());
         assertEquals(FramePlanner.Plane.REAL, op.plane());
         assertArrayEquals(new float[]{0.5f + INSET, 0.5f + INSET, 0.75f - INSET, 0.75f - INSET}, uv(op));
@@ -81,7 +81,7 @@ class FramePlannerTest {
         lookup.add(real(1, 3, 2));
         lookup.add(real(1, 2, 3));
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(3, plan.real().size());
         assertChildOp(plan.real().get(0), real(1, 2, 2), 1024, 1024, 512);
@@ -100,7 +100,7 @@ class FramePlannerTest {
             }
         }
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(16, plan.real().size());
         assertChildOp(plan.real().get(0), real(0, 4, 4), 1024, 1024, 256);
@@ -138,11 +138,11 @@ class FramePlannerTest {
             }
         }
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(), List.of(slot), lookup, freshness);
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(), List.of(slot), lookup, freshness);
 
         assertEquals(16, plan.below().size());
         final Set<TileKey> sources = new HashSet<>();
-        for (final FramePlanner.DrawOp op : plan.below()) {
+        for (final FramePlanner.DrawOp<TileKey> op : plan.below()) {
             assertEquals(FramePlanner.Plane.PREDICTED, op.plane());
             assertArrayEquals(new float[]{0f, 0f, 1f, 1f}, uv(op));
             assertDest(op, (long) op.source().tileX() * 256, (long) op.source().tileZ() * 256, 256);
@@ -164,7 +164,7 @@ class FramePlannerTest {
         lookup.add(real(0, 7, 5));
         lookup.add(real(0, 4, 6));
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(6, plan.real().size());
         assertChildOp(plan.real().get(0), real(1, 2, 2), 1024, 1024, 512);
@@ -186,7 +186,7 @@ class FramePlannerTest {
         lookup.add(real(0, 6, 5));
         lookup.add(real(0, 7, 5));
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(5, plan.real().size());
         assertChildOp(plan.real().get(0), real(1, 2, 2), 1024, 1024, 512);
@@ -204,7 +204,7 @@ class FramePlannerTest {
         lookup.add(real(0, 4, 4));
         lookup.add(real(0, 5, 4));
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(2, plan.real().size());
         assertChildOp(plan.real().get(0), real(0, 4, 4), 1024, 1024, 256);
@@ -222,7 +222,7 @@ class FramePlannerTest {
         lookup.add(real(0, 4, 4));
         lookup.complete.add(real(0, 4, 4));
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(2, plan.real().size());
         assertChildOp(plan.real().get(0), real(1, 2, 2), 1024, 1024, 512);
@@ -236,7 +236,7 @@ class FramePlannerTest {
         final Lookup lookup = new Lookup();
         lookup.add(real(0, 4, 4));
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(1, plan.real().size());
         assertChildOp(plan.real().get(0), real(0, 4, 4), 1024, 1024, 256);
@@ -255,7 +255,7 @@ class FramePlannerTest {
             }
         }
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(4, plan.real().size());
         assertChildOp(plan.real().get(0), real(1, 2, 2), 1024, 1024, 512);
@@ -275,14 +275,14 @@ class FramePlannerTest {
         lookup.add(real(0, 4, 5));
         lookup.add(real(0, 5, 5));
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(5, plan.real().size());
         assertChildOp(plan.real().get(0), real(0, 4, 4), 1024, 1024, 256);
         assertChildOp(plan.real().get(1), real(0, 5, 4), 1280, 1024, 256);
         assertChildOp(plan.real().get(2), real(0, 4, 5), 1024, 1280, 256);
         assertChildOp(plan.real().get(3), real(0, 5, 5), 1280, 1280, 256);
-        final FramePlanner.DrawOp over = plan.real().get(4);
+        final FramePlanner.DrawOp<TileKey> over = plan.real().get(4);
         assertEquals(slot, over.source());
         assertArrayEquals(new float[]{0f, 0f, 1f, 1f}, uv(over));
         assertDest(over, 1024, 1024, 512);
@@ -298,10 +298,10 @@ class FramePlannerTest {
         final Fresh freshness = new Fresh();
         freshness.stale.add(slot);
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(), List.of(slot), lookup, freshness);
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(), List.of(slot), lookup, freshness);
 
         assertEquals(1, plan.below().size());
-        final FramePlanner.DrawOp op = plan.below().get(0);
+        final FramePlanner.DrawOp<TileKey> op = plan.below().get(0);
         assertEquals(slot, op.source());
         assertEquals(FramePlanner.Plane.PREDICTED, op.plane());
         assertDest(op, 1024, 1024, 512);
@@ -317,10 +317,10 @@ class FramePlannerTest {
         lookup.add(slot);
         lookup.complete.add(slot);
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(), List.of(slot), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(), List.of(slot), lookup, new Fresh());
 
         assertEquals(1, plan.above().size());
-        final FramePlanner.DrawOp op = plan.above().get(0);
+        final FramePlanner.DrawOp<TileKey> op = plan.above().get(0);
         assertEquals(slot, op.source());
         assertEquals(FramePlanner.Plane.PREDICTED, op.plane());
         assertDest(op, 1024, 1024, 512);
@@ -339,14 +339,14 @@ class FramePlannerTest {
         lookup.add(pred(0, 4, 5));
         lookup.add(pred(0, 5, 5));
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(), List.of(slot), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(), List.of(slot), lookup, new Fresh());
 
         assertEquals(5, plan.below().size());
         assertChildOp(plan.below().get(0), pred(0, 4, 4), 1024, 1024, 256);
         assertChildOp(plan.below().get(1), pred(0, 5, 4), 1280, 1024, 256);
         assertChildOp(plan.below().get(2), pred(0, 4, 5), 1024, 1280, 256);
         assertChildOp(plan.below().get(3), pred(0, 5, 5), 1280, 1280, 256);
-        final FramePlanner.DrawOp exact = plan.below().get(4);
+        final FramePlanner.DrawOp<TileKey> exact = plan.below().get(4);
         assertEquals(slot, exact.source());
         assertEquals(FramePlanner.Plane.PREDICTED, exact.plane());
         assertArrayEquals(new float[]{0f, 0f, 1f, 1f}, uv(exact));
@@ -364,10 +364,10 @@ class FramePlannerTest {
         final Fresh freshness = new Fresh();
         freshness.stale.add(ancestor);
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(), List.of(slot), lookup, freshness);
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(), List.of(slot), lookup, freshness);
 
         assertEquals(1, plan.below().size());
-        final FramePlanner.DrawOp op = plan.below().get(0);
+        final FramePlanner.DrawOp<TileKey> op = plan.below().get(0);
         assertEquals(ancestor, op.source());
         assertEquals(FramePlanner.Plane.PREDICTED, op.plane());
         assertArrayEquals(new float[]{INSET, INSET, 0.5f - INSET, 0.5f - INSET}, uv(op));
@@ -381,7 +381,7 @@ class FramePlannerTest {
         final TileKey slot = real(1, 2, 2);
         final Lookup lookup = new Lookup();
         final Fresh freshness = new Fresh();
-        final FramePlanner planner = new FramePlanner();
+        final FramePlanner<TileKey> planner = new FramePlanner<TileKey>();
 
         lookup.add(real(3, 0, 0));
         assertEquals(
@@ -395,7 +395,7 @@ class FramePlannerTest {
             planner.plan(List.of(slot), List.of(), lookup, freshness).real().get(0).source());
 
         lookup.complete.add(slot);
-        final FramePlanner.FramePlan plan = planner.plan(List.of(slot), List.of(), lookup, freshness);
+        final FramePlanner.FramePlan<TileKey> plan = planner.plan(List.of(slot), List.of(), lookup, freshness);
         assertEquals(slot, plan.real().get(0).source());
         assertTrue(plan.requests().isEmpty());
     }
@@ -405,7 +405,7 @@ class FramePlannerTest {
         final TileKey slot = real(1, 2, 2);
         final Lookup lookup = new Lookup();
         final Fresh freshness = new Fresh();
-        final FramePlanner planner = new FramePlanner();
+        final FramePlanner<TileKey> planner = new FramePlanner<TileKey>();
 
         lookup.add(real(3, 0, 0));
         assertEquals(
@@ -414,9 +414,9 @@ class FramePlannerTest {
 
         lookup.remove(real(3, 0, 0));
         lookup.add(real(4, 0, 0));
-        final FramePlanner.FramePlan plan = planner.plan(List.of(slot), List.of(), lookup, freshness);
+        final FramePlanner.FramePlan<TileKey> plan = planner.plan(List.of(slot), List.of(), lookup, freshness);
         assertEquals(1, plan.real().size());
-        final FramePlanner.DrawOp op = plan.real().get(0);
+        final FramePlanner.DrawOp<TileKey> op = plan.real().get(0);
         assertEquals(real(4, 0, 0), op.source());
         assertArrayEquals(new float[]{0.25f + INSET, 0.25f + INSET, 0.375f - INSET, 0.375f - INSET}, uv(op));
         assertDest(op, 1024, 1024, 512);
@@ -427,7 +427,7 @@ class FramePlannerTest {
     void lodChangeInvalidatesStickyStandIn() {
         final Lookup lookup = new Lookup();
         final Fresh freshness = new Fresh();
-        final FramePlanner planner = new FramePlanner();
+        final FramePlanner<TileKey> planner = new FramePlanner<TileKey>();
 
         final TileKey lod1Slot = real(1, 2, 2);
         lookup.add(real(4, 0, 0));
@@ -439,9 +439,9 @@ class FramePlannerTest {
         // chain re-resolves to the newly resident LOD 3 tile.
         lookup.add(real(3, 0, 0));
         final TileKey lod2Slot = real(2, 1, 1);
-        final FramePlanner.FramePlan plan = planner.plan(List.of(lod2Slot), List.of(), lookup, freshness);
+        final FramePlanner.FramePlan<TileKey> plan = planner.plan(List.of(lod2Slot), List.of(), lookup, freshness);
         assertEquals(1, plan.real().size());
-        final FramePlanner.DrawOp op = plan.real().get(0);
+        final FramePlanner.DrawOp<TileKey> op = plan.real().get(0);
         assertEquals(real(3, 0, 0), op.source());
         assertArrayEquals(new float[]{0.5f + INSET, 0.5f + INSET, 1f - INSET, 1f - INSET}, uv(op));
         assertDest(op, 1024, 1024, 1024);
@@ -451,7 +451,7 @@ class FramePlannerTest {
     void emptyChainReportsMiss() {
         final TileKey slot = real(1, 2, 2);
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), new Lookup(), new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), new Lookup(), new Fresh());
 
         assertTrue(plan.below().isEmpty());
         assertTrue(plan.real().isEmpty());
@@ -467,8 +467,8 @@ class FramePlannerTest {
         final Lookup lookup = new Lookup();
         lookup.add(real(2, 3, 3));
 
-        final FramePlanner.FramePlan plan =
-            new FramePlanner().plan(List.of(missed, covered), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan =
+            new FramePlanner<TileKey>().plan(List.of(missed, covered), List.of(), lookup, new Fresh());
 
         assertEquals(List.of(missed), plan.misses());
         assertEquals(List.of(missed, covered), plan.requests());
@@ -482,7 +482,7 @@ class FramePlannerTest {
         final Lookup lookup = new Lookup();
         lookup.add(real(2, 1, 1));
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(slot), List.of(), lookup, new Fresh());
 
         assertEquals(1, plan.real().size());
         assertEquals(real(2, 1, 1), plan.real().get(0).source());
@@ -494,10 +494,10 @@ class FramePlannerTest {
         final TileKey slot = real(1, -3, -5);
         final Lookup lookup = new Lookup();
         final Fresh freshness = new Fresh();
-        final FramePlanner planner = new FramePlanner();
+        final FramePlanner<TileKey> planner = new FramePlanner<TileKey>();
 
         lookup.add(real(2, -2, -3));
-        FramePlanner.FramePlan plan = planner.plan(List.of(slot), List.of(), lookup, freshness);
+        FramePlanner.FramePlan<TileKey> plan = planner.plan(List.of(slot), List.of(), lookup, freshness);
         assertEquals(1, plan.real().size());
         assertArrayEquals(new float[]{0.5f + INSET, 0.5f + INSET, 1f - INSET, 1f - INSET}, uv(plan.real().get(0)));
         assertDest(plan.real().get(0), -1536, -2560, 512);
@@ -517,12 +517,12 @@ class FramePlannerTest {
         final TileKey covered = real(1, 3, 3);
         final Lookup lookup = new Lookup();
         final Fresh freshness = new Fresh();
-        final FramePlanner planner = new FramePlanner();
+        final FramePlanner<TileKey> planner = new FramePlanner<TileKey>();
 
         lookup.add(exact);
         lookup.complete.add(exact);
         freshness.stale.add(exact);
-        FramePlanner.FramePlan plan = planner.plan(List.of(exact), List.of(), lookup, freshness);
+        FramePlanner.FramePlan<TileKey> plan = planner.plan(List.of(exact), List.of(), lookup, freshness);
         assertEquals(1, plan.real().size());
         assertEquals(exact, plan.real().get(0).source());
         assertTrue(plan.below().isEmpty());
@@ -544,7 +544,7 @@ class FramePlannerTest {
         final TileKey lod4Slot = real(4, 12, -7);
         final Lookup lookup = new Lookup();
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(lod4Slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(lod4Slot), List.of(), lookup, new Fresh());
 
         assertTrue(plan.real().isEmpty());
         assertEquals(List.of(lod4Slot), plan.misses());
@@ -559,7 +559,7 @@ class FramePlannerTest {
         final Lookup lookup = new Lookup();
         lookup.add(leaf);
 
-        final FramePlanner.FramePlan plan = new FramePlanner().plan(List.of(lod4Slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner<TileKey>().plan(List.of(lod4Slot), List.of(), lookup, new Fresh());
 
         assertEquals(1, plan.real().size());
         assertEquals(leaf, plan.real().get(0).source());
@@ -570,20 +570,20 @@ class FramePlannerTest {
         );
 
         lookup.remove(leaf);
-        final FramePlanner.FramePlan uncovered =
-            new FramePlanner().plan(List.of(lod4Slot), List.of(), lookup, new Fresh());
+        final FramePlanner.FramePlan<TileKey> uncovered =
+            new FramePlanner<TileKey>().plan(List.of(lod4Slot), List.of(), lookup, new Fresh());
 
         assertTrue(uncovered.real().isEmpty());
         assertEquals(List.of(lod4Slot), uncovered.misses());
         assertEquals(List.of(lod4Slot), uncovered.requests());
     }
 
-    private static float[] uv(final FramePlanner.DrawOp op) {
+    private static float[] uv(final FramePlanner.DrawOp<TileKey> op) {
         return new float[]{op.u0(), op.v0(), op.u1(), op.v1()};
     }
 
     private static void assertDest(
-        final FramePlanner.DrawOp op,
+        final FramePlanner.DrawOp<TileKey> op,
         final long blockX,
         final long blockZ,
         final int sizeBlocks
@@ -594,7 +594,7 @@ class FramePlannerTest {
     }
 
     private static void assertChildOp(
-        final FramePlanner.DrawOp op,
+        final FramePlanner.DrawOp<TileKey> op,
         final TileKey source,
         final long blockX,
         final long blockZ,
@@ -605,7 +605,7 @@ class FramePlannerTest {
         assertDest(op, blockX, blockZ, sizeBlocks);
     }
 
-    private static final class Lookup implements FramePlanner.TextureLookup {
+    private static final class Lookup implements FramePlanner.TextureLookup<TileKey> {
         private final Set<TileKey> resident = new HashSet<>();
         private final Set<TileKey> complete = new HashSet<>();
         /** Kept in step with {@link #resident}, as the texture manager keeps its own. */
@@ -639,7 +639,7 @@ class FramePlannerTest {
         }
     }
 
-    private static final class Fresh implements FramePlanner.Freshness {
+    private static final class Fresh implements FramePlanner.Freshness<TileKey> {
         private final Set<TileKey> stale = new HashSet<>();
 
         @Override
@@ -650,7 +650,7 @@ class FramePlannerTest {
 
     @Test
     void longFixedLodPanBoundsStickyStandInHistory() throws Exception {
-        final FramePlanner planner = new FramePlanner();
+        final FramePlanner<TileKey> planner = new FramePlanner<TileKey>();
         final Lookup lookup = new Lookup();
         for (int x = 0; x < 10_000; x++) {
             final TileKey slot = new TileKey(

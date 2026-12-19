@@ -35,7 +35,7 @@ final class MinimapTilePainter {
     private final LayerSelector layerSelector;
     private final Consumer<ChunkViewport> captureViewportPublisher;
     /** The minimap is its own render surface, so its stand-in memory stays separate from the screens'. */
-    private final FramePlanner planner = new FramePlanner();
+    private final FramePlanner<TileKey> planner = new FramePlanner<>();
 
     MinimapTilePainter(
         final TileService tiles,
@@ -132,7 +132,7 @@ final class MinimapTilePainter {
                 ));
             }
         }
-        final FramePlanner.FramePlan plan = planner.plan(
+        final FramePlanner.FramePlan<TileKey> plan = planner.plan(
             realSlots,
             List.of(),
             textures,

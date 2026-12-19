@@ -8,7 +8,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 
-import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 
 /**
@@ -26,20 +26,20 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
  * for the back-pressure read in {@code admit}; that monitor guards only its own queue and calls
  * back to nothing, so the reverse order cannot happen.
  */
-public final class TileScheduler {
+public final class TileScheduler<K extends TileCacheKey> {
     private final MapExecutors executors;
     private final UploadMailbox uploads;
-    private volatile TileSource source;
-    private volatile AdmissionPolicy policy;
+    private volatile TileSource<K> source;
+    private volatile AdmissionPolicy<K> policy;
 
     /** Guarded by {@code this}: nodes waiting for a dispatch slot. */
-    private final Map<TileKey, TileNode> queued = new HashMap<>();
+    private final Map<K, TileNode<K>> queued = new HashMap<>();
     /**
      * Guarded by {@code this}: compositions currently assigned to workers, keyed by node
      * identity - a re-entered world's same key is a different node, so a stale finish can never
      * release the new session's slot.
      */
-    private final Set<TileNode> running = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<TileNode<K>> running = Collections.newSetFromMap(new IdentityHashMap<>());
 
     public TileScheduler(final MapExecutors executors, final UploadMailbox uploads) {
         this.executors = executors;
@@ -47,7 +47,7 @@ public final class TileScheduler {
     }
 
     /** Registers the plane's source; its policy is cached so admission never calls into the source under the monitor. */
-    public void attachSource(final TileSource attached) {
+    public void attachSource(final TileSource<K> attached) {
         policy = attached.admission();
         source = attached;
     }
@@ -62,8 +62,8 @@ public final class TileScheduler {
      * unsatisfied: usable texture); true means scheduled (queued, or already scheduled by an
      * earlier request).
      */
-    public boolean request(final TileNode node) {
-        final TileSource attached = source;
+    public boolean request(final TileNode<K> node) {
+        final TileSource<K> attached = source;
         synchronized (this) {
             if (heldBackLocked(node)) {
                 return true;
@@ -90,7 +90,7 @@ public final class TileScheduler {
      * A commit can request a refresh while its worker still owns the slot. Publish the
      * refresh for cancellation now, but only finish() may release it for dispatch.
      */
-    void queueRefresh(final TileNode node) {
+    void queueRefresh(final TileNode<K> node) {
         final boolean cheap = source.cheapFor(node);
         synchronized (this) {
             if (running.contains(node) && node.demand != 0) {
@@ -99,7 +99,7 @@ public final class TileScheduler {
         }
     }
 
-    private void queueLocked(final TileNode node, final boolean cheap) {
+    private void queueLocked(final TileNode<K> node, final boolean cheap) {
         node.cheapWork = cheap;
         node.work = TileNode.Work.QUEUED;
         queued.put(node.key, node);
@@ -111,7 +111,7 @@ public final class TileScheduler {
      * the node is not stale - the refresh of a stale node must pass (its own result uploads
      * anyway, and the recompose is the only thing that can make the texture current).
      */
-    private boolean heldBackLocked(final TileNode node) {
+    private boolean heldBackLocked(final TileNode<K> node) {
         if (node.work == TileNode.Work.QUEUED || node.work == TileNode.Work.RUNNING) {
             return true;
         }
@@ -119,7 +119,7 @@ public final class TileScheduler {
     }
 
     /** Cancels a queued node before dispatch; running work outlives the cancel (I2) and commits normally. */
-    public void cancelIfQueued(final TileNode node) {
+    public void cancelIfQueued(final TileNode<K> node) {
         synchronized (this) {
             if (node.work != TileNode.Work.QUEUED) {
                 return;
@@ -157,10 +157,10 @@ public final class TileScheduler {
     }
 
     /** Read-only probe: the keys currently assigned to workers (abandoned slots excluded). */
-    public Set<TileKey> runningKeysForTest() {
+    public Set<K> runningKeysForTest() {
         synchronized (this) {
-            final Set<TileKey> keys = new HashSet<>(running.size());
-            for (final TileNode node : running) {
+            final Set<K> keys = new HashSet<>(running.size());
+            for (final TileNode<K> node : running) {
                 keys.add(node.key);
             }
             return keys;
@@ -193,12 +193,12 @@ public final class TileScheduler {
             return null;
         }
         final boolean workerRoom = capacity.workerRoom(running.size());
-        final AdmissionPolicy admission = policy;
+        final AdmissionPolicy<K> admission = policy;
         if (admission == null) {
             return null;
         }
-        TileNode best = null;
-        for (final TileNode node : queued.values()) {
+        TileNode<K> best = null;
+        for (final TileNode<K> node : queued.values()) {
             if ((!workerRoom && !node.cheapWork) || running.contains(node)) {
                 continue;
             }
@@ -209,22 +209,22 @@ public final class TileScheduler {
         return best == null ? null : dispatchSingle(best);
     }
 
-    private static boolean beats(
-        final TileNode candidate, final TileNode incumbent, final AdmissionPolicy admission
+    private static <K extends TileCacheKey> boolean beats(
+        final TileNode<K> candidate, final TileNode<K> incumbent, final AdmissionPolicy<K> admission
     ) {
         final int tiers = Integer.compare(admission.tier(candidate), admission.tier(incumbent));
         return tiers < 0 || (tiers == 0 && admission.compare(candidate, incumbent) < 0);
     }
 
     /** Caller must hold the monitor. */
-    private Runnable dispatchSingle(final TileNode node) {
+    private Runnable dispatchSingle(final TileNode<K> node) {
         queued.remove(node.key);
         node.work = TileNode.Work.RUNNING;
         running.add(node);
         return () -> submitSingle(() -> runComposition(node), node);
     }
 
-    private void submitSingle(final Runnable dispatch, final TileNode node) {
+    private void submitSingle(final Runnable dispatch, final TileNode<K> node) {
         try {
             executors.tiles().execute(dispatch);
         } catch (final RejectedExecutionException shuttingDown) {
@@ -236,7 +236,7 @@ public final class TileScheduler {
     }
 
     /** Worker thread: compose outside every monitor, then finish. */
-    private void runComposition(final TileNode node) {
+    private void runComposition(final TileNode<K> node) {
         try {
             // The composed result never comes back through the scheduler: the pyramid's
             // attached source wrapper commits it - snapshot, staleness, mailbox enqueue -
@@ -254,7 +254,7 @@ public final class TileScheduler {
      * ended mid-flight) releases nothing extra: its slot left the admission count at the
      * teardown, and its result was already dropped by the commit's node check.
      */
-    private void finish(final TileNode node) {
+    private void finish(final TileNode<K> node) {
         synchronized (this) {
             running.remove(node);
             if (node.work == TileNode.Work.RUNNING) {

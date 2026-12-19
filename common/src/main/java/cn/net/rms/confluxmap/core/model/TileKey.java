@@ -13,7 +13,7 @@ public record TileKey(
     int lod,
     int tileX,
     int tileZ
-) {
+) implements TileCacheKey {
     public static TileKey ofBlock(
         final WorldIdentity world,
         final DimensionId dimension,
@@ -51,5 +51,46 @@ public record TileKey(
     /** North-west corner block Z of this tile. */
     public int originBlockZ() {
         return tileZ << (TileMath.TILE_SHIFT + lod);
+    }
+
+    @Override
+    public Kind kind() {
+        return Kind.WORLD_2D;
+    }
+
+    @Override
+    public String planeId() {
+        return layerId;
+    }
+
+    @Override
+    public int gridX() {
+        return tileX;
+    }
+
+    @Override
+    public int gridZ() {
+        return tileZ;
+    }
+
+    @Override
+    public TileGridSpec gridSpec() {
+        return TileGridSpec.WORLD_2D;
+    }
+
+    @Override
+    public TileCacheKey parentKey() {
+        return new TileKey(
+            world, dimension, layerId, lod + 1,
+            TileMath.parentTile(tileX), TileMath.parentTile(tileZ)
+        );
+    }
+
+    @Override
+    public TileCacheKey childKey(final int quadrantX, final int quadrantZ) {
+        return new TileKey(
+            world, dimension, layerId, lod - 1,
+            TileMath.childTile(tileX, quadrantX), TileMath.childTile(tileZ, quadrantZ)
+        );
     }
 }

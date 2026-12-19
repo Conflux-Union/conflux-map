@@ -14,7 +14,7 @@ import java.util.BitSet;
  * region the rect touches; incremental rects accumulate. A full-tile update covers every
  * region, so predicted tiles, whose updates are always full, complete naturally.
  */
-public final class RegionCoverageMask {
+public final class RegionCoverageMask implements TileCoverage {
     private final int regionPixels;
     private final int regionsPerSide;
     private final int totalRegions;
@@ -28,6 +28,7 @@ public final class RegionCoverageMask {
     }
 
     /** Marks every region the composed rect touches, accumulating with previous calls. */
+    @Override
     public void cover(final TileUpdate.Rect changed) {
         final int minX = changed.x() / regionPixels;
         final int maxX = (changed.x() + changed.width() - 1) / regionPixels;
@@ -42,6 +43,7 @@ public final class RegionCoverageMask {
     }
 
     /** Whether every region the tile covers has been composed into its texture. */
+    @Override
     public boolean isComplete() {
         return covered.cardinality() == totalRegions;
     }

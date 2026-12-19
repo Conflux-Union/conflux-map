@@ -93,7 +93,7 @@ class TileServiceBiomeModeTest {
         while (updates.size() < 2 && System.nanoTime() < deadline) {
             for (final TileUpdate update : tiles.drainUploads(64)) {
                 if (update.key().equals(first) || update.key().equals(second)) {
-                    updates.put(update.key(), update);
+                    updates.put(update.world2dKey(), update);
                 }
             }
             Thread.sleep(10L);

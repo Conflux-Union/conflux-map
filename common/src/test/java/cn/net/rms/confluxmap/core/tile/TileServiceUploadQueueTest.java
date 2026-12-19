@@ -8,9 +8,11 @@ import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.predict.PredictedTileKeys;
+import cn.net.rms.confluxmap.core.pyramid.TilePlane;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
@@ -29,8 +31,8 @@ import org.junit.jupiter.api.Test;
  * on-screen tile frozen at whatever it last uploaded - captured chunks silently never appear.
  */
 class TileServiceUploadQueueTest {
-    /** Comfortably past {@code TileService.UPLOAD_QUEUE_CAPACITY}, whatever the render thread does. */
-    private static final int REGIONS = 96;
+    /** Comfortably past {@code UploadMailbox.CAPACITY}, whatever the render thread does. */
+    private static final int REGIONS = 160;
 
     @Test
     void visibleViewportUsesEveryCompositionWorker() {
@@ -102,8 +104,31 @@ class TileServiceUploadQueueTest {
     void anEvictedPredictedUploadGoesBackToThePredictionPlane() {
         final Fixture fixture = new Fixture();
         try {
-            final List<TileKey> reloaded = new ArrayList<>();
-            fixture.tiles.bindPredictedUploadReloader(reloaded::add);
+            final List<TileCacheKey> reloaded = new ArrayList<>();
+            fixture.tiles.uploadBus().registerPlane(new TilePlane() {
+                @Override
+                public boolean owns(final TileCacheKey candidate) {
+                    return candidate instanceof TileKey
+                        && PredictedTileKeys.isPredicted((TileKey) candidate);
+                }
+
+                @Override
+                public void requestTile(final TileCacheKey candidate) {
+                }
+
+                @Override
+                public void onUploadsDrained(final List<TileUpdate> drained) {
+                }
+
+                @Override
+                public void onUploadDisplaced(final TileCacheKey displaced) {
+                    reloaded.add(displaced);
+                }
+
+                @Override
+                public void onTileEvicted(final TileCacheKey candidate) {
+                }
+            });
             // Oldest in the queue, so it is the one the capacity limit evicts.
             final TileKey predicted = PredictedTileKeys.toPredicted(fixture.key(0, 0, 0));
             fixture.tiles.submitUpload(TileUpdate.fullTile(predicted, blankTile()));
@@ -209,7 +234,7 @@ class TileServiceUploadQueueTest {
             final long deadline = System.nanoTime() + 10_000_000_000L;
             while (System.nanoTime() < deadline && !uploaded.containsAll(expected)) {
                 for (final TileUpdate update : tiles.drainUploads(8)) {
-                    uploaded.add(update.key());
+                    uploaded.add(update.world2dKey());
                 }
                 Thread.sleep(5L);
             }

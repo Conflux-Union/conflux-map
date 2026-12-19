@@ -1,6 +1,6 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
-import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 
 /**
  * The single owner of one tile's scheduling state: demand, work, freshness, and the
@@ -8,10 +8,10 @@ import cn.net.rms.confluxmap.core.model.TileKey;
  * The scheduler owns {@code work} and the pyramid owns {@code demand}. Each reads
  * the other's state under a different monitor, so both fields are volatile.
  */
-public final class TileNode {
+public final class TileNode<K extends TileCacheKey> {
     public enum Work { IDLE, QUEUED, RUNNING }
 
-    public final TileKey key;
+    public final K key;
     /** DemandLevel bitmask unioned over consumers; see {@link DemandRegistry}. */
     public volatile int demand;
     public volatile Work work;
@@ -25,7 +25,7 @@ public final class TileNode {
     /** Source-specific composition payload (real: the incremental region set). */
     public Object pendingWork;
 
-    public TileNode(final TileKey key) {
+    public TileNode(final K key) {
         this.key = key;
         this.work = Work.IDLE;
     }
