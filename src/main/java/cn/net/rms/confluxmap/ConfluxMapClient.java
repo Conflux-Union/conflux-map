@@ -29,6 +29,7 @@ import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfileResolver;
 import cn.net.rms.confluxmap.core.multiworld.ServerAliasIo;
 import cn.net.rms.confluxmap.core.multiworld.ServerAliasRegistry;
 import cn.net.rms.confluxmap.core.multiworld.ServerAliasResolver;
+import cn.net.rms.confluxmap.core.oblique.ObliqueTileService;
 import cn.net.rms.confluxmap.core.portal.PortalService;
 import cn.net.rms.confluxmap.core.predict.PredictionState;
 import cn.net.rms.confluxmap.core.predict.PredictionDimensions;
@@ -84,6 +85,7 @@ import cn.net.rms.confluxmap.mc.predict.StructureMarkerService;
 import cn.net.rms.confluxmap.mc.radar.EntityIconManager;
 import cn.net.rms.confluxmap.mc.radar.EntityIconReloadListener;
 import cn.net.rms.confluxmap.mc.radar.EntityRadarScanner;
+import cn.net.rms.confluxmap.mc.render.ObliqueShadowTexturePool;
 import cn.net.rms.confluxmap.mc.render.TileTextureManager;
 import cn.net.rms.confluxmap.mc.render.Mesh;
 import cn.net.rms.confluxmap.mc.snapshot.ChunkCaptureService;
@@ -146,11 +148,13 @@ public final class ConfluxMapClient implements ClientModInitializer {
     private WorldMutationBus mutations;
     private ViewportPinRegistry viewportPins;
     private TileService tileService;
+    private ObliqueTileService obliqueTileService;
     private RegionCacheService regionCache;
     private SpriteColorSampler spriteColorSampler;
     private BiomeTintResolver biomeTintResolver;
     private SyncedMaterialResolver syncedMaterialResolver;
     private TileTextureManager tileTextureManager;
+    private ObliqueShadowTexturePool obliqueShadowTexturePool;
     private FullscreenMapBrowseService fullscreenMapBrowseService;
     private ChunkCaptureService chunkCapture;
     private RadarViewRange radarViewRange;
@@ -421,6 +425,29 @@ public final class ConfluxMapClient implements ClientModInitializer {
                     }
                 }
             },
+            new MapAppearanceController.ObliquePlane() {
+                @Override
+                public void setShadowsEnabled(final boolean enabled) {
+                    obliqueTileService.setShadowsEnabled(enabled);
+                }
+
+                @Override
+                public void setTerrainDiffMode(final boolean enabled) {
+                    obliqueTileService.setTerrainDiffMode(enabled);
+                }
+
+                @Override
+                public void invalidateAllBaseTiles() {
+                    obliqueTileService.invalidateAllBaseTiles();
+                }
+
+                @Override
+                public void recaptureShellsInView() {
+                    if (chunkCapture != null) {
+                        chunkCapture.recaptureShellsInView();
+                    }
+                }
+            },
             GpuBackend::configure,
             this::ensureAutoBenchmark,
             () -> configIo.save(config),
@@ -492,6 +519,14 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
         predictionPaletteBuilder = new PredictionPaletteBuilder(client, predictionState, spriteColorSampler);
         tileTextureManager = new TileTextureManager(config, liveTileStack.uploadBus(), daylightModel);
+        obliqueTileService = new ObliqueTileService(
+            mapWorlds, executors, config, liveTileStack.uploadBus(), liveTileStack.viewportPins(),
+            regionCache::current, predictionState, companionSession::predictionAllowed
+        );
+        obliqueTileService.setShadowsEnabled(config.obliqueShowShadows);
+        obliqueTileService.setTerrainDiffMode(config.obliqueTerrainDiff);
+        mutations.subscribe(obliqueTileService);
+        obliqueShadowTexturePool = new ObliqueShadowTexturePool();
         fullscreenMapBrowseService = new FullscreenMapBrowseService(
             cacheRoot,
             waypointRoot,
@@ -505,6 +540,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
             fullscreenMapBrowseService.tiles().reloadMapColorStyle();
             fullscreenMapBrowseService.tiles().reloadVoidColumnColor();
         });
+        appearance.addStyleInvalidationListener(obliqueTileService::invalidateAllBaseTiles);
         manualSeedService = new ManualSeedService(
             config,
             configIo,
@@ -609,6 +645,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
             .addPersistStep(annotationService::onSessionChanged)
             .addResetStep(chunkCapture::onSessionChanged)
             .addResetStep(tileService::onSessionChanged)
+            .addResetStep(obliqueTileService::onSessionChanged)
             .addResetStep(mcaBackfillService::onSessionChanged)
             .addResetStep(radarScanner::onSessionChanged)
             .addResetStep(serverPlayerRadar::onSessionChanged)
@@ -634,7 +671,8 @@ public final class ConfluxMapClient implements ClientModInitializer {
             .addResetStep(session -> groundTeleportService.reset())
             .addRenderCleanup(entityIconManager::onSessionChanged)
             .addRenderCleanup(fullscreenMapBrowseService::clear)
-            .addRenderCleanup(tileTextureManager::releaseAll);
+            .addRenderCleanup(tileTextureManager::releaseAll)
+            .addRenderCleanup(obliqueShadowTexturePool::releaseAll);
         sessionTracker.addListener(sessionCoordinator::onSessionChanged);
         clientMultiworldService.register();
         sessionTracker.register();
@@ -653,7 +691,11 @@ public final class ConfluxMapClient implements ClientModInitializer {
         daylightTracker.register();
         groundTeleportService.register();
         ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(
-            new ColorReloadListener(client, spriteColorSampler, appearance::onClientResourcesReloaded)
+            new ColorReloadListener(client, spriteColorSampler, () -> {
+                appearance.onClientResourcesReloaded();
+                chunkCapture.recaptureShellsInView();
+                obliqueTileService.invalidateAllBaseTiles();
+            })
         );
         ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(
             new EntityIconReloadListener(entityIconManager)
@@ -799,6 +841,14 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
     public TileService tileService() {
         return tileService;
+    }
+
+    public ObliqueTileService obliqueTileService() {
+        return obliqueTileService;
+    }
+
+    public ObliqueShadowTexturePool obliqueShadowTexturePool() {
+        return obliqueShadowTexturePool;
     }
 
     public DaylightModel daylightModel() {

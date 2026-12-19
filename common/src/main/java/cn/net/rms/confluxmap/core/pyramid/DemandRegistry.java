@@ -17,6 +17,8 @@ public final class DemandRegistry {
     public static final String FULLSCREEN = "fullscreen";
     /** Consumer id of the minimap HUD. */
     public static final String MINIMAP = "minimap";
+    /** Consumer id of the 2.5D oblique fullscreen map. */
+    public static final String OBLIQUE_FULLSCREEN = "oblique_fullscreen";
 
     public static final int URGENT = 1;
     public static final int VIEWPORT = 2;

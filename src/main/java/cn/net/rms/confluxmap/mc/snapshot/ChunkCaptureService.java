@@ -8,6 +8,7 @@ import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.ChunkDelta;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
@@ -57,6 +58,8 @@ import net.minecraft.client.world.ClientWorld;
 public final class ChunkCaptureService {
     private static final int LOG_INTERVAL_TICKS = 100;
     private static final long FLOOR_FINISH_BUDGET_NANOS = 2_000_000L;
+    /** Strict <= 0.45 ms/tick main-thread budget for sliced 2.5D ChunkShell capture (Section 2.3). */
+    private static final long SHELL_TICK_BUDGET_NANOS = 450_000L;
 
     private final MinecraftClient client;
     private final GameBridge gameBridge;
@@ -69,12 +72,20 @@ public final class ChunkCaptureService {
     private final RegionCacheService regionCache;
     private final LayerSelector layerSelector;
     private final McChunkSnapshotFactory factory;
+    private final McChunkShellExtractor shellExtractor;
+    private final SpriteColorSampler spriteColorSampler;
     private final McTerrainChunkEncoder terrainEncoder;
     private final McTerrainWorker terrainWorker;
     private final DirtyChunkSet dirtyChunks = new DirtyChunkSet();
+    private final DirtyChunkSet dirtyShellChunks = new DirtyChunkSet();
     private final CaptureHoldoffGate holdoffGate = new CaptureHoldoffGate(0);
     private final CaptureRefreshSweep visibleRefresh = new CaptureRefreshSweep();
     private final AtomicLong storedSnapshots = new AtomicLong();
+    private final AtomicLong storedShells = new AtomicLong();
+    private McChunkShellExtractor.SlicedCapture activeShellSlice;
+    private long activeShellSliceToken;
+    private MapLayer activeShellSliceLayer;
+    private long lastResourcePackGen;
     private long lastLoggedSnapshots = -1;
     private int tickCounter;
     private LayerSelector.Decision lastDecision;
@@ -109,8 +120,15 @@ public final class ChunkCaptureService {
         this.factory = new McChunkSnapshotFactory(
             client, sampler, tintResolver, () -> config.showNetherCeilingBedrockThickness
         );
+        this.spriteColorSampler = sampler;
+        this.lastResourcePackGen = sampler == null ? 0L : sampler.resourcePackGeneration();
+        this.shellExtractor = sampler == null ? null : new McChunkShellExtractor(client, sampler, tintResolver);
         this.terrainEncoder = new McTerrainChunkEncoder(client);
         this.terrainWorker = new McTerrainWorker(new McTerrainMaterialResolver(client));
+    }
+
+    public long storedShellCount() {
+        return storedShells.get();
     }
 
     public void register() {
@@ -127,6 +145,8 @@ public final class ChunkCaptureService {
      */
     public void onSessionChanged(final SessionGuard.Session session) {
         dirtyChunks.clear();
+        dirtyShellChunks.clear();
+        activeShellSlice = null;
         visibleRefresh.reset();
         holdoffGate.clear();
         minimapViewport = null;
@@ -153,6 +173,15 @@ public final class ChunkCaptureService {
         }
     }
 
+    /** Marks all loaded viewport chunks for 2.5D shell recapture (e.g. after quality tier or resource reload). */
+    public void recaptureShellsInView() {
+        activeShellSlice = null;
+        final PlayerView viewpoint = gameBridge.viewpoint().orElse(null);
+        if (viewpoint != null) {
+            reseedShellViewport(viewpoint.blockX() >> 4, viewpoint.blockZ() >> 4);
+        }
+    }
+
     /** Main thread, from packet mixins. */
     public void markDirty(final int chunkX, final int chunkZ) {
         markCaptureDirty(chunkX, chunkZ);
@@ -164,6 +193,7 @@ public final class ChunkCaptureService {
             return;
         }
         dirtyChunks.mark(chunkX, chunkZ);
+        dirtyShellChunks.mark(chunkX, chunkZ);
         visibleRefresh.markDirty(chunkX, chunkZ);
     }
 
@@ -206,6 +236,7 @@ public final class ChunkCaptureService {
             }
         }
         dirtyChunks.markWithLoadedNeighbors(chunkX, chunkZ, this::isChunkLoaded);
+        dirtyShellChunks.markWithLoadedNeighbors(chunkX, chunkZ, this::isChunkLoaded);
         visibleRefresh.markWithLoadedNeighbors(chunkX, chunkZ, this::isChunkLoaded);
     }
 
@@ -317,6 +348,16 @@ public final class ChunkCaptureService {
         for (int dz = -radius; dz <= radius; dz++) {
             for (int dx = -radius; dx <= radius; dx++) {
                 dirtyChunks.mark(centerChunkX + dx, centerChunkZ + dz);
+                dirtyShellChunks.mark(centerChunkX + dx, centerChunkZ + dz);
+            }
+        }
+    }
+
+    private void reseedShellViewport(final int centerChunkX, final int centerChunkZ) {
+        final int radius = captureViewDistance() + 1;
+        for (int dz = -radius; dz <= radius; dz++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                dirtyShellChunks.mark(centerChunkX + dx, centerChunkZ + dz);
             }
         }
     }
@@ -454,6 +495,7 @@ public final class ChunkCaptureService {
         if (!captured.isEmpty()) {
             executors.tiles().execute(() -> storeSnapshots(captured));
         }
+        tickSlicedShellCapture(decision.layer(), token, viewpointChunkX, viewpointChunkZ);
         final RegionDiskCache cache = regionCache.current();
         if (cache != null) {
             cache.tick(viewpointChunkX >> 4, viewpointChunkZ >> 4);
@@ -675,7 +717,7 @@ public final class ChunkCaptureService {
         }
     }
 
-    void storeSnapshotsForTest(final List<ChunkSnapshot> snapshots, final MapLayer layer) {
+    public void storeSnapshotsForTest(final List<ChunkSnapshot> snapshots, final MapLayer layer) {
         storeSnapshots(
             snapshots.stream().map(snapshot -> new CapturedSnapshot(snapshot, layer)).toList()
         );
@@ -683,6 +725,141 @@ public final class ChunkCaptureService {
 
     public boolean liveTerrainPaused() {
         return terrainWorker.paused();
+    }
+
+    public int pendingDirtyChunks() {
+        return dirtyChunks.size();
+    }
+
+    private static boolean isShellLayer(final MapLayer layer) {
+        return layer != null
+            && (layer.type() == MapLayer.Type.SURFACE || layer.type() == MapLayer.Type.END_SURFACE);
+    }
+
+    /**
+     * Advances live 2.5D {@link ChunkShell} extraction on the main thread strictly within
+     * {@value #SHELL_TICK_BUDGET_NANOS}ns (~0.45 ms/tick) so 2D capture and frame pacing stay
+     * unaffected (Section 2.3 & 4).
+     */
+    private void tickSlicedShellCapture(
+        final MapLayer layer,
+        final long token,
+        final int centerChunkX,
+        final int centerChunkZ
+    ) {
+        if (shellExtractor == null || spriteColorSampler == null) {
+            return;
+        }
+        final long currentGen = spriteColorSampler.resourcePackGeneration();
+        if (currentGen != lastResourcePackGen) {
+            lastResourcePackGen = currentGen;
+            activeShellSlice = null;
+            reseedShellViewport(centerChunkX, centerChunkZ);
+        }
+        if (!isShellLayer(layer)) {
+            activeShellSlice = null;
+            return;
+        }
+        final long deadline = System.nanoTime() + SHELL_TICK_BUDGET_NANOS;
+        final List<CapturedShell> completed = new ArrayList<>(2);
+
+        while (System.nanoTime() < deadline) {
+            if (activeShellSlice != null) {
+                if (activeShellSliceToken != token
+                    || !layer.equals(activeShellSliceLayer)
+                    || activeShellSlice.isStale()) {
+                    activeShellSlice = null;
+                }
+            }
+            if (activeShellSlice == null) {
+                if (dirtyShellChunks.size() == 0) {
+                    break;
+                }
+                final List<long[]> next = dirtyShellChunks.drainNearest(
+                    1, centerChunkX, centerChunkZ,
+                    (cx, cz) -> isChunkLoaded(cx, cz)
+                        ? DirtyChunkSet.Readiness.READY
+                        : DirtyChunkSet.Readiness.MISSING
+                );
+                if (next.isEmpty()) {
+                    break;
+                }
+                final int cx = (int) next.get(0)[0];
+                final int cz = (int) next.get(0)[1];
+                final ChunkShell.QualityTier tier = config.obliqueQualityTier != null
+                    ? config.obliqueQualityTier
+                    : ChunkShell.QualityTier.STANDARD;
+                activeShellSlice = shellExtractor.beginSliced(cx, cz, tier);
+                activeShellSliceToken = token;
+                activeShellSliceLayer = layer;
+                if (activeShellSlice == null) {
+                    continue;
+                }
+            }
+
+            final long remaining = deadline - System.nanoTime();
+            if (remaining <= 0L) {
+                break;
+            }
+            if (activeShellSlice.stepWithinBudget(remaining)) {
+                final ChunkShell shell = activeShellSlice.finish();
+                completed.add(new CapturedShell(
+                    activeShellSlice.chunkX(), activeShellSlice.chunkZ(), layer, token, shell
+                ));
+                activeShellSlice = null;
+            } else {
+                break;
+            }
+        }
+
+        if (!completed.isEmpty()) {
+            executors.tiles().execute(() -> storeCapturedShells(completed));
+        }
+    }
+
+    /**
+     * Writes extracted shells into {@link MapWorld} and announces each changed chunk on
+     * {@link WorldMutationBus} with its {@code oldBounds ∪ newBounds} vertical envelope. Both
+     * 2D and 2.5D tile planes subscribed to the bus invalidate through that single event.
+     */
+    private void storeCapturedShells(final List<CapturedShell> completed) {
+        final int[] oldNewBounds = new int[4];
+        final Map<MapLayer, List<ChunkDelta>> deltasByLayer = new LinkedHashMap<>();
+        MapWorld world = null;
+        for (final CapturedShell cs : completed) {
+            final MapWorld current = worlds.ifCurrent(cs.token);
+            if (current == null || (world != null && world != current)) {
+                continue;
+            }
+            world = current;
+            if (!current.putChunkShell(cs.layer, cs.token, cs.chunkX, cs.chunkZ, cs.shell, oldNewBounds)) {
+                continue;
+            }
+            storedShells.incrementAndGet();
+            int minY = ChunkDelta.UNKNOWN_MIN_Y;
+            int maxY = ChunkDelta.UNKNOWN_MAX_Y;
+            if (oldNewBounds[0] != ChunkSnapshot.NO_SURFACE) {
+                minY = oldNewBounds[0];
+                maxY = oldNewBounds[1];
+            }
+            if (oldNewBounds[2] != ChunkSnapshot.NO_SURFACE) {
+                minY = Math.min(minY, oldNewBounds[2]);
+                maxY = Math.max(maxY, oldNewBounds[3]);
+            }
+            deltasByLayer.computeIfAbsent(cs.layer, ignored -> new ArrayList<>())
+                .add(new ChunkDelta(cs.chunkX, cs.chunkZ, minY, maxY));
+        }
+        if (world == null) {
+            return;
+        }
+        final long token = world.session().token();
+        final DimensionId dimension = world.session().dimension();
+        for (final Map.Entry<MapLayer, List<ChunkDelta>> entry : deltasByLayer.entrySet()) {
+            mutations.fireChunksChanged(token, dimension, entry.getKey(), entry.getValue());
+        }
+    }
+
+    private record CapturedShell(int chunkX, int chunkZ, MapLayer layer, long token, ChunkShell shell) {
     }
 
     public void close() {

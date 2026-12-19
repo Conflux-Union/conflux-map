@@ -686,7 +686,7 @@ class ConfigIoTest {
         final int futureSchema = ConfluxConfig.SCHEMA_VERSION + 2;
         final String futureJson = "{\"schemaVersion\":" + futureSchema
             + ",\"minimapSize\":100"
-            + ",\"obliqueShowShadows\":true"
+            + ",\"_futureShadowFlag\":true"
             + ",\"_futureTier\":\"DEEP\""
             + ",\"_futureBlock\":{\"a\":1,\"nested\":{\"b\":\"c\"}}}";
         Files.writeString(file, futureJson, StandardCharsets.UTF_8);
@@ -706,7 +706,7 @@ class ConfigIoTest {
         assertEquals(futureSchema, saved.get("schemaVersion").getAsInt());
         assertEquals(128, saved.get("minimapSize").getAsInt());
         assertFalse(saved.get("showCoordinates").getAsBoolean());
-        assertTrue(saved.get("obliqueShowShadows").getAsBoolean());
+        assertTrue(saved.get("_futureShadowFlag").getAsBoolean());
         assertEquals("DEEP", saved.get("_futureTier").getAsString());
         final JsonObject futureBlock = saved.getAsJsonObject("_futureBlock");
         assertEquals(1, futureBlock.get("a").getAsInt());
@@ -720,7 +720,7 @@ class ConfigIoTest {
         ).getAsJsonObject();
         assertEquals(futureSchema, savedAgain.get("schemaVersion").getAsInt());
         assertEquals(160, savedAgain.get("minimapSize").getAsInt());
-        assertTrue(savedAgain.get("obliqueShowShadows").getAsBoolean());
+        assertTrue(savedAgain.get("_futureShadowFlag").getAsBoolean());
         assertEquals(1, savedAgain.getAsJsonObject("_futureBlock").get("a").getAsInt());
     }
 
@@ -754,7 +754,7 @@ class ConfigIoTest {
         Files.writeString(
             file,
             "{\"schemaVersion\":" + (ConfluxConfig.SCHEMA_VERSION + 1)
-                + ",\"minimapSize\":100,\"obliqueShowShadows\":true}",
+                + ",\"minimapSize\":100,\"_futureShadowFlag\":true}",
             StandardCharsets.UTF_8
         );
         assertEquals(100, io.load().minimapSize);
@@ -765,11 +765,11 @@ class ConfigIoTest {
         assertTrue(Files.exists(tmp.resolve("config.json.bad")));
         assertEquals(ConfluxConfig.SCHEMA_VERSION, recovered.schemaVersion);
         final String rewritten = Files.readString(file, StandardCharsets.UTF_8);
-        assertFalse(rewritten.contains("obliqueShowShadows"));
+        assertFalse(rewritten.contains("_futureShadowFlag"));
 
         io.save(recovered);
         assertFalse(
-            Files.readString(file, StandardCharsets.UTF_8).contains("obliqueShowShadows")
+            Files.readString(file, StandardCharsets.UTF_8).contains("_futureShadowFlag")
         );
     }
 

@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.nativepredict.GpuBackend;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
@@ -35,6 +36,10 @@ class MapAppearanceControllerTest {
     private int autoBenchmarks;
     private int styleInvalidations;
     private int fullTerrainInvalidations;
+    private boolean obliqueShadowsEnabled = true;
+    private boolean obliqueTerrainDiffEnabled;
+    private int obliqueBaseInvalidations;
+    private int obliqueShellRecaptures;
 
     private MapAppearanceController controller;
 
@@ -103,6 +108,27 @@ class MapAppearanceControllerTest {
                 public void recaptureCurrentView() {
                     recaptures++;
                     events.add("terrain:recapture");
+                }
+            },
+            new MapAppearanceController.ObliquePlane() {
+                @Override
+                public void setShadowsEnabled(final boolean enabled) {
+                    obliqueShadowsEnabled = enabled;
+                }
+
+                @Override
+                public void setTerrainDiffMode(final boolean enabled) {
+                    obliqueTerrainDiffEnabled = enabled;
+                }
+
+                @Override
+                public void invalidateAllBaseTiles() {
+                    obliqueBaseInvalidations++;
+                }
+
+                @Override
+                public void recaptureShellsInView() {
+                    obliqueShellRecaptures++;
                 }
             },
             backend -> {
@@ -318,5 +344,38 @@ class MapAppearanceControllerTest {
         assertEquals(2, resourceReloads);
         assertEquals(1, predictionBumps);
         assertEquals(List.of("resources:refresh"), events);
+    }
+
+    @Test
+    void obliqueSettingsDelegateToObliquePlaneAndPersistOnlyWhenRequested() {
+        controller.setObliqueShadows(false, false);
+        assertFalse(config.obliqueShowShadows);
+        assertFalse(obliqueShadowsEnabled);
+        assertEquals(0, saves);
+
+        controller.setObliqueQualityTier(ChunkShell.QualityTier.DEEP, true);
+        assertEquals(ChunkShell.QualityTier.DEEP, config.obliqueQualityTier);
+        assertEquals(1, obliqueShellRecaptures);
+        assertEquals(1, obliqueBaseInvalidations);
+        assertEquals(1, saves);
+
+        controller.setObliqueQualityTier(ChunkShell.QualityTier.DEEP, true);
+        assertEquals(1, obliqueShellRecaptures, "re-selecting the current tier must be a no-op");
+        assertEquals(1, saves);
+
+        controller.setObliqueTerrainDiff(true, false);
+        assertTrue(config.obliqueTerrainDiff);
+        assertTrue(obliqueTerrainDiffEnabled);
+        assertEquals(1, saves);
+
+        controller.setObliqueShowPrediction(false, false);
+        assertFalse(config.obliqueShowPrediction);
+        assertEquals(2, obliqueBaseInvalidations);
+        assertEquals(1, saves);
+
+        controller.setObliqueDaylight(false, 15, true);
+        assertFalse(config.obliqueAutoDaylight);
+        assertEquals(14, config.obliqueManualHour);
+        assertEquals(2, saves);
     }
 }
