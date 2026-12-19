@@ -1,0 +1,246 @@
+package cn.net.rms.confluxmap.core.oblique;
+
+/**
+ * Single source of truth for 2.5D Lite Mode fixed-45-degree oblique projection, inverse
+ * visibility bounds, and exact geometry-consistent {@link #pickBlock} ray picking (Section 5.2).
+ *
+ * <p>Projection:
+ * <pre>
+ *   u = rx
+ *   v = (rz - y) * verticalScale
+ *   depth = rz + y   (strictly increasing toward the camera along every pixel ray)
+ * </pre>
+ * Supports both exact {@link #SQRT2_OVER_2} ({@code sqrt(2)/2 ≈ 0.7071}) and
+ * {@link #STEP3_SCALE} ({@code 0.75}, exact 3 px/block at LOD 0) for Step 1 visual comparison.
+ */
+public final class ObliqueProjection {
+    public static final float SQRT2_OVER_2 = (float) (Math.sqrt(2.0) * 0.5);
+    public static final float STEP3_SCALE = 0.75f;
+
+    private final CardinalYaw yaw;
+    private final float verticalScale;
+    private final float invVerticalScale;
+
+    public ObliqueProjection(final CardinalYaw yaw, final float verticalScale) {
+        if (verticalScale <= 0.0f) {
+            throw new IllegalArgumentException("verticalScale must be > 0");
+        }
+        this.yaw = yaw;
+        this.verticalScale = verticalScale;
+        this.invVerticalScale = 1.0f / verticalScale;
+    }
+
+    public static ObliqueProjection exact45(final CardinalYaw yaw) {
+        return new ObliqueProjection(yaw, SQRT2_OVER_2);
+    }
+
+    public static ObliqueProjection step3(final CardinalYaw yaw) {
+        return new ObliqueProjection(yaw, STEP3_SCALE);
+    }
+
+    /** 0.2.0 Lite Mode locked default vertical scale (0.75 = exact 3 px/block at LOD 0). */
+    public static ObliqueProjection liteDefault(final CardinalYaw yaw) {
+        return step3(yaw);
+    }
+
+    public CardinalYaw yaw() { return yaw; }
+    public float verticalScale() { return verticalScale; }
+    public float invVerticalScale() { return invVerticalScale; }
+
+    public float projectU(final float wx, final float wz) {
+        return yaw.worldToRx(wx, wz);
+    }
+
+    public float projectV(final float wx, final float wy, final float wz) {
+        return (yaw.worldToRz(wx, wz) - wy) * verticalScale;
+    }
+
+    public float depth(final float wx, final float wy, final float wz) {
+        return yaw.worldToRz(wx, wz) + wy;
+    }
+
+    /** Result of {@link #pickBlock}: exact block coordinates, hit world point, and primitive type. */
+    public record PickHit(
+        int blockX,
+        int blockY,
+        int blockZ,
+        int nodeIndex,
+        ShellShape shape,
+        float hitX,
+        float hitY,
+        float hitZ,
+        boolean hitQuad
+    ) {
+    }
+
+    /**
+     * Exact ray-cast picking at oblique plane coordinates {@code (u, v)} consuming the same
+     * {@link ShellShapeGeometry} ({@link ShellShapeGeometry.SubBox} + double-sided cutout
+     * {@link ShellShapeGeometry.Quad}) as the rasterizer.
+     *
+     * <p>The orthographic viewing ray at {@code (u, v)} satisfies {@code rx = u} and
+     * {@code rz - y = v / verticalScale}. Starting from a high camera anchor {@code yStart},
+     * the ray marches along {@code (drx = 0, dy = -1, drz = -1)}.
+     */
+    public PickHit pickBlock(
+        final float u,
+        final float v,
+        final ObliqueColumnSource view
+    ) {
+        final float vOverS = v * invVerticalScale;
+        final int rxBlock = (int) Math.floor(u);
+        // Conservative global Y scan range to locate candidate chunks along rx = u
+        final int yMinGlobal = -64;
+        final int yMaxGlobal = 384;
+        final float rzMin = vOverS + yMinGlobal - 1.0f;
+        final float rzMax = vOverS + yMaxGlobal + 1.0f;
+
+        // Ray origin far above scene in view-space, transformed into world-space
+        final float rayStartY = yMaxGlobal + 32.0f;
+        final float rayStartRz = vOverS + rayStartY;
+        final float ox = yaw.viewToWorldX(u, rayStartRz);
+        final float oy = rayStartY;
+        final float oz = yaw.viewToWorldZ(u, rayStartRz);
+        // Ray direction toward scene: drx = 0, dy = -1, drz = -1
+        final float dx = yaw.viewToWorldX(0.0f, -1.0f);
+        final float dy = -1.0f;
+        final float dz = yaw.viewToWorldZ(0.0f, -1.0f);
+
+        final int minRzBlock = (int) Math.floor(rzMin);
+        final int maxRzBlock = (int) Math.floor(rzMax);
+
+        // Compute chunk range intersecting the strip (rxBlock, rz in [minRzBlock..maxRzBlock])
+        float bestT = Float.POSITIVE_INFINITY;
+        PickHit bestHit = null;
+
+        final int[] chunkBounds = new int[2];
+        // Iterate from closest (highest rz) to farthest (lowest rz) for fast early exit
+        int prevCx = Integer.MIN_VALUE;
+        int prevCz = Integer.MIN_VALUE;
+        boolean prevChunkValid = false;
+        int prevChunkMinY = 0;
+        int prevChunkMaxY = 0;
+
+        for (int rz = maxRzBlock; rz >= minRzBlock; rz--) {
+            // World block corresponding to continuous point (u, rz + 0.5)
+            final int wx = (int) Math.floor(yaw.viewToWorldX(u, rz + 0.5f));
+            final int wz = (int) Math.floor(yaw.viewToWorldZ(u, rz + 0.5f));
+            final int cx = Math.floorDiv(wx, 16);
+            final int cz = Math.floorDiv(wz, 16);
+            if (cx != prevCx || cz != prevCz) {
+                prevCx = cx;
+                prevCz = cz;
+                prevChunkValid = view.chunkYBounds(cx, cz, chunkBounds);
+                prevChunkMinY = chunkBounds[0];
+                prevChunkMaxY = chunkBounds[1];
+            }
+            if (!prevChunkValid) continue;
+
+            // At this rz column, ray Y spans [rz - vOverS, rz + 1 - vOverS]
+            final float rayYLow = rz - vOverS;
+            final float rayYHigh = (rz + 1.0f) - vOverS;
+            if (rayYHigh < prevChunkMinY || rayYLow > prevChunkMaxY + 1.0f) {
+                continue;
+            }
+            // Early exit: if even the highest possible hit in this column is farther than bestT
+            final float earliestT = rayStartY - Math.min(rayYHigh, prevChunkMaxY + 1.0f);
+            if (earliestT > bestT) {
+                break;
+            }
+
+            final ChunkShell shell = view.getShell(cx, cz);
+            if (shell != null) {
+                final int lx = Math.floorMod(wx, 16);
+                final int lz = Math.floorMod(wz, 16);
+                final int colIdx = (lz << 4) | lx;
+                final int start = shell.columnStart(colIdx);
+                final int end = shell.columnEnd(colIdx);
+                for (int i = start; i < end; i++) {
+                    final int nTop = shell.nodeYTop(i);
+                    final int nBot = shell.nodeYBottom(i);
+                    if (nTop + 1.0f < rayYLow - 0.1f || nBot > rayYHigh + 0.1f) {
+                        continue;
+                    }
+                    final ShellShape shape = shell.nodeShape(i);
+                    final ShellShapeGeometry.ShapeGeometry geom = ShellShapeGeometry.expand(
+                        shape, shell.nodeMeta(i),
+                        wx, nBot, nTop, wz,
+                        shell.nodeTopArgb(i), shell.nodeSideArgb(i),
+                        shell.nodeFlags(i), shell.chunkWaterArgb()
+                    );
+                    for (final ShellShapeGeometry.SubBox box : geom.boxes()) {
+                        final float t = box.rayIntersect(ox, oy, oz, dx, dy, dz);
+                        if (t < bestT) {
+                            bestT = t;
+                            final float hx = ox + t * dx;
+                            final float hy = oy + t * dy;
+                            final float hz = oz + t * dz;
+                            final int hitY = Math.max(nBot, Math.min(nTop, (int) Math.floor(hy - 1e-4f)));
+                            bestHit = new PickHit(wx, hitY, wz, i, shape, hx, hy, hz, false);
+                        }
+                    }
+                    for (final ShellShapeGeometry.Quad quad : geom.quads()) {
+                        final float t = quad.rayIntersect(ox, oy, oz, dx, dy, dz);
+                        if (t < bestT) {
+                            bestT = t;
+                            final float hx = ox + t * dx;
+                            final float hy = oy + t * dy;
+                            final float hz = oz + t * dz;
+                            bestHit = new PickHit(wx, nTop, wz, i, shape, hx, hy, hz, true);
+                        }
+                    }
+                }
+            } else {
+                // K=1 or predicted column
+                final CompositeColumnView.K1Column col = view.sampleK1(wx, wz);
+                if (!col.valid() || col.voidColumn()) continue;
+                final int sy = col.surfaceY();
+                final ShellShapeGeometry.SubBox box = new ShellShapeGeometry.SubBox(
+                    wx, sy - 16.0f, wz,
+                    wx + 1.0f, sy + (col.water() ? 14.0f / 16.0f : 1.0f), wz + 1.0f,
+                    col.topArgb(), col.sideArgb(),
+                    col.water() ? ChunkShell.FLAG_FLUID : (byte) 0
+                );
+                final float t = box.rayIntersect(ox, oy, oz, dx, dy, dz);
+                if (t < bestT) {
+                    bestT = t;
+                    final float hx = ox + t * dx;
+                    final float hy = oy + t * dy;
+                    final float hz = oz + t * dz;
+                    bestHit = new PickHit(
+                        wx, Math.min(sy, (int) Math.floor(hy)), wz, -1,
+                        col.water() ? ShellShape.FLUID_SURFACE : ShellShape.FULL_CUBE,
+                        hx, hy, hz, false
+                    );
+                }
+            }
+        }
+        return bestHit;
+    }
+
+    /** Computes world-space axis-aligned block bounds for a rotated view box {@code [u0,u1] x [rz0,rz1]}. */
+    public void viewBoxToWorldBounds(
+        final float u0, final float u1,
+        final float rz0, final float rz1,
+        final int[] outMinXMaxXMinZMaxZ
+    ) {
+        final float wx0 = yaw.viewToWorldX(u0, rz0);
+        final float wz0 = yaw.viewToWorldZ(u0, rz0);
+        final float wx1 = yaw.viewToWorldX(u1, rz0);
+        final float wz1 = yaw.viewToWorldZ(u1, rz0);
+        final float wx2 = yaw.viewToWorldX(u0, rz1);
+        final float wz2 = yaw.viewToWorldZ(u0, rz1);
+        final float wx3 = yaw.viewToWorldX(u1, rz1);
+        final float wz3 = yaw.viewToWorldZ(u1, rz1);
+
+        final float minX = Math.min(Math.min(wx0, wx1), Math.min(wx2, wx3));
+        final float maxX = Math.max(Math.max(wx0, wx1), Math.max(wx2, wx3));
+        final float minZ = Math.min(Math.min(wz0, wz1), Math.min(wz2, wz3));
+        final float maxZ = Math.max(Math.max(wz0, wz1), Math.max(wz2, wz3));
+
+        outMinXMaxXMinZMaxZ[0] = (int) Math.floor(minX);
+        outMinXMaxXMinZMaxZ[1] = (int) Math.ceil(maxX) - 1;
+        outMinXMaxXMinZMaxZ[2] = (int) Math.floor(minZ);
+        outMinXMaxXMinZMaxZ[3] = (int) Math.ceil(maxZ) - 1;
+    }
+}
