@@ -52,6 +52,11 @@ if (System.getenv('JITPACK')) {
     return
 }
 include ':common'
+// -PcoreOnly keeps only the root project, :api and :common in the graph so their checks run
+// without configuring the 15-version Loom/preprocessor projects (:paper and versions/*).
+if (providers.gradleProperty('coreOnly').isPresent()) {
+    return
+}
 include ':paper'
 file('versions').eachDir { final File dir ->
     final String version = ":$dir.name"

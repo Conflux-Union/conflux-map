@@ -26,17 +26,17 @@ class MapTileRendererTest {
 
     private final Map<TileKey, String> labels = new HashMap<>();
     private final List<String> events = new ArrayList<>();
-    private final List<FramePlanner.DrawOp> drawn = new ArrayList<>();
+    private final List<FramePlanner.DrawOp<TileKey>> drawn = new ArrayList<>();
     private final Set<TileKey> misses = new HashSet<>();
 
     @Test
     void drawsBelowThenRealThenAboveAndReappliesOnceBetweenPredictedAndReal() {
-        final FramePlanner.DrawOp p1 = op(FramePlanner.Plane.PREDICTED, pred("p1", 1));
-        final FramePlanner.DrawOp p2 = op(FramePlanner.Plane.PREDICTED, pred("p2", 2));
-        final FramePlanner.DrawOp r1 = op(FramePlanner.Plane.REAL, real("r1", 1));
-        final FramePlanner.DrawOp r2 = op(FramePlanner.Plane.REAL, real("r2", 2));
-        final FramePlanner.DrawOp a1 = op(FramePlanner.Plane.PREDICTED, pred("a1", 3));
-        final FramePlanner.FramePlan plan = new FramePlanner.FramePlan(
+        final FramePlanner.DrawOp<TileKey> p1 = op(FramePlanner.Plane.PREDICTED, pred("p1", 1));
+        final FramePlanner.DrawOp<TileKey> p2 = op(FramePlanner.Plane.PREDICTED, pred("p2", 2));
+        final FramePlanner.DrawOp<TileKey> r1 = op(FramePlanner.Plane.REAL, real("r1", 1));
+        final FramePlanner.DrawOp<TileKey> r2 = op(FramePlanner.Plane.REAL, real("r2", 2));
+        final FramePlanner.DrawOp<TileKey> a1 = op(FramePlanner.Plane.PREDICTED, pred("a1", 3));
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner.FramePlan<TileKey>(
             List.of(p1, p2), List.of(r1, r2), List.of(a1), List.of(), List.of());
 
         MapTileRenderer.draw(plan, this::bind, () -> events.add("reapply"), this::draw);
@@ -54,13 +54,13 @@ class MapTileRendererTest {
 
     @Test
     void missedBindSkipsItsOpAndStillReappliesBeforeTheNextDrawnReal() {
-        final FramePlanner.DrawOp p1 = op(FramePlanner.Plane.PREDICTED, pred("p1", 1));
-        final FramePlanner.DrawOp p2 = op(FramePlanner.Plane.PREDICTED, pred("p2", 2));
-        final FramePlanner.DrawOp r1 = op(FramePlanner.Plane.REAL, real("r1", 1));
-        final FramePlanner.DrawOp r2 = op(FramePlanner.Plane.REAL, real("r2", 2));
+        final FramePlanner.DrawOp<TileKey> p1 = op(FramePlanner.Plane.PREDICTED, pred("p1", 1));
+        final FramePlanner.DrawOp<TileKey> p2 = op(FramePlanner.Plane.PREDICTED, pred("p2", 2));
+        final FramePlanner.DrawOp<TileKey> r1 = op(FramePlanner.Plane.REAL, real("r1", 1));
+        final FramePlanner.DrawOp<TileKey> r2 = op(FramePlanner.Plane.REAL, real("r2", 2));
         misses.add(p2.source());
         misses.add(r2.source());
-        final FramePlanner.FramePlan plan = new FramePlanner.FramePlan(
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner.FramePlan<TileKey>(
             List.of(p1, p2), List.of(r1, r2), List.of(), List.of(), List.of());
 
         MapTileRenderer.draw(plan, this::bind, () -> events.add("reapply"), this::draw);
@@ -77,9 +77,9 @@ class MapTileRendererTest {
 
     @Test
     void realOnlyPlanNeverReapplies() {
-        final FramePlanner.DrawOp r1 = op(FramePlanner.Plane.REAL, real("r1", 1));
-        final FramePlanner.DrawOp r2 = op(FramePlanner.Plane.REAL, real("r2", 2));
-        final FramePlanner.FramePlan plan = new FramePlanner.FramePlan(
+        final FramePlanner.DrawOp<TileKey> r1 = op(FramePlanner.Plane.REAL, real("r1", 1));
+        final FramePlanner.DrawOp<TileKey> r2 = op(FramePlanner.Plane.REAL, real("r2", 2));
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner.FramePlan<TileKey>(
             List.of(), List.of(r1, r2), List.of(), List.of(), List.of());
 
         MapTileRenderer.draw(plan, this::bind, () -> events.add("reapply"), this::draw);
@@ -89,7 +89,7 @@ class MapTileRendererTest {
 
     @Test
     void emptyPlanTouchesNothing() {
-        final FramePlanner.FramePlan plan = new FramePlanner.FramePlan(
+        final FramePlanner.FramePlan<TileKey> plan = new FramePlanner.FramePlan<TileKey>(
             List.of(), List.of(), List.of(), List.of(), List.of());
 
         MapTileRenderer.draw(plan, this::bind, () -> events.add("reapply"), this::draw);
@@ -102,13 +102,13 @@ class MapTileRendererTest {
         return !misses.contains(key);
     }
 
-    private void draw(final FramePlanner.DrawOp op) {
+    private void draw(final FramePlanner.DrawOp<TileKey> op) {
         events.add(labels.get(op.source()) + " drawn");
         drawn.add(op);
     }
 
-    private static FramePlanner.DrawOp op(final FramePlanner.Plane plane, final TileKey source) {
-        return new FramePlanner.DrawOp(plane, source, 0f, 0f, 1f, 1f, 1024L, 2048L, 512);
+    private static FramePlanner.DrawOp<TileKey> op(final FramePlanner.Plane plane, final TileKey source) {
+        return new FramePlanner.DrawOp<TileKey>(plane, source, 0f, 0f, 1f, 1f, 1024L, 2048L, 512);
     }
 
     private TileKey pred(final String label, final int tileX) {

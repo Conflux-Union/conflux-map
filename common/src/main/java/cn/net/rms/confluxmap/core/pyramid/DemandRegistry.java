@@ -3,7 +3,7 @@ package cn.net.rms.confluxmap.core.pyramid;
 import java.util.HashMap;
 import java.util.Map;
 
-import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 
 /**
  * Multi-consumer demand: every rendering surface is a consumer with its own rect, and a
@@ -38,7 +38,7 @@ public final class DemandRegistry {
     }
 
     /** Union bitmask over consumers, 0 when no consumer wants the tile. */
-    public int demandLevel(final TileKey key) {
+    public int demandLevel(final TileCacheKey key) {
         synchronized (this) {
             int level = 0;
             for (final ViewportRect rect : demands.values()) {

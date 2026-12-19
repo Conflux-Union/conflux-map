@@ -57,16 +57,17 @@ final class MapTimingOverlay {
             close();
             return;
         }
-        client.update(screen.viewSession().dimension(), TileMath.blockToChunk((int) Math.floor(screen.centerX)),
-            TileMath.blockToChunk((int) Math.floor(screen.centerZ)));
+        client.update(screen.viewSession().dimension(), TileMath.blockToChunk((int) Math.floor(screen.centerX())),
+            TileMath.blockToChunk((int) Math.floor(screen.centerZ())));
     }
 
-    void drawCells(final GuiDraw draw) {
+    void drawCells(final GuiDraw draw, final MapFrameContext frame) {
         final TimingSnapshotS2C snapshot = client.snapshot();
         if (snapshot != null) {
-            if (displayed != snapshot || centerX != screen.centerX || centerZ != screen.centerZ
-                || scale != screen.scale || width != screen.width || height != screen.height) {
-                layout(snapshot);
+            if (displayed != snapshot || centerX != frame.centerX() || centerZ != frame.centerZ()
+                || scale != frame.scale() || width != frame.viewportWidth()
+                || height != frame.viewportHeight()) {
+                layout(snapshot, frame);
             }
             GuiShapes.fillRects(draw.matrices(), cells);
             for (final Label label : labels) {
@@ -76,26 +77,26 @@ final class MapTimingOverlay {
     }
 
     /** Drawn after map markers so waypoints never cover the status banner, and below top target selectors. */
-    void drawBanner(final GuiDraw draw) {
+    void drawBanner(final GuiDraw draw, final MapFrameContext frame) {
         final TimingSnapshotS2C snapshot = client.snapshot();
         final String title = Texts.translatable(snapshot == null
             ? "confluxmap.map.timings.wait" : "confluxmap.map.timings.unit").getString();
         final int titleWidth = screen.font().getWidth(title);
-        final int x = (screen.width - titleWidth) / 2;
-        final int top = screen.displayMode() == FullscreenDisplayMode.TERRAIN
+        final int x = (frame.viewportWidth() - titleWidth) / 2;
+        final int top = frame.displayMode() == FullscreenDisplayMode.TERRAIN
             ? FullscreenMapScreen.MARGIN + 24
             : FullscreenMapScreen.MARGIN;
         draw.fill(x - 4, top, x + titleWidth + 4, top + screen.font().fontHeight + 6, 0xD0181822);
         draw.drawTextWithShadow(screen.font(), title, x, top + 3, FullscreenMapScreen.TEXT_COLOR);
     }
 
-    private void layout(final TimingSnapshotS2C snapshot) {
+    private void layout(final TimingSnapshotS2C snapshot, final MapFrameContext frame) {
         displayed = snapshot;
-        centerX = screen.centerX;
-        centerZ = screen.centerZ;
-        scale = screen.scale;
-        width = screen.width;
-        height = screen.height;
+        centerX = frame.centerX();
+        centerZ = frame.centerZ();
+        scale = frame.scale();
+        width = frame.viewportWidth();
+        height = frame.viewportHeight();
         cells.clear();
         labels.clear();
         for (final var entry : snapshot.entries()) {

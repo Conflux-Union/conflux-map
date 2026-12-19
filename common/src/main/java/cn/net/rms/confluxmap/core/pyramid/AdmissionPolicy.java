@@ -1,6 +1,6 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
-import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 
 /**
  * Admission strategy, injected by the source: the mechanism ({@link TileScheduler}) owns
@@ -8,20 +8,20 @@ import cn.net.rms.confluxmap.core.model.TileKey;
  * admitted in. Implementations must be pure and cheap - they are consulted under the
  * scheduler monitor on every dispatch decision.
  */
-public interface AdmissionPolicy {
+public interface AdmissionPolicy<K extends TileCacheKey> {
 
     /** Lower admits first (URGENT=0, then VIEWPORT, RING; source-specific tiers follow). */
-    int tier(TileNode node);
+    int tier(TileNode<K> node);
 
     /** Deterministic within a tier (viewport row-major, center distance, ...). */
-    int compare(TileNode a, TileNode b);
+    int compare(TileNode<K> a, TileNode<K> b);
 
     /**
-     * The demand-tier ladder both planes order work by: a node carrying the URGENT bit
+     * The demand-tier ladder every plane orders work by: a node carrying the URGENT bit
      * admits before one carrying only VIEWPORT, which admits before a node with neither
      * visible bit (the RING band and below). Lower returns first.
      */
-    static int demandTier(final TileNode node) {
+    static int demandTier(final TileNode<?> node) {
         if ((node.demand & DemandRegistry.URGENT) != 0) {
             return 0;
         }
@@ -29,11 +29,11 @@ public interface AdmissionPolicy {
     }
 
     /**
-     * Row-major tiebreak - ascending tileZ, then ascending tileX - so a pick between equal
+     * Row-major tiebreak - ascending gridZ, then ascending gridX - so a pick between equal
      * candidates never depends on the node table's iteration order.
      */
-    static int rowMajorBefore(final TileKey candidate, final TileKey incumbent) {
-        final int byZ = Integer.compare(candidate.tileZ(), incumbent.tileZ());
-        return byZ != 0 ? byZ : Integer.compare(candidate.tileX(), incumbent.tileX());
+    static int rowMajorBefore(final TileCacheKey candidate, final TileCacheKey incumbent) {
+        final int byZ = Integer.compare(candidate.gridZ(), incumbent.gridZ());
+        return byZ != 0 ? byZ : Integer.compare(candidate.gridX(), incumbent.gridX());
     }
 }

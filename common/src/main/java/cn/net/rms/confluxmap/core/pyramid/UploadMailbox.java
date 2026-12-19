@@ -1,6 +1,6 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
-import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -30,19 +30,19 @@ import java.util.function.Predicate;
  */
 public final class UploadMailbox {
     /** Maximum queued uploads; a submission over this evicts the oldest pending entry. */
-    public static final int CAPACITY = 64;
+    public static final int CAPACITY = 128;
 
-    private final Consumer<TileKey> onEvicted;
+    private final Consumer<TileCacheKey> onEvicted;
     /** Guarded by {@code this}: pending uploads in submission order, merged per key. */
-    private final LinkedHashMap<TileKey, TileUpdate> uploads = new LinkedHashMap<>();
+    private final LinkedHashMap<TileCacheKey, TileUpdate> uploads = new LinkedHashMap<>();
     /**
      * Guarded by {@code this}: the demand tier ({@link DemandRegistry} bits) each entry was
      * last submitted under. The drain pops the urgent/viewport band before ring-only;
      * submission order holds within a band.
      */
-    private final Map<TileKey, Integer> tiers = new HashMap<>();
+    private final Map<TileCacheKey, Integer> tiers = new HashMap<>();
 
-    public UploadMailbox(final Consumer<TileKey> onEvicted) {
+    public UploadMailbox(final Consumer<TileCacheKey> onEvicted) {
         this.onEvicted = onEvicted;
     }
 
@@ -80,26 +80,40 @@ public final class UploadMailbox {
      * for capacity, oldest first, without notifying them - {@link #notifyEvicted} does that once
      * the caller holds no lock the recompose re-enters. See {@link #drain} for the band order.
      */
-    public List<TileKey> enqueue(final TileUpdate update, final int tier) {
+    public List<TileCacheKey> enqueue(final TileUpdate update, final int tier) {
         synchronized (this) {
             return enqueueLocked(update, tier);
         }
     }
 
     /** Hands each capacity-dropped key back to whoever can compose it again, in drop order. */
-    public void notifyEvicted(final List<TileKey> evicted) {
+    public void notifyEvicted(final List<TileCacheKey> evicted) {
         // Not under the mailbox monitor: the recompose re-enters a pyramid's request path.
-        for (final TileKey key : evicted) {
+        for (final TileCacheKey key : evicted) {
             onEvicted.accept(key);
         }
     }
 
-    /** Drops queued uploads matching a cache-plane predicate before that plane is rebuilt. */
-    public void discard(final Predicate<TileKey> predicate) {
+    /**
+     * Drops queued uploads matching a plane predicate and returns the removed keys in queue
+     * order, so the owning plane can clear the matching nodes' {@code uploadQueued} flags - a
+     * node must never wait on an upload that will never land.
+     */
+    public List<TileCacheKey> discard(final Predicate<TileCacheKey> predicate) {
+        final List<TileCacheKey> removed = new ArrayList<>();
         synchronized (this) {
-            uploads.keySet().removeIf(predicate);
-            tiers.keySet().removeIf(predicate);
+            final java.util.Iterator<Map.Entry<TileCacheKey, TileUpdate>> it =
+                uploads.entrySet().iterator();
+            while (it.hasNext()) {
+                final TileCacheKey key = it.next().getKey();
+                if (predicate.test(key)) {
+                    removed.add(key);
+                    it.remove();
+                    tiers.remove(key);
+                }
+            }
         }
+        return removed;
     }
 
     /**
@@ -121,8 +135,8 @@ public final class UploadMailbox {
     private void collectBand(
         final List<TileUpdate> result, final int max, final boolean visible
     ) {
-        final List<TileKey> taken = new ArrayList<>();
-        for (final Map.Entry<TileKey, TileUpdate> entry : uploads.entrySet()) {
+        final List<TileCacheKey> taken = new ArrayList<>();
+        for (final Map.Entry<TileCacheKey, TileUpdate> entry : uploads.entrySet()) {
             if (result.size() >= max) {
                 break;
             }
@@ -132,14 +146,14 @@ public final class UploadMailbox {
                 taken.add(entry.getKey());
             }
         }
-        for (final TileKey key : taken) {
+        for (final TileCacheKey key : taken) {
             uploads.remove(key);
             tiers.remove(key);
         }
     }
 
     /** Caller must hold the monitor. Returns the keys evicted by queue capacity for recompose. */
-    private List<TileKey> enqueueLocked(final TileUpdate update, final int tier) {
+    private List<TileCacheKey> enqueueLocked(final TileUpdate update, final int tier) {
         final TileUpdate pending = uploads.remove(update.key());
         uploads.put(
             update.key(),
@@ -150,9 +164,9 @@ public final class UploadMailbox {
         if (uploads.size() <= CAPACITY) {
             return List.of();
         }
-        final List<TileKey> evicted = new ArrayList<>();
+        final List<TileCacheKey> evicted = new ArrayList<>();
         while (uploads.size() > CAPACITY) {
-            final TileKey oldest = uploads.keySet().iterator().next();
+            final TileCacheKey oldest = uploads.keySet().iterator().next();
             uploads.remove(oldest);
             tiers.remove(oldest);
             evicted.add(oldest);

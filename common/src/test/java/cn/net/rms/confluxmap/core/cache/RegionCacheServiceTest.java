@@ -11,7 +11,6 @@ import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.NamespaceAdoption;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,8 +38,7 @@ class RegionCacheServiceTest {
         final MapExecutors executors = new MapExecutors();
         try {
             final MapWorldService mapWorlds = new MapWorldService();
-            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, tiles, LOGGER);
+            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, null, null, LOGGER);
 
             cache.onSessionChanged(new SessionGuard.Session(1L, world, DimensionId.OVERWORLD));
 
@@ -65,8 +63,7 @@ class RegionCacheServiceTest {
         final MapExecutors executors = new MapExecutors();
         try {
             final MapWorldService mapWorlds = new MapWorldService();
-            final TileService tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, tiles, LOGGER);
+            final RegionCacheService cache = new RegionCacheService(tempDir, mapWorlds, executors, null, null, LOGGER);
 
             cache.onSessionChanged(new SessionGuard.Session(1L, world, DimensionId.OVERWORLD));
 
@@ -91,11 +88,8 @@ class RegionCacheServiceTest {
         final MapExecutors executors = new MapExecutors();
         try {
             final MapWorldService mapWorlds = new MapWorldService();
-            final TileService tiles = new TileService(
-                mapWorlds, executors, new ConfluxConfig(), new DaylightModel()
-            );
             final RegionCacheService cache = new RegionCacheService(
-                tempDir, mapWorlds, executors, tiles, LOGGER
+                tempDir, mapWorlds, executors, null, null, LOGGER
             );
 
             cache.onSessionChanged(new SessionGuard.Session(1L, world, DimensionId.OVERWORLD));
@@ -120,11 +114,8 @@ class RegionCacheServiceTest {
         final MapExecutors executors = new MapExecutors();
         try {
             final MapWorldService mapWorlds = new MapWorldService();
-            final TileService tiles = new TileService(
-                mapWorlds, executors, new ConfluxConfig(), new DaylightModel()
-            );
             final RegionCacheService cache = new RegionCacheService(
-                tempDir, mapWorlds, executors, tiles, LOGGER, true
+                tempDir, mapWorlds, executors, null, null, LOGGER, true
             );
 
             cache.onSessionChanged(new SessionGuard.Session(1L, world, DimensionId.OVERWORLD));
@@ -157,11 +148,8 @@ class RegionCacheServiceTest {
         final MapExecutors executors = new MapExecutors();
         try {
             final MapWorldService mapWorlds = new MapWorldService();
-            final TileService tiles = new TileService(
-                mapWorlds, executors, new ConfluxConfig(), new DaylightModel()
-            );
             final RegionCacheService cache = new RegionCacheService(
-                tempDir, mapWorlds, executors, tiles, LOGGER
+                tempDir, mapWorlds, executors, null, null, LOGGER
             );
             final CountDownLatch blocked = new CountDownLatch(1);
             final CountDownLatch release = new CountDownLatch(1);

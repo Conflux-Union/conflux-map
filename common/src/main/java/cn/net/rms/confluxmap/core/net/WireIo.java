@@ -121,4 +121,14 @@ final class WireIo {
             throw new ProtoException(label + " LOD out of range: " + lod);
         }
     }
+
+    /** Checks that a tile expands to a region span representable by signed ints. */
+    static void validateTileRegionRange(final int lod, final int tileX, final int tileZ) throws ProtoException {
+        // The caller has already validated LOD. The signed-int range is aligned to this span.
+        final int minTile = Integer.MIN_VALUE >> lod;
+        final int maxTile = Integer.MAX_VALUE >> lod;
+        if (tileX < minTile || tileX > maxTile || tileZ < minTile || tileZ > maxTile) {
+            throw new ProtoException("requested tile is outside the region coordinate range");
+        }
+    }
 }

@@ -33,7 +33,7 @@ import java.util.function.BiConsumer;
  * Composes captured terrain and biome tiles, including incremental updates and snapshots.
  * The facade {@code TileService} and {@link TilePyramid} own demand and scheduling.
  */
-public final class RealTileSource implements TileSource {
+public final class RealTileSource implements TileSource<TileKey> {
     private static final ThreadLocal<ComposeScratch> COMPOSE_SCRATCH =
         ThreadLocal.withInitial(ComposeScratch::new);
 
@@ -42,7 +42,7 @@ public final class RealTileSource implements TileSource {
     private final ConfluxConfig config;
     private final DaylightModel daylightModel;
     /** The admission order the pyramid's scheduler dispatches this plane through. */
-    private AdmissionPolicy admission;
+    private AdmissionPolicy<TileKey> admission;
     /**
      * Capture events park work here because {@code markStale} carries no payload.
      * Workers consume it once at compose start. Guarded by its own monitor.
@@ -111,7 +111,7 @@ public final class RealTileSource implements TileSource {
      * keeps no source-side stale set.
      */
     @Override
-    public boolean isCurrent(final TileNode node) {
+    public boolean isCurrent(final TileNode<TileKey> node) {
         return serves(node.key);
     }
 
@@ -123,7 +123,7 @@ public final class RealTileSource implements TileSource {
      * that commit drops and refetches.
      */
     @Override
-    public TileUpdate compose(final TileNode node) {
+    public TileUpdate compose(final TileNode<TileKey> node) {
         final DirtyWork parked = popIncremental(node.key);
         final DirtyWork work = node.gpu ? parked : null;
         node.pendingWork = work;
@@ -137,7 +137,7 @@ public final class RealTileSource implements TileSource {
 
     /** The admission order bound by {@link #bindAdmission}; the scheduler caches it at attach. */
     @Override
-    public AdmissionPolicy admission() {
+    public AdmissionPolicy<TileKey> admission() {
         return admission;
     }
 

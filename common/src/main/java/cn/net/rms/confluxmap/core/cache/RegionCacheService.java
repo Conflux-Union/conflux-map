@@ -4,10 +4,11 @@ import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.NamespaceAdoption;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
@@ -25,7 +26,8 @@ public final class RegionCacheService {
     private final Path root;
     private final MapWorldService mapWorlds;
     private final MapExecutors executors;
-    private final TileService tiles;
+    private final WorldMutationBus mutations;
+    private final ViewportPinRegistry viewportPins;
     private final Logger logger;
     private final boolean readOnly;
 
@@ -38,10 +40,11 @@ public final class RegionCacheService {
         final Path root,
         final MapWorldService mapWorlds,
         final MapExecutors executors,
-        final TileService tiles,
+        final WorldMutationBus mutations,
+        final ViewportPinRegistry viewportPins,
         final Logger logger
     ) {
-        this(root, mapWorlds, executors, tiles, logger, false);
+        this(root, mapWorlds, executors, mutations, viewportPins, logger, false);
     }
 
     /**
@@ -51,14 +54,16 @@ public final class RegionCacheService {
         final Path root,
         final MapWorldService mapWorlds,
         final MapExecutors executors,
-        final TileService tiles,
+        final WorldMutationBus mutations,
+        final ViewportPinRegistry viewportPins,
         final Logger logger,
         final boolean readOnly
     ) {
         this.root = root;
         this.mapWorlds = mapWorlds;
         this.executors = executors;
-        this.tiles = tiles;
+        this.mutations = mutations == null ? new WorldMutationBus() : mutations;
+        this.viewportPins = viewportPins == null ? new ViewportPinRegistry() : viewportPins;
         this.logger = logger;
         this.readOnly = readOnly;
     }
@@ -75,7 +80,7 @@ public final class RegionCacheService {
             && migrationMustFollowEndingFlush(session, endingSession);
         final RegionDiskCache next = session.active()
             ? new RegionDiskCache(
-                root, session, mapWorlds, executors.io(), tiles, logger,
+                root, session, mapWorlds, executors.io(), mutations, viewportPins, logger,
                 !readOnly && !waitForEndingFlush, readOnly
             )
             : null;
@@ -117,7 +122,8 @@ public final class RegionCacheService {
         if (!readOnly) throw new IllegalStateException("Cannot replace the live cache");
         mapWorlds.switchSession(session);
         current = new RegionDiskCache(session, new MapSnapshots(root, session.world()).at(timestamp),
-            mapWorlds, executors.io(), tiles, logger, false, true, java.nio.file.Files::newInputStream);
+            mapWorlds, executors.io(), mutations, viewportPins, logger, false, true,
+            java.nio.file.Files::newInputStream);
         currentSession = session;
     }
 

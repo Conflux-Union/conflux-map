@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.core.waypoint.library;
 
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.store.SessionSaveTracker;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -19,12 +20,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import org.apache.logging.log4j.Logger;
 
 /** World-bound private metadata; malformed/future documents are preserved read-only. */
 public final class WaypointLibraryService {
+    private static final String SAVE_FAILURE_LOG = "Failed to save private waypoint library for {}";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting()
         .registerTypeAdapter(WaypointMetadata.class, WaypointJson.readUsing(MetadataData.class, MetadataData::toMetadata))
         .registerTypeAdapter(WaypointCollection.class, WaypointJson.readUsing(CollectionData.class, CollectionData::toCollection))
@@ -63,18 +65,20 @@ public final class WaypointLibraryService {
     private static final class State {
         final WorldIdentity world;
         final WaypointLibrary library = new WaypointLibrary();
+        final SessionSaveTracker saves;
         boolean readOnly;
         volatile boolean saveFailed;
 
         State(final WorldIdentity world) {
             this.world = world;
+            this.saves = new SessionSaveTracker(world);
         }
     }
 
     private final Path root;
     private final MapExecutors executors;
     private final Logger logger;
-    private State state;
+    private volatile State state;
 
     public WaypointLibraryService(final Path root, final MapExecutors executors, final Logger logger) {
         this.root = root;
@@ -83,18 +87,27 @@ public final class WaypointLibraryService {
     }
 
     public WorldIdentity world() {
-        return state == null ? null : state.world;
+        final State current = state;
+        return current == null ? null : current.world;
     }
 
     public boolean writable() {
-        return state != null && !state.readOnly && !state.saveFailed;
+        final State current = state;
+        return current != null && !current.readOnly && !current.saveFailed;
     }
 
     public WaypointLibrary library() {
-        if (state == null) {
+        final State current = state;
+        if (current == null) {
             throw new IllegalStateException("No active world");
         }
-        return state.library;
+        return current.library;
+    }
+
+    /** True while the active session still has mutations not known to be on disk. */
+    public boolean hasUnsavedChanges() {
+        final State current = state;
+        return current != null && current.saves.hasUnsavedChanges();
     }
 
     public void onSessionChanged(final SessionGuard.Session session) {
@@ -102,7 +115,10 @@ public final class WaypointLibraryService {
         if (java.util.Objects.equals(next, world())) {
             return;
         }
-        flush();
+        final State outgoing = state;
+        if (outgoing != null) {
+            flushOutgoing(outgoing);
+        }
         state = next == null ? null : load(next);
     }
 
@@ -115,7 +131,7 @@ public final class WaypointLibraryService {
         try {
             final JsonObject json = GSON.fromJson(Files.readString(file), JsonObject.class);
             if (!json.has("schemaVersion") || !json.get("schemaVersion").isJsonPrimitive()
-                || !json.getAsJsonPrimitive("schemaVersion").isNumber()
+                || !json.get("schemaVersion").getAsJsonPrimitive().isNumber()
                 || json.get("schemaVersion").getAsBigDecimal().compareTo(java.math.BigDecimal.ONE) != 0
                 || !json.has("waypoints") || !json.has("collections")) {
                 throw new IllegalArgumentException("Unsupported library schema");
@@ -147,27 +163,70 @@ public final class WaypointLibraryService {
             return;
         }
         final State captured = state;
+        final long mutation = captured.saves.nextMutation();
+        scheduleSave(captured, mutation);
+    }
+
+    /**
+     * Ensures the active session's latest snapshot reaches disk without blocking the
+     * caller. Returns a completed {@code true} future when there is nothing to write.
+     */
+    public CompletableFuture<Boolean> flushAsync() {
+        final State captured = state;
+        if (captured == null || !captured.saves.hasUnsavedChanges()) {
+            return CompletableFuture.completedFuture(true);
+        }
+        final CompletableFuture<Boolean> pending = captured.saves.pendingFlush();
+        if (pending != null) {
+            return pending;
+        }
+        if (captured.readOnly || captured.saveFailed) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return scheduleSave(captured, captured.saves.mutationSeq());
+    }
+
+    private CompletableFuture<Boolean> scheduleSave(final State captured, final long mutation) {
         final Document snapshot = new Document();
         snapshot.waypoints = captured.library.metadata();
         snapshot.collections = captured.library.collections();
         snapshot.sharedStars = captured.library.sharedStars();
         snapshot.sharedMetadata = captured.library.sharedMetadata();
         final Path file = root.resolve(captured.world.serverId()).resolve(captured.world.worldId() + ".json");
-        executors.io().execute(() -> {
-            try {
-                Files.createDirectories(file.getParent());
-                final Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
-                Files.writeString(temporary, GSON.toJson(snapshot), StandardCharsets.UTF_8);
-                try {
-                    Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } catch (final AtomicMoveNotSupportedException e) {
-                    Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+        final CompletableFuture<Boolean> future = new CompletableFuture<>();
+        captured.saves.recordSave(mutation, future);
+        try {
+            executors.io().execute(() -> {
+                final boolean saved = writeSnapshot(captured, file, snapshot);
+                if (saved) {
+                    captured.saves.markSaved(mutation);
                 }
-            } catch (final IOException e) {
-                captured.saveFailed = true;
-                logger.error("Failed to save private waypoint library {}", file, e);
+                future.complete(saved);
+            });
+        } catch (final RuntimeException e) {
+            captured.saveFailed = true;
+            logger.error("Failed to queue private waypoint library save {}", file, e);
+            future.complete(false);
+        }
+        return future;
+    }
+
+    private boolean writeSnapshot(final State captured, final Path file, final Document snapshot) {
+        try {
+            Files.createDirectories(file.getParent());
+            final Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
+            Files.writeString(temporary, GSON.toJson(snapshot), StandardCharsets.UTF_8);
+            try {
+                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (final AtomicMoveNotSupportedException e) {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
             }
-        });
+            return true;
+        } catch (final IOException | RuntimeException e) {
+            captured.saveFailed = true;
+            logger.error("Failed to save private waypoint library {}", file, e);
+            return false;
+        }
     }
 
     /** Only authoritative local-store mutations trigger cleanup, never render/sync omissions. */
@@ -182,24 +241,35 @@ public final class WaypointLibraryService {
         }
     }
 
-    public void flush() {
-        if (state == null) {
+    private void flushOutgoing(final State outgoing) {
+        if (outgoing.saves.isClean()) {
             return;
         }
-        boolean interrupted = false;
-        final var barrier = executors.io().submit(() -> {});
-        while (true) {
-            try {
-                barrier.get();
-                break;
-            } catch (final InterruptedException e) {
-                interrupted = true;
-            } catch (final ExecutionException e) {
-                throw new IllegalStateException("Library IO barrier failed", e);
-            }
+        if (!outgoing.saves.hasUnsavedChanges()) {
+            SessionSaveTracker.awaitSave(
+                outgoing.saves.lastSaveFuture(), logger, SAVE_FAILURE_LOG, outgoing.world
+            );
+            return;
         }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
+        final CompletableFuture<Boolean> pending = outgoing.saves.pendingFlush();
+        if (pending != null) {
+            SessionSaveTracker.awaitSave(pending, logger, SAVE_FAILURE_LOG, outgoing.world);
+            return;
         }
+        if (outgoing.readOnly || outgoing.saveFailed) {
+            return;
+        }
+        SessionSaveTracker.awaitSave(
+            scheduleSave(outgoing, outgoing.saves.mutationSeq()),
+            logger, SAVE_FAILURE_LOG, outgoing.world
+        );
+    }
+
+    public void flush() {
+        final State captured = state;
+        if (captured == null) {
+            return;
+        }
+        flushOutgoing(captured);
     }
 }

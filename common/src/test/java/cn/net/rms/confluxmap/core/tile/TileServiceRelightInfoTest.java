@@ -108,7 +108,7 @@ class TileServiceRelightInfoTest {
         final long deadline = System.nanoTime() + 5_000_000_000L;
         while (updates.size() < expected && System.nanoTime() < deadline) {
             for (final TileUpdate update : tiles.drainUploads(64)) {
-                updates.put(update.key(), update);
+                updates.put(update.world2dKey(), update);
             }
             Thread.sleep(10L);
         }

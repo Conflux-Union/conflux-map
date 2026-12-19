@@ -4,6 +4,7 @@ import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
 import cn.net.rms.confluxmap.core.cache.RegionFileCodec;
 import cn.net.rms.confluxmap.core.cache.RegionFileWriter;
+import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
@@ -12,9 +13,9 @@ import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -71,7 +72,7 @@ public final class XaeroImportService {
 
     private final MapWorldService mapWorlds;
     private final RegionCacheService regionCaches;
-    private final TileService tiles;
+    private final WorldMutationBus mutations;
     private final Path cacheRoot;
     private final XaeroColumnBaker baker;
     private final Logger logger;
@@ -86,14 +87,14 @@ public final class XaeroImportService {
     public XaeroImportService(
         final MapWorldService mapWorlds,
         final RegionCacheService regionCaches,
-        final TileService tiles,
+        final WorldMutationBus mutations,
         final Path cacheRoot,
         final XaeroColumnBaker baker,
         final Logger logger
     ) {
         this.mapWorlds = mapWorlds;
         this.regionCaches = regionCaches;
-        this.tiles = tiles;
+        this.mutations = mutations == null ? new WorldMutationBus() : mutations;
         this.cacheRoot = cacheRoot;
         this.baker = baker;
         this.logger = logger;
@@ -332,8 +333,8 @@ public final class XaeroImportService {
             }
         }
         if (accepted > 0) {
-            tiles.markChunksStored(
-                boundSession.token(), boundSession.dimension(), plan.layer(), bucket.units()
+            mutations.fireChunksChanged(
+                boundSession.token(), boundSession.dimension(), plan.layer(), bucket.deltas()
             );
         }
         final RegionDiskCache disk = regionCaches.current();
@@ -482,12 +483,12 @@ public final class XaeroImportService {
             return liveSnapshots;
         }
 
-        List<TileService.RegionUnit> units() {
-            final List<TileService.RegionUnit> units = new ArrayList<>();
+        List<ChunkDelta> deltas() {
+            final List<ChunkDelta> deltas = new ArrayList<>();
             for (final ChunkSnapshot snapshot : liveSnapshots) {
-                units.add(new TileService.RegionUnit(snapshot.chunkX, snapshot.chunkZ));
+                deltas.add(ChunkDelta.fullColumn(snapshot.chunkX, snapshot.chunkZ));
             }
-            return units;
+            return deltas;
         }
         RegionFileCodec.RegionData toRegionData() {
             final byte[] chunkSource = new byte[RegionFileCodec.CHUNK_TABLE_ENTRIES];

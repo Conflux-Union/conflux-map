@@ -6,11 +6,8 @@ import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -86,7 +83,7 @@ public final class MapCacheMigration {
                 final int regionZ = Integer.parseInt(matcher.group(2));
                 final Path targetFile = targetRoot.resolve(sourceRoot.relativize(sourceFile));
                 if (!Files.exists(targetFile)) {
-                    copyAtomic(sourceFile, targetFile);
+                    RegionFileWriter.copyAtomicOrThrow(sourceFile, targetFile);
                     copiedRegions++;
                     migratedChunks += countRealChunks(sourceFile, regionX, regionZ, layer.type().ordinal());
                     continue;
@@ -96,7 +93,7 @@ public final class MapCacheMigration {
                 final RegionFileCodec.RegionData targetData = read(targetFile, regionX, regionZ, layer.type().ordinal());
                 final MergeResult merged = mergeRegion(targetData, sourceData);
                 if (merged.migratedChunks() > 0) {
-                    writeAtomic(targetFile, layer.type().ordinal(), merged.data());
+                    RegionFileWriter.writeAtomicOrThrow(targetFile, merged.data(), layer.type().ordinal());
                     mergedRegions++;
                     migratedChunks += merged.migratedChunks();
                 }
@@ -168,37 +165,6 @@ public final class MapCacheMigration {
             return new MergeResult(target, 0);
         }
         return new MergeResult(merged, migratedChunks);
-    }
-
-    private static void copyAtomic(final Path source, final Path target) throws IOException {
-        Files.createDirectories(target.getParent());
-        final Path temporary = target.resolveSibling(target.getFileName() + ".migrate.tmp");
-        Files.copy(source, temporary, StandardCopyOption.REPLACE_EXISTING);
-        move(temporary, target);
-    }
-
-    private static void writeAtomic(
-        final Path target,
-        final int layerOrdinal,
-        final RegionFileCodec.RegionData data
-    ) throws IOException {
-        Files.createDirectories(target.getParent());
-        final Path temporary = target.resolveSibling(target.getFileName() + ".migrate.tmp");
-        try (OutputStream output = Files.newOutputStream(temporary)) {
-            RegionFileCodec.encode(output, layerOrdinal, data);
-        }
-        move(temporary, target);
-    }
-
-    private static void move(final Path temporary, final Path target) throws IOException {
-        try {
-            Files.move(
-                temporary, target,
-                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING
-            );
-        } catch (final AtomicMoveNotSupportedException e) {
-            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
-        }
     }
 
     private static Result result(final Status status) {

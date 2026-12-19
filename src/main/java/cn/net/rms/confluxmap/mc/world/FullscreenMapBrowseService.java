@@ -2,7 +2,6 @@ package cn.net.rms.confluxmap.mc.world;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.core.annotation.AnnotationService;
-import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.color.DaylightModel;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -39,9 +38,7 @@ public final class FullscreenMapBrowseService {
     }
 
     private final Path cacheRoot;
-    private final MapWorldService mapWorlds = new MapWorldService();
-    private final TileService tiles;
-    private final RegionCacheService cache;
+    private final MapTileStack stack;
     private final TileTextureManager textures;
     private final WaypointService waypoints;
     private final AnnotationService annotations;
@@ -55,15 +52,13 @@ public final class FullscreenMapBrowseService {
         final MapExecutors executors,
         final ConfluxConfig config,
         final DaylightModel daylightModel,
-        final PredictionTileService predictionTiles
+        final PredictionTileService ignoredPredictionTiles
     ) {
         this.cacheRoot = cacheRoot;
-        tiles = new TileService(mapWorlds, executors, config, daylightModel);
-        cache = new RegionCacheService(
-            cacheRoot, mapWorlds, executors, tiles, ConfluxMapMod.LOGGER, true
+        stack = MapTileStack.createReadOnlyBrowse(
+            cacheRoot, executors, config, daylightModel, ConfluxMapMod.LOGGER
         );
-        tiles.bindRegionCache(cache);
-        textures = new TileTextureManager(config, tiles, predictionTiles, daylightModel);
+        textures = new TileTextureManager(config, stack.uploadBus(), daylightModel);
         waypoints = new WaypointService(waypointRoot, executors, ConfluxMapMod.LOGGER);
         annotations = new AnnotationService(annotationRoot, executors, ConfluxMapMod.LOGGER);
     }
@@ -81,11 +76,11 @@ public final class FullscreenMapBrowseService {
             nextToken++, target.world(), target.dimension()
         );
         if (snapshot == null) {
-            cache.onSessionChanged(next);
+            stack.cache().onSessionChanged(next);
         } else {
-            cache.browseSnapshot(next, snapshot);
+            stack.cache().browseSnapshot(next, snapshot);
         }
-        tiles.onSessionChanged(next);
+        stack.tiles().onSessionChanged(next);
         final SessionGuard.Session contentSession = snapshot == null
             ? contentSession(next, liveSession) : SessionGuard.Session.NONE;
         waypoints.onSessionChanged(contentSession);
@@ -98,8 +93,8 @@ public final class FullscreenMapBrowseService {
         if (!session.active()) {
             return;
         }
-        cache.onSessionChanged(SessionGuard.Session.NONE);
-        tiles.onSessionChanged(SessionGuard.Session.NONE);
+        stack.cache().onSessionChanged(SessionGuard.Session.NONE);
+        stack.tiles().onSessionChanged(SessionGuard.Session.NONE);
         waypoints.onSessionChanged(SessionGuard.Session.NONE);
         annotations.onSessionChanged(SessionGuard.Session.NONE);
         textures.releaseAll();
@@ -112,16 +107,16 @@ public final class FullscreenMapBrowseService {
 
     /** Avoid advancing playback while this node is still fetching regions or uploading tiles. */
     public boolean loadingTerrain() {
-        final var disk = cache.current();
-        return disk != null && (disk.loadingRegions() || tiles.hasPendingWork()
-            || tiles.pendingUploadCount() > 0);
+        final var disk = stack.cache().current();
+        return disk != null && (disk.loadingRegions() || stack.tiles().hasPendingWork()
+            || stack.tiles().pendingUploadCount() > 0);
     }
 
     public void tick(final int viewRegionX, final int viewRegionZ) {
         if (!session.active()) {
             return;
         }
-        final var disk = cache.current();
+        final var disk = stack.cache().current();
         if (disk != null) {
             disk.tick(viewRegionX, viewRegionZ);
         }
@@ -132,11 +127,11 @@ public final class FullscreenMapBrowseService {
     }
 
     public MapWorldService mapWorlds() {
-        return mapWorlds;
+        return stack.mapWorlds();
     }
 
     public TileService tiles() {
-        return tiles;
+        return stack.tiles();
     }
 
     public TileTextureManager textures() {

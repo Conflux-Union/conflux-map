@@ -454,7 +454,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         var player = context.computeOnClient(client -> app.gameBridge().player().orElseThrow());
 //$$         context.setScreen(() -> FullscreenMapScreen.focusedOnWaypoint(DimensionId.OVERWORLD, player.x(), player.z()));
 //$$         var map = context.computeOnClient(client -> (FullscreenMapScreen) MinecraftAccess.screen(client));
-//$$         double initialScale = context.computeOnClient(client -> (double) field(map, "scale"));
+//$$         double initialScale = context.computeOnClient(client -> map.scale());
 //$$         context.runOnClient(client -> {
 //$$             var jump = labeledWidget(map, "confluxmap.map.coordinate_jump");
 //$$             var view = labeledWidget(map, "confluxmap.map.tools.view");
@@ -484,7 +484,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         context.waitFor(client -> MinecraftAccess.screen(client) == map
 //$$             && map.centerBlockX() == -3456 && map.centerBlockZ() == -789, 100);
 //$$         context.runOnClient(client -> {
-//$$             if ((double) field(map, "scale") != initialScale || !map.viewingLiveSession()
+//$$             if (map.scale() != initialScale || !map.viewingLiveSession()
 //$$                 || app.gameBridge().player().orElseThrow().blockX() != player.blockX()) {
 //$$                 throw new AssertionError("Coordinate jump changed the scale, dimension, or player position");
 //$$             }
@@ -627,7 +627,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         context.runOnClient(client -> map.setScaleForTest(70.0));
 //$$         context.getInput().setCursorPos(525, 400);
 //$$         context.getInput().scroll(-1);
-//$$         context.waitFor(client -> Math.abs((double) field(map, "scale") - 80.0) < 1.0e-9, 100);
+//$$         context.waitFor(client -> Math.abs(map.scale() - 80.0) < 1.0e-9, 100);
 //$$         context.takeScreenshot("fullscreen-map-minimum-zoom");
 //$$         int startX = context.computeOnClient(client -> map.centerBlockX());
 //$$         int left = cn.net.rms.confluxmap.compat.MouseButtons.LEFT;
@@ -641,11 +641,11 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         }
 //$$         context.runOnClient(client -> map.setScaleForTest(0.07));
 //$$         context.getInput().scroll(1);
-//$$         context.waitFor(client -> (double) field(map, "scale") == 0.0625, 100);
+//$$         context.waitFor(client -> map.scale() == 0.0625, 100);
 //$$         context.runOnClient(client -> app.config().fullscreenMaxZoomPercent = 100);
 //$$         context.setScreen(() -> new ConfigScreen(map));
 //$$         context.clickScreenButton("confluxmap.screen.waypoint.done");
-//$$         context.waitFor(client -> MinecraftAccess.screen(client) == map && (double) field(map, "scale") == 0.125, 100);
+//$$         context.waitFor(client -> MinecraftAccess.screen(client) == map && map.scale() == 0.125, 100);
 //$$         context.setScreen(() -> null);
 //$$     }
 //$$

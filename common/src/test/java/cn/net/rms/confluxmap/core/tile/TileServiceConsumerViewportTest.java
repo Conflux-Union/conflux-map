@@ -83,7 +83,7 @@ class TileServiceConsumerViewportTest {
             final long deadline = System.nanoTime() + 5_000_000_000L;
             while (System.nanoTime() < deadline && keys.size() < count) {
                 for (final TileUpdate update : tiles.drainUploads(64)) {
-                    keys.add(update.key());
+                    keys.add(update.world2dKey());
                 }
                 Thread.sleep(10L);
             }

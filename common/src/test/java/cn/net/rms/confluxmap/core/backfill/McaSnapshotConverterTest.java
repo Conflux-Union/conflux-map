@@ -8,6 +8,7 @@ import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.net.SummaryCodec;
 import java.util.List;
+import java.util.function.IntFunction;
 import org.junit.jupiter.api.Test;
 
 /** Column bookkeeping of {@link McaSnapshotConverter}, checked against a recording fake baker. */
@@ -15,6 +16,11 @@ class McaSnapshotConverterTest {
 
     private static final long SESSION = 42L;
     private static final long MTIME = 1_760_000_000_000L;
+    private static final IntFunction<String> BIOME_NAMER = id -> switch (id) {
+        case 1 -> "minecraft:plains";
+        case 3 -> "minecraft:mountains";
+        default -> null;
+    };
 
     private record BakedCall(
         SummaryCodec.Column column, int worldX, int worldZ, int biomeId
@@ -75,7 +81,7 @@ class McaSnapshotConverterTest {
     void convertsOnlyGeneratedChunksAtRegionLocalCoordinates() {
         final RecordingBaker baker = new RecordingBaker();
         final List<ChunkSnapshot> snapshots =
-            McaSnapshotConverter.toSnapshots(region(), SESSION, baker);
+            McaSnapshotConverter.toSnapshots(region(), SESSION, baker, BIOME_NAMER);
 
         assertEquals(3, snapshots.size());
         final int[] chunkXs = snapshots.stream().mapToInt(s -> s.chunkX).toArray();
@@ -90,7 +96,7 @@ class McaSnapshotConverterTest {
     void landColumnCarriesSummaryFieldsAndBakedColors() {
         final RecordingBaker baker = new RecordingBaker();
         final List<ChunkSnapshot> snapshots =
-            McaSnapshotConverter.toSnapshots(region(), SESSION, baker);
+            McaSnapshotConverter.toSnapshots(region(), SESSION, baker, BIOME_NAMER);
         final ChunkSnapshot land = snapshots.stream()
             .filter(s -> s.chunkX == 160 && s.chunkZ == -64).findFirst().orElseThrow();
 
@@ -114,7 +120,7 @@ class McaSnapshotConverterTest {
     void voidColumnHasNoSurfaceAndNoColors() {
         final RecordingBaker baker = new RecordingBaker();
         final List<ChunkSnapshot> snapshots =
-            McaSnapshotConverter.toSnapshots(region(), SESSION, baker);
+            McaSnapshotConverter.toSnapshots(region(), SESSION, baker, BIOME_NAMER);
         final ChunkSnapshot voidChunk = snapshots.stream()
             .filter(s -> s.chunkX == 160 && s.chunkZ == -63).findFirst().orElseThrow();
 
@@ -128,7 +134,7 @@ class McaSnapshotConverterTest {
     void waterColumnKeepsDepthAndLight() {
         final RecordingBaker baker = new RecordingBaker();
         final List<ChunkSnapshot> snapshots =
-            McaSnapshotConverter.toSnapshots(region(), SESSION, baker);
+            McaSnapshotConverter.toSnapshots(region(), SESSION, baker, BIOME_NAMER);
         final ChunkSnapshot water = snapshots.stream()
             .filter(s -> s.chunkX == 161 && s.chunkZ == -63).findFirst().orElseThrow();
 
@@ -146,7 +152,7 @@ class McaSnapshotConverterTest {
         }
         final SummaryCodec.SampledRegion region = new SummaryCodec.SampledRegion(0, 0, MTIME, 8, chunks);
         assertThrows(IllegalArgumentException.class,
-            () -> McaSnapshotConverter.toSnapshots(region, SESSION, new RecordingBaker()));
+            () -> McaSnapshotConverter.toSnapshots(region, SESSION, new RecordingBaker(), BIOME_NAMER));
     }
 
     private static boolean contains(final int[] values, final int value) {

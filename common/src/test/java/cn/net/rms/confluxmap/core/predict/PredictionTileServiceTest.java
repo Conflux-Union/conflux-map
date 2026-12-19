@@ -365,7 +365,7 @@ class PredictionTileServiceTest {
         final TileService uploads, final Set<TileKey> keys, final String message
     ) {
         final Set<TileKey> uploaded = uploads.drainUploads(64).stream()
-            .map(TileUpdate::key)
+            .map(TileUpdate::world2dKey)
             .collect(Collectors.toSet());
         final Set<TileKey> missing = new HashSet<>(keys);
         missing.removeAll(uploaded);
@@ -1393,7 +1393,7 @@ class PredictionTileServiceTest {
             final long reduceDeadline = System.currentTimeMillis() + 20_000L;
             while (reducedUpdate == null && System.currentTimeMillis() < reduceDeadline) {
                 for (final TileUpdate update : uploads.drainUploads(16)) {
-                    if (update.key().lod() == 4) {
+                    if (update.world2dKey().lod() == 4) {
                         reducedUpdate = update;
                     }
                 }
@@ -1583,7 +1583,7 @@ class PredictionTileServiceTest {
             releaseWorkers[0].countDown();
             awaitIdle(predictionTiles, 10_000L);
             final List<TileKey> order = uploads.drainUploads(64).stream()
-                .map(TileUpdate::key)
+                .map(TileUpdate::world2dKey)
                 .toList();
             final int visibleAt = order.indexOf(visible);
             final int ringAt = order.indexOf(ring);
@@ -1771,7 +1771,7 @@ class PredictionTileServiceTest {
             releaseWorkers[0].countDown();
             awaitIdle(predictionTiles, 10_000L);
             final List<TileKey> order = uploads.drainUploads(64).stream()
-                .map(TileUpdate::key)
+                .map(TileUpdate::world2dKey)
                 .toList();
             final int urgentAt = order.indexOf(urgent);
             final int nearAt = order.indexOf(near);
@@ -1838,7 +1838,7 @@ class PredictionTileServiceTest {
             releaseWorkers[0].countDown();
             awaitIdle(predictionTiles, 10_000L);
             final List<TileKey> order = uploads.drainUploads(64).stream()
-                .map(TileUpdate::key)
+                .map(TileUpdate::world2dKey)
                 .toList();
             final Map<TileKey, Long> firstUploadAt = new HashMap<>();
             for (final TileKey key : observed) {
@@ -1916,7 +1916,7 @@ class PredictionTileServiceTest {
             releaseWorkers[0].countDown();
             awaitIdle(predictionTiles, 10_000L);
             final List<TileKey> order = uploads.drainUploads(64).stream()
-                .map(TileUpdate::key)
+                .map(TileUpdate::world2dKey)
                 .toList();
             final int urgentAt = order.indexOf(urgent);
             final int centerAt = order.indexOf(center);
@@ -2351,7 +2351,7 @@ class PredictionTileServiceTest {
                 service.requestTile(key);
             }
             awaitIdle(service, 10_000L);
-            uploads.drainUploads(64).forEach(update -> freshPixels.put(update.key(), update.argbPixels()));
+            uploads.drainUploads(64).forEach(update -> freshPixels.put(update.world2dKey(), update.argbPixels()));
             final int firstRoundCalls = sampler.perTileCalls.size();
             assertTrue(firstRoundCalls > 0, "the opening round must sample through the fake");
             assertEquals(
@@ -2362,7 +2362,7 @@ class PredictionTileServiceTest {
             service.setViewMode(PredictionViewMode.GENERATED_ONLY);
             awaitIdle(service, 10_000L);
             final Set<TileKey> refreshed = uploads.drainUploads(64).stream()
-                .map(TileUpdate::key)
+                .map(TileUpdate::world2dKey)
                 .collect(Collectors.toSet());
             assertEquals(tiles, refreshed, "the mode flip must repaint the whole viewport");
             assertEquals(
@@ -2374,7 +2374,7 @@ class PredictionTileServiceTest {
             awaitIdle(service, 10_000L);
             final List<TileUpdate> flipBack = uploads.drainUploads(64);
             assertEquals(
-                tiles, flipBack.stream().map(TileUpdate::key).collect(Collectors.toSet()),
+                tiles, flipBack.stream().map(TileUpdate::world2dKey).collect(Collectors.toSet()),
                 "flipping back must repaint the whole viewport again"
             );
             assertEquals(
@@ -2383,7 +2383,7 @@ class PredictionTileServiceTest {
             );
             for (final TileUpdate update : flipBack) {
                 assertArrayEquals(
-                    freshPixels.get(update.key()), update.argbPixels(),
+                    freshPixels.get(update.world2dKey()), update.argbPixels(),
                     "a baseline hit must re-shade into the very pixels the fresh compose produced"
                 );
             }
@@ -2580,7 +2580,7 @@ class PredictionTileServiceTest {
             awaitIdle(service, 10_000L);
             assertEquals(
                 List.of(forgotten),
-                uploads.drainUploads(64).stream().map(TileUpdate::key).toList(),
+                uploads.drainUploads(64).stream().map(TileUpdate::world2dKey).toList(),
                 "re-requesting a forgotten tile must recompose cleanly"
             );
 

@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.core.tile;
 
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,13 +15,22 @@ import java.util.List;
  * content everywhere else.
  */
 public record TileUpdate(
-    TileKey key,
+    TileCacheKey key,
     int[] argbPixels,
     List<Rect> changed,
     Relight relight,
     Rect payloadBounds,
     boolean fullComposition
 ) {
+    public TileUpdate {
+        TileCacheKey.requireSupported(key);
+    }
+
+    /** Convenience cast for 2D-only callers after confirming {@link TileCacheKey.Kind#WORLD_2D}. */
+    public TileKey world2dKey() {
+        return (TileKey) key;
+    }
+
     /** One composed sub-rect of the 256x256 tile, in tile-pixel coordinates. */
     public record Rect(int x, int y, int width, int height) {
     }
@@ -29,7 +39,7 @@ public record TileUpdate(
 
     /** Backward-compatible full-plane constructor used by prediction and tests. */
     public TileUpdate(
-        final TileKey key,
+        final TileCacheKey key,
         final int[] argbPixels,
         final List<Rect> changed,
         final Relight relight
@@ -39,7 +49,7 @@ public record TileUpdate(
 
     /** Backward-compatible 5-component constructor preserving existing test callers. */
     public TileUpdate(
-        final TileKey key,
+        final TileCacheKey key,
         final int[] argbPixels,
         final List<Rect> changed,
         final Relight relight,
@@ -53,7 +63,7 @@ public record TileUpdate(
 
     /** Composed tile update explicitly carrying whether a full-tile pass produced it. */
     public static TileUpdate composed(
-        final TileKey key,
+        final TileCacheKey key,
         final int[] argbPixels,
         final List<Rect> changed,
         final Relight relight,
@@ -64,7 +74,7 @@ public record TileUpdate(
 
     /** A packed single-rectangle update. Both color and light planes use the rectangle's stride. */
     public static TileUpdate patch(
-        final TileKey key,
+        final TileCacheKey key,
         final int[] argbPixels,
         final Rect changed,
         final Relight relight
@@ -108,11 +118,11 @@ public record TileUpdate(
         }
     }
 
-    public static TileUpdate fullTile(final TileKey key, final int[] argbPixels) {
+    public static TileUpdate fullTile(final TileCacheKey key, final int[] argbPixels) {
         return fullTile(key, argbPixels, null);
     }
 
-    public static TileUpdate fullTile(final TileKey key, final int[] argbPixels, final Relight relight) {
+    public static TileUpdate fullTile(final TileCacheKey key, final int[] argbPixels, final Relight relight) {
         return new TileUpdate(key, argbPixels, FULL_TILE, relight, null, true);
     }
 

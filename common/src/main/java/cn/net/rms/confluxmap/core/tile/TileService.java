@@ -1,11 +1,14 @@
 package cn.net.rms.confluxmap.core.tile;
 
 import cn.net.rms.confluxmap.core.cache.RegionCacheService;
-import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
+import cn.net.rms.confluxmap.core.cache.RegionLoadAccess;
 import cn.net.rms.confluxmap.core.color.DaylightModel;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.RegionCoord;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.net.CorrectionProfile;
 import cn.net.rms.confluxmap.core.predict.CorrectionTile;
@@ -16,16 +19,21 @@ import cn.net.rms.confluxmap.core.pyramid.InputEpochs;
 import cn.net.rms.confluxmap.core.pyramid.RealAdmission;
 import cn.net.rms.confluxmap.core.pyramid.RealCoverageMask;
 import cn.net.rms.confluxmap.core.pyramid.RealTileSource;
+import cn.net.rms.confluxmap.core.pyramid.TilePlane;
 import cn.net.rms.confluxmap.core.pyramid.TilePyramid;
 import cn.net.rms.confluxmap.core.pyramid.TileScheduler;
+import cn.net.rms.confluxmap.core.pyramid.TileUploadBus;
 import cn.net.rms.confluxmap.core.pyramid.UploadMailbox;
 import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch;
 import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch.LayerViewportRect;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationListener;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.util.ChunkViewport;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -34,6 +42,7 @@ import java.util.concurrent.CancellationException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * The real plane's facade: capture events, viewport demand, texture notifications, and
@@ -50,12 +59,15 @@ import java.util.function.Predicate;
  * int, int, int)}): the fullscreen map and the minimap publish independently and the demand
  * registry unions their windows, so one surface's publish never evicts the other's.
  */
-public final class TileService {
+public final class TileService implements WorldMutationListener, TilePlane {
 
     private final MapWorldService mapWorlds;
     private final MapExecutors executors;
     private final DaylightModel daylightModel;
+    private final ViewportPinRegistry viewportPins;
 
+    /** Shared upload bus this plane registers with; routes drain, request and eviction callbacks. */
+    private final TileUploadBus uploadBus;
     /** Bounded upload queue with partial updates merged per key; an eviction recomposes the key. */
     private final UploadMailbox uploads;
 
@@ -63,16 +75,14 @@ public final class TileService {
     private final InputEpochs epochs;
     /** The admission order the scheduler dispatches this plane through. */
     private final RealAdmission admission;
-    private final TileScheduler scheduler;
-    private final TilePyramid pyramid;
+    private final TileScheduler<TileKey> scheduler;
+    private final TilePyramid<TileKey> pyramid;
 
     /**
-     * Late-bound instead of a constructor parameter: {@link RegionCacheService} itself needs a
-     * {@link TileService} reference (to mark tiles dirty after a disk-cache merge), so the two
-     * can't both take each other as constructor arguments. The composition root wires this once
-     * after constructing both.
+     * Late-bound downward port to the disk cache, which completes after this facade exists;
+     * the composition root binds it once after constructing both.
      */
-    private volatile RegionCacheService regionCache;
+    private volatile Supplier<? extends RegionLoadAccess> regionLoadAccess = () -> null;
     /**
      * The disk-preload cursor, owned by {@link ViewportRegionPrefetch}; this facade offers
      * each published viewport to it and clears it with the session state.
@@ -84,11 +94,6 @@ public final class TileService {
      */
     private volatile LayerViewportRect fullscreenViewport;
     private volatile Consumer<TileKey> realCoverageListener = ignored -> { };
-    private volatile Consumer<TileKey> predictedUploadReloader = ignored -> { };
-    /** The prediction plane's drain notification: the keys freed from the queue, per drain. */
-    private volatile Consumer<List<TileUpdate>> predictedDrainListener = ignored -> { };
-    /** The prediction plane's eviction notification: a key whose GPU texture is gone. */
-    private volatile Consumer<TileKey> predictedEvictionListener = ignored -> { };
     /** The predicted-pixel alpha mask and the local-authority viewport it reads. */
     private final RealCoverageMask realCoverageMask;
     /** The compose machinery this facade delegates composition and capture computation to. */
@@ -100,58 +105,124 @@ public final class TileService {
         final ConfluxConfig config,
         final DaylightModel daylightModel
     ) {
+        this(mapWorlds, executors, config, daylightModel, new ViewportPinRegistry(), new TileUploadBus());
+    }
+
+    /**
+     * @param viewportPins shared with the session's disk cache so fullscreen viewports pin
+     *     their covered regions against eviction
+     */
+    public TileService(
+        final MapWorldService mapWorlds,
+        final MapExecutors executors,
+        final ConfluxConfig config,
+        final DaylightModel daylightModel,
+        final ViewportPinRegistry viewportPins
+    ) {
+        this(mapWorlds, executors, config, daylightModel, viewportPins, new TileUploadBus());
+    }
+
+    /**
+     * @param uploadBus shared upload boundary; the prediction plane registers on the same bus.
+     *     A null value builds a private bus.
+     */
+    public TileService(
+        final MapWorldService mapWorlds,
+        final MapExecutors executors,
+        final ConfluxConfig config,
+        final DaylightModel daylightModel,
+        final ViewportPinRegistry viewportPins,
+        final TileUploadBus uploadBus
+    ) {
         this.mapWorlds = mapWorlds;
         this.executors = executors;
         this.daylightModel = daylightModel;
-        this.uploads = new UploadMailbox(this::recomposeEvicted);
-        this.realCoverageMask = new RealCoverageMask(mapWorlds::current);
+        this.viewportPins = viewportPins == null ? new ViewportPinRegistry() : viewportPins;
+        this.uploadBus = uploadBus == null ? new TileUploadBus() : uploadBus;
+        this.uploads = this.uploadBus.mailbox();
+        this.realCoverageMask = new RealCoverageMask(
+            mapWorlds::current, mapWorlds::localAuthorityViewport
+        );
         this.viewportRegionPrefetch =
-            new ViewportRegionPrefetch(() -> regionCache == null ? null : regionCache.current());
+            new ViewportRegionPrefetch(() -> regionLoadAccess.get());
         // The facade's constructor signature is part of its public contract, so config stays a
         // parameter; the compose machinery reads it through RealTileSource.
         this.source = new RealTileSource(mapWorlds, config, daylightModel);
         this.epochs = new InputEpochs();
         this.admission = new RealAdmission();
-        this.scheduler = new TileScheduler(executors, uploads);
-        this.pyramid = new TilePyramid(scheduler, epochs);
+        this.scheduler = new TileScheduler<>(executors, uploads);
+        this.pyramid = new TilePyramid<>(scheduler, epochs);
         source.bindAdmission(admission);
         pyramid.bindUploads(uploads);
         pyramid.attachSource(source);
+        this.uploadBus.registerPlane(this);
+    }
+
+    /** The shared upload boundary this plane is registered on. */
+    public TileUploadBus uploadBus() {
+        return uploadBus;
+    }
+
+    @Override
+    public boolean owns(final TileCacheKey key) {
+        if (!(key instanceof TileKey)) {
+            return false;
+        }
+        final TileKey tileKey = (TileKey) key;
+        return tileKey.kind() == TileCacheKey.Kind.WORLD_2D
+            && !PredictedTileKeys.isPredicted(tileKey);
     }
 
     public void bindRegionCache(final RegionCacheService regionCache) {
-        this.regionCache = regionCache;
+        if (regionCache == null) {
+            bindRegionLoadAccess(() -> null);
+        } else {
+            bindRegionLoadAccess(regionCache::current);
+        }
+    }
+
+    /** Late-binds the narrow region-load port used by snapshot and prefetch paths. */
+    public void bindRegionLoadAccess(final Supplier<? extends RegionLoadAccess> access) {
+        regionLoadAccess = access == null ? () -> null : access;
+    }
+
+    @Override
+    public void onChunksChanged(
+        final long sessionToken,
+        final DimensionId dimension,
+        final MapLayer layer,
+        final List<ChunkDelta> chunks
+    ) {
+        if (chunks == null || chunks.isEmpty()) {
+            return;
+        }
+        final List<RegionUnit> units = new ArrayList<>(chunks.size());
+        for (final ChunkDelta chunk : chunks) {
+            units.add(new RegionUnit(chunk.chunkX(), chunk.chunkZ()));
+        }
+        markChunksStored(sessionToken, dimension, layer, units);
+    }
+
+    @Override
+    public void onRegionsLoaded(
+        final long sessionToken,
+        final DimensionId dimension,
+        final MapLayer layer,
+        final List<RegionCoord> regions
+    ) {
+        if (regions == null || regions.isEmpty()) {
+            return;
+        }
+        final List<RegionUnit> units = new ArrayList<>(regions.size());
+        for (final RegionCoord region : regions) {
+            units.add(new RegionUnit(region.regionX(), region.regionZ()));
+        }
+        markRegionsStored(sessionToken, dimension, layer, units);
     }
 
     /** Registers the prediction-plane invalidator for newly available real-map coverage. */
     public void bindRealCoverageListener(final Consumer<TileKey> listener) {
         realCoverageListener = listener == null ? ignored -> { } : listener;
-    }
-
-    /**
-     * Registers the composer to ask for a predicted tile again after an upload had to be evicted
-     * for capacity. This class can only recompose the tiles it owns; a {@code "!pred"}
-     * key belongs to the prediction plane, and dropping its update without telling anyone would
-     * strand whatever pixels that tile last managed to upload.
-     */
-    public void bindPredictedUploadReloader(final Consumer<TileKey> reloader) {
-        predictedUploadReloader = reloader == null ? ignored -> { } : reloader;
-    }
-
-    /**
-     * Registers the prediction plane's drain notification, on the
-     * {@link #bindPredictedUploadReloader} precedent: fired after every {@link #drainUploads}, so
-     * the plane's pyramid learns which of its queued updates became render-thread work (the
-     * texture-landed half) and that freed upload room exists (the scheduler's back-pressure
-     * release).
-     */
-    public void bindPredictedDrainListener(final Consumer<List<TileUpdate>> listener) {
-        predictedDrainListener = listener == null ? ignored -> { } : listener;
-    }
-
-    /** Registers the prediction plane's eviction notification. */
-    public void bindPredictedEvictionListener(final Consumer<TileKey> listener) {
-        predictedEvictionListener = listener == null ? ignored -> { } : listener;
     }
 
     /**
@@ -165,7 +236,7 @@ public final class TileService {
 
     /** Publishes the server send-distance snapshot used for local source authority. */
     public void setLocalAuthorityViewport(final ChunkViewport viewport) {
-        realCoverageMask.setLocalAuthorityViewport(viewport);
+        mapWorlds.setLocalAuthorityViewport(viewport);
     }
 
     /**
@@ -194,11 +265,16 @@ public final class TileService {
         for (final InputEpochs.Input input : InputEpochs.Input.values()) {
             epochs.bump(input);
         }
+        // Drop only this plane's queued uploads from the shared mailbox, after epochs are bumped
+        // and running work abandoned so no in-flight worker can enqueue a stale-session tile
+        // behind this cleanup. Other planes' pending work survives.
+        final List<TileCacheKey> dropped = uploadBus.discardForPlane(this);
+        pyramid.clearUploadQueued(dropped);
         source.resetIncremental();
-        uploads.clear();
         viewportRegionPrefetch.reset();
         fullscreenViewport = null;
-        realCoverageMask.clearLocalAuthorityViewport();
+        viewportPins.unpin(DemandRegistry.FULLSCREEN);
+        mapWorlds.clearLocalAuthorityViewport();
     }
 
     /** Where the viewer currently is, for the ring band's distance priority. */
@@ -255,6 +331,7 @@ public final class TileService {
             new LayerViewportRect(layer.type(), lod, minTileX, maxTileX, minTileZ, maxTileZ);
         if (DemandRegistry.FULLSCREEN.equals(consumerId)) {
             fullscreenViewport = rect;
+            viewportPins.pin(DemandRegistry.FULLSCREEN, pinnedRegionBounds(rect));
         }
         viewportRegionPrefetch.offer(rect);
         pyramid.setDemand(
@@ -274,8 +351,28 @@ public final class TileService {
     public void clearViewport(final String consumerId) {
         if (DemandRegistry.FULLSCREEN.equals(consumerId)) {
             fullscreenViewport = null;
+            viewportPins.unpin(DemandRegistry.FULLSCREEN);
         }
         pyramid.clearDemand(consumerId);
+    }
+
+    /**
+     * Converts a tile viewport into the inclusive LOD-0 region rectangle it covers. Mirrors
+     * {@code regionX >> lod inside [minTileX, maxTileX]} for negative coordinates too:
+     * arithmetic shifts floor, so {@code rx >= minTileX << lod} and
+     * {@code rx <= ((maxTileX + 1) << lod) - 1} hold exactly when the old test did.
+     */
+    private static ViewportPinRegistry.RegionBounds pinnedRegionBounds(
+        final LayerViewportRect rect
+    ) {
+        final int lod = rect.lod();
+        return new ViewportPinRegistry.RegionBounds(
+            rect.layerType(),
+            rect.minTileX() << lod,
+            ((rect.maxTileX() + 1) << lod) - 1,
+            rect.minTileZ() << lod,
+            ((rect.maxTileZ() + 1) << lod) - 1
+        );
     }
 
     /**
@@ -296,7 +393,7 @@ public final class TileService {
         }
         final long token = world.session().token();
         final MapLayer layer = MapLayer.parse(BiomeTileKeys.realLayerId(key.layerId()));
-        final RegionDiskCache cache = regionCache == null ? null : regionCache.current();
+        final RegionLoadAccess cache = regionLoadAccess.get();
         final CompletableFuture<Void> loaded;
         if (cache != null && layer.type().persistent()) {
             final int regionsPerSide = 1 << key.lod();
@@ -499,7 +596,15 @@ public final class TileService {
      * baked data those results were composed from.
      */
     public synchronized void invalidateCompositions() {
-        uploads.clear();
+        final List<TileCacheKey> dropped = uploadBus.discardForPlane(this);
+        pyramid.clearUploadQueued(dropped);
+    }
+
+    @Override
+    public void requestTile(final TileCacheKey key) {
+        if (key instanceof TileKey) {
+            requestTile((TileKey) key);
+        }
     }
 
     /** For a tile that's visible but has never been composed (or requested again after being evicted). */
@@ -534,9 +639,43 @@ public final class TileService {
      * demand refresh - and the prediction plane learns of the eviction of its own keys.
      */
     public void forgetTile(final TileKey key) {
-        pyramid.textureEvicted(key);
-        // The listener takes the prediction pyramid's lock.
-        predictedEvictionListener.accept(key);
+        if (owns(key)) {
+            pyramid.textureEvicted(key);
+        } else {
+            uploadBus.notifyTileEvicted(key);
+        }
+    }
+
+    @Override
+    public void onTileRetained(final TileCacheKey key) {
+        if (owns(key)) {
+            pyramid.uploadLanded((TileKey) key);
+        }
+    }
+
+    @Override
+    public void onTileEvicted(final TileCacheKey key) {
+        if (owns(key)) {
+            pyramid.textureEvicted((TileKey) key);
+        }
+    }
+
+    @Override
+    public void onUploadsDrained(final List<TileUpdate> drained) {
+        for (final TileUpdate update : drained) {
+            final TileCacheKey key = update.key();
+            if (owns(key)) {
+                pyramid.uploadLanded((TileKey) key);
+            }
+        }
+        scheduler.onUploadDrained();
+    }
+
+    @Override
+    public void onUploadDisplaced(final TileCacheKey key) {
+        if (owns(key)) {
+            recomposeEvicted((TileKey) key);
+        }
     }
 
     /**
@@ -548,15 +687,15 @@ public final class TileService {
      * of the facade's API.
      */
     public void retainTile(final TileKey key) {
-        pyramid.uploadLanded(key);
+        if (owns(key)) {
+            pyramid.uploadLanded(key);
+        } else {
+            uploadBus.notifyTileRetained(key);
+        }
     }
 
-    /** The mailbox's eviction callback: hand the dropped key back to whoever can compose it again. */
+    /** The bus displacement callback: hand the dropped owned key back to this plane's pyramid. */
     private void recomposeEvicted(final TileKey key) {
-        if (PredictedTileKeys.isPredicted(key)) {
-            predictedUploadReloader.accept(key);
-            return;
-        }
         final MapWorld world = mapWorlds.current();
         if (world == null
             || !key.world().equals(world.session().world())
@@ -579,9 +718,12 @@ public final class TileService {
         uploads.submit(update);
     }
 
-    /** Drops queued uploads matching a cache-plane predicate before that plane is rebuilt. */
-    public void discardUploads(final Predicate<TileKey> predicate) {
-        uploads.discard(predicate);
+    /** Drops queued uploads matching a predicate and clears the matching nodes' upload flags. */
+    public List<TileCacheKey> discardUploads(final Predicate<TileCacheKey> predicate) {
+        final List<TileCacheKey> dropped =
+            uploadBus.discardForPlane(key -> owns(key) && predicate.test(key));
+        pyramid.clearUploadQueued(dropped);
+        return dropped;
     }
 
     /** Pending uploads waiting for the render thread to drain them. */
@@ -607,15 +749,7 @@ public final class TileService {
      * landed keys and that upload room freed; fired outside every monitor.
      */
     public List<TileUpdate> drainUploads(final int max) {
-        final List<TileUpdate> result = uploads.drain(max);
-        for (final TileUpdate update : result) {
-            if (!PredictedTileKeys.isPredicted(update.key())) {
-                pyramid.uploadLanded(update.key());
-            }
-        }
-        scheduler.onUploadDrained();
-        predictedDrainListener.accept(result);
-        return result;
+        return uploadBus.drainUploads(max);
     }
 
     /** Test-support only: number of local-map compositions currently assigned to workers. */

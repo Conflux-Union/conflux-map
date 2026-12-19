@@ -6,9 +6,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.model.DimensionId;
+import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.predict.StructureIndex;
 import cn.net.rms.confluxmap.core.survey.SurveyReminderSchedule;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -675,6 +678,136 @@ class ConfigIoTest {
 
         assertEquals(futureSchema, loaded.schemaVersion);
         assertEquals(futureJson, Files.readString(file, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void newerSchemaUnknownFieldsAndVersionSurviveLaterSaves(@TempDir final Path tmp) throws IOException {
+        final Path file = tmp.resolve("config.json");
+        final ConfigIo io = new ConfigIo(file, LOGGER);
+        final int futureSchema = ConfluxConfig.SCHEMA_VERSION + 2;
+        final String futureJson = "{\"schemaVersion\":" + futureSchema
+            + ",\"minimapSize\":100"
+            + ",\"obliqueShowShadows\":true"
+            + ",\"_futureTier\":\"DEEP\""
+            + ",\"_futureBlock\":{\"a\":1,\"nested\":{\"b\":\"c\"}}}";
+        Files.writeString(file, futureJson, StandardCharsets.UTF_8);
+
+        final ConfluxConfig loaded = io.load();
+        assertEquals(futureSchema, loaded.schemaVersion);
+        assertEquals(100, loaded.minimapSize);
+        assertEquals(futureJson, Files.readString(file, StandardCharsets.UTF_8));
+
+        loaded.minimapSize = 128;
+        loaded.showCoordinates = false;
+        io.save(loaded);
+
+        final JsonObject saved = JsonParser.parseString(
+            Files.readString(file, StandardCharsets.UTF_8)
+        ).getAsJsonObject();
+        assertEquals(futureSchema, saved.get("schemaVersion").getAsInt());
+        assertEquals(128, saved.get("minimapSize").getAsInt());
+        assertFalse(saved.get("showCoordinates").getAsBoolean());
+        assertTrue(saved.get("obliqueShowShadows").getAsBoolean());
+        assertEquals("DEEP", saved.get("_futureTier").getAsString());
+        final JsonObject futureBlock = saved.getAsJsonObject("_futureBlock");
+        assertEquals(1, futureBlock.get("a").getAsInt());
+        assertEquals("c", futureBlock.getAsJsonObject("nested").get("b").getAsString());
+
+        // A second save from the already-merged instance keeps the same preserved state.
+        loaded.minimapSize = 160;
+        io.save(loaded);
+        final JsonObject savedAgain = JsonParser.parseString(
+            Files.readString(file, StandardCharsets.UTF_8)
+        ).getAsJsonObject();
+        assertEquals(futureSchema, savedAgain.get("schemaVersion").getAsInt());
+        assertEquals(160, savedAgain.get("minimapSize").getAsInt());
+        assertTrue(savedAgain.get("obliqueShowShadows").getAsBoolean());
+        assertEquals(1, savedAgain.getAsJsonObject("_futureBlock").get("a").getAsInt());
+    }
+
+    @Test
+    void newerSchemaSavePreservesUnknownNestedKeysButNeverResurrectsDeletedMapEntries(
+        @TempDir final Path tmp
+    ) throws IOException {
+        final Path file = tmp.resolve("config.json");
+        final ConfigIo io = new ConfigIo(file, LOGGER);
+        final int futureSchema = ConfluxConfig.SCHEMA_VERSION + 2;
+        final WorldIdentity world = WorldIdentity.multiplayer("play.example.net", "survival");
+        final String futureJson = "{\"schemaVersion\":" + futureSchema
+            + ",\"minimapSize\":100"
+            + ",\"_futureBlock\":{\"a\":1,\"nested\":{\"b\":\"c\"}}"
+            + ",\"predictionManualSeeds\":{\"servers\":{\"play.example.net\":{\"survival\":"
+            + "{\"seedInput\":\"Conflux Map\",\"seed\":474293735,\"worldgenVersion\":\"1.21.1\"}}}}}";
+        Files.writeString(file, futureJson, StandardCharsets.UTF_8);
+
+        final ConfluxConfig loaded = io.load();
+        assertTrue(loaded.predictionManualSeeds.get(world).isPresent());
+        assertTrue(loaded.predictionManualSeeds.clear(world));
+        io.save(loaded);
+
+        final JsonObject saved = JsonParser.parseString(
+            Files.readString(file, StandardCharsets.UTF_8)
+        ).getAsJsonObject();
+        assertEquals(futureSchema, saved.get("schemaVersion").getAsInt());
+        final JsonObject futureBlock = saved.getAsJsonObject("_futureBlock");
+        assertEquals(1, futureBlock.get("a").getAsInt());
+        assertEquals("c", futureBlock.getAsJsonObject("nested").get("b").getAsString());
+        final JsonObject seedRoot = saved.getAsJsonObject("predictionManualSeeds");
+        final JsonObject servers = seedRoot == null ? null : seedRoot.getAsJsonObject("servers");
+        assertTrue(
+            servers == null || servers.isEmpty(),
+            "a deleted dynamic-map entry must not be resurrected from the preserved snapshot"
+        );
+        assertTrue(loaded.predictionManualSeeds.get(world).isEmpty());
+    }
+
+    @Test
+    void olderSchemaUpgradesAndFillsMissingFields(@TempDir final Path tmp) throws IOException {
+        final Path file = tmp.resolve("config.json");
+        Files.writeString(
+            file,
+            "{\"schemaVersion\":3,\"minimapSize\":120}",
+            StandardCharsets.UTF_8
+        );
+
+        final ConfluxConfig loaded = new ConfigIo(file, LOGGER).load();
+
+        assertEquals(ConfluxConfig.SCHEMA_VERSION, loaded.schemaVersion);
+        assertEquals(120, loaded.minimapSize);
+        final JsonObject rewritten = JsonParser.parseString(
+            Files.readString(file, StandardCharsets.UTF_8)
+        ).getAsJsonObject();
+        assertEquals(ConfluxConfig.SCHEMA_VERSION, rewritten.get("schemaVersion").getAsInt());
+        assertEquals(120, rewritten.get("minimapSize").getAsInt());
+        assertTrue(rewritten.has("predictionBackend"));
+        assertTrue(rewritten.has("predictionStructureIconHideZoom"));
+        assertFalse(rewritten.has("predictionStructureMaxLod"));
+    }
+
+    @Test
+    void corruptFileQuarantineClearsPreservedUnknownFields(@TempDir final Path tmp) throws IOException {
+        final Path file = tmp.resolve("config.json");
+        final ConfigIo io = new ConfigIo(file, LOGGER);
+        Files.writeString(
+            file,
+            "{\"schemaVersion\":" + (ConfluxConfig.SCHEMA_VERSION + 1)
+                + ",\"minimapSize\":100,\"obliqueShowShadows\":true}",
+            StandardCharsets.UTF_8
+        );
+        assertEquals(100, io.load().minimapSize);
+
+        Files.writeString(file, "{not valid json", StandardCharsets.UTF_8);
+        final ConfluxConfig recovered = io.load();
+
+        assertTrue(Files.exists(tmp.resolve("config.json.bad")));
+        assertEquals(ConfluxConfig.SCHEMA_VERSION, recovered.schemaVersion);
+        final String rewritten = Files.readString(file, StandardCharsets.UTF_8);
+        assertFalse(rewritten.contains("obliqueShowShadows"));
+
+        io.save(recovered);
+        assertFalse(
+            Files.readString(file, StandardCharsets.UTF_8).contains("obliqueShowShadows")
+        );
     }
 
     @Test

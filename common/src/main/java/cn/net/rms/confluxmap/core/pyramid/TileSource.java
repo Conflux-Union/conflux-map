@@ -1,6 +1,6 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
-import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
 /**
@@ -10,16 +10,16 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * through its own demand and stale-mark entry points, and this interface only answers the
  * scheduling queries below.
  */
-public interface TileSource {
+public interface TileSource<K extends TileCacheKey> {
 
     /** Whether this plane composes the tile. */
-    boolean serves(TileKey key);
+    boolean serves(K key);
 
     /** Whether the node's inputs still match its last compose (freshness). */
-    boolean isCurrent(TileNode node);
+    boolean isCurrent(TileNode<K> node);
 
     /** Worker thread only; returns the update to upload, null = abandon. */
-    TileUpdate compose(TileNode node);
+    TileUpdate compose(TileNode<K> node);
 
     /**
      * Whether the node needs only shade+mask (a mip or baseline hit): the cheap channel.
@@ -27,10 +27,10 @@ public interface TileSource {
      * behind a composition; it does queue for upload room like any other work. Default
      * false: real work never takes the cheap channel.
      */
-    default boolean cheapFor(TileNode node) {
+    default boolean cheapFor(TileNode<K> node) {
         return false;
     }
 
     /** The admission order for this plane's work; cached by the scheduler at attach time. */
-    AdmissionPolicy admission();
+    AdmissionPolicy<K> admission();
 }
