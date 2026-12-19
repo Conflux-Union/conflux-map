@@ -1,0 +1,874 @@
+package cn.net.rms.confluxmap.core.oblique;
+
+import cn.net.rms.confluxmap.core.util.Argb;
+import java.util.Arrays;
+
+/**
+ * Decoupled 5-slot 1-bit RAM shadow cache + {@code 128x128} {@code RGBA8} shadow/AO/glow unpacker
+ * (Section 5.2).
+ *
+ * <p>RAM footprint per resident tile:
+ * <ul>
+ *   <li>Each geometric shadow slot stores {@code 130x130} bits ({@code 128x128} interior + 1-texel
+ *       apron on every side) = {@code 2,113 B}.</li>
+ *   <li>5 slots = {@code 10,565 B ≈ 10.32 KiB/tile} (~{@code 20.6 MiB} at 2,048 cached tiles).</li>
+ *   <li>Self-contained 1-texel apron guarantees zero cross-tile seam even after GPU shadow-pool
+ *       eviction and subsequent re-unpacking.</li>
+ * </ul>
+ */
+public final class ObliqueShadowCache {
+    public static final int SHADOW_SIZE = 128;
+    public static final int APRON_SIZE = 130; // 128 + 2
+    public static final int APRON_BITS = APRON_SIZE * APRON_SIZE; // 16,900
+    public static final int BYTES_PER_SLOT = (APRON_BITS + 7) / 8; // 2,113 bytes
+    public static final int TOTAL_RAM_BYTES_PER_TILE = BYTES_PER_SLOT * DaylightAtmosphere.SHADOW_SLOT_COUNT; // 10,565 B
+    public static final int MAX_SHADOW_STEPS = 32;
+    private static final float STEP_SIZE = 1.0f;
+    private static final int MAX_STEPS = MAX_SHADOW_STEPS;
+
+    private static final int WARM_GLOW_R = 255;
+    private static final int WARM_GLOW_G = 186;
+    private static final int WARM_GLOW_B = 92;
+
+    /** Per-tile 5-slot 1-bit RAM cache entry. */
+    public static final class TileShadowSlots {
+        private final byte[][] slots = new byte[DaylightAtmosphere.SHADOW_SLOT_COUNT][BYTES_PER_SLOT];
+        private byte computedMask;
+
+        public boolean isSlotComputed(final int slot) {
+            return (computedMask & (1 << slot)) != 0;
+        }
+
+        public int computedMask() {
+            return computedMask & 0x1F;
+        }
+
+        public void invalidateAll() {
+            computedMask = 0;
+            for (int i = 0; i < slots.length; i++) {
+                Arrays.fill(slots[i], (byte) 0);
+            }
+        }
+
+        public int ramBytes() {
+            return TOTAL_RAM_BYTES_PER_TILE;
+        }
+
+        void setBit(final int slot, final int ax, final int ay, final boolean shadowed) {
+            final int bitIdx = ay * APRON_SIZE + ax;
+            final int byteIdx = bitIdx >>> 3;
+            final int mask = 1 << (bitIdx & 7);
+            if (shadowed) {
+                slots[slot][byteIdx] |= (byte) mask;
+            } else {
+                slots[slot][byteIdx] &= (byte) ~mask;
+            }
+        }
+
+        public boolean getBit(final int slot, final int ax, final int ay) {
+            final int bitIdx = ay * APRON_SIZE + ax;
+            return ((slots[slot][bitIdx >>> 3] >>> (bitIdx & 7)) & 1) != 0;
+        }
+
+        void markComputed(final int slot) {
+            computedMask |= (byte) (1 << slot);
+        }
+    }
+
+    private ObliqueShadowCache() {
+    }
+
+    /**
+     * Computes one geometric shadow slot ({@code 0..4}) into {@code entry}'s {@code 130x130} 1-bit
+     * buffer using bounded {@link #MAX_SHADOW_STEPS} 3D ray marching against {@code view}.
+     */
+    public static void computeSlot(
+        final TileShadowSlots entry,
+        final int slot,
+        final ObliqueTileKey key,
+        final ObliqueProjection projection,
+        final ObliqueColumnSource view,
+        final ObliqueTileRasterizer.SurfaceHitBuffer interiorHits
+    ) {
+        final DaylightAtmosphere.SunDirection sun = DaylightAtmosphere.sunDirection(slot);
+        final float stepX = sun.dx() * STEP_SIZE;
+        final float stepY = sun.dy() * STEP_SIZE;
+        final float stepZ = sun.dz() * STEP_SIZE;
+
+        final float originU = key.originU();
+        final float originV = key.originV();
+        final float shadowUpp = key.spanUnits() / (float) SHADOW_SIZE;
+
+        // Pre-index local chunk grid + predicted region tables (zero HashMap lookups in inner loop!)
+        final LocalChunkGrid probe = new LocalChunkGrid(view, key, projection);
+        final float maxWorldY = probe.maxLocalY + 1.0f;
+        final float upp = key.spanUnits() / (float) ObliqueTileRasterizer.BASE_SIZE;
+        final float[] apronHit = new float[3];
+
+        for (int ay = 0; ay < APRON_SIZE; ay++) {
+            final int sy = ay - 1; // [-1 .. 128]
+            final boolean interiorY = sy >= 0 && sy < SHADOW_SIZE;
+            // Align apron sample center with base pixel (sy*2) so interior & apron agree identically
+            final float vCenter = originV + (sy * 2 + 0.5f) * upp;
+            for (int ax = 0; ax < APRON_SIZE; ax++) {
+                final int sx = ax - 1; // [-1 .. 128]
+                final boolean interior = interiorY && sx >= 0 && sx < SHADOW_SIZE;
+
+                float wx, wy, wz;
+                if (interior && interiorHits != null) {
+                    final int idx = sy * SHADOW_SIZE + sx;
+                    if ((interiorHits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID) == 0) {
+                        entry.setBit(slot, ax, ay, false);
+                        continue;
+                    }
+                    wx = interiorHits.hitWx[idx];
+                    wy = interiorHits.hitWy[idx];
+                    wz = interiorHits.hitWz[idx];
+                } else {
+                    final float uCenter = originU + (sx * 2 + 0.5f) * upp;
+                    if (!probe.pickApronSurface(uCenter, vCenter, projection, apronHit)) {
+                        entry.setBit(slot, ax, ay, false);
+                        continue;
+                    }
+                    wx = apronHit[0];
+                    wy = apronHit[1];
+                    wz = apronHit[2];
+                }
+
+                // Small normal/sun bias to avoid self-intersection on flat surfaces
+                final boolean shadowed = marchShadowRay(
+                    wx + sun.dx() * 0.45f,
+                    wy + 0.22f + sun.dy() * 0.45f,
+                    wz + sun.dz() * 0.45f,
+                    stepX, stepY, stepZ, maxWorldY, probe
+                );
+                entry.setBit(slot, ax, ay, shadowed);
+            }
+        }
+        entry.markComputed(slot);
+    }
+
+    private static boolean marchShadowRay(
+        float rx, float ry, float rz,
+        final float stepX, final float stepY, final float stepZ,
+        final float maxWorldY,
+        final LocalChunkGrid probe
+    ) {
+        for (int s = 0; s < MAX_STEPS; s++) {
+            rx += stepX;
+            ry += stepY;
+            rz += stepZ;
+            if (ry > maxWorldY) {
+                return false;
+            }
+            if (probe.isOccluder(rx, ry, rz)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Unpacks the {@code 130x130} 1-bit RAM shadow slot for {@code preset} into a GPU-ready
+     * {@code 128x128} {@code RGBA8} overlay texture (Section 5.2):
+     * <ol>
+     *   <li>3x3 Gaussian PCF soft edge using the self-contained {@code 130x130} apron (0 seam).</li>
+     *   <li>{@link ChunkShell} corner, cliff-base, overhang, and under-canopy AO.</li>
+     *   <li>Smooth {@code blockLight (0..15)} shadow deduction.</li>
+     *   <li>Dusk/night warm torch/lantern/lava glow (with soft radial bloom) in the same
+     *       {@code RGBA8} texture.</li>
+     *   <li>Bleed-free transparent-edge RGB propagation preventing dark halos under hardware
+     *       {@code LINEAR + CLAMP_TO_EDGE} filtering.</li>
+     * </ol>
+     */
+    public static int[] unpackRgba8Overlay(
+        final TileShadowSlots entry,
+        final DaylightAtmosphere.HourPreset preset,
+        final ObliqueTileRasterizer.SurfaceHitBuffer hits,
+        final ObliqueColumnSource view
+    ) {
+        final int slot = preset.shadowSlot();
+        final boolean hasShadowBits = entry != null && entry.isSlotComputed(slot);
+        final int[] rgba = new int[SHADOW_SIZE * SHADOW_SIZE];
+
+        // Precompute soft radial blockLight bloom field for warm night lights
+        final float[] glowField = new float[SHADOW_SIZE * SHADOW_SIZE];
+        if (hits != null && preset.nightGlowStrength() > 0.01f) {
+            for (int sy = 0; sy < SHADOW_SIZE; sy++) {
+                final int row = sy * SHADOW_SIZE;
+                for (int sx = 0; sx < SHADOW_SIZE; sx++) {
+                    final int idx = row + sx;
+                    if ((hits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID) == 0) continue;
+                    final int bl = hits.blockLight[idx] & 0xF;
+                    final boolean emissive = (hits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_EMISSIVE) != 0;
+                    if (bl >= 4 || emissive) {
+                        final float norm = emissive ? 1.0f : Math.max(0.0f, (bl - 3.0f) / 12.0f);
+                        final float baseGlow = (float) Math.pow(norm, 1.35) * preset.nightGlowStrength();
+                        if (baseGlow > glowField[idx]) {
+                            glowField[idx] = baseGlow;
+                        }
+                        // Small soft radial bloom around bright emitters (blockLight >= 11)
+                        if (bl >= 11 || emissive) {
+                            final int radius = emissive ? 4 : 2;
+                            for (int dy = -radius; dy <= radius; dy++) {
+                                final int ny = sy + dy;
+                                if (ny < 0 || ny >= SHADOW_SIZE) continue;
+                                for (int dx = -radius; dx <= radius; dx++) {
+                                    final int nx = sx + dx;
+                                    if (nx < 0 || nx >= SHADOW_SIZE) continue;
+                                    final float dist = (float) Math.sqrt(dx * dx + dy * dy);
+                                    if (dist > radius + 0.25f) continue;
+                                    final float falloff = 1.0f - dist / (radius + 0.5f);
+                                    final float gVal = baseGlow * falloff * falloff * 0.72f;
+                                    final int nIdx = ny * SHADOW_SIZE + nx;
+                                    if (gVal > glowField[nIdx]) {
+                                        glowField[nIdx] = gVal;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        final int sR = Argb.red(preset.shadowRgb());
+        final int sG = Argb.green(preset.shadowRgb());
+        final int sB = Argb.blue(preset.shadowRgb());
+        final float maxShadowA = preset.maxShadowAlpha();
+        final float aoStrength = preset.aoStrength();
+        final ChunkProbeCache aoProbe = view != null ? new ChunkProbeCache(view) : null;
+
+        for (int sy = 0; sy < SHADOW_SIZE; sy++) {
+            final int ay = sy + 1; // interior [1..128] inside 130x130
+            final int row = sy * SHADOW_SIZE;
+            for (int sx = 0; sx < SHADOW_SIZE; sx++) {
+                final int ax = sx + 1;
+                final int idx = row + sx;
+
+                // 1. 3x3 Gaussian PCF soft shadow from 130x130 1-bit apron
+                float pcfShadow = 0.0f;
+                if (hasShadowBits) {
+                    int acc = 0;
+                    if (entry.getBit(slot, ax - 1, ay - 1)) acc += 1;
+                    if (entry.getBit(slot, ax,     ay - 1)) acc += 2;
+                    if (entry.getBit(slot, ax + 1, ay - 1)) acc += 1;
+                    if (entry.getBit(slot, ax - 1, ay    )) acc += 2;
+                    if (entry.getBit(slot, ax,     ay    )) acc += 4;
+                    if (entry.getBit(slot, ax + 1, ay    )) acc += 2;
+                    if (entry.getBit(slot, ax - 1, ay + 1)) acc += 1;
+                    if (entry.getBit(slot, ax,     ay + 1)) acc += 2;
+                    if (entry.getBit(slot, ax + 1, ay + 1)) acc += 1;
+                    pcfShadow = acc * (1.0f / 16.0f);
+                }
+
+                // 2. ChunkShell local AO + blockLight deduction
+                float ao = 0.0f;
+                int bl = 0;
+                if (hits != null && (hits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID) != 0) {
+                    bl = hits.blockLight[idx] & 0xF;
+                    final boolean isWater = (hits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER) != 0;
+                    if (!isWater && aoProbe != null) {
+                        final int bwx = (int) Math.floor(hits.hitWx[idx]);
+                        final int bwy = (int) Math.floor(hits.hitWy[idx] - 0.05f);
+                        final int bwz = (int) Math.floor(hits.hitWz[idx]);
+                        ao = aoProbe.computeShellAo(bwx, bwy, bwz);
+                    }
+                }
+
+                // Smoothly deduct shadow under artificial blockLight (0..15)
+                final float lightNorm = bl / 15.0f;
+                final float lightDeduct = 1.0f - 0.88f * lightNorm;
+                final float effShadowA = Math.min(0.62f,
+                    (pcfShadow * maxShadowA + ao * aoStrength) * lightDeduct);
+
+                final float glow = glowField[idx];
+                if (glow > 0.015f) {
+                    // Night/dusk warm torchlight/lantern/lava overlay in the same RGBA8 texture
+                    final float glowA = Math.min(0.76f, glow * 0.68f);
+                    final float netShadow = effShadowA * (1.0f - Math.min(1.0f, glow * 1.4f));
+                    final float totalA = Math.max(glowA, netShadow);
+                    if (totalA <= 0.004f) {
+                        rgba[idx] = 0x00000000;
+                    } else {
+                        final float gw = glowA / (glowA + netShadow + 1e-4f);
+                        final float sw = 1.0f - gw;
+                        final int r = clamp255(Math.round(WARM_GLOW_R * gw + sR * sw));
+                        final int g = clamp255(Math.round(WARM_GLOW_G * gw + sG * sw));
+                        final int b = clamp255(Math.round(WARM_GLOW_B * gw + sB * sw));
+                        rgba[idx] = Argb.pack(clamp255(Math.round(totalA * 255.0f)), r, g, b);
+                    }
+                } else if (effShadowA > 0.004f) {
+                    rgba[idx] = Argb.pack(clamp255(Math.round(effShadowA * 255.0f)), sR, sG, sB);
+                } else {
+                    // Transparent pixel; RGB will be bleed-protected in pass 2 below
+                    rgba[idx] = (sR << 16) | (sG << 8) | sB;
+                }
+            }
+        }
+
+        // 5. Bleed-free transparent-edge RGB dilation (Section 5.2):
+        // Prevents hardware LINEAR sampling from interpolating (0,0,0,0) into warm glow halos.
+        if (preset.nightGlowStrength() > 0.01f) {
+            dilateTransparentRgb(rgba);
+        }
+        return rgba;
+    }
+
+    private static float computeShellAo(
+        final ObliqueColumnSource view,
+        final int wx, final int wy, final int wz
+    ) {
+        int higherNeighbors = 0;
+        if (view.neighborSurfaceY(wx - 1, wz, wy) > wy) higherNeighbors++;
+        if (view.neighborSurfaceY(wx + 1, wz, wy) > wy) higherNeighbors++;
+        if (view.neighborSurfaceY(wx, wz - 1, wy) > wy) higherNeighbors++;
+        if (view.neighborSurfaceY(wx, wz + 1, wy) > wy) higherNeighbors++;
+
+        float ao = higherNeighbors * 0.16f;
+        final int clearance = view.overheadClearance(wx, wy, wz);
+        if (clearance <= 8) {
+            // Strong dark crevice AO directly under bridges, arches, and tree canopies
+            ao += (1.0f - (clearance - 1) / 8.0f) * 0.55f;
+        }
+        return Math.min(1.0f, ao);
+    }
+
+    private static void dilateTransparentRgb(final int[] rgba) {
+        final int[] copy = rgba.clone();
+        for (int y = 0; y < SHADOW_SIZE; y++) {
+            final int row = y * SHADOW_SIZE;
+            for (int x = 0; x < SHADOW_SIZE; x++) {
+                final int idx = row + x;
+                if (Argb.alpha(copy[idx]) != 0) continue;
+                int sumR = 0, sumG = 0, sumB = 0, sumW = 0;
+                for (int dy = -1; dy <= 1; dy++) {
+                    final int ny = y + dy;
+                    if (ny < 0 || ny >= SHADOW_SIZE) continue;
+                    final int nRow = ny * SHADOW_SIZE;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        final int nx = x + dx;
+                        if (nx < 0 || nx >= SHADOW_SIZE) continue;
+                        final int nc = copy[nRow + nx];
+                        final int na = Argb.alpha(nc);
+                        if (na > 0) {
+                            sumR += Argb.red(nc) * na;
+                            sumG += Argb.green(nc) * na;
+                            sumB += Argb.blue(nc) * na;
+                            sumW += na;
+                        }
+                    }
+                }
+                if (sumW > 0) {
+                    rgba[idx] = ((sumR / sumW) << 16) | ((sumG / sumW) << 8) | (sumB / sumW);
+                }
+            }
+        }
+    }
+
+    private static int clamp255(final int v) {
+        return v < 0 ? 0 : Math.min(255, v);
+    }
+
+    /**
+     * Flat local chunk-shell + predicted-region lookup table covering the tile's projected
+     * footprint + {@code MAX_SHADOW_STEPS + 2} margin, eliminating every HashMap and ThreadLocal
+     * lookup inside both the 130x130 shadow ray-marching inner loop and the 516 apron ray picks.
+     */
+    private static final class LocalChunkGrid {
+        private final ObliqueColumnSource view;
+        private final CompositeColumnView.PredictedSource pred;
+        private final int minCx, minCz, widthC, heightC;
+        private final ChunkShell[] shells;
+        private final boolean[] explored;
+        private final int minRx, minRz, widthR, heightR;
+        private final short[][] predSolidRegions;
+        private final short[][] predSurfaceRegions;
+        final int minLocalY;
+        final int maxLocalY;
+
+        LocalChunkGrid(final ObliqueColumnSource view, final ObliqueTileKey key, final ObliqueProjection proj) {
+            this.view = view;
+            this.pred = view.predictedSource();
+            final int span = key.spanUnits();
+            final float margin = MAX_SHADOW_STEPS + 4.0f;
+            final int viewMinY = Math.max(-64, view.globalMinY());
+            final int viewMaxY = Math.min(384, Math.max(viewMinY + 1, view.globalMaxY()));
+            final float rzMin = key.originV() * proj.invVerticalScale() + viewMinY - margin;
+            final float rzMax = (key.originV() + span) * proj.invVerticalScale() + viewMaxY + margin;
+            final int[] wb = new int[4];
+            proj.viewBoxToWorldBounds(key.originU() - margin, key.originU() + span + margin, rzMin, rzMax, wb);
+            this.minCx = wb[0] >> 4;
+            final int maxCx = wb[1] >> 4;
+            this.minCz = wb[2] >> 4;
+            final int maxCz = wb[3] >> 4;
+            this.widthC = Math.max(1, maxCx - minCx + 1);
+            this.heightC = Math.max(1, maxCz - minCz + 1);
+            final int total = widthC * heightC;
+
+            // Pre-index predicted region solid/surface height tables (typically 1-4 regions)
+            this.minRx = minCx >> 4;
+            final int maxRx = maxCx >> 4;
+            this.minRz = minCz >> 4;
+            final int maxRz = maxCz >> 4;
+            this.widthR = Math.max(1, maxRx - minRx + 1);
+            this.heightR = Math.max(1, maxRz - minRz + 1);
+            int predMaxY = Integer.MIN_VALUE;
+            if (pred != null && widthR * heightR <= 64) {
+                this.predSolidRegions = new short[widthR * heightR][];
+                this.predSurfaceRegions = new short[widthR * heightR][];
+                for (int drz = 0; drz < heightR; drz++) {
+                    final int rz = minRz + drz;
+                    for (int drx = 0; drx < widthR; drx++) {
+                        final int rx = minRx + drx;
+                        final int rIdx = drz * widthR + drx;
+                        this.predSolidRegions[rIdx] = pred.regionSolidTopY(rx, rz);
+                        this.predSurfaceRegions[rIdx] = pred.regionSurfaceY(rx, rz);
+                        final int rMax = pred.regionMaxSolidY(rx, rz);
+                        if (rMax > predMaxY) predMaxY = rMax;
+                    }
+                }
+            } else {
+                this.predSolidRegions = null;
+                this.predSurfaceRegions = null;
+                if (pred != null) predMaxY = pred.defaultMaxY();
+            }
+
+            if (total <= 4096) {
+                this.shells = new ChunkShell[total];
+                this.explored = new boolean[total];
+                int minY = pred != null ? pred.defaultMinY() : Integer.MAX_VALUE;
+                int maxY = predMaxY;
+                for (int dz = 0; dz < heightC; dz++) {
+                    final int cz = minCz + dz;
+                    final int row = dz * widthC;
+                    for (int dx = 0; dx < widthC; dx++) {
+                        final int cx = minCx + dx;
+                        final ChunkShell s = view.getShell(cx, cz);
+                        this.shells[row + dx] = s;
+                        this.explored[row + dx] = s != null || view.isChunkExplored(cx, cz);
+                        if (s != null && !s.isEmpty()) {
+                            if (s.minY() < minY) minY = s.minY();
+                            if (s.maxY() > maxY) maxY = s.maxY();
+                        }
+                    }
+                }
+                this.minLocalY = minY == Integer.MAX_VALUE ? -64 : minY;
+                this.maxLocalY = maxY == Integer.MIN_VALUE ? 256 : maxY;
+            } else {
+                this.shells = null;
+                this.explored = null;
+                this.minLocalY = viewMinY;
+                this.maxLocalY = viewMaxY;
+            }
+        }
+
+        private static int fastFloor(final float v) {
+            final int i = (int) v;
+            return v < i ? i - 1 : i;
+        }
+
+        boolean isOccluder(final float fx, final float fy, final float fz) {
+            final int wx = fastFloor(fx);
+            final int wz = fastFloor(fz);
+            if (shells != null) {
+                final int gx = (wx >> 4) - minCx;
+                final int gz = (wz >> 4) - minCz;
+                if (gx >= 0 && gx < widthC && gz >= 0 && gz < heightC) {
+                    final int idx = gz * widthC + gx;
+                    final ChunkShell s = shells[idx];
+                    if (s != null) {
+                        if (s.isEmpty() || fy > s.maxY() + 1.0f || fy < s.minY()) {
+                            return false;
+                        }
+                        final int colIdx = ((wz & 15) << 4) | (wx & 15);
+                        final int start = s.columnStart(colIdx);
+                        final int end = s.columnEnd(colIdx);
+                        for (int i = start; i < end; i++) {
+                            final int top = s.nodeYTop(i);
+                            if (fy > top + 1.0f) return false;
+                            final int bot = s.nodeYBottom(i);
+                            if (fy >= bot) {
+                                final byte sId = s.nodeShapeId(i);
+                                if (sId == 9 || sId == 7 || sId == 10 || sId == 8) continue;
+                                if ((s.nodeFlags(i) & ChunkShell.FLAG_FLUID) != 0) continue;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                    if (!explored[idx]) {
+                        if (predSolidRegions != null) {
+                            final int rgx = (wx >> 8) - minRx;
+                            final int rgz = (wz >> 8) - minRz;
+                            if (rgx >= 0 && rgx < widthR && rgz >= 0 && rgz < heightR) {
+                                final short[] regTop = predSolidRegions[rgz * widthR + rgx];
+                                if (regTop != null) {
+                                    final short top = regTop[((wz & 255) << 8) | (wx & 255)];
+                                    return top != Short.MIN_VALUE && fy <= top + 1.0f;
+                                }
+                            }
+                        }
+                        if (pred == null) return false;
+                        final int top = pred.sampleSolidTopY(wx, wz);
+                        return top != Integer.MIN_VALUE && fy <= top + 1.0f;
+                    }
+                }
+            }
+            return view.isShadowOccluder(wx, fy, wz);
+        }
+
+        /**
+         * Zero-allocation fast ray pick for the 516 apron texels around a 128x128 shadow tile.
+         * Uses this pre-indexed {@link LocalChunkGrid} and tight {@code [minLocalY, maxLocalY]}
+         * bounds while preserving exact geometric parity with {@link ObliqueProjection#pickBlock}.
+         */
+        boolean pickApronSurface(
+            final float u,
+            final float v,
+            final ObliqueProjection proj,
+            final float[] outXyz
+        ) {
+            final CardinalYaw yaw = proj.yaw();
+            final float vOverS = v * proj.invVerticalScale();
+            final int yMin = minLocalY - 1;
+            final int yMax = maxLocalY + 1;
+            final float rayStartY = yMax + 32.0f;
+            final float rayStartRz = vOverS + rayStartY;
+            final float ox = yaw.viewToWorldX(u, rayStartRz);
+            final float oy = rayStartY;
+            final float oz = yaw.viewToWorldZ(u, rayStartRz);
+            final float dx = yaw.viewToWorldX(0.0f, -1.0f);
+            final float dy = -1.0f;
+            final float dz = yaw.viewToWorldZ(0.0f, -1.0f);
+
+            final int minRzBlock = fastFloor(vOverS + yMin);
+            final int maxRzBlock = fastFloor(vOverS + yMax);
+            float bestT = Float.POSITIVE_INFINITY;
+            final int[] chunkBounds = new int[2];
+
+            int prevCx = Integer.MIN_VALUE;
+            int prevCz = Integer.MIN_VALUE;
+            ChunkShell curShell = null;
+            boolean curExplored = false;
+            boolean curValid = false;
+            int curMinY = 0;
+            int curMaxY = 0;
+
+            for (int rz = maxRzBlock; rz >= minRzBlock; rz--) {
+                final int wx = fastFloor(yaw.viewToWorldX(u, rz + 0.5f));
+                final int wz = fastFloor(yaw.viewToWorldZ(u, rz + 0.5f));
+                final int cx = wx >> 4;
+                final int cz = wz >> 4;
+                if (cx != prevCx || cz != prevCz) {
+                    prevCx = cx;
+                    prevCz = cz;
+                    curShell = null;
+                    curExplored = false;
+                    curValid = false;
+                    if (shells != null) {
+                        final int gx = cx - minCx;
+                        final int gz = cz - minCz;
+                        if (gx >= 0 && gx < widthC && gz >= 0 && gz < heightC) {
+                            final int cIdx = gz * widthC + gx;
+                            curShell = shells[cIdx];
+                            curExplored = explored[cIdx];
+                            if (curShell != null) {
+                                if (!curShell.isEmpty()) {
+                                    curValid = true;
+                                    curMinY = curShell.minY();
+                                    curMaxY = curShell.maxY();
+                                }
+                            } else if (curExplored) {
+                                curValid = view.chunkYBounds(cx, cz, chunkBounds);
+                                curMinY = chunkBounds[0];
+                                curMaxY = chunkBounds[1];
+                            } else if (pred != null) {
+                                curValid = true;
+                                curMinY = minLocalY;
+                                curMaxY = maxLocalY;
+                            }
+                        } else {
+                            curValid = view.chunkYBounds(cx, cz, chunkBounds);
+                            curMinY = chunkBounds[0];
+                            curMaxY = chunkBounds[1];
+                            if (curValid) {
+                                curShell = view.getShell(cx, cz);
+                                curExplored = curShell != null || view.isChunkExplored(cx, cz);
+                            }
+                        }
+                    } else {
+                        curValid = view.chunkYBounds(cx, cz, chunkBounds);
+                        curMinY = chunkBounds[0];
+                        curMaxY = chunkBounds[1];
+                        if (curValid) {
+                            curShell = view.getShell(cx, cz);
+                            curExplored = curShell != null || view.isChunkExplored(cx, cz);
+                        }
+                    }
+                }
+                if (!curValid) continue;
+
+                final float rayYLow = rz - vOverS;
+                final float rayYHigh = (rz + 1.0f) - vOverS;
+                if (rayYHigh < curMinY || rayYLow > curMaxY + 1.0f) {
+                    continue;
+                }
+                final float earliestT = rayStartY - Math.min(rayYHigh, curMaxY + 1.0f);
+                if (earliestT > bestT) {
+                    break;
+                }
+
+                if (curShell != null) {
+                    final int colIdx = ((wz & 15) << 4) | (wx & 15);
+                    final int start = curShell.columnStart(colIdx);
+                    final int end = curShell.columnEnd(colIdx);
+                    for (int i = start; i < end; i++) {
+                        final int nTop = curShell.nodeYTop(i);
+                        final int nBot = curShell.nodeYBottom(i);
+                        if (nTop + 1.0f < rayYLow - 0.1f || nBot > rayYHigh + 0.1f) continue;
+                        final byte sId = curShell.nodeShapeId(i);
+                        final byte flags = curShell.nodeFlags(i);
+                        if (sId == 0 && (flags & ChunkShell.FLAG_WATERLOGGED) == 0) {
+                            final float t = rayAabb(ox, oy, oz, dx, dy, dz, wx, nBot, wz, wx + 1f, nTop + 1f, wz + 1f);
+                            if (t < bestT) bestT = t;
+                        } else if (sId == 9) {
+                            final float h = ((curShell.nodeMeta(i) & 0xF) + 1) / 16.0f;
+                            final float t = rayAabb(ox, oy, oz, dx, dy, dz, wx, nBot, wz, wx + 1f, nTop + h, wz + 1f);
+                            if (t < bestT) bestT = t;
+                        } else {
+                            final ShellShape shape = ShellShape.byId(sId & 0xFF);
+                            final ShellShapeGeometry.ShapeGeometry geom = ShellShapeGeometry.expand(
+                                shape, curShell.nodeMeta(i), wx, nBot, nTop, wz,
+                                curShell.nodeTopArgb(i), curShell.nodeSideArgb(i), flags, curShell.chunkWaterArgb()
+                            );
+                            for (final ShellShapeGeometry.SubBox box : geom.boxes()) {
+                                final float t = box.rayIntersect(ox, oy, oz, dx, dy, dz);
+                                if (t < bestT) bestT = t;
+                            }
+                            for (final ShellShapeGeometry.Quad quad : geom.quads()) {
+                                final float t = quad.rayIntersect(ox, oy, oz, dx, dy, dz);
+                                if (t < bestT) bestT = t;
+                            }
+                        }
+                    }
+                } else if (!curExplored && predSurfaceRegions != null) {
+                    // Ultra-fast direct array test for predicted terrain (0 allocations!)
+                    final int rgx = (wx >> 8) - minRx;
+                    final int rgz = (wz >> 8) - minRz;
+                    if (rgx >= 0 && rgx < widthR && rgz >= 0 && rgz < heightR) {
+                        final int rIdx = rgz * widthR + rgx;
+                        final short[] surfArr = predSurfaceRegions[rIdx];
+                        if (surfArr != null) {
+                            final int pIdx = ((wz & 255) << 8) | (wx & 255);
+                            final short sy = surfArr[pIdx];
+                            if (sy == Short.MIN_VALUE || sy + 1.0f < rayYLow || sy - 16.0f > rayYHigh) {
+                                continue;
+                            }
+                            final short[] solidArr = predSolidRegions[rIdx];
+                            final boolean isWater = solidArr != null && solidArr[pIdx] < sy;
+                            final float t = rayAabb(
+                                ox, oy, oz, dx, dy, dz,
+                                wx, sy - 16.0f, wz,
+                                wx + 1.0f, sy + (isWater ? 14.0f / 16.0f : 1.0f), wz + 1.0f
+                            );
+                            if (t < bestT) bestT = t;
+                            continue;
+                        }
+                    }
+                    final CompositeColumnView.K1Column col = view.sampleK1(wx, wz);
+                    if (col.valid() && !col.voidColumn()) {
+                        final int sy = col.surfaceY();
+                        final float t = rayAabb(
+                            ox, oy, oz, dx, dy, dz,
+                            wx, sy - 16.0f, wz,
+                            wx + 1.0f, sy + (col.water() ? 14.0f / 16.0f : 1.0f), wz + 1.0f
+                        );
+                        if (t < bestT) bestT = t;
+                    }
+                } else {
+                    final CompositeColumnView.K1Column col = view.sampleK1(wx, wz);
+                    if (col.valid() && !col.voidColumn()) {
+                        final int sy = col.surfaceY();
+                        final float t = rayAabb(
+                            ox, oy, oz, dx, dy, dz,
+                            wx, sy - 16.0f, wz,
+                            wx + 1.0f, sy + (col.water() ? 14.0f / 16.0f : 1.0f), wz + 1.0f
+                        );
+                        if (t < bestT) bestT = t;
+                    }
+                }
+            }
+            if (bestT == Float.POSITIVE_INFINITY) {
+                return false;
+            }
+            outXyz[0] = ox + bestT * dx;
+            outXyz[1] = oy + bestT * dy;
+            outXyz[2] = oz + bestT * dz;
+            return true;
+        }
+
+        private static float rayAabb(
+            final float ox, final float oy, final float oz,
+            final float dx, final float dy, final float dz,
+            final float x0, final float y0, final float z0,
+            final float x1, final float y1, final float z1
+        ) {
+            float tMin = 0.0f;
+            float tMax = Float.POSITIVE_INFINITY;
+            if (dx == 0.0f) {
+                if (ox < x0 || ox > x1) return Float.POSITIVE_INFINITY;
+            } else {
+                final float inv = 1.0f / dx;
+                float a = (x0 - ox) * inv;
+                float b = (x1 - ox) * inv;
+                if (a > b) { final float tmp = a; a = b; b = tmp; }
+                if (a > tMin) tMin = a;
+                if (b < tMax) tMax = b;
+                if (tMin > tMax) return Float.POSITIVE_INFINITY;
+            }
+            {
+                // dy is always -1.0f
+                float a = oy - y1;
+                float b = oy - y0;
+                if (a > tMin) tMin = a;
+                if (b < tMax) tMax = b;
+                if (tMin > tMax) return Float.POSITIVE_INFINITY;
+            }
+            if (dz == 0.0f) {
+                if (oz < z0 || oz > z1) return Float.POSITIVE_INFINITY;
+            } else {
+                final float inv = 1.0f / dz;
+                float a = (z0 - oz) * inv;
+                float b = (z1 - oz) * inv;
+                if (a > b) { final float tmp = a; a = b; b = tmp; }
+                if (a > tMin) tMin = a;
+                if (b < tMax) tMax = b;
+                if (tMin > tMax) return Float.POSITIVE_INFINITY;
+            }
+            return tMax >= 0.0f ? tMin : Float.POSITIVE_INFINITY;
+        }
+    }
+
+    /** Per-ray-batch last-chunk cache eliminating repeated region HashMap lookups during AO evaluation. */
+    private static final class ChunkProbeCache {
+        private final ObliqueColumnSource view;
+        private int lastCx = Integer.MIN_VALUE;
+        private int lastCz = Integer.MIN_VALUE;
+        private ChunkShell lastShell;
+        private boolean lastExplored;
+
+        ChunkProbeCache(final ObliqueColumnSource view) {
+            this.view = view;
+        }
+
+        boolean isOccluder(final float fx, final float fy, final float fz) {
+            final int wx = (int) Math.floor(fx);
+            final int wz = (int) Math.floor(fz);
+            final int cx = wx >> 4;
+            final int cz = wz >> 4;
+            if (cx != lastCx || cz != lastCz) {
+                lastCx = cx;
+                lastCz = cz;
+                lastShell = view.getShell(cx, cz);
+                lastExplored = lastShell != null || view.isChunkExplored(cx, cz);
+            }
+            if (lastShell != null) {
+                if (lastShell.isEmpty() || fy > lastShell.maxY() + 1.0f || fy < lastShell.minY()) {
+                    return false;
+                }
+                final int colIdx = ((wz & 15) << 4) | (wx & 15);
+                final int start = lastShell.columnStart(colIdx);
+                final int end = lastShell.columnEnd(colIdx);
+                for (int i = start; i < end; i++) {
+                    final int top = lastShell.nodeYTop(i);
+                    if (fy > top + 1.0f) return false;
+                    final int bot = lastShell.nodeYBottom(i);
+                    if (fy >= bot) {
+                        final byte sId = lastShell.nodeShapeId(i);
+                        if (sId == 9 || sId == 7 || sId == 10 || sId == 8) continue;
+                        if ((lastShell.nodeFlags(i) & ChunkShell.FLAG_FLUID) != 0) continue;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (!lastExplored) {
+                final CompositeColumnView.PredictedSource ps = view.predictedSource();
+                if (ps == null) return false;
+                final int top = ps.sampleSolidTopY(wx, wz);
+                return top != Integer.MIN_VALUE && fy <= top + 1.0f;
+            }
+            return view.isShadowOccluder(wx, fy, wz);
+        }
+
+        float computeShellAo(final int wx, final int wy, final int wz) {
+            int higher = 0;
+            if (surfaceYFast(wx - 1, wz, wy) > wy) higher++;
+            if (surfaceYFast(wx + 1, wz, wy) > wy) higher++;
+            if (surfaceYFast(wx, wz - 1, wy) > wy) higher++;
+            if (surfaceYFast(wx, wz + 1, wy) > wy) higher++;
+            float ao = higher * 0.16f;
+            final int clearance = overheadClearanceFast(wx, wy, wz);
+            if (clearance <= 8) {
+                ao += (1.0f - (clearance - 1) / 8.0f) * 0.55f;
+            }
+            return Math.min(1.0f, ao);
+        }
+
+        private int surfaceYFast(final int wx, final int wz, final int refY) {
+            final int cx = wx >> 4;
+            final int cz = wz >> 4;
+            if (cx != lastCx || cz != lastCz) {
+                lastCx = cx;
+                lastCz = cz;
+                lastShell = view.getShell(cx, cz);
+                lastExplored = lastShell != null || view.isChunkExplored(cx, cz);
+            }
+            if (lastShell != null) {
+                final int colIdx = ((wz & 15) << 4) | (wx & 15);
+                final int start = lastShell.columnStart(colIdx);
+                final int end = lastShell.columnEnd(colIdx);
+                for (int i = start; i < end; i++) {
+                    final byte sId = lastShell.nodeShapeId(i);
+                    if (sId == 7 || sId == 8 || sId == 10 || sId == 9) continue;
+                    final int y = lastShell.nodeYTop(i);
+                    if (y <= refY + 6) return y;
+                }
+                return Integer.MIN_VALUE;
+            }
+            if (!lastExplored && view.predictedSource() != null) {
+                return view.predictedSource().sampleSolidTopY(wx, wz);
+            }
+            return view.neighborSurfaceY(wx, wz, refY);
+        }
+
+        private int overheadClearanceFast(final int wx, final int wy, final int wz) {
+            final int cx = wx >> 4;
+            final int cz = wz >> 4;
+            if (cx != lastCx || cz != lastCz) {
+                lastCx = cx;
+                lastCz = cz;
+                lastShell = view.getShell(cx, cz);
+                lastExplored = lastShell != null || view.isChunkExplored(cx, cz);
+            }
+            if (lastShell == null || lastShell.isEmpty() || lastShell.maxY() <= wy) {
+                return Integer.MAX_VALUE;
+            }
+            final int colIdx = ((wz & 15) << 4) | (wx & 15);
+            final int start = lastShell.columnStart(colIdx);
+            final int end = lastShell.columnEnd(colIdx);
+            int bestGap = Integer.MAX_VALUE;
+            for (int i = start; i < end; i++) {
+                final int bot = lastShell.nodeYBottom(i);
+                if (bot > wy) {
+                    final byte sId = lastShell.nodeShapeId(i);
+                    if (sId == 9 || sId == 7 || sId == 8 || sId == 10) continue;
+                    final int gap = bot - wy;
+                    if (gap < bestGap) bestGap = gap;
+                }
+            }
+            return bestGap;
+        }
+    }
+}
