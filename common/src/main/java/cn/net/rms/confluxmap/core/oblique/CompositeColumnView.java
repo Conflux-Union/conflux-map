@@ -22,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class CompositeColumnView implements ObliqueColumnSource {
     public static final int DEFAULT_MIN_Y = -64;
-    public static final int DEFAULT_MAX_Y = 256;
+    public static final int DEFAULT_MAX_Y = 384;
 
     /** Lightweight single-layer fallback column (legacy v7, offline .mca, LOD 2-6). */
     public record K1Column(
@@ -45,6 +45,11 @@ public final class CompositeColumnView implements ObliqueColumnSource {
     public interface PredictedSource {
         /** Returns a 2-layer-capable column (land/foliage/water+seafloor) for world {@code (wx, wz)}. */
         K1Column sampleColumn(int wx, int wz);
+
+        /** Coarse-LOD sampling entry point; defaults to full-resolution {@link #sampleColumn(int, int)}. */
+        default K1Column sampleColumn(final int wx, final int wz, final int sampleLod) {
+            return sampleColumn(wx, wz);
+        }
 
         /** Zero-allocation fast height probe for 3D shadow ray-marching and local AO. */
         default int sampleSolidTopY(final int wx, final int wz) {

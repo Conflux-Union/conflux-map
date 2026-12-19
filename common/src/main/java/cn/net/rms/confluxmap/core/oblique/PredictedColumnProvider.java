@@ -10,8 +10,9 @@ import cn.net.rms.confluxmap.core.predict.DerivedGrid;
 import cn.net.rms.confluxmap.core.predict.LodSampling;
 import cn.net.rms.confluxmap.core.predict.PredictionPalette;
 import cn.net.rms.confluxmap.core.util.Argb;
-import cn.net.rms.confluxmap.core.util.ChunkKeys;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -19,9 +20,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * ({@link LodSampling} -> {@link BaselineDeriver} -> {@link CanopyStylizer} -> {@link PredictionPalette})
  * into {@link CompositeColumnView.PredictedSource} (Section 4).
  *
- * <p>Caches 256x256 LOD0 predicted tiles in memory (never written to {@code .cfr} v8 disk) and
- * supplies terrain height, two-layer translucent water (surface + seafloor depth), and stylized
- * forest canopy directly to the 2.5D rasterizer and 5-slot shadow ray stepper.
+ * <p>Uses a bounded access-order LRU cache keyed by {@code (lod, tx, tz)} with in-flight
+ * deduplication so coarse 2.5D views ({@code LOD 2–6}) sample at matched prediction LOD rather
+ * than thrashing full-resolution {@code LOD 0} grids. Also exposes {@link #cacheOnlyView()} for
+ * render-thread callers that must never trigger synchronous native sampling.
  */
 public final class PredictedColumnProvider implements CompositeColumnView.PredictedSource {
     private static final int SEAFLOOR_BASE = 0xFFC2A876;
@@ -30,6 +32,11 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
     private static final int SAND_SIDE = 0xFFD9CE9A;
     private static final int SNOW_SIDE = 0xFFDDE8EE;
     private static final int LOG_SIDE = 0xFF6B5133;
+    private static final int MAX_CACHED_TILES = 128;
+    private static final int MAX_SAMPLE_LOD = 4;
+
+    private record TileCacheCoord(int lod, int tx, int tz) {
+    }
 
     private static final class CachedTile {
         final BaselineGrid baseline;
@@ -71,13 +78,17 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
     private final long seed;
     private final PredictionPalette palette;
     private final boolean end;
-    private final Map<Long, CachedTile> tileCache = new ConcurrentHashMap<>();
-    private final ThreadLocal<CachedTileRef> lastTileRef = ThreadLocal.withInitial(CachedTileRef::new);
-
-    private static final class CachedTileRef {
-        long key = Long.MIN_VALUE;
-        CachedTile tile;
-    }
+    private final Object cacheLock = new Object();
+    private final LinkedHashMap<TileCacheCoord, CachedTile> tileCache =
+        new LinkedHashMap<>(MAX_CACHED_TILES, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(final Map.Entry<TileCacheCoord, CachedTile> eldest) {
+                return size() > MAX_CACHED_TILES;
+            }
+        };
+    private final ConcurrentHashMap<TileCacheCoord, CompletableFuture<CachedTile>> inFlight =
+        new ConcurrentHashMap<>();
+    private final CompositeColumnView.PredictedSource cacheOnly = new CacheOnlyView();
 
     public PredictedColumnProvider(
         final BaselineSampler sampler,
@@ -91,6 +102,11 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         this.end = end;
     }
 
+    /** Read-only view that consults {@link #tileCache} only and never runs native sampling. */
+    public CompositeColumnView.PredictedSource cacheOnlyView() {
+        return cacheOnly;
+    }
+
     @Override
     public int defaultMinY() {
         return 0;
@@ -98,11 +114,13 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
 
     @Override
     public int defaultMaxY() {
-        return 255;
+        return 384;
     }
 
     public int cachedTileCount() {
-        return tileCache.size();
+        synchronized (cacheLock) {
+            return tileCache.size();
+        }
     }
 
     /**
@@ -113,7 +131,7 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
     public int sampleRawBaselineSurfaceY(final int wx, final int wz) {
         final int tx = Math.floorDiv(wx, 256);
         final int tz = Math.floorDiv(wz, 256);
-        final CachedTile tile = getOrSampleTile(tx, tz);
+        final CachedTile tile = getOrSampleTile(0, tx, tz);
         if (tile == null) {
             return Integer.MIN_VALUE;
         }
@@ -124,9 +142,45 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
 
     @Override
     public int sampleSolidTopY(final int wx, final int wz) {
+        return sampleSolidTopYInternal(wx, wz, false);
+    }
+
+    @Override
+    public short[] regionSolidTopY(final int regionX, final int regionZ) {
+        final CachedTile tile = getOrSampleTile(0, regionX, regionZ);
+        return tile != null ? tile.solidTopY : null;
+    }
+
+    @Override
+    public short[] regionSurfaceY(final int regionX, final int regionZ) {
+        final CachedTile tile = getOrSampleTile(0, regionX, regionZ);
+        return tile != null ? tile.surfaceTopY : null;
+    }
+
+    @Override
+    public int regionMaxSolidY(final int regionX, final int regionZ) {
+        final CachedTile tile = getOrSampleTile(0, regionX, regionZ);
+        return tile != null ? tile.maxSolidY : defaultMaxY();
+    }
+
+    @Override
+    public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
+        return sampleColumnInternal(wx, wz, 0, false);
+    }
+
+    @Override
+    public CompositeColumnView.K1Column sampleColumn(
+        final int wx, final int wz, final int sampleLod
+    ) {
+        return sampleColumnInternal(wx, wz, sampleLod, false);
+    }
+
+    private int sampleSolidTopYInternal(final int wx, final int wz, final boolean cacheOnlyMode) {
         final int tx = Math.floorDiv(wx, 256);
         final int tz = Math.floorDiv(wz, 256);
-        final CachedTile tile = getOrSampleTile(tx, tz);
+        final CachedTile tile = cacheOnlyMode
+            ? getCachedTile(0, tx, tz)
+            : getOrSampleTile(0, tx, tz);
         if (tile == null) {
             return Integer.MIN_VALUE;
         }
@@ -135,34 +189,21 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         return y == Short.MIN_VALUE ? Integer.MIN_VALUE : y;
     }
 
-    @Override
-    public short[] regionSolidTopY(final int regionX, final int regionZ) {
-        final CachedTile tile = getOrSampleTile(regionX, regionZ);
-        return tile != null ? tile.solidTopY : null;
-    }
-
-    @Override
-    public short[] regionSurfaceY(final int regionX, final int regionZ) {
-        final CachedTile tile = getOrSampleTile(regionX, regionZ);
-        return tile != null ? tile.surfaceTopY : null;
-    }
-
-    @Override
-    public int regionMaxSolidY(final int regionX, final int regionZ) {
-        final CachedTile tile = getOrSampleTile(regionX, regionZ);
-        return tile != null ? tile.maxSolidY : defaultMaxY();
-    }
-
-    @Override
-    public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
-        final int tx = Math.floorDiv(wx, 256);
-        final int tz = Math.floorDiv(wz, 256);
-        final CachedTile tile = getOrSampleTile(tx, tz);
+    private CompositeColumnView.K1Column sampleColumnInternal(
+        final int wx, final int wz, final int requestedLod, final boolean cacheOnlyMode
+    ) {
+        final int lod = Math.max(0, Math.min(MAX_SAMPLE_LOD, requestedLod));
+        final int tileSpan = 256 << lod;
+        final int tx = Math.floorDiv(wx, tileSpan);
+        final int tz = Math.floorDiv(wz, tileSpan);
+        final CachedTile tile = cacheOnlyMode
+            ? getCachedTile(lod, tx, tz)
+            : getOrSampleTile(lod, tx, tz);
         if (tile == null) {
             return CompositeColumnView.K1Column.UNKNOWN;
         }
-        final int lx = Math.floorMod(wx, 256);
-        final int lz = Math.floorMod(wz, 256);
+        final int lx = Math.floorMod(wx, tileSpan) >> lod;
+        final int lz = Math.floorMod(wz, tileSpan) >> lod;
         final int idx = BaselineGrid.index(lx, lz);
         final SurfaceKind kind = SurfaceKind.byOrdinal(tile.derived.kind[idx]);
         if (kind == SurfaceKind.UNKNOWN) {
@@ -211,7 +252,6 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
                 break;
             case FOLIAGE:
                 topArgb = palette.canopyColor(biomeId);
-                // Canopy side uses slightly deeper foliage color for rich volumetric tree crowns
                 sideArgb = Argb.scale(topArgb, 0.80f);
                 break;
             default: {
@@ -239,31 +279,95 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         );
     }
 
-    private CachedTile getOrSampleTile(final int tx, final int tz) {
-        final long key = ChunkKeys.pack(tx, tz);
-        final CachedTileRef local = lastTileRef.get();
-        if (key == local.key && local.tile != null) {
-            return local.tile;
+    private CachedTile getCachedTile(final int lod, final int tx, final int tz) {
+        final TileCacheCoord key = new TileCacheCoord(lod, tx, tz);
+        synchronized (cacheLock) {
+            return tileCache.get(key);
         }
-        CachedTile tile = tileCache.get(key);
-        if (tile == null) {
-            final int originX = tx * 256;
-            final int originZ = tz * 256;
-            final BaselineGrid grid = LodSampling.sample(sampler, end, 0, originX, originZ);
+    }
+
+    private CachedTile getOrSampleTile(final int lod, final int tx, final int tz) {
+        final TileCacheCoord key = new TileCacheCoord(lod, tx, tz);
+        synchronized (cacheLock) {
+            final CachedTile hit = tileCache.get(key);
+            if (hit != null) {
+                return hit;
+            }
+        }
+        final CompletableFuture<CachedTile> mine = new CompletableFuture<>();
+        final CompletableFuture<CachedTile> existing = inFlight.putIfAbsent(key, mine);
+        if (existing != null) {
+            return existing.join();
+        }
+        try {
+            final int tileSpan = 256 << lod;
+            final int originX = tx * tileSpan;
+            final int originZ = tz * tileSpan;
+            final BaselineGrid grid = LodSampling.sample(sampler, end, lod, originX, originZ);
             if (grid == null) {
+                mine.complete(null);
                 return null;
             }
             final DerivedGrid derived = BaselineDeriver.derive(grid);
-            CanopyStylizer.apply(derived, grid, seed, 0, originX, originZ);
+            CanopyStylizer.apply(derived, grid, seed, lod, originX, originZ);
             final CachedTile created = new CachedTile(grid, derived);
-            if (tileCache.size() >= 64) {
-                tileCache.clear();
+            synchronized (cacheLock) {
+                tileCache.put(key, created);
             }
-            final CachedTile prev = tileCache.putIfAbsent(key, created);
-            tile = prev != null ? prev : created;
+            mine.complete(created);
+            return created;
+        } catch (final RuntimeException e) {
+            mine.complete(null);
+            throw e;
+        } finally {
+            inFlight.remove(key, mine);
         }
-        local.key = key;
-        local.tile = tile;
-        return tile;
+    }
+
+    private final class CacheOnlyView implements CompositeColumnView.PredictedSource {
+        @Override
+        public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
+            return sampleColumnInternal(wx, wz, 0, true);
+        }
+
+        @Override
+        public CompositeColumnView.K1Column sampleColumn(
+            final int wx, final int wz, final int sampleLod
+        ) {
+            return sampleColumnInternal(wx, wz, sampleLod, true);
+        }
+
+        @Override
+        public int sampleSolidTopY(final int wx, final int wz) {
+            return sampleSolidTopYInternal(wx, wz, true);
+        }
+
+        @Override
+        public short[] regionSolidTopY(final int regionX, final int regionZ) {
+            final CachedTile tile = getCachedTile(0, regionX, regionZ);
+            return tile != null ? tile.solidTopY : null;
+        }
+
+        @Override
+        public short[] regionSurfaceY(final int regionX, final int regionZ) {
+            final CachedTile tile = getCachedTile(0, regionX, regionZ);
+            return tile != null ? tile.surfaceTopY : null;
+        }
+
+        @Override
+        public int regionMaxSolidY(final int regionX, final int regionZ) {
+            final CachedTile tile = getCachedTile(0, regionX, regionZ);
+            return tile != null ? tile.maxSolidY : defaultMaxY();
+        }
+
+        @Override
+        public int defaultMinY() {
+            return PredictedColumnProvider.this.defaultMinY();
+        }
+
+        @Override
+        public int defaultMaxY() {
+            return PredictedColumnProvider.this.defaultMaxY();
+        }
     }
 }

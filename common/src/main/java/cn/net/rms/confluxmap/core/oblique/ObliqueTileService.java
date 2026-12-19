@@ -158,7 +158,9 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         this.scheduler = new TileScheduler<>(executors, this.uploads);
         this.pyramid = new TilePyramid<>(scheduler, epochs);
         this.pyramid.bindUploads(this.uploads);
-        this.pyramid.attachSource(new ObliqueTileSource(admission, this::createColumnView, this::onBaseTileHits));
+        this.pyramid.attachSource(new ObliqueTileSource(
+            admission, this::createColumnView, this::onBaseTileHits, sessionEpoch::get
+        ));
         this.uploadBus.registerPlane(this);
     }
 
@@ -396,9 +398,9 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                 continue;
             }
             final ShadowTileState state = shadowStates.get(key);
-            if (state == null) {
-                // Base tile hasn't finished rasterizing yet; don't hold back ready tiles forever,
-                // only gate switch once a tile actually has a hit buffer awaiting its shadow slot
+            if (state == null || state.computedMask() == 0) {
+                // Base tile hasn't finished rasterizing or has no shadow slot yet; don't abort a
+                // synchronized transition across already-shaded tiles on screen.
                 continue;
             }
             hasAnyReadyState = true;
@@ -452,7 +454,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         if (state == null || !state.isSlotComputed(displaySlot)) {
             return null;
         }
-        final ObliqueColumnSource view = createColumnView(key);
+        final ObliqueColumnSource view = createColumnView(key, true);
         final DaylightAtmosphere.HourPreset effectivePreset =
             atmospherePreset.shadowSlot() == displaySlot
                 ? atmospherePreset
@@ -534,7 +536,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final ObliqueTileKey probeKey = new ObliqueTileKey(
             world.session().world(), world.session().dimension(), layer, yaw, 0, 0, 0
         );
-        final ObliqueColumnSource view = createColumnView(probeKey);
+        final ObliqueColumnSource view = createColumnView(probeKey, true);
         if (view == null) {
             return null;
         }
@@ -543,6 +545,13 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
 
     /** Creates an {@link ObliqueColumnSource} snapshot for {@code key}, or null if session mismatch. */
     public ObliqueColumnSource createColumnView(final ObliqueTileKey key) {
+        return createColumnView(key, false);
+    }
+
+    private ObliqueColumnSource createColumnView(
+        final ObliqueTileKey key,
+        final boolean cacheOnlyPredicted
+    ) {
         final MapWorld world = mapWorlds.current();
         if (world == null
             || !key.world().equals(world.session().world())
@@ -550,8 +559,12 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             return null;
         }
         final ColumnStore store = world.store(key.baseLayer());
-        final RegionLoadAccess loads = regionLoads.get();
-        final CompositeColumnView.PredictedSource pred = resolvePredictedSource(key.dimension(), key.baseLayer());
+        final RegionLoadAccess loads = cacheOnlyPredicted ? null : regionLoads.get();
+        CompositeColumnView.PredictedSource pred = resolvePredictedSource(key.dimension(), key.baseLayer());
+        if (cacheOnlyPredicted && pred instanceof PredictedColumnProvider provider) {
+            pred = provider.cacheOnlyView();
+        }
+        final int sampleLod = key.lod() >= 2 ? Math.min(4, key.lod() - 1) : 0;
         return new WorldCompositeColumnView(
             store,
             key.baseLayer().type(),
@@ -559,6 +572,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             config.mapColorStyle,
             pred,
             terrainDiffMode,
+            sampleLod,
             CompositeColumnView.DEFAULT_MIN_Y,
             CompositeColumnView.DEFAULT_MAX_Y
         );
@@ -694,7 +708,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                     return;
                 }
                 if (!next.state.isSlotComputed(next.slot)) {
-                    ObliqueShadowCache.computeSlot(
+                    final boolean committed = ObliqueShadowCache.computeSlot(
                         next.state.slots,
                         next.slot,
                         next.key,
@@ -702,7 +716,9 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                         view,
                         next.state.hitBuffer
                     );
-                    next.state.revision.incrementAndGet();
+                    if (committed) {
+                        next.state.revision.incrementAndGet();
+                    }
                 }
             }
         } finally {

@@ -1664,7 +1664,23 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             onClose();
             return true;
         }
-        if (canNavigateMap(false) && !controlDown && !altDown
+        final var keybinds = ConfluxMapClient.get().keybinds();
+        //#if MC>=12109
+        //$$ final KeybindAction action = keybinds.mapAction(input, controlDown, altDown);
+        //#else
+        final KeybindAction action = keybinds.mapAction(keyCode, scanCode, controlDown, altDown);
+        //#endif
+        if (action != null && canNavigateMap(false)) {
+            if (action != KeybindAction.MAP_ZOOM_IN && (controlDown || altDown)) {
+                keyboard.cancelShift(shiftActive);
+            }
+            keyboard.cancelMatching(heldAction -> keybinds.mapChordSubsumes(action, heldAction));
+            if (keyboard.press(action, keyCode, System.nanoTime()) && action == KeybindAction.MAP_DIMENSION) {
+                selectors.cycleDimension();
+            }
+            return true;
+        }
+        if (canNavigateMap(false) && !shiftActive && !controlDown && !altDown
             && timeline == null && !mapBrowser.browsing()) {
             if (keyCode == Keys.V) {
                 setObliqueMode(!camera.obliqueMode());
@@ -1684,22 +1700,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     return true;
                 }
             }
-        }
-        final var keybinds = ConfluxMapClient.get().keybinds();
-        //#if MC>=12109
-        //$$ final KeybindAction action = keybinds.mapAction(input, controlDown, altDown);
-        //#else
-        final KeybindAction action = keybinds.mapAction(keyCode, scanCode, controlDown, altDown);
-        //#endif
-        if (action != null && canNavigateMap(false)) {
-            if (action != KeybindAction.MAP_ZOOM_IN && (controlDown || altDown)) {
-                keyboard.cancelShift(shiftActive);
-            }
-            keyboard.cancelMatching(heldAction -> keybinds.mapChordSubsumes(action, heldAction));
-            if (keyboard.press(action, keyCode, System.nanoTime()) && action == KeybindAction.MAP_DIMENSION) {
-                selectors.cycleDimension();
-            }
-            return true;
         }
         if (controlDown || altDown) {
             keyboard.cancelShift(shiftActive);
@@ -1862,6 +1862,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         if (button == MouseButtons.LEFT
             && timeline == null
+            && !mapBrowser.browsing()
             && !exportControls.selecting()
             && obliqueControls.handleClick(mouseX, mouseY)) {
             mapPointerPress = false;
@@ -2095,7 +2096,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final boolean waypointControls = mouseX >= left && mouseX <= width - MARGIN
             && mouseY >= top && mouseY <= waypointControlsBottom;
         if (coordinateJumpButton != null && coordinateJumpButton.isMouseOver(mouseX, mouseY)) return true;
-        if (timeline == null && !exportControls.selecting()
+        if (timeline == null && !mapBrowser.browsing() && !exportControls.selecting()
             && obliqueControls.contains(mouseX, mouseY)) {
             return true;
         }
@@ -2150,6 +2151,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             regionSelection = null;
         }
         if (selectors.wheelScrolled(mouseX, mouseY, amount)) {
+            return true;
+        }
+        if (timeline == null && !mapBrowser.browsing() && !exportControls.selecting()
+            && obliqueControls.contains(mouseX, mouseY)) {
             return true;
         }
         if (locationMenu.isOpen()) {
@@ -2326,7 +2331,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         infoLabels.drawPredictionLabel(draw);
         infoLabels.drawServerSyncLabel(draw);
         if (loadStateOverlay.showLevels(frame, config, chunkLoadStates)) {
-            final int bottomReserve = frame.embeddedSplitPass() || exportControls.selecting()
+            final int bottomReserve = frame.embeddedSplitPass() || mapBrowser.browsing()
+                || exportControls.selecting()
                 ? 0
                 : obliqueControls.dockReservedHeight();
             loadStateOverlay.drawChunkLoadStateLegend(
@@ -2338,9 +2344,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         infoLabels.drawScaleLabel(draw, frame);
         infoLabels.drawCursorCoords(draw, mouseX, mouseY, frame);
         infoLabels.drawUpdateBadge(draw, frame);
-        if (!frame.embeddedSplitPass() && !exportControls.selecting()) {
+        if (!frame.embeddedSplitPass() && !mapBrowser.browsing() && !exportControls.selecting()) {
             obliqueControls.draw(
-                draw, font(), frame.viewportWidth(), frame.displayMode(), mouseX, mouseY
+                draw, font(), frame.viewportWidth(), frame.displayMode(),
+                timingOverlay.enabled() || frame.loadStateMode(), mouseX, mouseY
             );
         }
         locationMenu.drawLocationMenu(draw);

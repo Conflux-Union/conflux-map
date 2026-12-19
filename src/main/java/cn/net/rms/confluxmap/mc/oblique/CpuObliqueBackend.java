@@ -217,9 +217,10 @@ public final class CpuObliqueBackend {
             }
         );
 
-        // Pass 2: Decoupled 128x128 RGBA8 soft shadow, AO, and warm night-glow overlay (LOD 0-1 only)
+        // Pass 2: Decoupled 128x128 RGBA8 soft shadow, AO, and warm night-glow overlay (LOD 0-1 only).
+        // Skip on embedded/backdrop passes (updateViewport == false) where shadowPool.beginFrame() was not called.
         int readyShadows = 0;
-        if (config.obliqueShowShadows && lod <= 1) {
+        if (updateViewport && config.obliqueShowShadows && lod <= 1) {
             for (final FramePlanner.DrawOp<ObliqueTileKey> op : plan.real()) {
                 final ObliqueTileKey key = op.source();
                 if (key.lod() > 1) {

@@ -7,6 +7,7 @@ import cn.net.rms.confluxmap.core.pyramid.TileSource;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 /**
  * {@link TileSource} producing time-invariant {@code 256x256} 2.5D Lite Mode terrain base tiles
@@ -21,6 +22,7 @@ public final class ObliqueTileSource implements TileSource<ObliqueTileKey> {
     private final ObliqueAdmission admission;
     private final Function<ObliqueTileKey, ObliqueColumnSource> viewProvider;
     private final BiConsumer<ObliqueTileKey, ObliqueTileRasterizer.SurfaceHitBuffer> hitBufferSink;
+    private final LongSupplier sessionEpoch;
     private final ThreadLocal<ObliqueTileRasterizer.Scratch> scratchLocal =
         ThreadLocal.withInitial(ObliqueTileRasterizer.Scratch::new);
 
@@ -29,9 +31,19 @@ public final class ObliqueTileSource implements TileSource<ObliqueTileKey> {
         final Function<ObliqueTileKey, ObliqueColumnSource> viewProvider,
         final BiConsumer<ObliqueTileKey, ObliqueTileRasterizer.SurfaceHitBuffer> hitBufferSink
     ) {
+        this(admission, viewProvider, hitBufferSink, () -> 0L);
+    }
+
+    public ObliqueTileSource(
+        final ObliqueAdmission admission,
+        final Function<ObliqueTileKey, ObliqueColumnSource> viewProvider,
+        final BiConsumer<ObliqueTileKey, ObliqueTileRasterizer.SurfaceHitBuffer> hitBufferSink,
+        final LongSupplier sessionEpoch
+    ) {
         this.admission = admission;
         this.viewProvider = viewProvider;
         this.hitBufferSink = hitBufferSink;
+        this.sessionEpoch = sessionEpoch;
     }
 
     @Override
@@ -58,9 +70,14 @@ public final class ObliqueTileSource implements TileSource<ObliqueTileKey> {
         }
         final ObliqueProjection projection = ObliqueProjection.liteDefault(key.yaw());
         final boolean captureHits = key.lod() <= 1;
+        final long startEpoch = sessionEpoch.getAsLong();
         final ObliqueTileRasterizer.BaseTileResult result = ObliqueTileRasterizer.rasterizeBaseTile(
-            key, projection, view, scratchLocal.get(), captureHits
+            key, projection, view, scratchLocal.get(), captureHits,
+            () -> node.demand == 0 || sessionEpoch.getAsLong() != startEpoch
         );
+        if (result == null) {
+            return null;
+        }
         if (captureHits && result.hitBuffer() != null && hitBufferSink != null) {
             hitBufferSink.accept(key, result.hitBuffer());
         }

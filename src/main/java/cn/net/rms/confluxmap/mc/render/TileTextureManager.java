@@ -95,6 +95,23 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
     private boolean hardCapLogged;
     /** Decides which protocol call runs the frame's one roll and relight (see {@link TileFrameGate}). */
     private final TileFrameGate frameGate = new TileFrameGate();
+    /** Cached plane-agnostic lookup view so {@link #lookupView()} never allocates per frame. */
+    private final FramePlanner.TextureLookup<TileCacheKey> planeLookupView = new FramePlanner.TextureLookup<>() {
+        @Override
+        public boolean resident(final TileCacheKey key) {
+            return isResident(key);
+        }
+
+        @Override
+        public boolean complete(final TileCacheKey key) {
+            return isComplete(key);
+        }
+
+        @Override
+        public boolean hasResidentDescendants(final TileCacheKey key) {
+            return hasResidentDescendantsFor(key);
+        }
+    };
     /**
      * Test-support hold on the upload sweep: while set, {@link #uploadAndEvict} drains nothing,
      * so freshly composed tiles stay queued in their services and no texture becomes resident;
@@ -598,23 +615,9 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
     }
 
     /** Zero-allocation {@link FramePlanner.TextureLookup} view for any {@link TileCacheKey} plane. */
+    @SuppressWarnings("unchecked")
     public <K extends TileCacheKey> FramePlanner.TextureLookup<K> lookupView() {
-        return new FramePlanner.TextureLookup<>() {
-            @Override
-            public boolean resident(final K key) {
-                return isResident(key);
-            }
-
-            @Override
-            public boolean complete(final K key) {
-                return isComplete(key);
-            }
-
-            @Override
-            public boolean hasResidentDescendants(final K key) {
-                return hasResidentDescendantsFor(key);
-            }
-        };
+        return (FramePlanner.TextureLookup<K>) planeLookupView;
     }
 
     /**

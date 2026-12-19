@@ -665,14 +665,16 @@ public final class RegionFileCodec {
         if (hdr.schemaVersion() < 8 || !hdr.hasSurfaceShell()) {
             return null;
         }
-        rawIn.skipNBytes(CHUNK_TABLE_SIZE);
-        final long v7CompLen = Integer.toUnsignedLong(header.readInt());
-        if (v7CompLen == 0 || v7CompLen > MAX_V7_COMPRESSED_BYTES) {
-            throw new RegionFileException("invalid v7CompressedLen while skipping Frame 1: " + v7CompLen);
-        }
-        rawIn.skipNBytes(v7CompLen);
         try {
+            rawIn.skipNBytes(CHUNK_TABLE_SIZE);
+            final long v7CompLen = Integer.toUnsignedLong(header.readInt());
+            if (v7CompLen == 0 || v7CompLen > MAX_V7_COMPRESSED_BYTES) {
+                throw new RegionFileException("invalid v7CompressedLen while skipping Frame 1: " + v7CompLen);
+            }
+            rawIn.skipNBytes(v7CompLen);
             return SurfaceShellCodec.decodeFrameStream(rawIn, true);
+        } catch (final java.io.EOFException e) {
+            throw new RegionFileException("truncated Frame 2 SurfaceShellSection: " + e.getMessage(), e);
         } catch (final SurfaceShellCodec.ShellFormatException e) {
             throw new RegionFileException("corrupt Frame 2 SurfaceShellSection: " + e.getMessage(), e);
         }

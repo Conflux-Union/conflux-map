@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.core.oblique;
 import cn.net.rms.confluxmap.core.color.ShadingPipeline;
 import cn.net.rms.confluxmap.core.util.Argb;
 import java.util.Arrays;
+import java.util.function.BooleanSupplier;
 import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ShellShape;
 import cn.net.rms.confluxmap.core.model.ShellShapeGeometry;
@@ -115,8 +116,22 @@ public final class ObliqueTileRasterizer {
         final Scratch scratch,
         final boolean captureHits
     ) {
+        return rasterizeBaseTile(key, projection, view, scratch, captureHits, () -> false);
+    }
+
+    public static BaseTileResult rasterizeBaseTile(
+        final ObliqueTileKey key,
+        final ObliqueProjection projection,
+        final ObliqueColumnSource view,
+        final Scratch scratch,
+        final boolean captureHits,
+        final BooleanSupplier cancelled
+    ) {
+        if (cancelled.getAsBoolean()) {
+            return null;
+        }
         if (key.lod() >= 2) {
-            return rasterizeCoarseK1Tile(key, projection, view, scratch);
+            return rasterizeCoarseK1Tile(key, projection, view, scratch, cancelled);
         }
 
         scratch.reset();
@@ -641,7 +656,8 @@ public final class ObliqueTileRasterizer {
         final ObliqueTileKey key,
         final ObliqueProjection projection,
         final ObliqueColumnSource view,
-        final Scratch scratch
+        final Scratch scratch,
+        final BooleanSupplier cancelled
     ) {
         final int[] out = new int[BASE_PIXELS];
         Arrays.fill(out, VOID_BG_ARGB);
@@ -681,6 +697,9 @@ public final class ObliqueTileRasterizer {
         }
 
         for (int px = 0; px < BASE_SIZE; px++) {
+            if (cancelled.getAsBoolean()) {
+                return null;
+            }
             final float uCenter = originU + (px + 0.5f) * upp;
             int horizonPy = BASE_SIZE;
             boolean prevValid = false;

@@ -7,9 +7,11 @@ import cn.net.rms.confluxmap.core.oblique.ObliqueTileKey;
 import cn.net.rms.confluxmap.core.oblique.ObliqueTileService;
 import com.mojang.blaze3d.systems.RenderSystem;
 import java.util.ArrayDeque;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.client.texture.NativeImage;
 
 /**
@@ -47,13 +49,19 @@ public final class ObliqueShadowTexturePool {
 
     private final LinkedHashMap<ObliqueTileKey, Entry> entries = new LinkedHashMap<>(64, 0.75f, true);
     private final ArrayDeque<MutableTexture> freeTextures = new ArrayDeque<>(32);
+    private final Set<ObliqueTileKey> drawnThisFrame = new HashSet<>();
+    private final Set<ObliqueTileKey> drawnLastFrame = new HashSet<>();
     private int uploadsThisFrame;
     private long frameNowNanos;
 
     public void beginFrame() {
         assert RenderSystem.isOnRenderThread() : "ObliqueShadowTexturePool.beginFrame must run on render thread";
+        drawnLastFrame.clear();
+        drawnLastFrame.addAll(drawnThisFrame);
+        drawnThisFrame.clear();
         uploadsThisFrame = 0;
         frameNowNanos = System.nanoTime();
+        evictOverPoolCap();
     }
 
     /**
@@ -90,7 +98,6 @@ public final class ObliqueShadowTexturePool {
                     if (entry == null) {
                         entry = new Entry(acquireTexture());
                         entries.put(key, entry);
-                        evictOverPoolCap();
                     }
                     final boolean firstArrival = !entry.ready;
                     uploadRgba(entry.texture, rgba);
@@ -109,6 +116,7 @@ public final class ObliqueShadowTexturePool {
         if (entry == null || !entry.ready) {
             return 0f;
         }
+        drawnThisFrame.add(key);
         entry.texture.bindLinear();
         final long elapsed = frameNowNanos - entry.fadeStartNanos;
         if (elapsed >= FADE_IN_NANOS) {
@@ -124,6 +132,8 @@ public final class ObliqueShadowTexturePool {
             e.texture.close();
         }
         entries.clear();
+        drawnThisFrame.clear();
+        drawnLastFrame.clear();
         while (!freeTextures.isEmpty()) {
             freeTextures.pollFirst().close();
         }
@@ -144,13 +154,21 @@ public final class ObliqueShadowTexturePool {
     private void evictOverPoolCap() {
         final Iterator<Map.Entry<ObliqueTileKey, Entry>> it = entries.entrySet().iterator();
         while (entries.size() > MAX_POOL_SIZE && it.hasNext()) {
-            final Entry victim = it.next().getValue();
+            final Map.Entry<ObliqueTileKey, Entry> candidate = it.next();
+            final ObliqueTileKey key = candidate.getKey();
+            if (drawnThisFrame.contains(key) || drawnLastFrame.contains(key)) {
+                continue;
+            }
             it.remove();
-            if (freeTextures.size() < 32) {
+            final Entry victim = candidate.getValue();
+            if (freeTextures.size() < 32 && entries.size() + freeTextures.size() < MAX_POOL_SIZE) {
                 freeTextures.addLast(victim.texture);
             } else {
                 victim.texture.close();
             }
+        }
+        while (entries.size() + freeTextures.size() > MAX_POOL_SIZE && !freeTextures.isEmpty()) {
+            freeTextures.pollLast().close();
         }
     }
 

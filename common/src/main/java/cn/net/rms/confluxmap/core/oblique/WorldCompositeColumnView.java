@@ -37,6 +37,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
     private final CompositeColumnView.PredictedSource predictedSource;
     private final PredictedColumnProvider diffBaselineProvider;
     private final boolean terrainDiffMode;
+    private final int predictedSampleLod;
     private final int defaultMinY;
     private final int defaultMaxY;
 
@@ -50,6 +51,23 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
         final int defaultMinY,
         final int defaultMaxY
     ) {
+        this(
+            store, layerType, regionLoads, colorStyle, predictedSource,
+            terrainDiffMode, 0, defaultMinY, defaultMaxY
+        );
+    }
+
+    public WorldCompositeColumnView(
+        final ColumnStore store,
+        final MapLayer.Type layerType,
+        final RegionLoadAccess regionLoads,
+        final MapColorStyle colorStyle,
+        final CompositeColumnView.PredictedSource predictedSource,
+        final boolean terrainDiffMode,
+        final int predictedSampleLod,
+        final int defaultMinY,
+        final int defaultMaxY
+    ) {
         this.store = store;
         this.layerType = layerType;
         this.regionLoads = regionLoads;
@@ -59,6 +77,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
             ? (PredictedColumnProvider) predictedSource
             : null;
         this.terrainDiffMode = terrainDiffMode && this.diffBaselineProvider != null;
+        this.predictedSampleLod = Math.max(0, Math.min(4, predictedSampleLod));
         this.defaultMinY = defaultMinY;
         this.defaultMaxY = defaultMaxY;
     }
@@ -175,7 +194,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
             }
         }
         if (predictedSource != null) {
-            return predictedSource.sampleColumn(wx, wz);
+            return predictedSource.sampleColumn(wx, wz, predictedSampleLod);
         }
         return CompositeColumnView.K1Column.UNKNOWN;
     }

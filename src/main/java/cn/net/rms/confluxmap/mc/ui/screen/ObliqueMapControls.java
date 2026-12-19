@@ -193,6 +193,7 @@ final class ObliqueMapControls {
         final TextRenderer font,
         final int viewportWidth,
         final FullscreenDisplayMode displayMode,
+        final boolean topCenterOccupied,
         final int mouseX,
         final int mouseY
     ) {
@@ -317,9 +318,9 @@ final class ObliqueMapControls {
             final int nw = font.getWidth(notice) + 16;
             final int nh = 16;
             final int nx = (viewportWidth - nw) / 2;
-            final int ny = displayMode == FullscreenDisplayMode.TERRAIN
+            final int ny = (displayMode == FullscreenDisplayMode.TERRAIN
                 ? host.margin() + 24
-                : host.margin();
+                : host.margin()) + (topCenterOccupied ? 22 : 0);
             bannerBounds = new Rect(nx, ny, nw, nh);
             drawPanel(matrices, nx, ny, nw, nh, ACCENT_WARN_BG, ACCENT_WARN_BORDER);
             drawCenteredText(draw, font, bannerBounds, notice, ACCENT_WARN_TEXT);
@@ -555,13 +556,13 @@ final class ObliqueMapControls {
             case RESET_NORTH -> host.setObliqueYaw(CardinalYaw.NORTH);
             case ROTATE_CW -> host.rotateObliqueYaw(true);
             case HOUR_PREV -> appearance.setObliqueDaylight(
-                false, Math.floorMod(config.obliqueManualHour - 2, 24) & ~1, true
+                false, Math.floorMod(displayedHour() - 2, 24) & ~1, true
             );
             case TOGGLE_AUTO_DAYLIGHT -> appearance.setObliqueDaylight(
                 !config.obliqueAutoDaylight, config.obliqueManualHour, true
             );
             case HOUR_NEXT -> appearance.setObliqueDaylight(
-                false, Math.floorMod(config.obliqueManualHour + 2, 24) & ~1, true
+                false, Math.floorMod(displayedHour() + 2, 24) & ~1, true
             );
             case TOGGLE_SHADOWS -> appearance.setObliqueShadows(
                 !config.obliqueShowShadows, true
@@ -585,5 +586,15 @@ final class ObliqueMapControls {
             default -> {
             }
         }
+    }
+
+    private int displayedHour() {
+        if (config.obliqueAutoDaylight) {
+            final CpuObliqueBackend.FrameStats stats = backend.lastStats();
+            if (stats != null && stats.activePreset() != null) {
+                return stats.activePreset().hour24();
+            }
+        }
+        return config.obliqueManualHour;
     }
 }

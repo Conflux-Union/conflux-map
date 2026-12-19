@@ -33,10 +33,11 @@ public final class ObliqueShadowCache {
     private static final int WARM_GLOW_G = 186;
     private static final int WARM_GLOW_B = 92;
 
-    /** Per-tile 5-slot 1-bit RAM cache entry. */
+    /** Per-tile 5-slot 1-bit RAM cache entry with generation-checked commits. */
     public static final class TileShadowSlots {
         private final byte[][] slots = new byte[DaylightAtmosphere.SHADOW_SLOT_COUNT][BYTES_PER_SLOT];
-        private byte computedMask;
+        private volatile int computedMask;
+        private int generation;
 
         public boolean isSlotComputed(final int slot) {
             return (computedMask & (1 << slot)) != 0;
@@ -46,7 +47,12 @@ public final class ObliqueShadowCache {
             return computedMask & 0x1F;
         }
 
-        public void invalidateAll() {
+        public synchronized int generation() {
+            return generation;
+        }
+
+        public synchronized void invalidateAll() {
+            generation++;
             computedMask = 0;
             for (int i = 0; i < slots.length; i++) {
                 Arrays.fill(slots[i], (byte) 0);
@@ -57,24 +63,22 @@ public final class ObliqueShadowCache {
             return TOTAL_RAM_BYTES_PER_TILE;
         }
 
-        void setBit(final int slot, final int ax, final int ay, final boolean shadowed) {
-            final int bitIdx = ay * APRON_SIZE + ax;
-            final int byteIdx = bitIdx >>> 3;
-            final int mask = 1 << (bitIdx & 7);
-            if (shadowed) {
-                slots[slot][byteIdx] |= (byte) mask;
-            } else {
-                slots[slot][byteIdx] &= (byte) ~mask;
+        synchronized boolean commitSlot(final int slot, final int expectedGeneration, final byte[] bits) {
+            if (generation != expectedGeneration) {
+                return false;
             }
+            System.arraycopy(bits, 0, slots[slot], 0, BYTES_PER_SLOT);
+            computedMask |= (1 << slot);
+            return true;
         }
 
-        public boolean getBit(final int slot, final int ax, final int ay) {
+        public synchronized boolean getBit(final int slot, final int ax, final int ay) {
             final int bitIdx = ay * APRON_SIZE + ax;
             return ((slots[slot][bitIdx >>> 3] >>> (bitIdx & 7)) & 1) != 0;
         }
 
-        void markComputed(final int slot) {
-            computedMask |= (byte) (1 << slot);
+        synchronized byte[] copySlot(final int slot) {
+            return slots[slot].clone();
         }
     }
 
@@ -82,10 +86,12 @@ public final class ObliqueShadowCache {
     }
 
     /**
-     * Computes one geometric shadow slot ({@code 0..4}) into {@code entry}'s {@code 130x130} 1-bit
-     * buffer using bounded {@link #MAX_SHADOW_STEPS} 3D ray marching against {@code view}.
+     * Computes one geometric shadow slot ({@code 0..4}) into a local buffer and commits it to
+     * {@code entry} only if no {@link TileShadowSlots#invalidateAll()} occurred concurrently.
+     *
+     * @return {@code true} if the slot was committed, {@code false} if invalidated in flight
      */
-    public static void computeSlot(
+    public static boolean computeSlot(
         final TileShadowSlots entry,
         final int slot,
         final ObliqueTileKey key,
@@ -93,6 +99,8 @@ public final class ObliqueShadowCache {
         final ObliqueColumnSource view,
         final ObliqueTileRasterizer.SurfaceHitBuffer interiorHits
     ) {
+        final int expectedGen = entry.generation();
+        final byte[] localBits = new byte[BYTES_PER_SLOT];
         final DaylightAtmosphere.SunDirection sun = DaylightAtmosphere.sunDirection(slot);
         final float stepX = sun.dx() * STEP_SIZE;
         final float stepY = sun.dy() * STEP_SIZE;
@@ -121,7 +129,6 @@ public final class ObliqueShadowCache {
                 if (interior && interiorHits != null) {
                     final int idx = sy * SHADOW_SIZE + sx;
                     if ((interiorHits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID) == 0) {
-                        entry.setBit(slot, ax, ay, false);
                         continue;
                     }
                     wx = interiorHits.hitWx[idx];
@@ -130,7 +137,6 @@ public final class ObliqueShadowCache {
                 } else {
                     final float uCenter = originU + (sx * 2 + 0.5f) * upp;
                     if (!probe.pickApronSurface(uCenter, vCenter, projection, apronHit)) {
-                        entry.setBit(slot, ax, ay, false);
                         continue;
                     }
                     wx = apronHit[0];
@@ -145,10 +151,13 @@ public final class ObliqueShadowCache {
                     wz + sun.dz() * 0.45f,
                     stepX, stepY, stepZ, maxWorldY, probe
                 );
-                entry.setBit(slot, ax, ay, shadowed);
+                if (shadowed) {
+                    final int bitIdx = ay * APRON_SIZE + ax;
+                    localBits[bitIdx >>> 3] |= (byte) (1 << (bitIdx & 7));
+                }
             }
         }
-        entry.markComputed(slot);
+        return entry.commitSlot(slot, expectedGen, localBits);
     }
 
     private static boolean marchShadowRay(
