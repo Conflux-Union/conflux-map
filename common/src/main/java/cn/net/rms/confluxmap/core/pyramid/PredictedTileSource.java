@@ -75,7 +75,7 @@ import org.apache.logging.log4j.Logger;
  * class never calls back into the host while holding its own monitor. Correction ingest hands
  * work back to the pyramid through {@link Host} strictly outside its critical sections.
  */
-public final class PredictedTileSource implements TileSource {
+public final class PredictedTileSource implements TileSource<TileKey> {
     private static final Logger LOGGER = LogManager.getLogger("ConfluxMap/PredictionTiles");
     /**
      * Construction default only - the client applies the MapQuality tier at startup, so this
@@ -229,7 +229,7 @@ public final class PredictedTileSource implements TileSource {
     }
 
     @Override
-    public boolean isCurrent(final TileNode node) {
+    public boolean isCurrent(final TileNode<TileKey> node) {
         return compositionCurrent(node.key);
     }
 
@@ -241,7 +241,7 @@ public final class PredictedTileSource implements TileSource {
     }
 
     @Override
-    public TileUpdate compose(final TileNode node) {
+    public TileUpdate compose(final TileNode<TileKey> node) {
         final TileKey key = node.key;
         final boolean timing = PredictionState.debugTimingEnabled();
         final long composeStartNanos = timing ? System.nanoTime() : 0L;
@@ -290,7 +290,7 @@ public final class PredictedTileSource implements TileSource {
      * caches. Consulted by the scheduler's cheap channel on every request, on the calling thread.
      */
     @Override
-    public boolean cheapFor(final TileNode node) {
+    public boolean cheapFor(final TileNode<TileKey> node) {
         final long token = sessionGuard.current().token();
         final PrecheckLookup lookup = precheckLookup(
             node.key, token, effectiveViewMode(), netherBiomeY
@@ -303,7 +303,7 @@ public final class PredictedTileSource implements TileSource {
      * before {@code attachSource} so the scheduler caches the real policy.
      */
     @Override
-    public AdmissionPolicy admission() {
+    public AdmissionPolicy<TileKey> admission() {
         return admission;
     }
 

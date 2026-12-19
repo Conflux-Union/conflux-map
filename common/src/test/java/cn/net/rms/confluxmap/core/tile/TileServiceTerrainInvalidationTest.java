@@ -75,7 +75,7 @@ class TileServiceTerrainInvalidationTest {
             final Set<TileKey> keys = new HashSet<>();
             for (int pass = 0; pass < 10; pass++) {
                 Thread.sleep(20L);
-                fixture.tiles.drainUploads(64).forEach(update -> keys.add(update.key()));
+                fixture.tiles.drainUploads(64).forEach(update -> keys.add(update.world2dKey()));
             }
             assertEquals(
                 Set.of(), keys, "composing a tile with no texture behind it is work nobody can see"
@@ -174,7 +174,7 @@ class TileServiceTerrainInvalidationTest {
             final long deadline = System.nanoTime() + 5_000_000_000L;
             while (System.nanoTime() < deadline && keys.size() < count) {
                 for (final TileUpdate update : tiles.drainUploads(64)) {
-                    keys.add(update.key());
+                    keys.add(update.world2dKey());
                 }
                 Thread.sleep(10L);
             }

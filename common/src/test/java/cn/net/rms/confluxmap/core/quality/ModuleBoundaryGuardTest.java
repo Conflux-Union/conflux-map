@@ -57,11 +57,24 @@ class ModuleBoundaryGuardTest {
         );
     }
 
+    /**
+     * The plane-agnostic parts of {@code core.pyramid}: they must not reference any concrete
+     * plane package (2D real/predicted tile service, predict, oblique). {@code TileUpdate} is the
+     * only {@code core.tile} type the upload boundary carries.
+     */
+    private static final java.util.Set<String> PYRAMID_BASE = java.util.Set.of(
+        "TileNode", "TilePyramid", "TileScheduler", "FramePlanner", "UploadMailbox",
+        "TilePlane", "TileUploadBus", "AdmissionPolicy", "TileSource", "DemandRegistry",
+        "InputEpochs", "RealAdmission", "PredictedAdmission", "SchedulerCapacity",
+        "ViewportRect", "ViewportRegionPrefetch", "DirtyWork"
+    );
+
     private static String check(final String owner, final String referenced) {
         final String target = normalizeClassName(referenced);
         if (isUnder(owner, MODEL) || isUnder(owner, STORE) || isUnder(owner, CACHE)) {
             if (isUnder(target, TILE) || isUnder(target, PREDICT) || isUnder(target, OBLIQUE)
-                || isUnder(target, WAYPOINT) || isUnder(target, ANNOTATION)
+                || isUnder(target, PYRAMID) || isUnder(target, WAYPOINT)
+                || isUnder(target, ANNOTATION)
                 || isUnder(target, EXPORT) || isUnder(target, API)) {
                 return owner + " must not reference " + target;
             }
@@ -72,10 +85,33 @@ class ModuleBoundaryGuardTest {
                 return owner + " must not reference " + target;
             }
         }
+        if (isUnder(owner, PYRAMID) && isPyramidBase(owner)) {
+            if (isUnder(target, OBLIQUE) || isUnder(target, PREDICT)) {
+                return owner + " must not reference " + target;
+            }
+            if (isUnder(target, TILE) && !isTileUpdate(target)) {
+                return owner + " must not reference concrete tile type " + target;
+            }
+        }
         if (isUnder(owner, PYRAMID) && isUnder(target, OBLIQUE)) {
             return owner + " must not reference " + target;
         }
+        if (owner.equals(TILE + "TileService") && isUnder(target, PREDICT)
+            && target.startsWith(PREDICT + "PredictionTileService")) {
+            return owner + " must not reference sibling plane " + target;
+        }
         return null;
+    }
+
+    private static boolean isPyramidBase(final String owner) {
+        final String relative = owner.substring(PYRAMID.length());
+        final int nested = relative.indexOf('$');
+        final String simple = nested < 0 ? relative : relative.substring(0, nested);
+        return PYRAMID_BASE.contains(simple);
+    }
+
+    private static boolean isTileUpdate(final String target) {
+        return target.equals(TILE + "TileUpdate") || target.startsWith(TILE + "TileUpdate$");
     }
 
     private static boolean isUnder(final String internalName, final String packagePrefix) {

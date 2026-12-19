@@ -8,6 +8,7 @@ import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.RegionCoord;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.net.CorrectionProfile;
 import cn.net.rms.confluxmap.core.predict.CorrectionTile;
@@ -18,8 +19,10 @@ import cn.net.rms.confluxmap.core.pyramid.InputEpochs;
 import cn.net.rms.confluxmap.core.pyramid.RealAdmission;
 import cn.net.rms.confluxmap.core.pyramid.RealCoverageMask;
 import cn.net.rms.confluxmap.core.pyramid.RealTileSource;
+import cn.net.rms.confluxmap.core.pyramid.TilePlane;
 import cn.net.rms.confluxmap.core.pyramid.TilePyramid;
 import cn.net.rms.confluxmap.core.pyramid.TileScheduler;
+import cn.net.rms.confluxmap.core.pyramid.TileUploadBus;
 import cn.net.rms.confluxmap.core.pyramid.UploadMailbox;
 import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch;
 import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch.LayerViewportRect;
@@ -56,13 +59,15 @@ import java.util.function.Supplier;
  * int, int, int)}): the fullscreen map and the minimap publish independently and the demand
  * registry unions their windows, so one surface's publish never evicts the other's.
  */
-public final class TileService implements WorldMutationListener {
+public final class TileService implements WorldMutationListener, TilePlane {
 
     private final MapWorldService mapWorlds;
     private final MapExecutors executors;
     private final DaylightModel daylightModel;
     private final ViewportPinRegistry viewportPins;
 
+    /** Shared upload bus this plane registers with; routes drain, request and eviction callbacks. */
+    private final TileUploadBus uploadBus;
     /** Bounded upload queue with partial updates merged per key; an eviction recomposes the key. */
     private final UploadMailbox uploads;
 
@@ -70,8 +75,8 @@ public final class TileService implements WorldMutationListener {
     private final InputEpochs epochs;
     /** The admission order the scheduler dispatches this plane through. */
     private final RealAdmission admission;
-    private final TileScheduler scheduler;
-    private final TilePyramid pyramid;
+    private final TileScheduler<TileKey> scheduler;
+    private final TilePyramid<TileKey> pyramid;
 
     /**
      * Late-bound downward port to the disk cache, which completes after this facade exists;
@@ -89,11 +94,6 @@ public final class TileService implements WorldMutationListener {
      */
     private volatile LayerViewportRect fullscreenViewport;
     private volatile Consumer<TileKey> realCoverageListener = ignored -> { };
-    private volatile Consumer<TileKey> predictedUploadReloader = ignored -> { };
-    /** The prediction plane's drain notification: the keys freed from the queue, per drain. */
-    private volatile Consumer<List<TileUpdate>> predictedDrainListener = ignored -> { };
-    /** The prediction plane's eviction notification: a key whose GPU texture is gone. */
-    private volatile Consumer<TileKey> predictedEvictionListener = ignored -> { };
     /** The predicted-pixel alpha mask and the local-authority viewport it reads. */
     private final RealCoverageMask realCoverageMask;
     /** The compose machinery this facade delegates composition and capture computation to. */
@@ -105,7 +105,7 @@ public final class TileService implements WorldMutationListener {
         final ConfluxConfig config,
         final DaylightModel daylightModel
     ) {
-        this(mapWorlds, executors, config, daylightModel, new ViewportPinRegistry());
+        this(mapWorlds, executors, config, daylightModel, new ViewportPinRegistry(), new TileUploadBus());
     }
 
     /**
@@ -119,11 +119,27 @@ public final class TileService implements WorldMutationListener {
         final DaylightModel daylightModel,
         final ViewportPinRegistry viewportPins
     ) {
+        this(mapWorlds, executors, config, daylightModel, viewportPins, new TileUploadBus());
+    }
+
+    /**
+     * @param uploadBus shared upload boundary; the prediction plane registers on the same bus.
+     *     A null value builds a private bus.
+     */
+    public TileService(
+        final MapWorldService mapWorlds,
+        final MapExecutors executors,
+        final ConfluxConfig config,
+        final DaylightModel daylightModel,
+        final ViewportPinRegistry viewportPins,
+        final TileUploadBus uploadBus
+    ) {
         this.mapWorlds = mapWorlds;
         this.executors = executors;
         this.daylightModel = daylightModel;
         this.viewportPins = viewportPins == null ? new ViewportPinRegistry() : viewportPins;
-        this.uploads = new UploadMailbox(this::recomposeEvicted);
+        this.uploadBus = uploadBus == null ? new TileUploadBus() : uploadBus;
+        this.uploads = this.uploadBus.mailbox();
         this.realCoverageMask = new RealCoverageMask(
             mapWorlds::current, mapWorlds::localAuthorityViewport
         );
@@ -134,11 +150,27 @@ public final class TileService implements WorldMutationListener {
         this.source = new RealTileSource(mapWorlds, config, daylightModel);
         this.epochs = new InputEpochs();
         this.admission = new RealAdmission();
-        this.scheduler = new TileScheduler(executors, uploads);
-        this.pyramid = new TilePyramid(scheduler, epochs);
+        this.scheduler = new TileScheduler<>(executors, uploads);
+        this.pyramid = new TilePyramid<>(scheduler, epochs);
         source.bindAdmission(admission);
         pyramid.bindUploads(uploads);
         pyramid.attachSource(source);
+        this.uploadBus.registerPlane(this);
+    }
+
+    /** The shared upload boundary this plane is registered on. */
+    public TileUploadBus uploadBus() {
+        return uploadBus;
+    }
+
+    @Override
+    public boolean owns(final TileCacheKey key) {
+        if (!(key instanceof TileKey)) {
+            return false;
+        }
+        final TileKey tileKey = (TileKey) key;
+        return tileKey.kind() == TileCacheKey.Kind.WORLD_2D
+            && !PredictedTileKeys.isPredicted(tileKey);
     }
 
     public void bindRegionCache(final RegionCacheService regionCache) {
@@ -194,32 +226,6 @@ public final class TileService implements WorldMutationListener {
     }
 
     /**
-     * Registers the composer to ask for a predicted tile again after an upload had to be evicted
-     * for capacity. This class can only recompose the tiles it owns; a {@code "!pred"}
-     * key belongs to the prediction plane, and dropping its update without telling anyone would
-     * strand whatever pixels that tile last managed to upload.
-     */
-    public void bindPredictedUploadReloader(final Consumer<TileKey> reloader) {
-        predictedUploadReloader = reloader == null ? ignored -> { } : reloader;
-    }
-
-    /**
-     * Registers the prediction plane's drain notification, on the
-     * {@link #bindPredictedUploadReloader} precedent: fired after every {@link #drainUploads}, so
-     * the plane's pyramid learns which of its queued updates became render-thread work (the
-     * texture-landed half) and that freed upload room exists (the scheduler's back-pressure
-     * release).
-     */
-    public void bindPredictedDrainListener(final Consumer<List<TileUpdate>> listener) {
-        predictedDrainListener = listener == null ? ignored -> { } : listener;
-    }
-
-    /** Registers the prediction plane's eviction notification. */
-    public void bindPredictedEvictionListener(final Consumer<TileKey> listener) {
-        predictedEvictionListener = listener == null ? ignored -> { } : listener;
-    }
-
-    /**
      * The shared bounded upload queue every composition producer feeds. The prediction
      * facade binds this instance into its pyramid and scheduler so commit's enqueue, the
      * scheduler's back-pressure term, and the render-thread drain all see one queue.
@@ -250,6 +256,10 @@ public final class TileService implements WorldMutationListener {
     public void onSessionChanged(final SessionGuard.Session session) {
         pyramid.clearDemand(DemandRegistry.FULLSCREEN);
         pyramid.clearDemand(DemandRegistry.MINIMAP);
+        // Drop only this plane's queued uploads from the shared mailbox; other planes' pending
+        // work survives. The dropped nodes must not keep waiting on uploads that will never land.
+        final List<TileCacheKey> dropped = uploadBus.discardForPlane(this);
+        pyramid.clearUploadQueued(dropped);
         // Every session has its own tile identity (including timeline snapshots in the same world),
         // so stale nodes, uploadQueued flags, and in-flight compose entries must not survive.
         pyramid.clearAll();
@@ -260,7 +270,6 @@ public final class TileService implements WorldMutationListener {
             epochs.bump(input);
         }
         source.resetIncremental();
-        uploads.clear();
         viewportRegionPrefetch.reset();
         fullscreenViewport = null;
         viewportPins.unpin(DemandRegistry.FULLSCREEN);
@@ -586,7 +595,15 @@ public final class TileService implements WorldMutationListener {
      * baked data those results were composed from.
      */
     public synchronized void invalidateCompositions() {
-        uploads.clear();
+        final List<TileCacheKey> dropped = uploadBus.discardForPlane(this);
+        pyramid.clearUploadQueued(dropped);
+    }
+
+    @Override
+    public void requestTile(final TileCacheKey key) {
+        if (key instanceof TileKey) {
+            requestTile((TileKey) key);
+        }
     }
 
     /** For a tile that's visible but has never been composed (or requested again after being evicted). */
@@ -621,9 +638,43 @@ public final class TileService implements WorldMutationListener {
      * demand refresh - and the prediction plane learns of the eviction of its own keys.
      */
     public void forgetTile(final TileKey key) {
-        pyramid.textureEvicted(key);
-        // The listener takes the prediction pyramid's lock.
-        predictedEvictionListener.accept(key);
+        if (owns(key)) {
+            pyramid.textureEvicted(key);
+        } else {
+            uploadBus.notifyTileEvicted(key);
+        }
+    }
+
+    @Override
+    public void onTileRetained(final TileCacheKey key) {
+        if (owns(key)) {
+            pyramid.uploadLanded((TileKey) key);
+        }
+    }
+
+    @Override
+    public void onTileEvicted(final TileCacheKey key) {
+        if (owns(key)) {
+            pyramid.textureEvicted((TileKey) key);
+        }
+    }
+
+    @Override
+    public void onUploadsDrained(final List<TileUpdate> drained) {
+        for (final TileUpdate update : drained) {
+            final TileCacheKey key = update.key();
+            if (owns(key)) {
+                pyramid.uploadLanded((TileKey) key);
+            }
+        }
+        scheduler.onUploadDrained();
+    }
+
+    @Override
+    public void onUploadDisplaced(final TileCacheKey key) {
+        if (owns(key)) {
+            recomposeEvicted((TileKey) key);
+        }
     }
 
     /**
@@ -635,15 +686,15 @@ public final class TileService implements WorldMutationListener {
      * of the facade's API.
      */
     public void retainTile(final TileKey key) {
-        pyramid.uploadLanded(key);
+        if (owns(key)) {
+            pyramid.uploadLanded(key);
+        } else {
+            uploadBus.notifyTileRetained(key);
+        }
     }
 
-    /** The mailbox's eviction callback: hand the dropped key back to whoever can compose it again. */
+    /** The bus displacement callback: hand the dropped owned key back to this plane's pyramid. */
     private void recomposeEvicted(final TileKey key) {
-        if (PredictedTileKeys.isPredicted(key)) {
-            predictedUploadReloader.accept(key);
-            return;
-        }
         final MapWorld world = mapWorlds.current();
         if (world == null
             || !key.world().equals(world.session().world())
@@ -666,9 +717,11 @@ public final class TileService implements WorldMutationListener {
         uploads.submit(update);
     }
 
-    /** Drops queued uploads matching a cache-plane predicate before that plane is rebuilt. */
-    public void discardUploads(final Predicate<TileKey> predicate) {
-        uploads.discard(predicate);
+    /** Drops queued uploads matching a predicate and clears the matching nodes' upload flags. */
+    public List<TileCacheKey> discardUploads(final Predicate<TileCacheKey> predicate) {
+        final List<TileCacheKey> dropped = uploadBus.discardForPlane(predicate);
+        pyramid.clearUploadQueued(dropped);
+        return dropped;
     }
 
     /** Pending uploads waiting for the render thread to drain them. */
@@ -694,15 +747,7 @@ public final class TileService implements WorldMutationListener {
      * landed keys and that upload room freed; fired outside every monitor.
      */
     public List<TileUpdate> drainUploads(final int max) {
-        final List<TileUpdate> result = uploads.drain(max);
-        for (final TileUpdate update : result) {
-            if (!PredictedTileKeys.isPredicted(update.key())) {
-                pyramid.uploadLanded(update.key());
-            }
-        }
-        scheduler.onUploadDrained();
-        predictedDrainListener.accept(result);
-        return result;
+        return uploadBus.drainUploads(max);
     }
 
     /** Test-support only: number of local-map compositions currently assigned to workers. */

@@ -14,6 +14,7 @@ import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
@@ -32,15 +33,15 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  */
 class TilePyramidTest {
 
-    private static AdmissionPolicy tiered() {
-        return new AdmissionPolicy() {
+    private static AdmissionPolicy<TileKey> tiered() {
+        return new AdmissionPolicy<TileKey>() {
             @Override
-            public int tier(final TileNode node) {
+            public int tier(final TileNode<TileKey> node) {
                 return node.demand;
             }
 
             @Override
-            public int compare(final TileNode a, final TileNode b) {
+            public int compare(final TileNode<TileKey> a, final TileNode<TileKey> b) {
                 int c = Integer.compare(a.key.lod(), b.key.lod());
                 if (c == 0) {
                     c = Integer.compare(a.key.tileX(), b.key.tileX());
@@ -93,9 +94,11 @@ class TilePyramidTest {
         }
 
         /** The production wiring: an evicted key is re-requested on its owning pyramid. */
-        private void onEvicted(final TileKey key) {
+        private void onEvicted(final TileCacheKey key) {
             evictions.incrementAndGet();
-            pyramid.requestTile(key);
+            if (key instanceof TileKey) {
+                pyramid.requestTile((TileKey) key);
+            }
         }
 
         void shutdown() {
@@ -265,7 +268,7 @@ class TilePyramidTest {
             h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(1, 5000));
 
-            final TileNode node = h.pyramid.node(a);
+            final TileNode<TileKey> node = h.pyramid.node(a);
             h.pyramid.markStale(a);
             h.scheduler.queueRefresh(node);
             // A second worker and upload slots are free, but the running compose still owns the node.
@@ -391,7 +394,7 @@ class TilePyramidTest {
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
 
             // Upload lands: the texture is resident and current.
-            final TileNode node = h.pyramid.node(a);
+            final TileNode<TileKey> node = h.pyramid.node(a);
             node.gpu = true;
             node.uploadQueued = false;
             assertTrue(h.pyramid.current(a));
@@ -429,8 +432,8 @@ class TilePyramidTest {
             assertTrue(h.pyramid.current(a));
             assertTrue(h.pyramid.current(b));
 
-            final TileNode nodeA = h.pyramid.node(a);
-            final TileNode nodeB = h.pyramid.node(b);
+            final TileNode<TileKey> nodeA = h.pyramid.node(a);
+            final TileNode<TileKey> nodeB = h.pyramid.node(b);
             nodeA.gpu = true;
             nodeA.uploadQueued = false;
             nodeB.gpu = true;
@@ -468,7 +471,7 @@ class TilePyramidTest {
             assertTrue(h.source.awaitAdmitted(1, 5000));
 
             // The texture is evicted while the incremental composition runs (I1).
-            final TileNode node = h.pyramid.node(a);
+            final TileNode<TileKey> node = h.pyramid.node(a);
             node.gpu = false;
             node.pendingWork = new Object();
             hold.countDown();
@@ -552,7 +555,7 @@ class TilePyramidTest {
             boolean settled = false;
             for (int frame = 0; frame < 100 && !settled; frame++) {
                 for (final TileUpdate update : h.uploads.drain(8)) {
-                    h.pyramid.uploadLanded(update.key());
+                    h.pyramid.uploadLanded(update.world2dKey());
                 }
                 h.scheduler.onUploadDrained();
                 settled = h.uploads.pending() == 0 && h.pyramid.isIdleForTest();
@@ -564,7 +567,7 @@ class TilePyramidTest {
             assertEquals(tiles, h.source.admittedCount());
             assertEquals(0, h.evictions.get());
             for (int x = 0; x < tiles; x++) {
-                final TileNode node = h.pyramid.node(key(0, x, 0));
+                final TileNode<TileKey> node = h.pyramid.node(key(0, x, 0));
                 assertTrue(node.gpu && !node.stale && !node.uploadQueued, "tile " + x + " must land");
             }
         } finally {
@@ -636,7 +639,7 @@ class TilePyramidTest {
             assertTrue(awaitTrue(finished.pyramid::isIdleForTest, 5000));
             assertTrue(finished.pyramid.viewportKeysForTest().contains(a));
 
-            final TileNode node = finished.pyramid.node(a);
+            final TileNode<TileKey> node = finished.pyramid.node(a);
             node.gpu = true;
             node.uploadQueued = false;
             finished.pyramid.clearDemand("c");
@@ -754,7 +757,7 @@ class TilePyramidTest {
             h.pyramid.demandTiles(List.of(a), DemandRegistry.VIEWPORT);
             assertTrue(h.source.awaitAdmitted(1, 5000));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
-            final TileNode node = h.pyramid.node(a);
+            final TileNode<TileKey> node = h.pyramid.node(a);
             node.gpu = true;
             node.uploadQueued = false;
             assertTrue(h.pyramid.current(a));
@@ -781,7 +784,7 @@ class TilePyramidTest {
             h.pyramid.requestTile(a);
             assertTrue(h.source.awaitAdmitted(1, 5000));
             assertTrue(awaitTrue(h.pyramid::isIdleForTest, 5000));
-            final TileNode node = h.pyramid.node(a);
+            final TileNode<TileKey> node = h.pyramid.node(a);
             node.gpu = true;
             node.uploadQueued = false;
 
@@ -883,7 +886,7 @@ class TilePyramidTest {
      * per query callback, whether it ran under the pyramid's monitor - the pin for the
      * "the source is only ever called outside it" contract.
      */
-    private static final class LockObservingSource implements TileSource {
+    private static final class LockObservingSource implements TileSource<TileKey> {
         private final FakeTileSource inner;
         private final TilePyramid pyramid;
         final AtomicInteger cheapForCalls = new AtomicInteger();
@@ -895,7 +898,7 @@ class TilePyramidTest {
         }
 
         @Override
-        public boolean cheapFor(final TileNode node) {
+        public boolean cheapFor(final TileNode<TileKey> node) {
             cheapForCalls.incrementAndGet();
             if (Thread.holdsLock(pyramid)) {
                 cheapForUnderLock = true;
@@ -909,17 +912,17 @@ class TilePyramidTest {
         }
 
         @Override
-        public boolean isCurrent(final TileNode node) {
+        public boolean isCurrent(final TileNode<TileKey> node) {
             return inner.isCurrent(node);
         }
 
         @Override
-        public TileUpdate compose(final TileNode node) {
+        public TileUpdate compose(final TileNode<TileKey> node) {
             return inner.compose(node);
         }
 
         @Override
-        public AdmissionPolicy admission() {
+        public AdmissionPolicy<TileKey> admission() {
             return inner.admission();
         }
     }

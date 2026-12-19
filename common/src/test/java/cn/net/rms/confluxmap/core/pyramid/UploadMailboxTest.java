@@ -9,6 +9,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
@@ -47,7 +48,7 @@ class UploadMailboxTest {
 
     @Test
     void anEvictionIsNotifiedAtOnceOrByTheCallerAfterItsCriticalSection() {
-        final List<TileKey> notified = new ArrayList<>();
+        final List<TileCacheKey> notified = new ArrayList<>();
         final UploadMailbox mailbox = new UploadMailbox(notified::add);
         for (int i = 0; i < UploadMailbox.CAPACITY; i++) {
             mailbox.submit(full(key(10, i)));
@@ -57,7 +58,7 @@ class UploadMailboxTest {
 
         // A caller holding a lock the recompose re-enters splits the two halves.
         notified.clear();
-        final List<TileKey> evicted = mailbox.enqueue(full(key(11, 1)), DemandRegistry.VIEWPORT);
+        final List<TileCacheKey> evicted = mailbox.enqueue(full(key(11, 1)), DemandRegistry.VIEWPORT);
         assertEquals(List.of(key(10, 1)), evicted, "enqueue reports what it dropped");
         assertEquals(UploadMailbox.CAPACITY, mailbox.pending());
         assertTrue(notified.isEmpty(), "enqueue holds the notification back");
@@ -71,7 +72,7 @@ class UploadMailboxTest {
     }
 
     private static List<TileKey> keys(final List<TileUpdate> updates) {
-        return updates.stream().map(TileUpdate::key).toList();
+        return updates.stream().map(TileUpdate::world2dKey).toList();
     }
 
     private static TileKey key(final int tileX, final int tileZ) {
