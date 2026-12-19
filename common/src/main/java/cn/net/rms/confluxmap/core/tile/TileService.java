@@ -256,10 +256,6 @@ public final class TileService implements WorldMutationListener, TilePlane {
     public void onSessionChanged(final SessionGuard.Session session) {
         pyramid.clearDemand(DemandRegistry.FULLSCREEN);
         pyramid.clearDemand(DemandRegistry.MINIMAP);
-        // Drop only this plane's queued uploads from the shared mailbox; other planes' pending
-        // work survives. The dropped nodes must not keep waiting on uploads that will never land.
-        final List<TileCacheKey> dropped = uploadBus.discardForPlane(this);
-        pyramid.clearUploadQueued(dropped);
         // Every session has its own tile identity (including timeline snapshots in the same world),
         // so stale nodes, uploadQueued flags, and in-flight compose entries must not survive.
         pyramid.clearAll();
@@ -269,6 +265,11 @@ public final class TileService implements WorldMutationListener, TilePlane {
         for (final InputEpochs.Input input : InputEpochs.Input.values()) {
             epochs.bump(input);
         }
+        // Drop only this plane's queued uploads from the shared mailbox, after epochs are bumped
+        // and running work abandoned so no in-flight worker can enqueue a stale-session tile
+        // behind this cleanup. Other planes' pending work survives.
+        final List<TileCacheKey> dropped = uploadBus.discardForPlane(this);
+        pyramid.clearUploadQueued(dropped);
         source.resetIncremental();
         viewportRegionPrefetch.reset();
         fullscreenViewport = null;
@@ -719,7 +720,8 @@ public final class TileService implements WorldMutationListener, TilePlane {
 
     /** Drops queued uploads matching a predicate and clears the matching nodes' upload flags. */
     public List<TileCacheKey> discardUploads(final Predicate<TileCacheKey> predicate) {
-        final List<TileCacheKey> dropped = uploadBus.discardForPlane(predicate);
+        final List<TileCacheKey> dropped =
+            uploadBus.discardForPlane(key -> owns(key) && predicate.test(key));
         pyramid.clearUploadQueued(dropped);
         return dropped;
     }

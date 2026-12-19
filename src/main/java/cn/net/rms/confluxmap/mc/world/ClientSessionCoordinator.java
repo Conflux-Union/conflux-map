@@ -3,7 +3,6 @@ package cn.net.rms.confluxmap.mc.world;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
@@ -30,20 +29,18 @@ public final class ClientSessionCoordinator {
     };
 
     public ClientSessionCoordinator(final Consumer<Runnable> renderThreadExecutor) {
-        this.renderThreadExecutor = Objects.requireNonNull(
-            renderThreadExecutor, "renderThreadExecutor"
-        );
+        this.renderThreadExecutor = renderThreadExecutor;
     }
 
     /** Registers a phase-1 action: persist and rotate a world store for the session change. */
     public ClientSessionCoordinator addPersistStep(final Consumer<SessionGuard.Session> step) {
-        persistSteps.add(Objects.requireNonNull(step, "step"));
+        persistSteps.add(step);
         return this;
     }
 
     /** Registers a phase-2 action: reset an in-memory session owner. */
     public ClientSessionCoordinator addResetStep(final Consumer<SessionGuard.Session> step) {
-        resetSteps.add(Objects.requireNonNull(step, "step"));
+        resetSteps.add(step);
         return this;
     }
 
@@ -52,13 +49,13 @@ public final class ClientSessionCoordinator {
      * task per session change; later GPU pools can hook in with a single call.
      */
     public ClientSessionCoordinator addRenderCleanup(final Runnable cleanup) {
-        renderCleanups.add(Objects.requireNonNull(cleanup, "cleanup"));
+        renderCleanups.add(cleanup);
         return this;
     }
 
     /** Binds the phase-4 public API notification (last in every session transition). */
     public void bindExternalApi(final Consumer<SessionGuard.Session> notifier) {
-        this.externalApiNotifier = Objects.requireNonNull(notifier, "notifier");
+        this.externalApiNotifier = notifier;
     }
 
     /** Runs all four phases in order for one session start, end or change. */

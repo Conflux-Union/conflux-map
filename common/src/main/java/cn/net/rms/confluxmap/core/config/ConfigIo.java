@@ -99,17 +99,16 @@ public final class ConfigIo {
     }
 
     /**
-     * Copies every key of {@code source} that {@code target} does not know into
-     * {@code target}; known nested objects are merged recursively.
+     * Copies every top-level key of {@code source} that {@code target} does not know into
+     * {@code target}. Known keys are owned entirely by the current config, so entries deleted
+     * from dynamic maps (such as {@code predictionManualSeeds}) are never resurrected from the
+     * preserved snapshot; unknown future keys, nested objects included, are kept verbatim.
      */
     private static void mergeUnknownFields(final JsonObject source, final JsonObject target) {
         for (final Map.Entry<String, JsonElement> entry : source.entrySet()) {
             final String key = entry.getKey();
-            final JsonElement value = entry.getValue();
             if (!target.has(key)) {
-                target.add(key, value.deepCopy());
-            } else if (target.get(key).isJsonObject() && value.isJsonObject()) {
-                mergeUnknownFields(value.getAsJsonObject(), target.getAsJsonObject(key));
+                target.add(key, entry.getValue().deepCopy());
             }
         }
     }

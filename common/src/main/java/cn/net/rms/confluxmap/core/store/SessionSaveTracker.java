@@ -38,8 +38,10 @@ public final class SessionSaveTracker {
         final long mutation,
         final CompletableFuture<Boolean> future
     ) {
-        lastSaveSeq = mutation;
-        lastSaveFuture = future;
+        if (mutation >= lastSaveSeq) {
+            lastSaveSeq = mutation;
+            lastSaveFuture = future;
+        }
     }
 
     public synchronized void markSaved(final long mutation) {

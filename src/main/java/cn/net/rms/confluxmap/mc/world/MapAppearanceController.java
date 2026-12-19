@@ -8,7 +8,6 @@ import cn.net.rms.confluxmap.nativepredict.GpuBackend;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -59,8 +58,9 @@ public final class MapAppearanceController {
     private final Runnable configSaver;
     private final Runnable resourceReloadRefresh;
     private final Consumer<Runnable> renderThreadExecutor;
-    private final List<Runnable> styleInvalidationListeners = new ArrayList<>();
-    private final List<Runnable> fullTerrainInvalidationListeners = new ArrayList<>();
+    private final List<Runnable> mapColorStyleListeners = new ArrayList<>();
+    private final List<Runnable> voidColumnColorListeners = new ArrayList<>();
+    private final List<Runnable> terrainRecaptureListeners = new ArrayList<>();
 
     /**
      * @param engineConfigurer receives the already-resolved engine backend
@@ -77,36 +77,35 @@ public final class MapAppearanceController {
         final Runnable resourceReloadRefresh,
         final Consumer<Runnable> renderThreadExecutor
     ) {
-        this.config = Objects.requireNonNull(config, "config");
-        this.predictionAllowed = Objects.requireNonNull(predictionAllowed, "predictionAllowed");
-        this.predictionTiles = Objects.requireNonNull(predictionTiles, "predictionTiles");
-        this.terrain = Objects.requireNonNull(terrain, "terrain");
-        this.engineConfigurer = Objects.requireNonNull(engineConfigurer, "engineConfigurer");
-        this.autoBenchmark = Objects.requireNonNull(autoBenchmark, "autoBenchmark");
-        this.configSaver = Objects.requireNonNull(configSaver, "configSaver");
-        this.resourceReloadRefresh = Objects.requireNonNull(
-            resourceReloadRefresh, "resourceReloadRefresh"
-        );
-        this.renderThreadExecutor = Objects.requireNonNull(
-            renderThreadExecutor, "renderThreadExecutor"
-        );
+        this.config = config;
+        this.predictionAllowed = predictionAllowed;
+        this.predictionTiles = predictionTiles;
+        this.terrain = terrain;
+        this.engineConfigurer = engineConfigurer;
+        this.autoBenchmark = autoBenchmark;
+        this.configSaver = configSaver;
+        this.resourceReloadRefresh = resourceReloadRefresh;
+        this.renderThreadExecutor = renderThreadExecutor;
     }
 
-    /**
-     * Registers a listener invalidated when a map style setting changes the rendered tile
-     * appearance (map colour style, void-column colour or Nether ceiling bedrock thickness).
-     */
-    public MapAppearanceController addStyleInvalidationListener(final Runnable listener) {
-        styleInvalidationListeners.add(Objects.requireNonNull(listener, "listener"));
+    /** Registers a listener notified only when the map colour style changes. */
+    public MapAppearanceController addMapColorStyleListener(final Runnable listener) {
+        mapColorStyleListeners.add(listener);
+        return this;
+    }
+
+    /** Registers a listener notified only when the void-column colour changes. */
+    public MapAppearanceController addVoidColumnColorListener(final Runnable listener) {
+        voidColumnColorListeners.add(listener);
         return this;
     }
 
     /**
-     * Registers a listener additionally notified when the captured terrain compositions are
-     * dropped and must be rebuilt from scratch (Nether ceiling bedrock thickness toggle).
+     * Registers a listener notified only when the Nether ceiling bedrock thickness toggle drops
+     * the captured terrain and must re-capture the current view.
      */
-    public MapAppearanceController addFullTerrainInvalidationListener(final Runnable listener) {
-        fullTerrainInvalidationListeners.add(Objects.requireNonNull(listener, "listener"));
+    public MapAppearanceController addTerrainRecaptureListener(final Runnable listener) {
+        terrainRecaptureListeners.add(listener);
         return this;
     }
 
@@ -159,10 +158,9 @@ public final class MapAppearanceController {
      * benchmark if this process has not run it yet.
      */
     public void setPredictionBackend(final PredictionBackend backend, final boolean save) {
-        final PredictionBackend next = Objects.requireNonNull(backend, "backend");
-        config.predictionBackend = next;
-        engineConfigurer.accept(GpuBackend.resolved(next));
-        if (next == PredictionBackend.AUTO) {
+        config.predictionBackend = backend;
+        engineConfigurer.accept(GpuBackend.resolved(backend));
+        if (backend == PredictionBackend.AUTO) {
             autoBenchmark.run();
         }
         if (save) {
@@ -175,12 +173,11 @@ public final class MapAppearanceController {
      * epochs, resident textures stay until each tile's recomposed replacement uploads.
      */
     public void setMapColorStyle(final MapColorStyle style, final boolean save) {
-        final MapColorStyle next = Objects.requireNonNull(style, "style");
-        config.mapColorStyle = next;
-        predictionTiles.setMapColorStyle(next);
+        config.mapColorStyle = style;
+        predictionTiles.setMapColorStyle(style);
         terrain.reloadMapColorStyle();
-        notifyAll(styleInvalidationListeners);
-        ConfluxMapMod.LOGGER.info("Map color style changed to {}", next);
+        notifyAll(mapColorStyleListeners);
+        ConfluxMapMod.LOGGER.info("Map color style changed to {}", style);
         if (save) {
             configSaver.run();
         }
@@ -192,12 +189,11 @@ public final class MapAppearanceController {
      * recomposed replacement uploads.
      */
     public void setVoidColumnColor(final ConfluxConfig.VoidColumnColor color, final boolean save) {
-        final ConfluxConfig.VoidColumnColor next = Objects.requireNonNull(color, "color");
-        config.voidColumnColor = next;
-        predictionTiles.setVoidColumnColor(next);
+        config.voidColumnColor = color;
+        predictionTiles.setVoidColumnColor(color);
         terrain.reloadVoidColumnColor();
-        notifyAll(styleInvalidationListeners);
-        ConfluxMapMod.LOGGER.info("Void column color changed to {}", next);
+        notifyAll(voidColumnColorListeners);
+        ConfluxMapMod.LOGGER.info("Void column color changed to {}", color);
         if (save) {
             configSaver.run();
         }
@@ -214,8 +210,7 @@ public final class MapAppearanceController {
         terrain.invalidateCompositions();
         renderThreadExecutor.accept(terrain::releaseTextures);
         terrain.recaptureCurrentView();
-        notifyAll(styleInvalidationListeners);
-        notifyAll(fullTerrainInvalidationListeners);
+        notifyAll(terrainRecaptureListeners);
         ConfluxMapMod.LOGGER.info(
             "Nether ceiling bedrock thickness shading toggled to {}", enabled
         );
@@ -226,9 +221,8 @@ public final class MapAppearanceController {
 
     /** Applies a map quality tier to the config and the prediction plane's cache limits. */
     public void setMapQuality(final ConfluxConfig.MapQuality quality, final boolean save) {
-        final ConfluxConfig.MapQuality next = Objects.requireNonNull(quality, "quality");
-        config.mapQuality = next;
-        predictionTiles.setMapQuality(next);
+        config.mapQuality = quality;
+        predictionTiles.setMapQuality(quality);
         if (save) {
             configSaver.run();
         }

@@ -2,10 +2,12 @@ package cn.net.rms.confluxmap.core.cache;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.logging.log4j.Logger;
 
@@ -86,6 +88,9 @@ public final class RegionFileWriter {
             final Path tmp = tempFileFor(target);
             try {
                 Files.copy(source, tmp, StandardCopyOption.REPLACE_EXISTING);
+                try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
+                    channel.force(true);
+                }
                 move(tmp, target);
             } finally {
                 Files.deleteIfExists(tmp);

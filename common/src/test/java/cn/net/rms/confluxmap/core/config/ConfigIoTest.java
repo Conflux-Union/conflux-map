@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.model.DimensionId;
+import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.predict.StructureIndex;
 import cn.net.rms.confluxmap.core.survey.SurveyReminderSchedule;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
@@ -722,6 +723,42 @@ class ConfigIoTest {
         assertEquals(160, savedAgain.get("minimapSize").getAsInt());
         assertTrue(savedAgain.get("obliqueShowShadows").getAsBoolean());
         assertEquals(1, savedAgain.getAsJsonObject("_futureBlock").get("a").getAsInt());
+    }
+
+    @Test
+    void newerSchemaSavePreservesUnknownNestedKeysButNeverResurrectsDeletedMapEntries(
+        @TempDir final Path tmp
+    ) throws IOException {
+        final Path file = tmp.resolve("config.json");
+        final ConfigIo io = new ConfigIo(file, LOGGER);
+        final int futureSchema = ConfluxConfig.SCHEMA_VERSION + 2;
+        final WorldIdentity world = WorldIdentity.multiplayer("play.example.net", "survival");
+        final String futureJson = "{\"schemaVersion\":" + futureSchema
+            + ",\"minimapSize\":100"
+            + ",\"_futureBlock\":{\"a\":1,\"nested\":{\"b\":\"c\"}}"
+            + ",\"predictionManualSeeds\":{\"servers\":{\"play.example.net\":{\"survival\":"
+            + "{\"seedInput\":\"Conflux Map\",\"seed\":474293735,\"worldgenVersion\":\"1.21.1\"}}}}}";
+        Files.writeString(file, futureJson, StandardCharsets.UTF_8);
+
+        final ConfluxConfig loaded = io.load();
+        assertTrue(loaded.predictionManualSeeds.get(world).isPresent());
+        assertTrue(loaded.predictionManualSeeds.clear(world));
+        io.save(loaded);
+
+        final JsonObject saved = JsonParser.parseString(
+            Files.readString(file, StandardCharsets.UTF_8)
+        ).getAsJsonObject();
+        assertEquals(futureSchema, saved.get("schemaVersion").getAsInt());
+        final JsonObject futureBlock = saved.getAsJsonObject("_futureBlock");
+        assertEquals(1, futureBlock.get("a").getAsInt());
+        assertEquals("c", futureBlock.getAsJsonObject("nested").get("b").getAsString());
+        final JsonObject seedRoot = saved.getAsJsonObject("predictionManualSeeds");
+        final JsonObject servers = seedRoot == null ? null : seedRoot.getAsJsonObject("servers");
+        assertTrue(
+            servers == null || servers.isEmpty(),
+            "a deleted dynamic-map entry must not be resurrected from the preserved snapshot"
+        );
+        assertTrue(loaded.predictionManualSeeds.get(world).isEmpty());
     }
 
     @Test

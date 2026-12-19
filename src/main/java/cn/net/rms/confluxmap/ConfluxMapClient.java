@@ -501,10 +501,12 @@ public final class ConfluxMapClient implements ClientModInitializer {
             daylightModel,
             predictionTileService
         );
-        appearance.addStyleInvalidationListener(() -> {
-            fullscreenMapBrowseService.tiles().reloadMapColorStyle();
-            fullscreenMapBrowseService.tiles().reloadVoidColumnColor();
-        });
+        appearance.addMapColorStyleListener(
+            () -> fullscreenMapBrowseService.tiles().reloadMapColorStyle()
+        );
+        appearance.addVoidColumnColorListener(
+            () -> fullscreenMapBrowseService.tiles().reloadVoidColumnColor()
+        );
         manualSeedService = new ManualSeedService(
             config,
             configIo,

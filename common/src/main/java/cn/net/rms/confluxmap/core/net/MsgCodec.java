@@ -3,7 +3,6 @@ package cn.net.rms.confluxmap.core.net;
 import cn.net.rms.confluxmap.core.predict.FlatBaseline;
 import cn.net.rms.confluxmap.core.predict.QuadrantLayout;
 import cn.net.rms.confluxmap.core.predict.WorldPreset;
-import cn.net.rms.confluxmap.server.ProgressivePolicy;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -860,7 +859,7 @@ public final class MsgCodec {
             final int tileX = in.readInt();
             final int tileZ = in.readInt();
             final long sinceRevision = in.readLong();
-            if (lod >= ProgressivePolicy.MIN_LOD) {
+            if (lod >= 1) {
                 WireIo.validateTileRegionRange(lod, tileX, tileZ);
             }
             tiles.add(new MapViewReqC2S.TileReq(tileX, tileZ, sinceRevision));
