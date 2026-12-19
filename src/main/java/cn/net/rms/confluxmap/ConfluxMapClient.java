@@ -536,11 +536,14 @@ public final class ConfluxMapClient implements ClientModInitializer {
             daylightModel,
             predictionTileService
         );
-        appearance.addStyleInvalidationListener(() -> {
-            fullscreenMapBrowseService.tiles().reloadMapColorStyle();
-            fullscreenMapBrowseService.tiles().reloadVoidColumnColor();
-        });
-        appearance.addStyleInvalidationListener(obliqueTileService::invalidateAllBaseTiles);
+        appearance.addMapColorStyleListener(
+            () -> fullscreenMapBrowseService.tiles().reloadMapColorStyle()
+        );
+        appearance.addMapColorStyleListener(obliqueTileService::invalidateAllBaseTiles);
+        appearance.addVoidColumnColorListener(
+            () -> fullscreenMapBrowseService.tiles().reloadVoidColumnColor()
+        );
+        appearance.addVoidColumnColorListener(obliqueTileService::invalidateAllBaseTiles);
         manualSeedService = new ManualSeedService(
             config,
             configIo,

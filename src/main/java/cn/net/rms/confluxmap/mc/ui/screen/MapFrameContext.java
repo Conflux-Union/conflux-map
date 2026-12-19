@@ -5,7 +5,6 @@ import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.oblique.ObliqueProjection;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import java.util.Objects;
 
 /**
  * Immutable snapshot of everything one rendered map frame needs: viewport geometry, projection,
@@ -43,11 +42,6 @@ record MapFrameContext(
     }
 
     MapFrameContext {
-        Objects.requireNonNull(projection, "projection");
-        Objects.requireNonNull(viewSession, "viewSession");
-        Objects.requireNonNull(viewLayer, "viewLayer");
-        Objects.requireNonNull(displayMode, "displayMode");
-        Objects.requireNonNull(targetAccess, "targetAccess");
         if (viewportWidth < 0 || viewportHeight < 0) {
             throw new IllegalArgumentException("viewport must be non-negative");
         }

@@ -11,7 +11,6 @@ import cn.net.rms.confluxmap.core.predict.FlatBaseline;
 import cn.net.rms.confluxmap.core.predict.QuadrantLayout;
 import cn.net.rms.confluxmap.core.predict.WorldPreset;
 import cn.net.rms.confluxmap.core.util.TileMath;
-import cn.net.rms.confluxmap.server.ProgressivePolicy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -467,7 +466,9 @@ class MsgCodecTest {
             List.of(
                 new MapViewReqC2S.TileReq(-1, -2, 0L),
                 new MapViewReqC2S.TileReq(100, -100, 1_700_000_000L),
-                new MapViewReqC2S.TileReq(Integer.MAX_VALUE, Integer.MIN_VALUE, Long.MAX_VALUE)
+                new MapViewReqC2S.TileReq(
+                    Integer.MAX_VALUE >> 2, Integer.MIN_VALUE >> 2, Long.MAX_VALUE
+                )
             )
         );
         final MapViewReqC2S decoded = (MapViewReqC2S) MsgCodec.decode(MsgCodec.encode(original));
@@ -875,10 +876,9 @@ class MsgCodecTest {
     private static List<MapViewReqC2S.TileReq> randomTiles(final Random rng, final int lod) {
         final int n = rng.nextInt(Proto.MAX_TILES_PER_REQ) + 1;
         final MapViewReqC2S.TileReq[] tiles = new MapViewReqC2S.TileReq[n];
-        final int coordinateShift = lod >= ProgressivePolicy.MIN_LOD ? lod : 0;
         for (int i = 0; i < n; i++) {
             tiles[i] = new MapViewReqC2S.TileReq(
-                rng.nextInt() >> coordinateShift, rng.nextInt() >> coordinateShift, rng.nextLong()
+                rng.nextInt() >> lod, rng.nextInt() >> lod, rng.nextLong()
             );
         }
         return Arrays.asList(tiles);

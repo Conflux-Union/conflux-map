@@ -209,6 +209,30 @@ class RegionCacheAwaitRecursionTest {
         }
     }
 
+    @Test
+    void cancellingOneSequentialAwaitDoesNotCancelRegionLoadSharedWithAnotherCaller() throws Exception {
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final List<Runnable> queued = new CopyOnWriteArrayList<>();
+            final RegionDiskCache cache = newCache(executors, queued);
+            final CompletableFuture<Void> sequential =
+                cache.awaitRegionsLoaded(MapLayer.Type.SURFACE, 0, 0, 4);
+            final CompletableFuture<Void> shared =
+                cache.awaitRegionLoaded(MapLayer.Type.SURFACE, 0, 0);
+            assertEquals(1, queued.size());
+            assertTrue(sequential.cancel(true));
+            queued.remove(0).run();
+
+            assertEquals(null, shared.get(5, TimeUnit.SECONDS));
+            assertFalse(shared.isCancelled(), "one caller's cancel must not poison a shared load handle");
+            final CompletableFuture<Void> later =
+                cache.awaitRegionLoaded(MapLayer.Type.SURFACE, 0, 0);
+            assertEquals(null, later.get(5, TimeUnit.SECONDS));
+        } finally {
+            executors.shutdown(1_000L);
+        }
+    }
+
     private RegionDiskCache newCache(final MapExecutors executors, final List<Runnable> queued) {
         return newCache(executors, (Executor) queued::add);
     }

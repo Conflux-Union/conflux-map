@@ -34,8 +34,9 @@ class MapAppearanceControllerTest {
     private int saves;
     private int resourceReloads;
     private int autoBenchmarks;
-    private int styleInvalidations;
-    private int fullTerrainInvalidations;
+    private int mapColorStyleInvalidations;
+    private int voidColumnColorInvalidations;
+    private int terrainRecaptureInvalidations;
     private boolean obliqueShadowsEnabled = true;
     private boolean obliqueTerrainDiffEnabled;
     private int obliqueBaseInvalidations;
@@ -152,13 +153,17 @@ class MapAppearanceControllerTest {
                 task.run();
             }
         );
-        controller.addStyleInvalidationListener(() -> {
-            styleInvalidations++;
-            events.add("plane:style-invalidated");
+        controller.addMapColorStyleListener(() -> {
+            mapColorStyleInvalidations++;
+            events.add("plane:map-color-style-invalidated");
         });
-        controller.addFullTerrainInvalidationListener(() -> {
-            fullTerrainInvalidations++;
-            events.add("plane:full-terrain-invalidated");
+        controller.addVoidColumnColorListener(() -> {
+            voidColumnColorInvalidations++;
+            events.add("plane:void-column-color-invalidated");
+        });
+        controller.addTerrainRecaptureListener(() -> {
+            terrainRecaptureInvalidations++;
+            events.add("plane:terrain-recapture-requested");
         });
     }
 
@@ -242,7 +247,7 @@ class MapAppearanceControllerTest {
     }
 
     @Test
-    void settingsPageStyleChangeRefreshesBothPlanesAndNotifiesStyleListenersOnly() {
+    void settingsPageStyleChangeRefreshesBothPlanesAndNotifiesMapColorStyleListenersOnly() {
         controller.setMapColorStyle(MapColorStyle.XAERO, false);
 
         assertEquals(MapColorStyle.XAERO, config.mapColorStyle);
@@ -250,35 +255,37 @@ class MapAppearanceControllerTest {
         assertEquals(1, terrainColorReloads);
         assertEquals(0, compositionInvalidations);
         assertEquals(0, recaptures);
-        assertEquals(1, styleInvalidations);
-        assertEquals(0, fullTerrainInvalidations);
+        assertEquals(1, mapColorStyleInvalidations);
+        assertEquals(0, voidColumnColorInvalidations);
+        assertEquals(0, terrainRecaptureInvalidations);
         assertEquals(0, saves);
         assertEquals(
             List.of(
                 "prediction:color-style:XAERO",
                 "terrain:color-style",
-                "plane:style-invalidated"
+                "plane:map-color-style-invalidated"
             ),
             events
         );
     }
 
     @Test
-    void voidColumnColorChangeRestylesBothPlanesAndNotifiesStyleListeners() {
+    void voidColumnColorChangeRestylesBothPlanesAndNotifiesVoidColumnColorListenersOnly() {
         controller.setVoidColumnColor(ConfluxConfig.VoidColumnColor.OFF, true);
 
         assertEquals(ConfluxConfig.VoidColumnColor.OFF, config.voidColumnColor);
         assertEquals(List.of(ConfluxConfig.VoidColumnColor.OFF), predictionVoidUpdates);
         assertEquals(1, terrainVoidReloads);
         assertEquals(0, compositionInvalidations);
-        assertEquals(1, styleInvalidations);
-        assertEquals(0, fullTerrainInvalidations);
+        assertEquals(0, mapColorStyleInvalidations);
+        assertEquals(1, voidColumnColorInvalidations);
+        assertEquals(0, terrainRecaptureInvalidations);
         assertEquals(1, saves);
         assertEquals(
             List.of(
                 "prediction:void-color:OFF",
                 "terrain:void-color",
-                "plane:style-invalidated",
+                "plane:void-column-color-invalidated",
                 "save"
             ),
             events
@@ -286,7 +293,7 @@ class MapAppearanceControllerTest {
     }
 
     @Test
-    void bedrockThicknessToggleInvalidatesOnlyCapturedTerrainAndNotifiesEveryPlaneListener() {
+    void bedrockThicknessToggleInvalidatesOnlyCapturedTerrainAndNotifiesRecaptureListenersOnly() {
         controller.setNetherCeilingBedrockThickness(false, false);
 
         assertFalse(config.showNetherCeilingBedrockThickness);
@@ -298,8 +305,9 @@ class MapAppearanceControllerTest {
         assertEquals(1, compositionInvalidations);
         assertEquals(1, textureReleases);
         assertEquals(1, recaptures);
-        assertEquals(1, styleInvalidations);
-        assertEquals(1, fullTerrainInvalidations);
+        assertEquals(0, mapColorStyleInvalidations);
+        assertEquals(0, voidColumnColorInvalidations);
+        assertEquals(1, terrainRecaptureInvalidations);
         assertEquals(0, saves);
         assertEquals(
             List.of(
@@ -307,8 +315,7 @@ class MapAppearanceControllerTest {
                 "render-thread:post",
                 "terrain:release-textures",
                 "terrain:recapture",
-                "plane:style-invalidated",
-                "plane:full-terrain-invalidated"
+                "plane:terrain-recapture-requested"
             ),
             events
         );

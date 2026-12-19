@@ -100,6 +100,10 @@ public final class RegionDiskCache implements RegionLoadAccess {
     private record WaiterBridge(CompletableFuture<Void> load, CompletableFuture<Void> waiter) {
     }
 
+    /** One accepted disk read carrying the exact completion handle created when it was queued. */
+    private record QueuedLoad(RegionSlot slot, CompletableFuture<Void> completion) {
+    }
+
     /** Opens an existing region file for the pre-write merge; overridable in tests to inject IO failures. */
     @FunctionalInterface
     interface RegionInputOpener {
@@ -135,7 +139,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
     /** Bounds queued disk reads when a wide coarse viewport covers hundreds of LOD-0 regions. */
     private final AtomicInteger pendingRegionLoads = new AtomicInteger();
     /** Guarded by {@code this}: accepted reads waiting for the single IO drain. */
-    private final ArrayDeque<RegionSlot> queuedRegionLoads = new ArrayDeque<>();
+    private final ArrayDeque<QueuedLoad> queuedRegionLoads = new ArrayDeque<>();
     /** Guarded by {@code this}: whether one IO runnable owns the queue. */
     private boolean regionLoadDrainScheduled;
     /** Last {@link RegionColumns#version()} known to match disk, per (layer, region). */
@@ -372,9 +376,10 @@ public final class RegionDiskCache implements RegionLoadAccess {
             return new ScheduleResult(null, true);
         }
         final CompletableFuture<Void> completion = new CompletableFuture<>();
+        final QueuedLoad queuedLoad = new QueuedLoad(slot, completion);
         regionLoadCompletions.put(slot, completion);
         pendingRegionLoads.incrementAndGet();
-        queuedRegionLoads.addLast(slot);
+        queuedRegionLoads.addLast(queuedLoad);
         if (regionLoadDrainScheduled) {
             return ScheduleResult.scheduled(completion);
         }
@@ -384,9 +389,9 @@ public final class RegionDiskCache implements RegionLoadAccess {
             return ScheduleResult.scheduled(completion);
         } catch (final RejectedExecutionException e) {
             regionLoadDrainScheduled = false;
-            queuedRegionLoads.removeLastOccurrence(slot);
+            queuedRegionLoads.removeLastOccurrence(queuedLoad);
             pendingRegionLoads.decrementAndGet();
-            regionLoadCompletions.remove(slot);
+            regionLoadCompletions.remove(slot, completion);
             completion.completeExceptionally(e);
             return new ScheduleResult(null, false);
         }
@@ -416,49 +421,102 @@ public final class RegionDiskCache implements RegionLoadAccess {
     }
 
     private void drainRegionLoads() {
-        while (true) {
-            final List<RegionSlot> batch;
-            synchronized (this) {
-                if (queuedRegionLoads.isEmpty()) {
-                    regionLoadDrainScheduled = false;
-                    return;
-                }
-                batch = new ArrayList<>(queuedRegionLoads);
-                queuedRegionLoads.clear();
-            }
-            final Map<MapLayer.Type, List<RegionCoord>> merged =
-                new EnumMap<>(MapLayer.Type.class);
-            final Map<RegionSlot, RuntimeException> failures = new java.util.HashMap<>();
-            int unflushed = 0;
-            for (final RegionSlot slot : batch) {
-                try {
-                    if (loadRegion(slot.layer, slot.regionX, slot.regionZ)) {
-                        merged.computeIfAbsent(slot.layer, ignored -> new ArrayList<>())
-                            .add(new RegionCoord(slot.regionX, slot.regionZ));
+        List<QueuedLoad> batch = List.of();
+        int processed = 0;
+        boolean drained = false;
+        try {
+            while (true) {
+                synchronized (this) {
+                    if (queuedRegionLoads.isEmpty()) {
+                        regionLoadDrainScheduled = false;
+                        drained = true;
+                        return;
                     }
-                } catch (final RuntimeException e) {
-                    failures.put(slot, e);
+                    batch = new ArrayList<>(queuedRegionLoads);
+                    queuedRegionLoads.clear();
+                    processed = 0;
                 }
-                final CompletableFuture<Void> completion = regionLoadCompletions.get(slot);
-                final RuntimeException failure = failures.get(slot);
-                if (failure == null) {
-                    completion.complete(null);
-                } else {
-                    completion.completeExceptionally(failure);
+                final Map<MapLayer.Type, List<RegionCoord>> merged =
+                    new EnumMap<>(MapLayer.Type.class);
+                int unflushed = 0;
+                for (final QueuedLoad queued : batch) {
+                    final RegionSlot slot = queued.slot();
+                    final CompletableFuture<Void> completion = queued.completion();
+                    RuntimeException failure = null;
+                    try {
+                        if (loadRegion(slot.layer(), slot.regionX(), slot.regionZ())) {
+                            merged.computeIfAbsent(slot.layer(), ignored -> new ArrayList<>())
+                                .add(new RegionCoord(slot.regionX(), slot.regionZ()));
+                        }
+                    } catch (final RuntimeException e) {
+                        failure = e;
+                    }
+                    processed++;
+                    if (failure == null) {
+                        completion.complete(null);
+                    } else {
+                        completion.completeExceptionally(failure);
+                    }
+                    if (completion.isCancelled()) {
+                        // A caller cancelled a directly-requested handle; drop it so later awaits
+                        // for this region can load afresh.
+                        regionLoadCompletions.remove(slot, completion);
+                    }
+                    pendingRegionLoads.decrementAndGet();
+                    pumpRegionLoadWaiters();
+                    if (++unflushed >= INVALIDATE_FLUSH_REGIONS) {
+                        flushStoredRegions(merged);
+                        unflushed = 0;
+                    }
                 }
-                if (completion.isCancelled()) {
-                    // Callers such as awaitRegionsLoaded cancel their active step on abort; drop the
-                    // cancelled handle so later awaits for this region can load afresh.
-                    regionLoadCompletions.remove(slot, completion);
-                }
-                pendingRegionLoads.decrementAndGet();
-                pumpRegionLoadWaiters();
-                if (++unflushed >= INVALIDATE_FLUSH_REGIONS) {
-                    flushStoredRegions(merged);
-                    unflushed = 0;
+                flushStoredRegions(merged);
+            }
+        } finally {
+            if (!drained) {
+                recoverDrainAfterFailure(batch, processed);
+            }
+        }
+    }
+
+    /**
+     * Re-arms the queue after an unexpected exit from {@link #drainRegionLoads} so one failure can
+     * never stall disk loading for the rest of the session.
+     */
+    private void recoverDrainAfterFailure(final List<QueuedLoad> batch, final int processed) {
+        final List<QueuedLoad> abandoned = new ArrayList<>();
+        final RejectedExecutionException rejection;
+        synchronized (this) {
+            for (int i = batch.size() - 1; i >= processed; i--) {
+                queuedRegionLoads.addFirst(batch.get(i));
+            }
+            regionLoadDrainScheduled = false;
+            rejection = requeueDrainLocked();
+            if (rejection != null) {
+                abandoned.addAll(queuedRegionLoads);
+                queuedRegionLoads.clear();
+                for (final QueuedLoad queued : abandoned) {
+                    pendingRegionLoads.decrementAndGet();
+                    regionLoadCompletions.remove(queued.slot(), queued.completion());
                 }
             }
-            flushStoredRegions(merged);
+        }
+        for (final QueuedLoad queued : abandoned) {
+            queued.completion().completeExceptionally(rejection);
+        }
+    }
+
+    /** Caller holds this cache's monitor; returns the rejection if the executor refused a drain. */
+    private RejectedExecutionException requeueDrainLocked() {
+        if (queuedRegionLoads.isEmpty()) {
+            return null;
+        }
+        regionLoadDrainScheduled = true;
+        try {
+            io.execute(this::drainRegionLoads);
+            return null;
+        } catch (final RejectedExecutionException e) {
+            regionLoadDrainScheduled = false;
+            return e;
         }
     }
 
@@ -606,11 +664,8 @@ public final class RegionDiskCache implements RegionLoadAccess {
                 awaitRegionLoaded(layerType, regionX, regionZ);
             if (!step.isDone()) {
                 final int nextIndex = index + 1;
-                result.whenComplete((ignored, error) -> {
-                    if (result.isCancelled()) {
-                        step.cancel(true);
-                    }
-                });
+                // Cancelling result only stops advancing; step may be a handle shared with other
+                // concurrent awaiters, so it must never be cancelled on this caller's behalf.
                 step.whenComplete((ignored, error) -> {
                     if (result.isDone()) {
                         return;
@@ -867,7 +922,10 @@ public final class RegionDiskCache implements RegionLoadAccess {
             final List<RegionSlot> failed = new ArrayList<>(regionLoadFailures);
             regionLoadFailures.removeAll(failed);
             for (final RegionSlot slot : failed) {
-                regionLoadCompletions.remove(slot);
+                final CompletableFuture<Void> completion = regionLoadCompletions.get(slot);
+                if (completion != null && completion.isDone()) {
+                    regionLoadCompletions.remove(slot, completion);
+                }
             }
         }
         final MapWorld world = mapWorlds.ifCurrent(token);
