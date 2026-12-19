@@ -2,7 +2,6 @@ package cn.net.rms.confluxmap.mc.oblique;
 
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.MapLayer;
-import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.model.TileGridSpec;
 import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
 import cn.net.rms.confluxmap.core.oblique.DaylightAtmosphere;
@@ -22,9 +21,7 @@ import cn.net.rms.confluxmap.mc.render.TextureBinds;
 import cn.net.rms.confluxmap.mc.render.TileTextureManager;
 import cn.net.rms.confluxmap.mc.snapshot.McChunkShellExtractor;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.client.world.ClientWorld;
@@ -162,7 +159,7 @@ public final class CpuObliqueBackend {
             shadowPool.beginFrame();
         }
 
-        final FramePlanner.TextureLookup<ObliqueTileKey> lookup = lookupFor(textures);
+        final FramePlanner.TextureLookup<ObliqueTileKey> lookup = textures.lookupView();
         // Plan frame with seamless ancestor/descendant stand-in stitching
         final FramePlanner<ObliqueTileKey> planner = updateViewport ? mainPlanner : backdropPlanner;
         final FramePlanner.FramePlan<ObliqueTileKey> plan = planner.plan(
@@ -258,46 +255,6 @@ public final class CpuObliqueBackend {
             this.lastStats = stats;
         }
         return stats;
-    }
-
-    /**
-     * Snapshots the resident 2.5D texture keys once per frame into a {@link FramePlanner}
-     * lookup. 2.5D base tiles upload as full-tile updates, so a resident key is always complete.
-     */
-    private static FramePlanner.TextureLookup<ObliqueTileKey> lookupFor(
-        final TileTextureManager textures
-    ) {
-        final Set<ObliqueTileKey> residents = new HashSet<>();
-        final Set<ObliqueTileKey> ancestors = new HashSet<>();
-        final int maxLod = TileGridSpec.OBLIQUE_25D.maxLod();
-        for (final TileCacheKey key : textures.residentAllTexturesForTest()) {
-            if (!(key instanceof ObliqueTileKey)) {
-                continue;
-            }
-            final ObliqueTileKey oblique = (ObliqueTileKey) key;
-            residents.add(oblique);
-            ObliqueTileKey ancestor = oblique;
-            while (ancestor.lod() < maxLod) {
-                ancestor = ancestor.parentKey();
-                ancestors.add(ancestor);
-            }
-        }
-        return new FramePlanner.TextureLookup<>() {
-            @Override
-            public boolean resident(final ObliqueTileKey key) {
-                return residents.contains(key);
-            }
-
-            @Override
-            public boolean complete(final ObliqueTileKey key) {
-                return residents.contains(key);
-            }
-
-            @Override
-            public boolean hasResidentDescendants(final ObliqueTileKey key) {
-                return ancestors.contains(key);
-            }
-        };
     }
 
     private static void addIfNotResident(

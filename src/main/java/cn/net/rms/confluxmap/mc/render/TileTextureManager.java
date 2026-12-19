@@ -562,12 +562,22 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
     /** Read-only: whether {@code key} has a GPU texture, without touching the LRU order. */
     @Override
     public boolean resident(final TileKey key) {
+        return isResident(key);
+    }
+
+    /** Plane-agnostic residency probe for any {@link TileCacheKey} (2D or 2.5D). */
+    public boolean isResident(final TileCacheKey key) {
         return textures.containsKey(key);
     }
 
     /** Whether any finer tile beneath {@code key} currently has a resident GPU texture. */
     @Override
     public boolean hasResidentDescendants(final TileKey key) {
+        return hasResidentDescendantsFor(key);
+    }
+
+    /** Plane-agnostic descendant residency probe for any {@link TileCacheKey}. */
+    public boolean hasResidentDescendantsFor(final TileCacheKey key) {
         return residentHierarchy.hasResidentDescendants(key);
     }
 
@@ -578,8 +588,33 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
      */
     @Override
     public boolean complete(final TileKey key) {
+        return isComplete(key);
+    }
+
+    /** Plane-agnostic completeness probe for any {@link TileCacheKey}. */
+    public boolean isComplete(final TileCacheKey key) {
         final TileTexture entry = textures.peek(key);
         return entry != null && entry.coverage.isComplete();
+    }
+
+    /** Zero-allocation {@link FramePlanner.TextureLookup} view for any {@link TileCacheKey} plane. */
+    public <K extends TileCacheKey> FramePlanner.TextureLookup<K> lookupView() {
+        return new FramePlanner.TextureLookup<>() {
+            @Override
+            public boolean resident(final K key) {
+                return isResident(key);
+            }
+
+            @Override
+            public boolean complete(final K key) {
+                return isComplete(key);
+            }
+
+            @Override
+            public boolean hasResidentDescendants(final K key) {
+                return hasResidentDescendantsFor(key);
+            }
+        };
     }
 
     /**
