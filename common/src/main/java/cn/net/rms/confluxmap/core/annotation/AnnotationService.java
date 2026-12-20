@@ -21,6 +21,7 @@ public final class AnnotationService {
 
     private volatile AnnotationStore current;
     private volatile SessionSaveTracker activeSession;
+    private volatile Path currentFile;
 
     public AnnotationService(final Path baseDir, final MapExecutors executors, final Logger logger) {
         this.baseDir = baseDir;
@@ -36,19 +37,22 @@ public final class AnnotationService {
             return;
         }
         if (current != null) {
-            flushOutgoing(current, activeSession);
+            flushOutgoing(current, currentFile, activeSession);
         }
         if (newWorld == null) {
             current = null;
             activeSession = null;
+            currentFile = null;
             return;
         }
-        final AnnotationStore.State loaded = AnnotationIo.load(fileFor(newWorld), logger);
+        final Path resolvedFile = WorldStorageMigration.file(baseDir, newWorld, ".json", logger);
+        final AnnotationStore.State loaded = AnnotationIo.load(resolvedFile, logger);
         final AnnotationStore store = new AnnotationStore(newWorld, loaded);
         final SessionSaveTracker newSession = new SessionSaveTracker(newWorld);
-        store.addListener(state -> saveAsync(newWorld, state, newSession));
+        store.addListener(state -> saveAsync(newWorld, resolvedFile, state, newSession));
         current = store;
         activeSession = newSession;
+        currentFile = resolvedFile;
     }
 
     public AnnotationStore current() {
@@ -73,7 +77,8 @@ public final class AnnotationService {
     public CompletableFuture<Boolean> flushAsync() {
         final AnnotationStore store = current;
         final SessionSaveTracker active = activeSession;
-        if (store == null || active == null || !active.hasUnsavedChanges()) {
+        final Path file = currentFile;
+        if (store == null || active == null || file == null || !active.hasUnsavedChanges()) {
             return CompletableFuture.completedFuture(true);
         }
         final CompletableFuture<Boolean> pending = active.pendingFlush();
@@ -85,11 +90,12 @@ public final class AnnotationService {
         if (!snapshot.persistenceWritable()) {
             return CompletableFuture.completedFuture(false);
         }
-        return scheduleSave(active.world(), snapshot, active, mutation);
+        return scheduleSave(active.world(), file, snapshot, active, mutation);
     }
 
     private void saveAsync(
         final WorldIdentity world,
+        final Path file,
         final AnnotationStore.State state,
         final SessionSaveTracker owner
     ) {
@@ -99,16 +105,16 @@ public final class AnnotationService {
             return;
         }
         final long mutation = owner.nextMutation();
-        scheduleSave(world, state, owner, mutation);
+        scheduleSave(world, file, state, owner, mutation);
     }
 
     private CompletableFuture<Boolean> scheduleSave(
         final WorldIdentity world,
+        final Path file,
         final AnnotationStore.State snapshot,
         final SessionSaveTracker owner,
         final long mutation
     ) {
-        final Path file = fileFor(world);
         final CompletableFuture<Boolean> future = new CompletableFuture<>();
         owner.recordSave(mutation, future);
         try {
@@ -126,8 +132,12 @@ public final class AnnotationService {
         return future;
     }
 
-    private void flushOutgoing(final AnnotationStore store, final SessionSaveTracker outgoing) {
-        if (outgoing == null || outgoing.isClean()) {
+    private void flushOutgoing(
+        final AnnotationStore store,
+        final Path file,
+        final SessionSaveTracker outgoing
+    ) {
+        if (outgoing == null || file == null || outgoing.isClean()) {
             return;
         }
         final WorldIdentity world = store.world();
@@ -146,11 +156,7 @@ public final class AnnotationService {
             return;
         }
         SessionSaveTracker.awaitSave(
-            scheduleSave(world, snapshot, outgoing, mutation), logger, SAVE_FAILURE_LOG, world
+            scheduleSave(world, file, snapshot, outgoing, mutation), logger, SAVE_FAILURE_LOG, world
         );
-    }
-
-    private Path fileFor(final WorldIdentity world) {
-        return WorldStorageMigration.file(baseDir, world, ".json", logger);
     }
 }

@@ -39,8 +39,10 @@ class ModuleBoundaryGuardTest {
     void coreLayersNeverReferenceHigherLevelPackages() throws IOException {
         final Path root = compiledClassesRoot();
         final List<String> violations = new ArrayList<>();
+        int scanned = 0;
         try (Stream<Path> files = Files.walk(root)) {
             for (final Path file : files.filter(path -> path.toString().endsWith(".class")).toList()) {
+                scanned++;
                 final String owner = className(root, file);
                 for (final String referenced : referencedClasses(file)) {
                     final String violation = check(owner, referenced);
@@ -50,6 +52,7 @@ class ModuleBoundaryGuardTest {
                 }
             }
         }
+        assertTrue(scanned > 0, () -> "No compiled .class files found under " + root);
         assertTrue(
             violations.isEmpty(),
             () -> "Module boundary violations:\n" + String.join("\n", violations)

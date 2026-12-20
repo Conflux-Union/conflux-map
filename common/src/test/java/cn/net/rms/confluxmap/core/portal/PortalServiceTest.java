@@ -204,6 +204,40 @@ class PortalServiceTest {
         }
     }
 
+    @Test
+    void futureSchemaPortalFileStaysReadOnlyOnDisk() throws Exception {
+        final WorldIdentity world = new WorldIdentity("server", "future-schema");
+        final Path file = tempDir.resolve(world.serverId()).resolve(world.worldId() + ".json");
+        Files.createDirectories(file.getParent());
+        final String futureJson = "{\"schemaVersion\": 99, \"dimensions\": {}}";
+        Files.writeString(file, futureJson);
+
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final PortalService service = new PortalService(tempDir, executors, LOGGER);
+            service.onSessionChanged(session(1L, world, DimensionId.OVERWORLD));
+            service.applyChunkScan(DimensionId.OVERWORLD, 1, 1, List.of(
+                new PortalMarker(DimensionId.OVERWORLD, 1, 1, PortalKind.NETHER_PORTAL, 18, 22)
+            ));
+            assertFalse(service.hasUnsavedChanges());
+            assertTrue(service.flushAsync().get(2L, TimeUnit.SECONDS));
+            service.onSessionChanged(SessionGuard.Session.NONE);
+            assertEquals(futureJson, Files.readString(file));
+        } finally {
+            executors.shutdown(2000L);
+        }
+    }
+
+    @Test
+    void invalidPortalSchemaVersionIsQuarantined() throws Exception {
+        final Path fractional = tempDir.resolve("fractional.json");
+        Files.writeString(fractional, "{\"schemaVersion\": 1.5, \"dimensions\": {}}");
+        final PortalIo.LoadResult result = PortalIo.loadState(fractional, LOGGER);
+        assertTrue(result.markers().isEmpty());
+        assertTrue(result.persistenceWritable());
+        assertTrue(Files.exists(tempDir.resolve("fractional.json.bad")));
+    }
+
     private static void blockIo(final MapExecutors executors, final CountDownLatch releaseIo)
         throws InterruptedException {
         final CountDownLatch ioBlocked = new CountDownLatch(1);

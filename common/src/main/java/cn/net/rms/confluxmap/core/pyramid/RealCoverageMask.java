@@ -12,6 +12,7 @@ import cn.net.rms.confluxmap.core.store.RegionColumns;
 import cn.net.rms.confluxmap.core.tile.BiomeTileKeys;
 import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.core.util.ChunkViewport;
+import java.util.Arrays;
 import java.util.function.Supplier;
 
 /**
@@ -133,19 +134,27 @@ public final class RealCoverageMask {
                             : syncChunkSourceRevisions[chunkDz * chunksPerTile + chunkDx];
                         final int pixelX = chunkDx * pixelsPerChunk;
                         final int pixelZ = chunkDz * pixelsPerChunk;
-                        for (int dz = 0; dz < pixelsPerChunk; dz++) {
-                            final int row = (pixelZ + dz) * RegionColumns.SIZE;
-                            for (int dx = 0; dx < pixelsPerChunk; dx++) {
-                                final int pixel = row + pixelX + dx;
-                                final boolean syncPresent = syncEvaluated != null
-                                    && (syncEvaluated[pixel >>> 3] & (1 << (pixel & 7))) != 0;
-                                final long syncRevision = syncPresent
-                                    ? syncChunkRevision
-                                    : MapSourceSelector.UNKNOWN_REVISION;
-                                if (locallyAuthoritative || !MapSourceSelector.syncWins(
-                                    localPresent, localRevision, syncPresent, syncRevision, profile
-                                )) {
-                                    predictedPixels[pixel] = Argb.TRANSPARENT;
+                        // MapSourceSelector.syncWins returns false whenever syncEvaluated is false,
+                        // so if sync cannot win for this chunk (or local authority overrides it),
+                        // every pixel in the chunk footprint is unconditionally cleared.
+                        final boolean syncCanWin = !locallyAuthoritative
+                            && syncEvaluated != null
+                            && MapSourceSelector.syncWins(
+                                true, localRevision, true, syncChunkRevision, profile
+                            );
+                        if (!syncCanWin) {
+                            for (int dz = 0; dz < pixelsPerChunk; dz++) {
+                                final int start = (pixelZ + dz) * RegionColumns.SIZE + pixelX;
+                                Arrays.fill(predictedPixels, start, start + pixelsPerChunk, Argb.TRANSPARENT);
+                            }
+                        } else {
+                            for (int dz = 0; dz < pixelsPerChunk; dz++) {
+                                final int row = (pixelZ + dz) * RegionColumns.SIZE;
+                                for (int dx = 0; dx < pixelsPerChunk; dx++) {
+                                    final int pixel = row + pixelX + dx;
+                                    if ((syncEvaluated[pixel >>> 3] & (1 << (pixel & 7))) == 0) {
+                                        predictedPixels[pixel] = Argb.TRANSPARENT;
+                                    }
                                 }
                             }
                         }

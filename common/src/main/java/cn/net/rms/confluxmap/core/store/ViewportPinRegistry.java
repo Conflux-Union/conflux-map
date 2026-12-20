@@ -15,9 +15,12 @@ public final class ViewportPinRegistry {
         }
     }
 
-    private final ConcurrentHashMap<String, RegionBounds> pins = new ConcurrentHashMap<>();
+    private static final RegionBounds[] EMPTY = new RegionBounds[0];
 
-    public void pin(final String consumerId, final RegionBounds bounds) {
+    private final ConcurrentHashMap<String, RegionBounds> pins = new ConcurrentHashMap<>();
+    private volatile RegionBounds[] snapshot = EMPTY;
+
+    public synchronized void pin(final String consumerId, final RegionBounds bounds) {
         if (consumerId == null) {
             return;
         }
@@ -26,24 +29,33 @@ public final class ViewportPinRegistry {
         } else {
             pins.put(consumerId, bounds);
         }
+        refreshSnapshotLocked();
     }
 
-    public void unpin(final String consumerId) {
-        if (consumerId != null) {
-            pins.remove(consumerId);
+    public synchronized void unpin(final String consumerId) {
+        if (consumerId != null && pins.remove(consumerId) != null) {
+            refreshSnapshotLocked();
         }
     }
 
-    public void clear() {
-        pins.clear();
+    public synchronized void clear() {
+        if (!pins.isEmpty()) {
+            pins.clear();
+            snapshot = EMPTY;
+        }
     }
 
     public boolean isPinned(final MapLayer.Type type, final int regionX, final int regionZ) {
-        for (final RegionBounds bounds : pins.values()) {
-            if (bounds.contains(type, regionX, regionZ)) {
+        final RegionBounds[] active = snapshot;
+        for (int i = 0; i < active.length; i++) {
+            if (active[i].contains(type, regionX, regionZ)) {
                 return true;
             }
         }
         return false;
+    }
+
+    private void refreshSnapshotLocked() {
+        snapshot = pins.isEmpty() ? EMPTY : pins.values().toArray(new RegionBounds[0]);
     }
 }

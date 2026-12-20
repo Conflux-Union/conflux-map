@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -258,12 +259,12 @@ public final class TilePyramid<K extends TileCacheKey> {
         if (keys.isEmpty()) {
             return;
         }
-        final List<TileNode<K>> requested;
+        final Collection<TileNode<K>> requested;
         synchronized (this) {
             for (final K key : keys) {
                 slotDemands.merge(key, level, (have, given) -> have | given);
             }
-            requested = new ArrayList<>(keys.size());
+            requested = new LinkedHashSet<>(keys.size());
             for (final K key : keys) {
                 ensureNodeLocked(key, requested);
             }
@@ -282,7 +283,7 @@ public final class TilePyramid<K extends TileCacheKey> {
         if (keys.isEmpty()) {
             return;
         }
-        final List<TileNode<K>> requested = new ArrayList<>(keys.size());
+        final Set<TileNode<K>> requested = new LinkedHashSet<>(keys.size());
         synchronized (this) {
             for (final K key : keys) {
                 slotDemands.merge(key, DemandRegistry.URGENT, (have, given) -> have | given);
@@ -291,9 +292,7 @@ public final class TilePyramid<K extends TileCacheKey> {
                 if (node.work == TileNode.Work.IDLE) {
                     node.stale = true;
                     node.uploadQueued = false;
-                    if (!requested.contains(node)) {
-                        requested.add(node);
-                    }
+                    requested.add(node);
                 }
             }
         }
@@ -310,21 +309,30 @@ public final class TilePyramid<K extends TileCacheKey> {
      * judgment honest.
      */
     public void requestTile(final K key) {
-        final List<TileNode<K>> requested = new ArrayList<>(1);
+        final TileNode<K> requested;
         synchronized (this) {
             slotDemands.merge(key, DemandRegistry.VIEWPORT, (have, given) -> have | given);
-            final TileNode<K> node = ensureNodeLocked(key, requested);
-            node.demand = demandLevelLocked(node.key);
+            TileNode<K> node = nodes.get(key);
+            boolean shouldDispatch = false;
+            if (node == null) {
+                node = new TileNode<>(key);
+                node.demand = demandLevelLocked(key);
+                nodes.put(key, node);
+                shouldDispatch = true;
+            } else {
+                node.demand = demandLevelLocked(node.key);
+            }
             if (node.work == TileNode.Work.IDLE) {
                 node.stale = true;
                 node.uploadQueued = false;   // the rework supersedes the in-queue pixels
-                if (!requested.contains(node)) {
-                    requested.add(node);
-                }
+                shouldDispatch = true;
             }
+            requested = shouldDispatch ? node : null;
             // queued or in flight: idempotent
         }
-        dispatchWork(requested);
+        if (requested != null) {
+            scheduler.request(requested);
+        }
     }
 
     /**
@@ -365,7 +373,7 @@ public final class TilePyramid<K extends TileCacheKey> {
      * node requeues right away.
      */
     public void markStale(final K key) {
-        final List<TileNode<K>> requested = new ArrayList<>(1);
+        final TileNode<K> requested;
         synchronized (this) {
             final TileNode<K> node = nodes.get(key);
             if (node == null) {
@@ -373,10 +381,14 @@ public final class TilePyramid<K extends TileCacheKey> {
             }
             node.stale = true;
             if (node.demand != 0 && node.work == TileNode.Work.IDLE && !node.uploadQueued) {
-                requested.add(node);
+                requested = node;
+            } else {
+                requested = null;
             }
         }
-        dispatchWork(requested);
+        if (requested != null) {
+            scheduler.request(requested);
+        }
     }
 
     /** Bump only; no sweep: every stale discovery is a version comparison. */
@@ -562,7 +574,7 @@ public final class TilePyramid<K extends TileCacheKey> {
      * not cycle compose-and-evict), so the entry's own candidate list is the band's one shot
      * at work.
      */
-    private TileNode<K> ensureNodeLocked(final K key, final List<TileNode<K>> requested) {
+    private TileNode<K> ensureNodeLocked(final K key, final Collection<TileNode<K>> requested) {
         TileNode<K> node = nodes.get(key);
         if (node == null) {
             node = new TileNode<>(key);
@@ -586,7 +598,7 @@ public final class TilePyramid<K extends TileCacheKey> {
      * nodes. Nodes that need work are collected into {@code requested} for the caller's
      * out-of-lock dispatch; nothing is requested here.
      */
-    private void collectWorkLocked(final List<TileNode<K>> requested) {
+    private void collectWorkLocked(final Collection<TileNode<K>> requested) {
         final Iterator<TileNode<K>> it = nodes.values().iterator();
         while (it.hasNext()) {
             final TileNode<K> node = it.next();
@@ -605,9 +617,7 @@ public final class TilePyramid<K extends TileCacheKey> {
                 if (!node.stale && !inputsMatchLocked(node.composedInputs)) {
                     node.stale = true;
                 }
-                if (!requested.contains(node)) {
-                    requested.add(node);
-                }
+                requested.add(node);
             }
         }
     }
@@ -620,7 +630,7 @@ public final class TilePyramid<K extends TileCacheKey> {
     }
 
     /** Outside every monitor: hands each candidate to the scheduler, which owns admission. */
-    private void dispatchWork(final List<TileNode<K>> candidates) {
+    private void dispatchWork(final Collection<TileNode<K>> candidates) {
         for (final TileNode<K> node : candidates) {
             scheduler.request(node);
         }

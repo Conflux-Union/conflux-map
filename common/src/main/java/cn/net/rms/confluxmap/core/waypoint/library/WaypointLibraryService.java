@@ -212,21 +212,13 @@ public final class WaypointLibraryService {
     }
 
     private boolean writeSnapshot(final State captured, final Path file, final Document snapshot) {
-        try {
-            Files.createDirectories(file.getParent());
-            final Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
-            Files.writeString(temporary, GSON.toJson(snapshot), StandardCharsets.UTF_8);
-            try {
-                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (final AtomicMoveNotSupportedException e) {
-                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
-            }
-            return true;
-        } catch (final IOException | RuntimeException e) {
+        final boolean saved = cn.net.rms.confluxmap.core.util.AtomicFiles.writeStringAtomicChecked(
+            file, GSON.toJson(snapshot), logger, "Failed to save private waypoint library {}"
+        );
+        if (!saved) {
             captured.saveFailed = true;
-            logger.error("Failed to save private waypoint library {}", file, e);
-            return false;
         }
+        return saved;
     }
 
     /** Only authoritative local-store mutations trigger cleanup, never render/sync omissions. */

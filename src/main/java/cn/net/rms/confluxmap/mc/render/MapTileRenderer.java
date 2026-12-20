@@ -55,7 +55,8 @@ public final class MapTileRenderer {
         final FramePlanner.Plane lastDrawn
     ) {
         FramePlanner.Plane drawn = lastDrawn;
-        for (final FramePlanner.DrawOp<K> op : ops) {
+        for (int i = 0, size = ops.size(); i < size; i++) {
+            final FramePlanner.DrawOp<K> op = ops.get(i);
             if (!binder.bind(op.source())) {
                 continue;
             }

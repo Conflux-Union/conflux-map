@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -69,6 +70,7 @@ public final class FramePlanner<K extends TileCacheKey> {
     private final Map<K, K> realStandIns = new HashMap<>();
     private final Map<K, K> predictedStandIns = new HashMap<>();
     private final Set<K> visibleScratch = new HashSet<>();
+    private final float[] uvScratch = new float[4];
 
     public FramePlan<K> plan(
         final List<K> realSlots,
@@ -77,22 +79,25 @@ public final class FramePlanner<K extends TileCacheKey> {
         final Freshness<K> freshness
     ) {
         final List<DrawOp<K>> below = new ArrayList<>();
-        final List<DrawOp<K>> real = new ArrayList<>();
+        final List<DrawOp<K>> real = new ArrayList<>(realSlots.size());
         final List<DrawOp<K>> above = new ArrayList<>();
         final List<K> requests = new ArrayList<>();
         final List<K> misses = new ArrayList<>();
 
         beginPlane(realSlots, realStandIns);
-        for (final K slot : realSlots) {
-            planRealSlot(slot, textures, real, misses, requests);
+        for (int i = 0; i < realSlots.size(); i++) {
+            planRealSlot(realSlots.get(i), textures, real, misses, requests);
         }
         beginPlane(predictedSlots, predictedStandIns);
-        for (final K slot : predictedSlots) {
-            planPredictedSlot(slot, textures, freshness, below, above, misses, requests);
+        for (int i = 0; i < predictedSlots.size(); i++) {
+            planPredictedSlot(predictedSlots.get(i), textures, freshness, below, above, misses, requests);
         }
         return new FramePlan<>(
-            List.copyOf(below), List.copyOf(real), List.copyOf(above), List.copyOf(requests),
-            List.copyOf(misses));
+            Collections.unmodifiableList(below),
+            Collections.unmodifiableList(real),
+            Collections.unmodifiableList(above),
+            Collections.unmodifiableList(requests),
+            Collections.unmodifiableList(misses));
     }
 
     private void planRealSlot(
@@ -107,9 +112,7 @@ public final class FramePlanner<K extends TileCacheKey> {
             real.add(exactOp(slot, Plane.REAL));
             return;
         }
-        final List<DrawOp<K>> standIns = standInOps(slot, Plane.REAL, textures, realStandIns);
-        real.addAll(standIns);
-        if (standIns.isEmpty()) {
+        if (!appendStandInOps(slot, Plane.REAL, textures, realStandIns, real)) {
             misses.add(slot);
         }
         if (textures.resident(slot)) {
@@ -137,9 +140,7 @@ public final class FramePlanner<K extends TileCacheKey> {
             }
             return;
         }
-        final List<DrawOp<K>> standIns = standInOps(slot, Plane.PREDICTED, textures, predictedStandIns);
-        below.addAll(standIns);
-        if (standIns.isEmpty()) {
+        if (!appendStandInOps(slot, Plane.PREDICTED, textures, predictedStandIns, below)) {
             misses.add(slot);
         }
         if (textures.resident(slot)) {
@@ -152,32 +153,38 @@ public final class FramePlanner<K extends TileCacheKey> {
         final List<K> slots,
         final Map<K, K> standIns
     ) {
+        if (standIns.isEmpty()) {
+            return;
+        }
         visibleScratch.clear();
         visibleScratch.addAll(slots);
         standIns.keySet().retainAll(visibleScratch);
     }
 
     /**
-     * The stand-in ops covering {@code slot}: one op stretching the matching descendant rectangle
-     * of the ancestor stand-in, or the slot stitched from its descendants level by level (one op
-     * per resident block, drawn north-west to south-east), or nothing.
+     * Appends the stand-in ops covering {@code slot} directly to {@code out}: one op stretching
+     * the matching descendant rectangle of the ancestor stand-in, or the slot stitched from its
+     * descendants level by level (one op per resident block, drawn north-west to south-east), or
+     * nothing. Returns true when at least one stand-in op was appended.
      */
-    private List<DrawOp<K>> standInOps(
+    private boolean appendStandInOps(
         final K slot,
         final Plane plane,
         final TextureLookup<K> textures,
-        final Map<K, K> standIns
+        final Map<K, K> standIns,
+        final List<DrawOp<K>> out
     ) {
         final K ancestor = resolveAncestorStandIn(slot, textures, standIns);
         if (ancestor != null) {
-            return List.of(ancestorOp(slot, plane, ancestor));
+            out.add(ancestorOp(slot, plane, ancestor));
+            return true;
         }
         if (slot.lod() == 0) {
-            return List.of();
+            return false;
         }
-        final List<DrawOp<K>> ops = new ArrayList<>();
-        stitchDescendants(slot, plane, textures, ops);
-        return ops;
+        final int before = out.size();
+        stitchDescendants(slot, plane, textures, out);
+        return out.size() > before;
     }
 
     /**
@@ -248,18 +255,17 @@ public final class FramePlanner<K extends TileCacheKey> {
         return null;
     }
 
-    private static <K extends TileCacheKey> DrawOp<K> ancestorOp(
+    private DrawOp<K> ancestorOp(
         final K slot, final Plane plane, final K ancestor
     ) {
         final int levels = ancestor.lod() - slot.lod();
-        final float[] uv = new float[4];
         TileMath.descendantUv(
             levels,
             slot.gridX() - (ancestor.gridX() << levels),
             slot.gridZ() - (ancestor.gridZ() << levels),
-            uv);
+            uvScratch);
         final int span = slot.gridSpec().spanUnits(slot.lod());
-        return new DrawOp<>(plane, ancestor, uv[0], uv[1], uv[2], uv[3],
+        return new DrawOp<>(plane, ancestor, uvScratch[0], uvScratch[1], uvScratch[2], uvScratch[3],
             (long) slot.gridX() * span, (long) slot.gridZ() * span, span);
     }
 

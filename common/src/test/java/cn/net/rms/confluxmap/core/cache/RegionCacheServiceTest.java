@@ -178,4 +178,52 @@ class RegionCacheServiceTest {
             executors.shutdown(1000L);
         }
     }
+
+    @Test
+    void adoptNamespaceFollowedBySessionMigrationDoesNotDeadlock(@TempDir final Path tempDir)
+        throws Exception {
+        final Path saveRoot = createSave(tempDir.resolve("saves").resolve("DeadlockWorld"));
+        final WorldIdentity modern = WorldIdentity.singleplayerSave(saveRoot);
+        final WorldIdentity legacy = new WorldIdentity("local", modern.legacyStorageIds().get(0));
+        final Path oldAdoptedDir = tempDir.resolve("play.example.net").resolve("old-world");
+        Files.createDirectories(oldAdoptedDir);
+        Files.writeString(oldAdoptedDir.resolve("marker"), "old");
+        final WorldIdentity adopted = WorldIdentity.companionMultiplayer(
+            "play.example.net", "aaaaaaaa-0000-0000-0000-000000000000", "old-world"
+        );
+
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final RegionCacheService cache = new RegionCacheService(
+                tempDir, mapWorlds, executors, null, null, LOGGER
+            );
+            cache.onSessionChanged(new SessionGuard.Session(1L, legacy, DimensionId.OVERWORLD));
+            final CountDownLatch blocked = new CountDownLatch(1);
+            final CountDownLatch release = new CountDownLatch(1);
+            executors.io().execute(() -> {
+                blocked.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(blocked.await(5, TimeUnit.SECONDS));
+            final CompletableFuture<Void> adoption = cache.adoptNamespace(
+                adopted, "old-world",
+                List.of(new NamespaceAdoption.Store(tempDir, "")), LOGGER
+            );
+            // Triggers waitForEndingFlush -> migration.join() on executors.io() while adoption
+            // sits ahead of migration on snapshotTail.
+            cache.onSessionChanged(new SessionGuard.Session(2L, modern, DimensionId.OVERWORLD));
+            release.countDown();
+            adoption.get(5, TimeUnit.SECONDS);
+            final CompletableFuture<Void> ioDrained = new CompletableFuture<>();
+            executors.io().execute(() -> ioDrained.complete(null));
+            ioDrained.get(5, TimeUnit.SECONDS);
+        } finally {
+            executors.shutdown(2000L);
+        }
+    }
 }

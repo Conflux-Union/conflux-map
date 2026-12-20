@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.core.store;
 
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import org.apache.logging.log4j.Logger;
@@ -89,6 +90,9 @@ public final class SessionSaveTracker {
                     interrupted = true;
                 } catch (final ExecutionException e) {
                     logger.error(failureMessage, world, e.getCause());
+                    return;
+                } catch (final CancellationException e) {
+                    logger.error(failureMessage, world, e);
                     return;
                 }
             }

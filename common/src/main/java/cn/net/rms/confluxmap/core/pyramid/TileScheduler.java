@@ -187,6 +187,9 @@ public final class TileScheduler<K extends TileCacheKey> {
      * previous composition's finish, even when a second worker is free.
      */
     private Runnable admit() {
+        if (queued.isEmpty()) {
+            return null;
+        }
         final SchedulerCapacity capacity =
             new SchedulerCapacity(executors.tileThreads(), uploads.pending());
         if (!capacity.uploadRoom(running.size())) {

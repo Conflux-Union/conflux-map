@@ -202,10 +202,20 @@ public final class RegionDiskCache implements RegionLoadAccess {
      * first caller wins the race and actually schedules work.
      */
     @Override
-    public synchronized void ensureRegionLoaded(
+    public void ensureRegionLoaded(
         final MapLayer.Type layerType, final int regionX, final int regionZ
     ) {
-        ensureRegionLoadedAsync(layerType, regionX, regionZ);
+        if (!layerType.persistent()) {
+            return;
+        }
+        final CompletableFuture<Void> existing =
+            regionLoadCompletions.get(new RegionSlot(layerType, regionX, regionZ));
+        if (existing != null) {
+            return;
+        }
+        synchronized (this) {
+            ensureRegionLoadedAsync(layerType, regionX, regionZ);
+        }
     }
 
     /**
@@ -213,10 +223,20 @@ public final class RegionDiskCache implements RegionLoadAccess {
      * that completes after the disk data has merged into the active {@link MapWorld}. Returns
      * {@code null} only while the bounded queue is full, allowing viewport callers to retry.
      */
-    public synchronized CompletableFuture<Void> ensureRegionLoadedAsync(
+    public CompletableFuture<Void> ensureRegionLoadedAsync(
         final MapLayer.Type layerType, final int regionX, final int regionZ
     ) {
-        return scheduleRegionLoad(layerType, regionX, regionZ).completion();
+        if (!layerType.persistent()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        final CompletableFuture<Void> existing =
+            regionLoadCompletions.get(new RegionSlot(layerType, regionX, regionZ));
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (this) {
+            return scheduleRegionLoad(layerType, regionX, regionZ).completion();
+        }
     }
 
     /**
@@ -514,6 +534,9 @@ public final class RegionDiskCache implements RegionLoadAccess {
         if (regionsPerSide <= 0) {
             throw new IllegalArgumentException("Region square must have a positive edge");
         }
+        if (!layerType.persistent()) {
+            return CompletableFuture.completedFuture(null);
+        }
         final CompletableFuture<Void> result = new CompletableFuture<>();
         awaitNextRegion(layerType, baseRegionX, baseRegionZ, regionsPerSide, 0, result);
         return result;
@@ -738,9 +761,10 @@ public final class RegionDiskCache implements RegionLoadAccess {
             final ColumnStore store = world.store(new MapLayer(type, 0));
             for (final RegionColumns region : store.allRegions()) {
                 final boolean farAway = chebyshev(region.regionX, region.regionZ, playerRegionX, playerRegionZ) > EVICT_DISTANCE_REGIONS;
-                final boolean pinnedByViewport = viewportPins.isPinned(type, region.regionX, region.regionZ);
+                final boolean evictCandidate =
+                    farAway && !viewportPins.isPinned(type, region.regionX, region.regionZ);
                 if (readOnly) {
-                    if (farAway && !pinnedByViewport && store.evictIfUnchanged(region, region.version())) {
+                    if (evictCandidate && store.evictIfUnchanged(region, region.version())) {
                         final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
                         regionMergedFromDisk.remove(slot);
                         final CompletableFuture<Void> completion = regionLoadCompletions.get(slot);
@@ -754,7 +778,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
                 }
                 final FlushResult result = flushIfDirty(region, type);
                 flushed += result.written() ? 1 : 0;
-                if (farAway && !pinnedByViewport
+                if (evictCandidate
                     && result.diskVersion() >= 0 && store.evictIfUnchanged(region, result.diskVersion())) {
                     final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
                     flushedVersion.remove(slot);
@@ -856,7 +880,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     for (final MapLayer.Type type : PERSISTENT_LAYER_TYPES) {
                         final ColumnStore store = world.store(new MapLayer(type, 0));
                         for (final RegionColumns region : store.allRegions()) {
-                            if (writeRegion(region, type) >= 0) {
+                            if (flushIfDirty(region, type).written()) {
                                 flushed++;
                             }
                         }

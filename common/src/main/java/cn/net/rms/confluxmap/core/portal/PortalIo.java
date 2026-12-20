@@ -11,6 +11,7 @@ import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 import java.io.IOException;
 import java.lang.reflect.Type;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,10 +47,22 @@ public final class PortalIo {
         int z;
     }
 
+    /** Result of loading a portal file, preserving whether disk writes are allowed. */
+    public record LoadResult(
+        Map<DimensionId, List<PortalMarker>> markers,
+        boolean persistenceWritable
+    ) {
+    }
+
     /** Never throws; a missing or corrupt file yields an empty map. */
     public static Map<DimensionId, List<PortalMarker>> load(final Path file, final Logger logger) {
+        return loadState(file, logger).markers();
+    }
+
+    /** Never throws; future-schema files load empty with {@code persistenceWritable == false}. */
+    public static LoadResult loadState(final Path file, final Logger logger) {
         if (!Files.exists(file)) {
-            return new LinkedHashMap<>();
+            return new LoadResult(new LinkedHashMap<>(), true);
         }
         try {
             final String json = Files.readString(file, StandardCharsets.UTF_8);
@@ -60,7 +73,7 @@ public final class PortalIo {
             final JsonObject root = parsed.getAsJsonObject();
             if (futureSchema(root)) {
                 logger.warn("Portal file {} uses a future schema; portal markers are read-only", file);
-                return new LinkedHashMap<>();
+                return new LoadResult(new LinkedHashMap<>(), false);
             }
             final Map<DimensionId, List<PortalMarker>> result = new LinkedHashMap<>();
             for (final Map.Entry<String, JsonElement> dimension : root.getAsJsonObject(
@@ -83,11 +96,11 @@ public final class PortalIo {
                     }
                 }
             }
-            return result;
+            return new LoadResult(result, true);
         } catch (final IOException | RuntimeException e) {
             logger.warn("Portal file {} unreadable ({}), quarantining and starting empty", file, e.toString());
             AtomicFiles.quarantine(file, logger);
-            return new LinkedHashMap<>();
+            return new LoadResult(new LinkedHashMap<>(), true);
         }
     }
 
@@ -128,9 +141,7 @@ public final class PortalIo {
             dimensions.add(entry.getKey().toString(), GSON.toJsonTree(entries, MARKER_LIST_TYPE));
         }
         root.add("dimensions", dimensions);
-        final Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.writeString(tmp, GSON.toJson(root), StandardCharsets.UTF_8);
-        AtomicFiles.moveReplacing(tmp, file);
+        AtomicFiles.writeStringAtomicOrThrow(file, GSON.toJson(root));
     }
 
     private static PortalMarker toMarker(final DimensionId dimension, final MarkerEntry entry) {
@@ -148,6 +159,15 @@ public final class PortalIo {
             || !schema.getAsJsonPrimitive().isNumber()) {
             throw new JsonParseException("portal file has no numeric schemaVersion");
         }
-        return schema.getAsInt() > SCHEMA_VERSION;
+        final BigDecimal version;
+        try {
+            version = schema.getAsBigDecimal().stripTrailingZeros();
+        } catch (final NumberFormatException e) {
+            throw new JsonParseException("portal file has non-integer schemaVersion", e);
+        }
+        if (version.scale() > 0 || version.compareTo(BigDecimal.ONE) < 0) {
+            throw new JsonParseException("portal file has invalid schemaVersion: " + version);
+        }
+        return version.compareTo(BigDecimal.valueOf(SCHEMA_VERSION)) > 0;
     }
 }
