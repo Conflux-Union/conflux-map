@@ -50,7 +50,8 @@ public final class ConfigIo {
         }
         try {
             final String json = Files.readString(file, StandardCharsets.UTF_8);
-            final JsonElement parsed = JsonParser.parseString(json);
+            // MC 1.17.1 bundles Gson 2.8.0, which predates JsonParser.parseString (added in 2.8.6).
+            final JsonElement parsed = new JsonParser().parse(json);
             if (!parsed.isJsonObject()) {
                 throw new JsonParseException("config root is not a JSON object");
             }
