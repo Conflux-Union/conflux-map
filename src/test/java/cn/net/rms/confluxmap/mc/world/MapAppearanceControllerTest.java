@@ -385,4 +385,29 @@ class MapAppearanceControllerTest {
         assertEquals(14, config.obliqueManualHour);
         assertEquals(2, saves);
     }
+
+    @Test
+    void unchangedValuesSkipRedundantInvalidationsWhileExternalConfigMutationsStillReload() {
+        controller.setMapColorStyle(config.mapColorStyle, false);
+        controller.setVoidColumnColor(config.voidColumnColor, false);
+        controller.setNetherCeilingBedrockThickness(config.showNetherCeilingBedrockThickness, false);
+
+        assertEquals(0, predictionStyleUpdates.size());
+        assertEquals(0, predictionVoidUpdates.size());
+        assertEquals(0, terrainColorReloads);
+        assertEquals(0, terrainVoidReloads);
+        assertEquals(0, compositionInvalidations);
+        assertEquals(0, textureReleases);
+
+        // Saving still runs even when the effective value did not change.
+        controller.setMapColorStyle(config.mapColorStyle, true);
+        assertEquals(1, saves);
+        assertEquals(0, terrainColorReloads);
+
+        // External mutation of config before calling on*Changed() still triggers a reload.
+        config.showNetherCeilingBedrockThickness = false;
+        controller.setNetherCeilingBedrockThickness(config.showNetherCeilingBedrockThickness, false);
+        assertEquals(1, compositionInvalidations);
+        assertEquals(1, textureReleases);
+    }
 }

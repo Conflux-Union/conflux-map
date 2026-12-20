@@ -268,8 +268,7 @@ public final class TileService implements WorldMutationListener, TilePlane {
         // Drop only this plane's queued uploads from the shared mailbox, after epochs are bumped
         // and running work abandoned so no in-flight worker can enqueue a stale-session tile
         // behind this cleanup. Other planes' pending work survives.
-        final List<TileCacheKey> dropped = uploadBus.discardForPlane(this);
-        pyramid.clearUploadQueued(dropped);
+        pyramid.discardQueuedUploads(uploadBus, this::owns);
         source.resetIncremental();
         viewportRegionPrefetch.reset();
         fullscreenViewport = null;
@@ -591,13 +590,12 @@ public final class TileService implements WorldMutationListener, TilePlane {
     }
 
     /**
-     * Clears the shared upload queue: compositions produced before this call are dropped
+     * Drops this plane's queued uploads: compositions produced before this call are dropped
      * instead of landing stale pixels on the render thread, because the callers replace the
      * baked data those results were composed from.
      */
     public synchronized void invalidateCompositions() {
-        final List<TileCacheKey> dropped = uploadBus.discardForPlane(this);
-        pyramid.clearUploadQueued(dropped);
+        pyramid.discardQueuedUploads(uploadBus, this::owns);
     }
 
     @Override
@@ -678,6 +676,11 @@ public final class TileService implements WorldMutationListener, TilePlane {
         }
     }
 
+    @Override
+    public void onUploadCapacityFreed() {
+        scheduler.onUploadDrained();
+    }
+
     /**
      * Render thread: {@code key} has a texture again. Normally {@link #requestTile} already said
      * so, but an upload composed before an eviction can land after it - and a tile the renderer
@@ -720,10 +723,7 @@ public final class TileService implements WorldMutationListener, TilePlane {
 
     /** Drops queued uploads matching a predicate and clears the matching nodes' upload flags. */
     public List<TileCacheKey> discardUploads(final Predicate<TileCacheKey> predicate) {
-        final List<TileCacheKey> dropped =
-            uploadBus.discardForPlane(key -> owns(key) && predicate.test(key));
-        pyramid.clearUploadQueued(dropped);
-        return dropped;
+        return pyramid.discardQueuedUploads(uploadBus, key -> owns(key) && predicate.test(key));
     }
 
     /** Pending uploads waiting for the render thread to drain them. */

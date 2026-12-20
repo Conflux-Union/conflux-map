@@ -198,6 +198,32 @@ public final class TilePyramid<K extends TileCacheKey> {
     }
 
     /**
+     * Atomically discards matching queued uploads from {@code bus} and clears the matching nodes'
+     * {@code uploadQueued} flags under this pyramid's monitor (preserving the {@code TilePyramid ->
+     * UploadMailbox} lock order used by {@link #commit}). Any freed capacity is broadcast to
+     * peer planes outside every monitor.
+     */
+    public List<TileCacheKey> discardQueuedUploads(
+        final TileUploadBus bus,
+        final java.util.function.Predicate<TileCacheKey> filter
+    ) {
+        final List<TileCacheKey> dropped;
+        synchronized (this) {
+            dropped = bus.discardForPlane(filter);
+            for (final TileCacheKey key : dropped) {
+                final TileNode<K> node = nodes.get(key);
+                if (node != null) {
+                    node.uploadQueued = false;
+                }
+            }
+        }
+        if (!dropped.isEmpty()) {
+            bus.notifyUploadCapacityFreed();
+        }
+        return dropped;
+    }
+
+    /**
      * Session teardown's demand half: drops every node of every world other than {@code current},
      * with its per-slot demand bits. A dead session's node must not survive as
      * tracked or demanded work: its composition can never land (the source's own session precheck

@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.mc.world;
 
+import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,9 +16,11 @@ import java.util.function.Consumer;
  *   <li>{@link #onResetSessionState} - reset every in-memory session owner against the new
  *       session;</li>
  *   <li>{@link #onReleaseRenderResources} - drop render-thread resources in a single
- *       render-thread delivery; every registered cleanup runs inside that one task;</li>
+ *       render-thread delivery; every registered cleanup runs inside that one task with
+ *       per-cleanup exception isolation so one failure never leaks subsequent GPU resources;</li>
  *   <li>{@link #onNotifyExternalApi} - notify third-party plugins last, so they can never observe
- *       a session before the mod's own modules have applied it.</li>
+ *       a session before the mod's own modules have applied it (with an inline render-thread
+ *       executor — the production main-thread contract — Phase 3 finishes before Phase 4 runs).</li>
  * </ol>
  */
 public final class ClientSessionCoordinator {
@@ -66,24 +69,24 @@ public final class ClientSessionCoordinator {
         onNotifyExternalApi(session);
     }
 
-
     /** Phase 1: flush persistent stores and rotate them onto the session's namespace. */
     public void onPersistAndRotate(final SessionGuard.Session session) {
         for (final Consumer<SessionGuard.Session> step : persistSteps) {
-            step.accept(session);
+            runIsolated("persist", () -> step.accept(session));
         }
     }
 
     /** Phase 2: reset in-memory session state for the new session. */
     public void onResetSessionState(final SessionGuard.Session session) {
         for (final Consumer<SessionGuard.Session> step : resetSteps) {
-            step.accept(session);
+            runIsolated("reset", () -> step.accept(session));
         }
     }
 
     /**
      * Phase 3: release every render-thread resource in one single render-thread delivery instead
-     * of one delivery per resource owner.
+     * of one delivery per resource owner. Each cleanup runs independently so one failure never
+     * skips later GPU texture releases.
      */
     public void onReleaseRenderResources(final SessionGuard.Session session) {
         if (renderCleanups.isEmpty()) {
@@ -92,7 +95,7 @@ public final class ClientSessionCoordinator {
         final List<Runnable> cleanups = List.copyOf(renderCleanups);
         renderThreadExecutor.accept(() -> {
             for (final Runnable cleanup : cleanups) {
-                cleanup.run();
+                runIsolated("render-cleanup", cleanup);
             }
         });
     }
@@ -100,5 +103,13 @@ public final class ClientSessionCoordinator {
     /** Phase 4: notify the public API, structurally last. */
     public void onNotifyExternalApi(final SessionGuard.Session session) {
         externalApiNotifier.accept(session);
+    }
+
+    private static void runIsolated(final String phase, final Runnable action) {
+        try {
+            action.run();
+        } catch (final RuntimeException e) {
+            ConfluxMapMod.LOGGER.warn("Session transition {} step failed", phase, e);
+        }
     }
 }

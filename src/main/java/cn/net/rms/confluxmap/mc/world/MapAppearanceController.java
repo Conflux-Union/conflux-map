@@ -76,6 +76,14 @@ public final class MapAppearanceController {
     private final List<Runnable> mapColorStyleListeners = new ArrayList<>();
     private final List<Runnable> voidColumnColorListeners = new ArrayList<>();
     private final List<Runnable> terrainRecaptureListeners = new ArrayList<>();
+    /**
+     * Last values actually applied through this controller, tracked independently from
+     * {@code config} so callers that mutate {@code config} before invoking {@code on*Changed()}
+     * still trigger a reload, while duplicate calls with the already-applied value are no-ops.
+     */
+    private MapColorStyle appliedMapColorStyle;
+    private ConfluxConfig.VoidColumnColor appliedVoidColumnColor;
+    private boolean appliedNetherCeilingBedrockThickness;
 
     /**
      * @param engineConfigurer receives the already-resolved engine backend
@@ -103,6 +111,12 @@ public final class MapAppearanceController {
         this.configSaver = configSaver;
         this.resourceReloadRefresh = resourceReloadRefresh;
         this.renderThreadExecutor = renderThreadExecutor;
+        this.appliedMapColorStyle =
+            config.mapColorStyle == null ? MapColorStyle.CONFLUX : config.mapColorStyle;
+        this.appliedVoidColumnColor = config.voidColumnColor == null
+            ? ConfluxConfig.VoidColumnColor.DARK_INDIGO
+            : config.voidColumnColor;
+        this.appliedNetherCeilingBedrockThickness = config.showNetherCeilingBedrockThickness;
     }
 
     /** Registers a listener notified only when the map colour style changes. */
@@ -151,7 +165,10 @@ public final class MapAppearanceController {
         if (!predictionAllowed.getAsBoolean()) {
             return false;
         }
-        return setPredictionViewMode(config.predictionViewMode.next(), true);
+        final PredictionViewMode current = config.predictionViewMode == null
+            ? PredictionViewMode.EVERYWHERE
+            : config.predictionViewMode;
+        return setPredictionViewMode(current.next(), true);
     }
 
     /**
@@ -175,9 +192,10 @@ public final class MapAppearanceController {
      * benchmark if this process has not run it yet.
      */
     public void setPredictionBackend(final PredictionBackend backend, final boolean save) {
-        config.predictionBackend = backend;
-        engineConfigurer.accept(GpuBackend.resolved(backend));
-        if (backend == PredictionBackend.AUTO) {
+        final PredictionBackend target = backend == null ? PredictionBackend.AUTO : backend;
+        config.predictionBackend = target;
+        engineConfigurer.accept(GpuBackend.resolved(target));
+        if (target == PredictionBackend.AUTO) {
             autoBenchmark.run();
         }
         if (save) {
@@ -190,11 +208,15 @@ public final class MapAppearanceController {
      * epochs, resident textures stay until each tile's recomposed replacement uploads.
      */
     public void setMapColorStyle(final MapColorStyle style, final boolean save) {
-        config.mapColorStyle = style;
-        predictionTiles.setMapColorStyle(style);
-        terrain.reloadMapColorStyle();
-        notifyAll(mapColorStyleListeners);
-        ConfluxMapMod.LOGGER.info("Map color style changed to {}", style);
+        final MapColorStyle target = style == null ? MapColorStyle.CONFLUX : style;
+        config.mapColorStyle = target;
+        if (target != appliedMapColorStyle) {
+            appliedMapColorStyle = target;
+            predictionTiles.setMapColorStyle(target);
+            terrain.reloadMapColorStyle();
+            notifyAll(mapColorStyleListeners);
+            ConfluxMapMod.LOGGER.info("Map color style changed to {}", target);
+        }
         if (save) {
             configSaver.run();
         }
@@ -206,11 +228,17 @@ public final class MapAppearanceController {
      * recomposed replacement uploads.
      */
     public void setVoidColumnColor(final ConfluxConfig.VoidColumnColor color, final boolean save) {
-        config.voidColumnColor = color;
-        predictionTiles.setVoidColumnColor(color);
-        terrain.reloadVoidColumnColor();
-        notifyAll(voidColumnColorListeners);
-        ConfluxMapMod.LOGGER.info("Void column color changed to {}", color);
+        final ConfluxConfig.VoidColumnColor target = color == null
+            ? ConfluxConfig.VoidColumnColor.DARK_INDIGO
+            : color;
+        config.voidColumnColor = target;
+        if (target != appliedVoidColumnColor) {
+            appliedVoidColumnColor = target;
+            predictionTiles.setVoidColumnColor(target);
+            terrain.reloadVoidColumnColor();
+            notifyAll(voidColumnColorListeners);
+            ConfluxMapMod.LOGGER.info("Void column color changed to {}", target);
+        }
         if (save) {
             configSaver.run();
         }
@@ -224,13 +252,16 @@ public final class MapAppearanceController {
      */
     public void setNetherCeilingBedrockThickness(final boolean enabled, final boolean save) {
         config.showNetherCeilingBedrockThickness = enabled;
-        terrain.invalidateCompositions();
-        renderThreadExecutor.accept(terrain::releaseTextures);
-        terrain.recaptureCurrentView();
-        notifyAll(terrainRecaptureListeners);
-        ConfluxMapMod.LOGGER.info(
-            "Nether ceiling bedrock thickness shading toggled to {}", enabled
-        );
+        if (enabled != appliedNetherCeilingBedrockThickness) {
+            appliedNetherCeilingBedrockThickness = enabled;
+            terrain.invalidateCompositions();
+            renderThreadExecutor.accept(terrain::releaseTextures);
+            terrain.recaptureCurrentView();
+            notifyAll(terrainRecaptureListeners);
+            ConfluxMapMod.LOGGER.info(
+                "Nether ceiling bedrock thickness shading toggled to {}", enabled
+            );
+        }
         if (save) {
             configSaver.run();
         }
@@ -301,8 +332,11 @@ public final class MapAppearanceController {
 
     /** Applies a map quality tier to the config and the prediction plane's cache limits. */
     public void setMapQuality(final ConfluxConfig.MapQuality quality, final boolean save) {
-        config.mapQuality = quality;
-        predictionTiles.setMapQuality(quality);
+        final ConfluxConfig.MapQuality target = quality == null
+            ? ConfluxConfig.MapQuality.BALANCED
+            : quality;
+        config.mapQuality = target;
+        predictionTiles.setMapQuality(target);
         if (save) {
             configSaver.run();
         }

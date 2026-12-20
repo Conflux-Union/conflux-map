@@ -96,7 +96,8 @@ class ModuleBoundaryGuardTest {
         if (isUnder(owner, PYRAMID) && isUnder(target, OBLIQUE)) {
             return owner + " must not reference " + target;
         }
-        if (owner.equals(TILE + "TileService") && isUnder(target, PREDICT)
+        if ((owner.equals(TILE + "TileService") || owner.startsWith(TILE + "TileService$"))
+            && isUnder(target, PREDICT)
             && target.startsWith(PREDICT + "PredictionTileService")) {
             return owner + " must not reference sibling plane " + target;
         }

@@ -337,8 +337,13 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
                 }
             }
         }
+        final boolean measureUpload = uploadBus.needsUploadTiming();
+        final long uploadStartNanos = measureUpload ? System.nanoTime() : 0L;
         entry.texture.upload();
         entry.texture.configureNearestClamp();
+        if (measureUpload) {
+            uploadBus.notifyTileUploaded(key, System.nanoTime() - uploadStartNanos);
+        }
     }
 
     /**

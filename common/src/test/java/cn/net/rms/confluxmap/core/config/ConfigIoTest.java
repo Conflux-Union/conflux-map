@@ -762,6 +762,43 @@ class ConfigIoTest {
     }
 
     @Test
+    void clearedNullableKnownFieldIsNotResurrectedFromNewerSchemaSnapshot(
+        @TempDir final Path tmp
+    ) throws IOException {
+        final Path file = tmp.resolve("config.json");
+        final int futureVersion = ConfluxConfig.SCHEMA_VERSION + 1;
+        Files.writeString(
+            file,
+            "{\"schemaVersion\":" + futureVersion
+                + ",\"predictionStructureMaxLod\":3"
+                + ",\"futureNested\":{\"arr\":[1,\"two\",true,null]}}",
+            StandardCharsets.UTF_8
+        );
+
+        final ConfigIo io = new ConfigIo(file, LOGGER);
+        final ConfluxConfig loaded = io.load();
+        // Migration clears predictionStructureMaxLod to null.
+        loaded.predictionStructureMaxLod = null;
+        io.save(loaded);
+
+        final JsonObject saved = JsonParser.parseString(
+            Files.readString(file, StandardCharsets.UTF_8)
+        ).getAsJsonObject();
+        assertFalse(
+            saved.has("predictionStructureMaxLod"),
+            "cleared nullable known field must not be resurrected from preservedRoot"
+        );
+        assertEquals(futureVersion, saved.get("schemaVersion").getAsInt());
+        assertEquals(
+            "two",
+            saved.getAsJsonObject("futureNested").getAsJsonArray("arr").get(1).getAsString()
+        );
+        assertTrue(
+            saved.getAsJsonObject("futureNested").getAsJsonArray("arr").get(3).isJsonNull()
+        );
+    }
+
+    @Test
     void olderSchemaUpgradesAndFillsMissingFields(@TempDir final Path tmp) throws IOException {
         final Path file = tmp.resolve("config.json");
         Files.writeString(

@@ -3,15 +3,23 @@ package cn.net.rms.confluxmap.core.config;
 import cn.net.rms.confluxmap.core.util.AtomicFiles;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+import com.google.gson.annotations.SerializedName;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import org.apache.logging.log4j.Logger;
 
 /**
@@ -25,6 +33,7 @@ import org.apache.logging.log4j.Logger;
  */
 public final class ConfigIo {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Set<String> KNOWN_CONFIG_KEYS = collectKnownConfigKeys();
 
     private final Path file;
     private final Logger logger;
@@ -62,7 +71,7 @@ public final class ConfigIo {
             }
             config.normalize();
             if (config.schemaVersion > ConfluxConfig.SCHEMA_VERSION) {
-                preservedRoot = root.deepCopy();
+                preservedRoot = copyJsonObject(root);
                 preservedSchemaVersion = config.schemaVersion;
             } else {
                 clearPreserved();
@@ -89,7 +98,7 @@ public final class ConfigIo {
             : Math.max(config.schemaVersion, ConfluxConfig.SCHEMA_VERSION);
         currentObj.addProperty("schemaVersion", version);
         if (preservedRoot != null) {
-            preservedRoot = currentObj.deepCopy();
+            preservedRoot = copyJsonObject(currentObj);
         }
         AtomicFiles.writeStringAtomic(file, GSON.toJson(currentObj), logger, "Failed to save config to {}");
     }
@@ -101,17 +110,75 @@ public final class ConfigIo {
 
     /**
      * Copies every top-level key of {@code source} that {@code target} does not know into
-     * {@code target}. Known keys are owned entirely by the current config, so entries deleted
-     * from dynamic maps (such as {@code predictionManualSeeds}) are never resurrected from the
-     * preserved snapshot; unknown future keys, nested objects included, are kept verbatim.
+     * {@code target}. Known keys — including nullable fields currently omitted by Gson — are
+     * owned entirely by the current config, so deleted map entries or cleared nullable fields
+     * are never resurrected from the preserved snapshot; unknown future keys, nested objects
+     * included, are kept verbatim.
      */
     private static void mergeUnknownFields(final JsonObject source, final JsonObject target) {
         for (final Map.Entry<String, JsonElement> entry : source.entrySet()) {
             final String key = entry.getKey();
-            if (!target.has(key)) {
-                target.add(key, entry.getValue().deepCopy());
+            if (!KNOWN_CONFIG_KEYS.contains(key) && !target.has(key)) {
+                target.add(key, copyJson(entry.getValue()));
             }
         }
+    }
+
+    /**
+     * Deep-copies a {@link JsonElement} using only Gson 2.8.0 public APIs (MC 1.17.1 bundles
+     * Gson 2.8.0, where {@code JsonElement.deepCopy()} and {@code JsonObject.deepCopy()} are
+     * package-private; they became public in Gson 2.8.2).
+     */
+    private static JsonObject copyJsonObject(final JsonObject source) {
+        final JsonObject copy = new JsonObject();
+        for (final Map.Entry<String, JsonElement> entry : source.entrySet()) {
+            copy.add(entry.getKey(), copyJson(entry.getValue()));
+        }
+        return copy;
+    }
+
+    private static JsonElement copyJson(final JsonElement element) {
+        if (element == null || element.isJsonNull()) {
+            return JsonNull.INSTANCE;
+        }
+        if (element.isJsonObject()) {
+            return copyJsonObject(element.getAsJsonObject());
+        }
+        if (element.isJsonArray()) {
+            final JsonArray copy = new JsonArray();
+            for (final JsonElement item : element.getAsJsonArray()) {
+                copy.add(copyJson(item));
+            }
+            return copy;
+        }
+        final JsonPrimitive primitive = element.getAsJsonPrimitive();
+        if (primitive.isBoolean()) {
+            return new JsonPrimitive(primitive.getAsBoolean());
+        }
+        if (primitive.isNumber()) {
+            return new JsonPrimitive(primitive.getAsNumber());
+        }
+        return new JsonPrimitive(primitive.getAsString());
+    }
+
+    private static Set<String> collectKnownConfigKeys() {
+        final Set<String> keys = new HashSet<>();
+        for (final Field field : ConfluxConfig.class.getDeclaredFields()) {
+            final int modifiers = field.getModifiers();
+            if (Modifier.isStatic(modifiers) || Modifier.isTransient(modifiers)) {
+                continue;
+            }
+            final SerializedName serialized = field.getAnnotation(SerializedName.class);
+            if (serialized != null) {
+                keys.add(serialized.value());
+                for (final String alternate : serialized.alternate()) {
+                    keys.add(alternate);
+                }
+            } else {
+                keys.add(field.getName());
+            }
+        }
+        return Set.copyOf(keys);
     }
 
     /**

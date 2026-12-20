@@ -442,13 +442,13 @@ public final class RegionDiskCache implements RegionLoadAccess {
                 for (final QueuedLoad queued : batch) {
                     final RegionSlot slot = queued.slot();
                     final CompletableFuture<Void> completion = queued.completion();
-                    RuntimeException failure = null;
+                    Throwable failure = null;
                     try {
                         if (loadRegion(slot.layer(), slot.regionX(), slot.regionZ())) {
                             merged.computeIfAbsent(slot.layer(), ignored -> new ArrayList<>())
                                 .add(new RegionCoord(slot.regionX(), slot.regionZ()));
                         }
-                    } catch (final RuntimeException e) {
+                    } catch (final Throwable e) {
                         failure = e;
                     }
                     processed++;
@@ -462,11 +462,14 @@ public final class RegionDiskCache implements RegionLoadAccess {
                         // for this region can load afresh.
                         regionLoadCompletions.remove(slot, completion);
                     }
-                    pendingRegionLoads.decrementAndGet();
-                    pumpRegionLoadWaiters();
+                    pumpRegionLoadWaiters(true);
                     if (++unflushed >= INVALIDATE_FLUSH_REGIONS) {
                         flushStoredRegions(merged);
                         unflushed = 0;
+                    }
+                    if (failure instanceof Error) {
+                        flushStoredRegions(merged);
+                        throw (Error) failure;
                     }
                 }
                 flushStoredRegions(merged);
@@ -484,6 +487,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
      */
     private void recoverDrainAfterFailure(final List<QueuedLoad> batch, final int processed) {
         final List<QueuedLoad> abandoned = new ArrayList<>();
+        final List<CompletableFuture<Void>> abandonedWaiters = new ArrayList<>();
         final RejectedExecutionException rejection;
         synchronized (this) {
             for (int i = batch.size() - 1; i >= processed; i--) {
@@ -498,10 +502,15 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     pendingRegionLoads.decrementAndGet();
                     regionLoadCompletions.remove(queued.slot(), queued.completion());
                 }
+                abandonedWaiters.addAll(regionLoadWaiters.values());
+                regionLoadWaiters.clear();
             }
         }
         for (final QueuedLoad queued : abandoned) {
             queued.completion().completeExceptionally(rejection);
+        }
+        for (final CompletableFuture<Void> waiter : abandonedWaiters) {
+            waiter.completeExceptionally(rejection);
         }
     }
 
@@ -525,10 +534,15 @@ public final class RegionDiskCache implements RegionLoadAccess {
      * completion. Callbacks are registered outside the cache monitor so waiter listeners never
      * run while the monitor is held.
      */
-    private void pumpRegionLoadWaiters() {
+    private void pumpRegionLoadWaiters(final boolean releaseSlot) {
         final List<WaiterBridge> bridges = new ArrayList<>();
         final List<CompletableFuture<Void>> unavailable = new ArrayList<>();
         synchronized (this) {
+            if (releaseSlot) {
+                // Release the finished slot atomically with waiter promotion so concurrent
+                // callers cannot steal the freed capacity ahead of FIFO waiters.
+                pendingRegionLoads.decrementAndGet();
+            }
             final Iterator<Map.Entry<RegionSlot, CompletableFuture<Void>>> iterator =
                 regionLoadWaiters.entrySet().iterator();
             while (iterator.hasNext()) {
@@ -838,7 +852,11 @@ public final class RegionDiskCache implements RegionLoadAccess {
             return;
         }
         lastSweepAtMs = now;
-        io.execute(() -> sweep(playerRegionX, playerRegionZ));
+        try {
+            io.execute(() -> sweep(playerRegionX, playerRegionZ));
+        } catch (final RejectedExecutionException ignored) {
+            // IO executor is shutting down; skip the periodic sweep without crashing the tick.
+        }
     }
 
     /** Monotonic counter bumped whenever {@link #sweep} evicts any region back to disk. */
@@ -886,8 +904,8 @@ public final class RegionDiskCache implements RegionLoadAccess {
             }
             flushedVersion.remove(slot);
             regionMergedFromDisk.remove(slot);
-            regionLoadCompletions.remove(slot);
-            shellLoadCompletions.remove(slot);
+            removeCompletedFuture(regionLoadCompletions, slot);
+            removeCompletedFuture(shellLoadCompletions, slot);
             mutations.fireRegionEvicted(token, dimension, type, region.regionX, region.regionZ);
             return true;
         }
@@ -909,10 +927,20 @@ public final class RegionDiskCache implements RegionLoadAccess {
                 return false;
             }
             regionMergedFromDisk.remove(slot);
-            regionLoadCompletions.remove(slot);
-            shellLoadCompletions.remove(slot);
+            removeCompletedFuture(regionLoadCompletions, slot);
+            removeCompletedFuture(shellLoadCompletions, slot);
             mutations.fireRegionEvicted(token, dimension, type, region.regionX, region.regionZ);
             return true;
+        }
+    }
+
+    private static void removeCompletedFuture(
+        final Map<RegionSlot, CompletableFuture<Void>> map,
+        final RegionSlot slot
+    ) {
+        final CompletableFuture<Void> completion = map.get(slot);
+        if (completion != null && completion.isDone()) {
+            map.remove(slot, completion);
         }
     }
 
