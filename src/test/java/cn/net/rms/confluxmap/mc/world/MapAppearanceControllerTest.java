@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.mc.world;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
@@ -36,6 +37,9 @@ class MapAppearanceControllerTest {
     private int mapColorStyleInvalidations;
     private int voidColumnColorInvalidations;
     private int terrainRecaptureInvalidations;
+    private boolean failNextPredictionStyle;
+    private boolean failNextTerrainVoidReload;
+    private boolean failNextRecapture;
 
     private MapAppearanceController controller;
 
@@ -59,6 +63,10 @@ class MapAppearanceControllerTest {
 
                 @Override
                 public void setMapColorStyle(final MapColorStyle style) {
+                    if (failNextPredictionStyle) {
+                        failNextPredictionStyle = false;
+                        throw new IllegalStateException("prediction plane rejected the style");
+                    }
                     predictionStyleUpdates.add(style);
                     events.add("prediction:color-style:" + style);
                 }
@@ -84,6 +92,10 @@ class MapAppearanceControllerTest {
 
                 @Override
                 public void reloadVoidColumnColor() {
+                    if (failNextTerrainVoidReload) {
+                        failNextTerrainVoidReload = false;
+                        throw new IllegalStateException("terrain plane rejected the void color");
+                    }
                     terrainVoidReloads++;
                     events.add("terrain:void-color");
                 }
@@ -102,6 +114,10 @@ class MapAppearanceControllerTest {
 
                 @Override
                 public void recaptureCurrentView() {
+                    if (failNextRecapture) {
+                        failNextRecapture = false;
+                        throw new IllegalStateException("recapture failed");
+                    }
                     recaptures++;
                     events.add("terrain:recapture");
                 }
@@ -325,6 +341,49 @@ class MapAppearanceControllerTest {
         assertEquals(2, resourceReloads);
         assertEquals(1, predictionBumps);
         assertEquals(List.of("resources:refresh"), events);
+    }
+
+    @Test
+    void styleChangeIsRetriedWhenThePredictionPlaneApplyThrows() {
+        failNextPredictionStyle = true;
+        assertThrows(IllegalStateException.class,
+            () -> controller.setMapColorStyle(MapColorStyle.XAERO, false));
+
+        controller.setMapColorStyle(MapColorStyle.XAERO, false);
+
+        assertEquals(List.of(MapColorStyle.XAERO), predictionStyleUpdates);
+        assertEquals(1, terrainColorReloads);
+        assertEquals(1, mapColorStyleInvalidations);
+    }
+
+    @Test
+    void voidColorChangeIsRetriedWhenTheTerrainApplyThrows() {
+        failNextTerrainVoidReload = true;
+        assertThrows(IllegalStateException.class,
+            () -> controller.setVoidColumnColor(ConfluxConfig.VoidColumnColor.OFF, false));
+
+        controller.setVoidColumnColor(ConfluxConfig.VoidColumnColor.OFF, false);
+
+        assertEquals(
+            List.of(ConfluxConfig.VoidColumnColor.OFF, ConfluxConfig.VoidColumnColor.OFF),
+            predictionVoidUpdates
+        );
+        assertEquals(1, terrainVoidReloads);
+        assertEquals(1, voidColumnColorInvalidations);
+    }
+
+    @Test
+    void bedrockThicknessChangeIsRetriedWhenTheRecaptureThrows() {
+        failNextRecapture = true;
+        assertThrows(IllegalStateException.class,
+            () -> controller.setNetherCeilingBedrockThickness(false, false));
+
+        controller.setNetherCeilingBedrockThickness(false, false);
+
+        assertEquals(2, compositionInvalidations);
+        assertEquals(2, textureReleases);
+        assertEquals(1, recaptures);
+        assertEquals(1, terrainRecaptureInvalidations);
     }
 
     @Test
