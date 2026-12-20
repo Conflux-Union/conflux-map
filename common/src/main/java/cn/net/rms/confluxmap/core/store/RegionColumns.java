@@ -262,15 +262,6 @@ public final class RegionColumns {
         final SampleSource incomingSource,
         final long incomingRevision
     ) {
-        // Live client capture updates 2D K=1 snapshots and 2.5D ChunkShells on two separate
-        // async pipelines; a live K=1 snapshot (snapshot.shell == null) must never wipe an
-        // existing REAL_LIVE or REAL_CACHED shell back to K=1 fallback while sliced shell
-        // capture is in flight (which causes visible flickering between shells and K=1 pillars).
-        if (incomingSource == SampleSource.REAL_LIVE
-            && (existing.shellSource() == SampleSource.REAL_LIVE
-                || existing.shellSource() == SampleSource.REAL_CACHED)) {
-            return false;
-        }
         final int incPri = incomingSource.priority();
         final int extPri = existing.shellSource().priority();
         if (incPri > extPri) {

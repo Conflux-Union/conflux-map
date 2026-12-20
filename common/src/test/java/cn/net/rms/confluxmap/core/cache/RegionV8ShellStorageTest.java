@@ -481,16 +481,6 @@ class RegionV8ShellStorageTest {
         putChunkWithShell(0, 0, (short) 64, null, SampleSource.REAL_CACHED, 20L);
         assertNull(reg.chunkShell(0, 0));
 
-        // Live K=1 snapshot (REAL_LIVE, shell == null) must NEVER wipe an existing REAL_LIVE or
-        // REAL_CACHED shell back to K=1 fallback while sliced shell capture is in flight.
-        final ChunkShell liveShell = makeSampleShell(SampleSource.REAL_LIVE, 100L, 80, 0xFF4CAF50);
-        putChunkWithShell(0, 0, (short) 80, liveShell, SampleSource.REAL_LIVE, 100L);
-        assertNotNull(reg.chunkShell(0, 0));
-        putChunkWithShell(0, 0, (short) 80, null, SampleSource.REAL_LIVE, 200L);
-        assertNotNull(reg.chunkShell(0, 0),
-            "Live K=1 recapture must preserve existing REAL_LIVE ChunkShell until sliced capture replaces it");
-        assertTrue(liveShell.contentEquals(reg.chunkShell(0, 0)));
-
         // Shell-only change (identical v7 planes, different ChunkShell underside) MUST bump version++!
         final ChunkShell bridgeA = makeSampleShell(SampleSource.REAL_LIVE, 1L, 70, 0xFF888888);
         final ChunkShell bridgeB = makeSampleShell(SampleSource.REAL_LIVE, 2L, 70, 0xFF996633);

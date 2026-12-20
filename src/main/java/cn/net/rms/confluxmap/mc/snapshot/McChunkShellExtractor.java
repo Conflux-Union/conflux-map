@@ -291,14 +291,8 @@ public final class McChunkShellExtractor {
                     final int blAt = blockLightAt(world, pos.set(wx, y, wz));
                     final int blAbove = blockLightAt(world, pos.set(wx, Math.min(y + 1, world.getTopY() - 1), wz));
                     final int effectiveBl = Math.max(Math.max(blAt, blAbove), blockLuminance(state));
-                    final boolean skyVisible = skyAbove > 0
-                        || (topSurfaceY - y) <= SURFACE_DARK_DEPTH_FALLBACK
-                        || skyLightAt(world, pos.set(wx + 1, y, wz)) > 0
-                        || skyLightAt(world, pos.set(wx - 1, y, wz)) > 0
-                        || skyLightAt(world, pos.set(wx, y, wz + 1)) > 0
-                        || skyLightAt(world, pos.set(wx, y, wz - 1)) > 0;
 
-                    if (skyVisible) {
+                    if (skyAbove > 0 || (topSurfaceY - y) <= SURFACE_DARK_DEPTH_FALLBACK) {
                         pos.set(wx, y, wz);
                         final int tint = tints.resolve(state, world, wx, y, wz);
                         final long topSide = sampler.resolveTopSide(state, world, pos, tint);
