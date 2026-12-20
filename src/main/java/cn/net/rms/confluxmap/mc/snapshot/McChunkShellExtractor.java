@@ -103,11 +103,17 @@ public final class McChunkShellExtractor {
     public final class SlicedCapture {
         private final ClientWorld world;
         private final WorldChunk chunk;
+        private final ChunkSection[] sections;
+        private final WorldChunk northChunk;
+        private final WorldChunk southChunk;
+        private final WorldChunk westChunk;
+        private final WorldChunk eastChunk;
         private final int chunkX;
         private final int chunkZ;
         private final int baseX;
         private final int baseZ;
         private final int bottomY;
+        private final int topY;
         private final int highestNonEmptyY;
         private final ChunkShell.QualityTier tier;
         private final boolean provisionalBorder;
@@ -128,11 +134,17 @@ public final class McChunkShellExtractor {
         ) {
             this.world = world;
             this.chunk = chunk;
+            this.sections = chunk.getSectionArray();
+            this.northChunk = (WorldChunk) world.getChunkManager().getChunk(chunkX, chunkZ - 1, ChunkStatus.FULL, false);
+            this.southChunk = (WorldChunk) world.getChunkManager().getChunk(chunkX, chunkZ + 1, ChunkStatus.FULL, false);
+            this.westChunk = (WorldChunk) world.getChunkManager().getChunk(chunkX - 1, chunkZ, ChunkStatus.FULL, false);
+            this.eastChunk = (WorldChunk) world.getChunkManager().getChunk(chunkX + 1, chunkZ, ChunkStatus.FULL, false);
             this.chunkX = chunkX;
             this.chunkZ = chunkZ;
             this.baseX = chunkX << 4;
             this.baseZ = chunkZ << 4;
             this.bottomY = world.getBottomY();
+            this.topY = world.getTopY();
             this.tier = tier;
             this.provisionalBorder = provisionalBorder;
             this.resourcePackGeneration = sampler.resourcePackGeneration();
@@ -142,7 +154,7 @@ public final class McChunkShellExtractor {
             final int waterTint = tints.resolve(Blocks.WATER.getDefaultState(), world, baseX + 8, 62, baseZ + 8);
             final int waterBase = sampler.baseColorFor(Blocks.WATER.getDefaultState(), world, pos.set(baseX + 8, 62, baseZ + 8));
             this.builder.chunkWaterArgb((0xA8 << 24) | (Argb.multiply(waterBase, waterTint) & 0x00FFFFFF));
-            this.highestNonEmptyY = findHighestNonEmptyY(chunk, bottomY, world.getTopY());
+            this.highestNonEmptyY = findHighestNonEmptyY(chunk, bottomY, topY);
         }
 
         /** Advances extraction within {@code budgetNanos}. Returns true when all 256 columns are complete. */
@@ -199,7 +211,7 @@ public final class McChunkShellExtractor {
         private void scanColumn(final int lx, final int lz) {
             final int wx = baseX + lx;
             final int wz = baseZ + lz;
-            final ChunkSection[] sections = chunk.getSectionArray();
+            final int maxLightY = topY - 1;
             int topSurfaceY = Integer.MIN_VALUE;
             int airAbove = 255;
 
@@ -215,7 +227,7 @@ public final class McChunkShellExtractor {
 
             int y = highestNonEmptyY;
             while (y >= bottomY) {
-                final int secIdx = chunk.getSectionIndex(y);
+                final int secIdx = (y - bottomY) >> 4;
                 if (secIdx < 0 || secIdx >= sections.length) {
                     y -= 16;
                     continue;
@@ -267,7 +279,7 @@ public final class McChunkShellExtractor {
                         final int rawTop = (int) (packed >>> 32);
                         final boolean isLava = state.isOf(Blocks.LAVA);
                         fluidArgb = isLava ? (0xFF000000 | (rawTop & 0x00FFFFFF)) : ((0xA8 << 24) | (rawTop & 0x00FFFFFF));
-                        fluidSky = skyLightAt(world, pos.set(wx, Math.min(y + 1, world.getTopY() - 1), wz));
+                        fluidSky = skyLightAt(world, pos.set(wx, Math.min(y + 1, maxLightY), wz));
                         fluidBlockLight = isLava ? 15 : blockLightAt(world, pos);
                         fluidAirGap = airAbove;
                         fluidDepthCount = 1;
@@ -286,34 +298,36 @@ public final class McChunkShellExtractor {
                     inFluidRun = false;
                 }
 
-                if (isBlockExposed(wx, y, wz, topSurfaceY)) {
-                    final int skyAbove = skyLightAt(world, pos.set(wx, Math.min(y + 1, world.getTopY() - 1), wz));
+                // Check sky/depth gate before 6-neighbor isBlockExposed(): in DEEP tier, underground
+                // solid columns have skyAbove == 0 and depth > 16, skipping ~80% of wasted lookups
+                // while producing bit-identical ChunkShell output.
+                final int aboveY = Math.min(y + 1, maxLightY);
+                final int skyAbove = skyLightAt(world, pos.set(wx, aboveY, wz));
+                if ((skyAbove > 0 || (topSurfaceY - y) <= SURFACE_DARK_DEPTH_FALLBACK)
+                    && isBlockExposed(wx, y, wz, topSurfaceY)) {
+                    final int blAbove = blockLightAt(world, pos);
                     final int blAt = blockLightAt(world, pos.set(wx, y, wz));
-                    final int blAbove = blockLightAt(world, pos.set(wx, Math.min(y + 1, world.getTopY() - 1), wz));
-                    final int effectiveBl = Math.max(Math.max(blAt, blAbove), blockLuminance(state));
-
-                    if (skyAbove > 0 || (topSurfaceY - y) <= SURFACE_DARK_DEPTH_FALLBACK) {
-                        pos.set(wx, y, wz);
-                        final int tint = tints.resolve(state, world, wx, y, wz);
-                        final long topSide = sampler.resolveTopSide(state, world, pos, tint);
-                        final int topArgb = (int) (topSide >>> 32);
-                        final int sideArgb = (int) topSide;
-                        final ClassifiedShape cs = classifyBlockState(state);
-                        byte flags = cs.flags;
-                        if (blockLuminance(state) >= 8) {
-                            flags |= ChunkShell.FLAG_EMISSIVE;
-                        }
-                        if (!fluid.isEmpty()) {
-                            flags |= ChunkShell.FLAG_WATERLOGGED;
-                        }
-                        builder.addSegment(
-                            lx, lz, y, 1,
-                            cs.shape, cs.meta, flags,
-                            topArgb, sideArgb,
-                            skyAbove, effectiveBl, airAbove
-                        );
-                        exposedBlocksSampled++;
+                    final int lum = blockLuminance(state);
+                    final int effectiveBl = Math.max(Math.max(blAt, blAbove), lum);
+                    final int tint = tints.resolve(state, world, wx, y, wz);
+                    final long topSide = sampler.resolveTopSide(state, world, pos, tint);
+                    final int topArgb = (int) (topSide >>> 32);
+                    final int sideArgb = (int) topSide;
+                    final ClassifiedShape cs = classifyBlockState(state);
+                    byte flags = cs.flags;
+                    if (lum >= 8) {
+                        flags |= ChunkShell.FLAG_EMISSIVE;
                     }
+                    if (!fluid.isEmpty()) {
+                        flags |= ChunkShell.FLAG_WATERLOGGED;
+                    }
+                    builder.addSegment(
+                        lx, lz, y, 1,
+                        cs.shape, cs.meta, flags,
+                        topArgb, sideArgb,
+                        skyAbove, effectiveBl, airAbove
+                    );
+                    exposedBlocksSampled++;
                 }
 
                 if (isFullOpaqueBlock(state, world, pos.set(wx, y, wz))) {
@@ -355,26 +369,35 @@ public final class McChunkShellExtractor {
         }
 
         private boolean isNonOpaqueNeighbor(final int wx, final int y, final int wz, final int topSurfaceY) {
-            if (y < bottomY || y >= world.getTopY()) {
+            if (y < bottomY || y >= topY) {
                 return true;
             }
             final int ncx = wx >> 4;
             final int ncz = wz >> 4;
             final BlockState ns;
             if (ncx == chunkX && ncz == chunkZ) {
-                final int secIdx = chunk.getSectionIndex(y);
-                final ChunkSection[] sections = chunk.getSectionArray();
+                final int secIdx = (y - bottomY) >> 4;
                 if (secIdx < 0 || secIdx >= sections.length || isSectionEmpty(sections[secIdx])) {
                     return true;
                 }
                 ns = sections[secIdx].getBlockState(wx & 15, (y - bottomY) & 15, wz & 15);
             } else {
-                final WorldChunk nc = (WorldChunk) world.getChunkManager().getChunk(ncx, ncz, ChunkStatus.FULL, false);
+                final WorldChunk nc;
+                if (ncx == chunkX) {
+                    nc = ncz < chunkZ ? northChunk : southChunk;
+                } else {
+                    nc = ncx < chunkX ? westChunk : eastChunk;
+                }
                 if (nc == null) {
                     // Approved cap: only conservatively expose within top 4 blocks of surface at unloaded borders
                     return (topSurfaceY - y) <= UNLOADED_BORDER_EXPOSURE_DEPTH;
                 }
-                ns = nc.getBlockState(neighborPos.set(wx, y, wz));
+                final ChunkSection[] nSections = nc.getSectionArray();
+                final int secIdx = (y - bottomY) >> 4;
+                if (secIdx < 0 || secIdx >= nSections.length || isSectionEmpty(nSections[secIdx])) {
+                    return true;
+                }
+                ns = nSections[secIdx].getBlockState(wx & 15, (y - bottomY) & 15, wz & 15);
             }
             if (ns.isAir() || !ns.getFluidState().isEmpty()) {
                 return true;

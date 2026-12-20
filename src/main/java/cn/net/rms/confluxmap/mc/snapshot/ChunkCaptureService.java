@@ -77,6 +77,8 @@ public final class ChunkCaptureService {
     private final McTerrainChunkEncoder terrainEncoder;
     private final McTerrainWorker terrainWorker;
     private final DirtyChunkSet dirtyChunks = new DirtyChunkSet();
+    /** High-priority queue for loaded chunks that have no ChunkShell yet (prevents starvation). */
+    private final DirtyChunkSet missingShellChunks = new DirtyChunkSet();
     private final DirtyChunkSet dirtyShellChunks = new DirtyChunkSet();
     private final CaptureHoldoffGate holdoffGate = new CaptureHoldoffGate(0);
     private final CaptureRefreshSweep visibleRefresh = new CaptureRefreshSweep();
@@ -145,6 +147,7 @@ public final class ChunkCaptureService {
      */
     public void onSessionChanged(final SessionGuard.Session session) {
         dirtyChunks.clear();
+        missingShellChunks.clear();
         dirtyShellChunks.clear();
         activeShellSlice = null;
         visibleRefresh.reset();
@@ -193,7 +196,7 @@ public final class ChunkCaptureService {
             return;
         }
         dirtyChunks.mark(chunkX, chunkZ);
-        dirtyShellChunks.mark(chunkX, chunkZ);
+        markShellChunkDirty(chunkX, chunkZ);
         visibleRefresh.markDirty(chunkX, chunkZ);
     }
 
@@ -236,7 +239,7 @@ public final class ChunkCaptureService {
             }
         }
         dirtyChunks.markWithLoadedNeighbors(chunkX, chunkZ, this::isChunkLoaded);
-        dirtyShellChunks.markWithLoadedNeighbors(chunkX, chunkZ, this::isChunkLoaded);
+        markShellChunkAndNeighborsDirty(chunkX, chunkZ);
         visibleRefresh.markWithLoadedNeighbors(chunkX, chunkZ, this::isChunkLoaded);
     }
 
@@ -256,6 +259,9 @@ public final class ChunkCaptureService {
      */
     private final DirtyChunkSet.ChunkPredicate chunkLoadedPredicate = this::isChunkLoaded;
     private final DirtyChunkSet.ChunkReadiness readinessProbe = this::captureReadiness;
+    private final DirtyChunkSet.ChunkReadiness shellReadinessProbe = (cx, cz) -> isChunkLoaded(cx, cz)
+        ? DirtyChunkSet.Readiness.READY
+        : DirtyChunkSet.Readiness.MISSING;
     private boolean tickNeedsTintNeighbors;
 
     private DirtyChunkSet.Readiness captureReadiness(final int chunkX, final int chunkZ) {
@@ -352,7 +358,7 @@ public final class ChunkCaptureService {
         for (int dz = -radius; dz <= radius; dz++) {
             for (int dx = -radius; dx <= radius; dx++) {
                 dirtyChunks.mark(centerChunkX + dx, centerChunkZ + dz);
-                dirtyShellChunks.mark(centerChunkX + dx, centerChunkZ + dz);
+                markShellChunkDirty(centerChunkX + dx, centerChunkZ + dz);
             }
         }
     }
@@ -361,9 +367,42 @@ public final class ChunkCaptureService {
         final int radius = captureViewDistance() + 1;
         for (int dz = -radius; dz <= radius; dz++) {
             for (int dx = -radius; dx <= radius; dx++) {
-                dirtyShellChunks.mark(centerChunkX + dx, centerChunkZ + dz);
+                markShellChunkDirty(centerChunkX + dx, centerChunkZ + dz);
             }
         }
+    }
+
+    private void markShellChunkAndNeighborsDirty(final int chunkX, final int chunkZ) {
+        markShellChunkDirty(chunkX, chunkZ);
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if ((dx != 0 || dz != 0) && isChunkLoaded(chunkX + dx, chunkZ + dz)) {
+                    markShellChunkDirty(chunkX + dx, chunkZ + dz);
+                }
+            }
+        }
+    }
+
+    private void markShellChunkDirty(final int chunkX, final int chunkZ) {
+        if (hasShellInCurrentWorld(chunkX, chunkZ)) {
+            dirtyShellChunks.mark(chunkX, chunkZ);
+        } else {
+            missingShellChunks.mark(chunkX, chunkZ);
+        }
+    }
+
+    private boolean hasShellInCurrentWorld(final int chunkX, final int chunkZ) {
+        final MapWorld world = worlds.current();
+        if (world == null) {
+            return false;
+        }
+        final LayerSelector.Decision current = lastDecision;
+        final MapLayer layer = current != null ? current.layer() : null;
+        if (!isShellLayer(layer)) {
+            return false;
+        }
+        final var reg = world.store(layer).region(chunkX >> 4, chunkZ >> 4);
+        return reg != null && reg.chunkShell(chunkX & 15, chunkZ & 15) != null;
     }
 
     private void tick() {
@@ -770,12 +809,15 @@ public final class ChunkCaptureService {
         }
         if (!isShellLayer(layer)) {
             activeShellSlice = null;
+            if (missingShellChunks.size() > 0) {
+                missingShellChunks.clear();
+            }
             if (dirtyShellChunks.size() > 0) {
                 dirtyShellChunks.clear();
             }
             return;
         }
-        if (activeShellSlice == null && dirtyShellChunks.size() == 0) {
+        if (activeShellSlice == null && missingShellChunks.size() == 0 && dirtyShellChunks.size() == 0) {
             return;
         }
         final long deadline = System.nanoTime() + SHELL_TICK_BUDGET_NANOS;
@@ -790,20 +832,28 @@ public final class ChunkCaptureService {
                 }
             }
             if (activeShellSlice == null) {
-                if (dirtyShellChunks.size() == 0) {
+                // Strictly prioritize loaded chunks that have no ChunkShell yet so nearby leaf/vine
+                // updates can never starve outer viewport chunks into permanent K=1 fallback.
+                final DirtyChunkSet queue = missingShellChunks.size() > 0
+                    ? missingShellChunks
+                    : dirtyShellChunks;
+                if (queue.size() == 0) {
                     break;
                 }
-                final List<long[]> next = dirtyShellChunks.drainNearest(
-                    1, centerChunkX, centerChunkZ,
-                    (cx, cz) -> isChunkLoaded(cx, cz)
-                        ? DirtyChunkSet.Readiness.READY
-                        : DirtyChunkSet.Readiness.MISSING
+                final List<long[]> next = queue.drainNearest(
+                    1, centerChunkX, centerChunkZ, shellReadinessProbe
                 );
                 if (next.isEmpty()) {
+                    if (queue == missingShellChunks && dirtyShellChunks.size() > 0) {
+                        continue;
+                    }
                     break;
                 }
                 final int cx = (int) next.get(0)[0];
                 final int cz = (int) next.get(0)[1];
+                if (queue == missingShellChunks) {
+                    dirtyShellChunks.discard(cx, cz);
+                }
                 final ChunkShell.QualityTier tier = config.obliqueQualityTier != null
                     ? config.obliqueQualityTier
                     : ChunkShell.QualityTier.STANDARD;
