@@ -376,7 +376,8 @@ final class MapLoadStateOverlay {
         final ConfluxConfig config,
         final ChunkLoadStateClient chunkLoadStates
     ) {
-        final MapProjection.WorldPoint cursor = frame.cursorWorld(mouseX, mouseY);
+        final MapProjection.WorldPoint cursor =
+            frame.projection().screenToWorldAtReferenceY(mouseX, mouseY);
         final int blockX = (int) Math.floor(cursor.x());
         final int blockZ = (int) Math.floor(cursor.z());
         final int chunkX = TileMath.blockToChunk(blockX);

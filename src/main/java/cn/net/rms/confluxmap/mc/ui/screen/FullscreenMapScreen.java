@@ -2016,7 +2016,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             regionSelectPress = false;
             if (regionSelectDragging) {
                 regionSelectDragging = false;
-                final MapProjection.WorldPoint cursor = screenToWorld(mouseX, mouseY);
+                final MapProjection.WorldPoint cursor =
+                    projection().screenToWorldAtReferenceY(mouseX, mouseY);
                 final int cursorX = (int) Math.floor(cursor.x());
                 final int cursorZ = (int) Math.floor(cursor.z());
                 regionSelection = ChunkSelectionMath.betweenBlocks(
@@ -2078,7 +2079,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             if (!regionSelectDragging
                 && Math.hypot(mouseX - regionSelectPressX, mouseY - regionSelectPressY) >= CLICK_DRAG_TOLERANCE_PX) {
                 regionSelectDragging = true;
-                final MapProjection.WorldPoint anchor = screenToWorld(
+                final MapProjection.WorldPoint anchor = projection().screenToWorldAtReferenceY(
                     regionSelectPressX, regionSelectPressY
                 );
                 regionSelectAnchorX = (int) Math.floor(anchor.x());
@@ -2377,7 +2378,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     ) {
         final MapExportBounds bounds;
         if (regionSelectDragging) {
-            final MapProjection.WorldPoint cursor = frame.cursorWorld(mouseX, mouseY);
+            final MapProjection.WorldPoint cursor =
+                frame.projection().screenToWorldAtReferenceY(mouseX, mouseY);
             final int cursorX = (int) Math.floor(cursor.x());
             final int cursorZ = (int) Math.floor(cursor.z());
             bounds = ChunkSelectionMath.betweenBlocks(
@@ -3840,19 +3842,16 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final MapFrameContext frame
     ) {
         if (frame.projection().isOblique()) {
-            final ObliqueProjection.PickHit hit = cursorPickHit(mouseX, mouseY);
-            final MapProjection.WorldPoint wp = hit != null
-                ? new MapProjection.WorldPoint(hit.blockX() + 0.5, hit.blockZ() + 0.5)
-                : frame.projection().screenToWorldAtReferenceY(mouseX, mouseY);
-            final double highlightY = hit != null
-                ? hit.blockY() + 1.0
-                : frame.projection().centerY();
+            // Chunk grid and chunk-snapped selections live on the reference plane y = centerY;
+            // unproject onto that same plane so the hovered cell stays locked to the grid and cursor.
+            final MapProjection proj = frame.projection();
+            final MapProjection.WorldPoint wp = proj.screenToWorldAtReferenceY(mouseX, mouseY);
             final int chunkX = TileMath.blockToChunk((int) Math.floor(wp.x()));
             final int chunkZ = TileMath.blockToChunk((int) Math.floor(wp.z()));
-            final float[] r = frame.projection().projectWorldRectAtY(
+            final float[] r = proj.projectWorldRectAtY(
                 chunkX * 16.0, chunkZ * 16.0,
                 (chunkX + 1) * 16.0, (chunkZ + 1) * 16.0,
-                highlightY
+                proj.centerY()
             );
             final float w = r[2] - r[0];
             final float h = r[3] - r[1];

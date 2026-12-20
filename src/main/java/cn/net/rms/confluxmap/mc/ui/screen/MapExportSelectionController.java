@@ -162,7 +162,8 @@ final class MapExportSelectionController {
     }
 
     void selectExportCorner(final double mouseX, final double mouseY) {
-        final MapProjection.WorldPoint cursor = host.currentFrameContext().cursorWorld(mouseX, mouseY);
+        final MapProjection.WorldPoint cursor =
+            host.currentFrameContext().projection().screenToWorldAtReferenceY(mouseX, mouseY);
         final int blockX = (int) Math.floor(cursor.x());
         final int blockZ = (int) Math.floor(cursor.z());
         final Optional<MapExportBounds> completed = exportSelection.select(blockX, blockZ);
@@ -214,7 +215,8 @@ final class MapExportSelectionController {
         if (first.isEmpty()) {
             return;
         }
-        final MapProjection.WorldPoint cursor = frame.cursorWorld(mouseX, mouseY);
+        final MapProjection.WorldPoint cursor =
+            frame.projection().screenToWorldAtReferenceY(mouseX, mouseY);
         final int cursorX = (int) Math.floor(cursor.x());
         final int cursorZ = (int) Math.floor(cursor.z());
         final MapExportBounds preview = exportSelection.bounds().orElseGet(() -> MapExportBounds.between(
