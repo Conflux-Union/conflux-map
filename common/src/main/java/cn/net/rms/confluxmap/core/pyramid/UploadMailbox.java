@@ -46,14 +46,6 @@ public final class UploadMailbox {
         this.onEvicted = onEvicted;
     }
 
-    /** Drops every queued upload without requeueing any of them: session invalidation. */
-    public void clear() {
-        synchronized (this) {
-            uploads.clear();
-            tiers.clear();
-        }
-    }
-
     /** Snapshot of the queued count, for producer-side capacity checks. */
     public synchronized int pending() {
         return uploads.size();
