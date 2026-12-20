@@ -34,6 +34,10 @@ public final class ObliqueTileRasterizer {
     private static final float FRONT_SHADE_BOT = 0.74f;
     private static final float QUAD_SHADE = 0.92f;
     private static final int VOID_BG_ARGB = 0xFF141822;
+    /** Deep interior cave mouth shadow tone (warm dark charcoal rather than cold blue void). */
+    private static final int CAVE_DEEP_ARGB = 0xFF1A191E;
+    private static final float[] CAVE_RING_SHADE = {0.50f, 0.62f, 0.68f, 0.72f};
+    private static final int CAVE_ENCLOSURE_PROBE = 14;
 
     /**
      * Half-resolution ({@code 128x128}) visible surface metadata captured alongside base rasterization,
@@ -219,6 +223,10 @@ public final class ObliqueTileRasterizer {
                 }
             }
         }
+
+        // Smoothly darken enclosed cave-mouth / overhang cavities from surrounding rock tone
+        // inward to deep cave shadow, leaving open map-edge void untouched.
+        fillEnclosedCaveHoles(scratch.opaqueColor);
 
         // Compose final time-invariant 256x256 base tile: opaque + glass + translucent waterZ
         final int[] out = new int[BASE_PIXELS];
@@ -1032,5 +1040,127 @@ public final class ObliqueTileRasterizer {
 
     private static int clamp255(final int v) {
         return v < 0 ? 0 : Math.min(255, v);
+    }
+
+    /**
+     * Fills enclosed transparent cavities (cave mouths / deep cliff overhangs where rays entered
+     * past the shell's depth/layer cap) with a 4-ring inward darkening gradient derived from the
+     * surrounding terrain tone. Open map-edge void is never enclosed from above and below/sides,
+     * so it remains untouched and receives {@link #VOID_BG_ARGB}.
+     */
+    private static void fillEnclosedCaveHoles(final int[] opaqueColor) {
+        boolean hasHole = false;
+        for (int i = 0; i < BASE_PIXELS; i++) {
+            if (opaqueColor[i] == Argb.TRANSPARENT) {
+                hasHole = true;
+                break;
+            }
+        }
+        if (!hasHole) {
+            return;
+        }
+        final boolean[] isCavity = new boolean[BASE_PIXELS];
+        int cavityCount = 0;
+        for (int py = 1; py < BASE_SIZE - 1; py++) {
+            final int row = py * BASE_SIZE;
+            for (int px = 1; px < BASE_SIZE - 1; px++) {
+                final int idx = row + px;
+                if (opaqueColor[idx] != Argb.TRANSPARENT) {
+                    continue;
+                }
+                if (isEnclosedCavityPixel(opaqueColor, px, py)) {
+                    isCavity[idx] = true;
+                    cavityCount++;
+                }
+            }
+        }
+        if (cavityCount == 0) {
+            return;
+        }
+
+        final int[] passBuf = new int[BASE_PIXELS];
+        for (int pass = 0; pass < CAVE_RING_SHADE.length && cavityCount > 0; pass++) {
+            final float shade = CAVE_RING_SHADE[pass];
+            int filledThisPass = 0;
+            for (int py = 1; py < BASE_SIZE - 1; py++) {
+                final int row = py * BASE_SIZE;
+                for (int px = 1; px < BASE_SIZE - 1; px++) {
+                    final int idx = row + px;
+                    if (!isCavity[idx] || opaqueColor[idx] != Argb.TRANSPARENT) {
+                        continue;
+                    }
+                    int sumR = 0, sumG = 0, sumB = 0, count = 0;
+                    final int up = opaqueColor[idx - BASE_SIZE];
+                    if (up != Argb.TRANSPARENT) { sumR += Argb.red(up); sumG += Argb.green(up); sumB += Argb.blue(up); count++; }
+                    final int dn = opaqueColor[idx + BASE_SIZE];
+                    if (dn != Argb.TRANSPARENT) { sumR += Argb.red(dn); sumG += Argb.green(dn); sumB += Argb.blue(dn); count++; }
+                    final int lf = opaqueColor[idx - 1];
+                    if (lf != Argb.TRANSPARENT) { sumR += Argb.red(lf); sumG += Argb.green(lf); sumB += Argb.blue(lf); count++; }
+                    final int rt = opaqueColor[idx + 1];
+                    if (rt != Argb.TRANSPARENT) { sumR += Argb.red(rt); sumG += Argb.green(rt); sumB += Argb.blue(rt); count++; }
+                    if (count > 0) {
+                        final int avg = 0xFF000000 | ((sumR / count) << 16) | ((sumG / count) << 8) | (sumB / count);
+                        passBuf[idx] = lerpRgb(CAVE_DEEP_ARGB, Argb.scale(avg, shade), 0.78f);
+                        filledThisPass++;
+                    }
+                }
+            }
+            if (filledThisPass == 0) {
+                break;
+            }
+            for (int i = 0; i < BASE_PIXELS; i++) {
+                if (passBuf[i] != 0) {
+                    opaqueColor[i] = passBuf[i];
+                    passBuf[i] = 0;
+                    cavityCount--;
+                }
+            }
+        }
+        if (cavityCount > 0) {
+            for (int i = 0; i < BASE_PIXELS; i++) {
+                if (isCavity[i] && opaqueColor[i] == Argb.TRANSPARENT) {
+                    opaqueColor[i] = CAVE_DEEP_ARGB;
+                }
+            }
+        }
+    }
+
+    private static boolean isEnclosedCavityPixel(final int[] opaqueColor, final int px, final int py) {
+        boolean hasAbove = false;
+        final int maxUp = Math.min(py, CAVE_ENCLOSURE_PROBE);
+        for (int d = 1; d <= maxUp; d++) {
+            if (opaqueColor[(py - d) * BASE_SIZE + px] != Argb.TRANSPARENT) {
+                hasAbove = true;
+                break;
+            }
+        }
+        if (!hasAbove) {
+            return false;
+        }
+        final int maxDown = Math.min(BASE_SIZE - 1 - py, CAVE_ENCLOSURE_PROBE);
+        for (int d = 1; d <= maxDown; d++) {
+            if (opaqueColor[(py + d) * BASE_SIZE + px] != Argb.TRANSPARENT) {
+                return true;
+            }
+        }
+        boolean hasLeft = false;
+        final int row = py * BASE_SIZE;
+        final int maxLeft = Math.min(px, CAVE_ENCLOSURE_PROBE);
+        for (int d = 1; d <= maxLeft; d++) {
+            if (opaqueColor[row + (px - d)] != Argb.TRANSPARENT) {
+                hasLeft = true;
+                break;
+            }
+        }
+        if (!hasLeft) {
+            return false;
+        }
+        final int maxRight = Math.min(BASE_SIZE - 1 - px, CAVE_ENCLOSURE_PROBE);
+        for (int d = 1; d <= maxRight; d++) {
+            if (opaqueColor[row + (px + d)] != Argb.TRANSPARENT) {
+                return true;
+            }
+        }
+        return false;
     }
 }
