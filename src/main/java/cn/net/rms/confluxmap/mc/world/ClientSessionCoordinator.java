@@ -109,7 +109,7 @@ public final class ClientSessionCoordinator {
         try {
             action.run();
         } catch (final RuntimeException e) {
-            ConfluxMapMod.LOGGER.warn("Session transition {} step failed", phase, e);
+            ConfluxMapMod.LOGGER.error("Session transition {} step failed", phase, e);
         }
     }
 }
