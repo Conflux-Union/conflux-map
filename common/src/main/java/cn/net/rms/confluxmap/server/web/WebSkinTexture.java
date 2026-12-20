@@ -16,7 +16,8 @@ public final class WebSkinTexture {
         if (encoded == null || encoded.length() > 32_768) return null;
         try {
             final String json = new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);
-            if (JsonParser.parseString(json) instanceof final JsonObject profile
+            // MC 1.17.1 bundles Gson 2.8.0, which predates JsonParser.parseString (added in 2.8.6).
+            if (new JsonParser().parse(json) instanceof final JsonObject profile
                 && profile.get("textures") instanceof final JsonObject textures
                 && textures.get("SKIN") instanceof final JsonObject skin
                 && skin.get("url") instanceof final com.google.gson.JsonPrimitive url && url.isString()) {
