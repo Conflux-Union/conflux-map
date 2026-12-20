@@ -1,26 +1,20 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
-import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
-import cn.net.rms.confluxmap.core.oblique.MapProjection;
+import cn.net.rms.confluxmap.core.util.MapProjection;
 import java.util.function.DoubleUnaryOperator;
 
 /**
  * Cross-frame persistent camera for the fullscreen and split map surfaces: the world point at
- * the viewport center, the blocks-per-pixel zoom, and the reserved 2.5D oblique parameters.
+ * the viewport center and the blocks-per-pixel zoom.
  *
  * <p>Holds no Minecraft screen or widget state, so the same camera can be rendered through any
  * number of immutable {@link MapFrameContext} snapshots (fullscreen, split-map pane, coordinate
  * jump backdrop) without ever rewriting the host screen's fields.
  */
 final class MapCameraState {
-    static final double DEFAULT_OBLIQUE_CENTER_Y = 64.0;
-
     private double centerX;
     private double centerZ;
     private double scale;
-    private double obliqueCenterY = DEFAULT_OBLIQUE_CENTER_Y;
-    private boolean obliqueMode;
-    private CardinalYaw obliqueYaw = CardinalYaw.NORTH;
 
     MapCameraState() {
         this(0.0, 0.0, 1.0);
@@ -61,30 +55,6 @@ final class MapCameraState {
         this.scale = scale;
     }
 
-    double obliqueCenterY() {
-        return obliqueCenterY;
-    }
-
-    void setObliqueCenterY(final double obliqueCenterY) {
-        this.obliqueCenterY = obliqueCenterY;
-    }
-
-    boolean obliqueMode() {
-        return obliqueMode;
-    }
-
-    void setObliqueMode(final boolean obliqueMode) {
-        this.obliqueMode = obliqueMode;
-    }
-
-    CardinalYaw obliqueYaw() {
-        return obliqueYaw;
-    }
-
-    void setObliqueYaw(final CardinalYaw obliqueYaw) {
-        this.obliqueYaw = obliqueYaw == null ? CardinalYaw.NORTH : obliqueYaw;
-    }
-
     /** Projection for this camera centered on the viewport. */
     MapProjection projection(final int viewportWidth, final int viewportHeight) {
         return projection(centerX, centerZ, viewportWidth, viewportHeight);
@@ -100,12 +70,6 @@ final class MapCameraState {
         final int viewportWidth,
         final int viewportHeight
     ) {
-        if (obliqueMode) {
-            return MapProjection.oblique25d(
-                renderCenterX, obliqueCenterY, renderCenterZ, obliqueYaw,
-                viewportWidth, viewportHeight, scale
-            );
-        }
         return MapProjection.world2d(
             renderCenterX, renderCenterZ, viewportWidth, viewportHeight, scale
         );

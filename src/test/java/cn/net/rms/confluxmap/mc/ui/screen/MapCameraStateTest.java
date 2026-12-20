@@ -4,8 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
-import cn.net.rms.confluxmap.core.oblique.MapProjection;
+import cn.net.rms.confluxmap.core.util.MapProjection;
 import org.junit.jupiter.api.Test;
 
 final class MapCameraStateTest {
@@ -14,9 +13,8 @@ final class MapCameraStateTest {
         final MapCameraState camera = new MapCameraState(100.0, -50.0, 2.0);
         final MapProjection actual = camera.projection(800, 600);
         final MapProjection expected = MapProjection.world2d(100.0, -50.0, 800, 600, 2.0);
-        assertEquals(expected.mode(), actual.mode());
-        assertEquals(expected.project(120.0, 80.0, -10.0), actual.project(120.0, 80.0, -10.0));
-        assertEquals(expected.screenToWorldAtReferenceY(410.0, 320.0), actual.screenToWorldAtReferenceY(410.0, 320.0));
+        assertEquals(expected.project(120.0, -10.0), actual.project(120.0, -10.0));
+        assertEquals(expected.screenToWorld(410.0, 320.0), actual.screenToWorld(410.0, 320.0));
     }
 
     @Test
@@ -36,23 +34,23 @@ final class MapCameraStateTest {
         final double mouseX = 610.0;
         final double mouseY = 180.0;
         final MapProjection.WorldPoint before = camera.projection(viewportWidth, viewportHeight)
-            .screenToWorldAtReferenceY(mouseX, mouseY);
+            .screenToWorld(mouseX, mouseY);
 
         assertTrue(camera.zoomAtCursor(mouseX, mouseY, viewportWidth, viewportHeight, 1.0, 1.26, s -> s));
         assertEquals(2.0 / 1.26, camera.scale(), 1e-12);
 
         final MapProjection.ScreenPoint after = camera.projection(viewportWidth, viewportHeight)
-            .projectAtReferenceY(before.x(), before.z());
+            .project(before.x(), before.z());
         assertEquals(mouseX, after.x(), 0.01);
         assertEquals(mouseY, after.y(), 0.01);
 
         // Wheel down zooms back out, still anchored to the cursor.
         final MapProjection.WorldPoint underZoomed = camera.projection(viewportWidth, viewportHeight)
-            .screenToWorldAtReferenceY(mouseX, mouseY);
+            .screenToWorld(mouseX, mouseY);
         assertTrue(camera.zoomAtCursor(mouseX, mouseY, viewportWidth, viewportHeight, -1.0, 1.26, s -> s));
         assertEquals(2.0, camera.scale(), 1e-12);
         final MapProjection.ScreenPoint restored = camera.projection(viewportWidth, viewportHeight)
-            .projectAtReferenceY(underZoomed.x(), underZoomed.z());
+            .project(underZoomed.x(), underZoomed.z());
         assertEquals(mouseX, restored.x(), 0.01);
         assertEquals(mouseY, restored.y(), 0.01);
     }
@@ -64,29 +62,5 @@ final class MapCameraStateTest {
         assertEquals(1.0, camera.scale(), 1e-12);
         assertEquals(0.0, camera.centerX(), 1e-12);
         assertEquals(0.0, camera.centerZ(), 1e-12);
-    }
-
-    @Test
-    void obliqueParametersAreReservedWithNorthDefaultAndDriveAnObliqueProjection() {
-        final MapCameraState camera = new MapCameraState(256.0, -128.0, 0.5);
-        assertFalse(camera.obliqueMode());
-        assertEquals(64.0, camera.obliqueCenterY(), 0.0);
-        assertEquals(CardinalYaw.NORTH, camera.obliqueYaw());
-        assertFalse(camera.projection(1280, 720).isOblique());
-
-        camera.setObliqueMode(true);
-        camera.setObliqueYaw(CardinalYaw.EAST);
-        final MapProjection oblique = camera.projection(1280, 720);
-        assertTrue(oblique.isOblique());
-        assertEquals(0.5, oblique.blocksPerPixel(), 0.0);
-        assertEquals(CardinalYaw.EAST, oblique.yaw());
-        assertEquals(64.0, oblique.centerY(), 0.0);
-        // The camera center always lands on the viewport center in oblique mode too.
-        final MapProjection.ScreenPoint center = oblique.project(256.0, 64.0, -128.0);
-        assertEquals(640.0f, center.x(), 1e-3f);
-        assertEquals(360.0f, center.y(), 1e-3f);
-
-        camera.setObliqueYaw(null);
-        assertEquals(CardinalYaw.NORTH, camera.obliqueYaw());
     }
 }

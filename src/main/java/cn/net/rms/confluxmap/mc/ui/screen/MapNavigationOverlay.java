@@ -6,8 +6,8 @@ import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.navigation.RoutePlanner;
 import cn.net.rms.confluxmap.core.navigation.TravelNode;
-import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.util.Argb;
+import cn.net.rms.confluxmap.core.util.MapProjection;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
@@ -112,7 +112,7 @@ final class MapNavigationOverlay {
             if (!viewed.equals(node.dimension())) {
                 continue;
             }
-            final MapProjection.ScreenPoint at = projection.projectAtReferenceY(node.x() + 0.5, node.z() + 0.5);
+            final MapProjection.ScreenPoint at = projection.project(node.x() + 0.5, node.z() + 0.5);
             final float sx = at.x();
             final float sy = at.y();
             if (sx < -16f || sx > viewportWidth + 16f || sy < -16f || sy > viewportHeight + 16f) {

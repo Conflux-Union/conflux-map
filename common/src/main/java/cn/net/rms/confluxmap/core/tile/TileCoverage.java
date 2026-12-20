@@ -4,8 +4,7 @@ import cn.net.rms.confluxmap.core.model.TileCacheKey;
 
 /**
  * Tracks how much of a resident tile's 256x256 pixel area has been composed into its GPU texture.
- * 2D {@code TileKey} uses {@link RegionCoverageMask}; 2.5D oblique tiles use the lightweight
- * zero-BitSet {@link FullTileCoverage}.
+ * 2D {@code TileKey} uses {@link RegionCoverageMask}.
  */
 public interface TileCoverage {
     /** Marks the supplied composed rectangle (tile-pixel coordinates) as covered. */
@@ -19,7 +18,6 @@ public interface TileCoverage {
         final TileCacheKey supported = TileCacheKey.requireSupported(key);
         return switch (supported.kind()) {
             case WORLD_2D -> new RegionCoverageMask(supported.lod());
-            case OBLIQUE_25D -> new FullTileCoverage();
         };
     }
 }

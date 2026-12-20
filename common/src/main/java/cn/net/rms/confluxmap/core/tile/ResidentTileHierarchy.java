@@ -8,7 +8,7 @@ import java.util.Map;
  * Tracks how many resident finer tiles exist strictly beneath each coarse ancestor tile so a
  * stand-in search can prune empty subtrees in {@code O(1)} without allocating child keys on
  * every frame. Walks {@link TileCacheKey#parentKey()} up to {@code key.gridSpec().maxLod()},
- * naturally isolating 2D layers and 2.5D cardinal rotations via {@link TileCacheKey#planeId()}.
+ * naturally isolating 2D layers via {@link TileCacheKey#planeId()}.
  */
 public final class ResidentTileHierarchy {
     private final Map<TileCacheKey, Integer> descendantCounts = new HashMap<>();

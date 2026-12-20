@@ -51,21 +51,6 @@ public final class WorldMutationBus {
         }
     }
 
-    public void fireRegionShellsHydrated(
-        final long sessionToken,
-        final DimensionId dimension,
-        final MapLayer.Type layerType,
-        final int regionX,
-        final int regionZ
-    ) {
-        if (listeners.isEmpty()) {
-            return;
-        }
-        for (final WorldMutationListener listener : listeners) {
-            listener.onRegionShellsHydrated(sessionToken, dimension, layerType, regionX, regionZ);
-        }
-    }
-
     public void fireRegionEvicted(
         final long sessionToken,
         final DimensionId dimension,

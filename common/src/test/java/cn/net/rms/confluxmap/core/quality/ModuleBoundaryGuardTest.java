@@ -27,7 +27,6 @@ class ModuleBoundaryGuardTest {
     private static final String CACHE = CORE + "cache/";
     private static final String TILE = CORE + "tile/";
     private static final String PREDICT = CORE + "predict/";
-    private static final String OBLIQUE = CORE + "oblique/";
     private static final String WAYPOINT = CORE + "waypoint/";
     private static final String ANNOTATION = CORE + "annotation/";
     private static final String EXPORT = CORE + "export/";
@@ -59,7 +58,7 @@ class ModuleBoundaryGuardTest {
 
     /**
      * The plane-agnostic parts of {@code core.pyramid}: they must not reference any concrete
-     * plane package (2D real/predicted tile service, predict, oblique). {@code TileUpdate} is the
+     * plane package (2D real/predicted tile service, predict). {@code TileUpdate} is the
      * only {@code core.tile} type the upload boundary carries.
      */
     private static final java.util.Set<String> PYRAMID_BASE = java.util.Set.of(
@@ -72,7 +71,7 @@ class ModuleBoundaryGuardTest {
     private static String check(final String owner, final String referenced) {
         final String target = normalizeClassName(referenced);
         if (isUnder(owner, MODEL) || isUnder(owner, STORE) || isUnder(owner, CACHE)) {
-            if (isUnder(target, TILE) || isUnder(target, PREDICT) || isUnder(target, OBLIQUE)
+            if (isUnder(target, TILE) || isUnder(target, PREDICT)
                 || isUnder(target, PYRAMID) || isUnder(target, WAYPOINT)
                 || isUnder(target, ANNOTATION)
                 || isUnder(target, EXPORT) || isUnder(target, API)) {
@@ -80,21 +79,17 @@ class ModuleBoundaryGuardTest {
             }
         }
         if (isUnder(owner, XAEROIMPORT) || isUnder(owner, BACKFILL)) {
-            if (isUnder(target, TILE) || isUnder(target, PREDICT)
-                || isUnder(target, OBLIQUE)) {
+            if (isUnder(target, TILE) || isUnder(target, PREDICT)) {
                 return owner + " must not reference " + target;
             }
         }
         if (isUnder(owner, PYRAMID) && isPyramidBase(owner)) {
-            if (isUnder(target, OBLIQUE) || isUnder(target, PREDICT)) {
+            if (isUnder(target, PREDICT)) {
                 return owner + " must not reference " + target;
             }
             if (isUnder(target, TILE) && !isTileUpdate(target)) {
                 return owner + " must not reference concrete tile type " + target;
             }
-        }
-        if (isUnder(owner, PYRAMID) && isUnder(target, OBLIQUE)) {
-            return owner + " must not reference " + target;
         }
         if (owner.equals(TILE + "TileService") && isUnder(target, PREDICT)
             && target.startsWith(PREDICT + "PredictionTileService")) {

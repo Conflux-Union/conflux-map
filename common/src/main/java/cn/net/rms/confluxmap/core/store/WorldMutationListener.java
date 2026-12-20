@@ -26,16 +26,6 @@ public interface WorldMutationListener {
     ) {
     }
 
-    /** A region's lazy second-stage shell data finished hydrating. */
-    default void onRegionShellsHydrated(
-        final long sessionToken,
-        final DimensionId dimension,
-        final MapLayer.Type layerType,
-        final int regionX,
-        final int regionZ
-    ) {
-    }
-
     /** The disk cache evicted an in-memory region. */
     default void onRegionEvicted(
         final long sessionToken,

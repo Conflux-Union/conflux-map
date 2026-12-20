@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.TileCacheKey;
-import cn.net.rms.confluxmap.core.model.TileGridSpec;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
@@ -159,64 +158,5 @@ class TileUploadBusTest {
         assertEquals(List.of(realKey), dropped);
         assertEquals(1, bus.mailbox().pending());
         assertEquals(List.of(predKey), bus.drainUploads(4).stream().map(TileUpdate::world2dKey).toList());
-    }
-
-    @Test
-    void customGridKeyIsAcceptedByTheSharedContract() {
-        final TileCacheKey oblique = new TileCacheKey() {
-            @Override
-            public Kind kind() {
-                return Kind.OBLIQUE_25D;
-            }
-
-            @Override
-            public WorldIdentity world() {
-                return WorldIdentity.NONE;
-            }
-
-            @Override
-            public DimensionId dimension() {
-                return DimensionId.OVERWORLD;
-            }
-
-            @Override
-            public String planeId() {
-                return "surface|0";
-            }
-
-            @Override
-            public int lod() {
-                return 0;
-            }
-
-            @Override
-            public int gridX() {
-                return 0;
-            }
-
-            @Override
-            public int gridZ() {
-                return 0;
-            }
-
-            @Override
-            public TileGridSpec gridSpec() {
-                return TileGridSpec.OBLIQUE_25D;
-            }
-
-            @Override
-            public TileCacheKey parentKey() {
-                return this;
-            }
-
-            @Override
-            public TileCacheKey childKey(final int quadrantX, final int quadrantZ) {
-                return this;
-            }
-        };
-        assertEquals(TileCacheKey.Kind.OBLIQUE_25D, TileCacheKey.requireSupported(oblique).kind());
-        assertEquals(64, TileGridSpec.OBLIQUE_25D.spanUnits(0));
-        assertEquals(4096, TileGridSpec.OBLIQUE_25D.spanUnits(6));
-        assertEquals(512, TileGridSpec.WORLD_2D.spanUnits(1));
     }
 }

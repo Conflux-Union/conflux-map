@@ -2,8 +2,8 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.model.MapLayer;
-import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
+import cn.net.rms.confluxmap.core.util.MapProjection;
 
 /**
  * Immutable snapshot of everything one rendered map frame needs: viewport geometry, projection,
@@ -53,6 +53,6 @@ record MapFrameContext(
 
     /** World point under a screen cursor in this frame, and its floor block coordinates. */
     MapProjection.WorldPoint cursorWorld(final double mouseX, final double mouseY) {
-        return projection.screenToWorldAtReferenceY(mouseX, mouseY);
+        return projection.screenToWorld(mouseX, mouseY);
     }
 }

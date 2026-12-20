@@ -11,8 +11,8 @@ import cn.net.rms.confluxmap.core.export.MapExportResolution;
 import cn.net.rms.confluxmap.core.export.MapExportSelection;
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.model.MapLayer;
-import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
+import cn.net.rms.confluxmap.core.util.MapProjection;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import java.util.List;
@@ -85,7 +85,7 @@ final class MapExportSelectionController {
     void openMapExport() {
         final MapFrameContext frame = host.currentFrameContext();
         // visibleWorldBlockBounds' max edge is exclusive (ceil), matching the old "- 1" here.
-        final MapProjection.WorldBlockBounds visible = frame.projection().visibleWorldBlockBounds(0.0, 0.0);
+        final MapProjection.WorldBlockBounds visible = frame.projection().visibleWorldBlockBounds();
         final int minX = visible.minX();
         final int minZ = visible.minZ();
         final int maxX = visible.maxX() - 1;
@@ -224,8 +224,8 @@ final class MapExportSelectionController {
         final int maxX = preview.maxX();
         final int maxZ = preview.maxZ();
         final MapProjection projection = frame.projection();
-        final MapProjection.ScreenPoint topLeft = projection.projectAtReferenceY(minX, minZ);
-        final MapProjection.ScreenPoint bottomRight = projection.projectAtReferenceY(
+        final MapProjection.ScreenPoint topLeft = projection.project(minX, minZ);
+        final MapProjection.ScreenPoint bottomRight = projection.project(
             (long) maxX + 1L, (long) maxZ + 1L
         );
         final float left = topLeft.x();

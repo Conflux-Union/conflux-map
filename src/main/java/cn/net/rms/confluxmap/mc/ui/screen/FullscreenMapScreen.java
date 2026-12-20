@@ -20,7 +20,6 @@ import cn.net.rms.confluxmap.core.export.MapExportBounds;
 import cn.net.rms.confluxmap.core.export.MapExportRequest;
 import cn.net.rms.confluxmap.core.export.MapExportResolution;
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
-import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.TileKey;
@@ -53,6 +52,7 @@ import cn.net.rms.confluxmap.core.trail.PlayerTrailProjection;
 import cn.net.rms.confluxmap.core.update.UpdateCheckService;
 import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.core.util.Easing;
+import cn.net.rms.confluxmap.core.util.MapProjection;
 import cn.net.rms.confluxmap.core.util.Stagger;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.core.util.TileViewport;
@@ -299,7 +299,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private InitialFocus initialFocus;
     final WaypointHighlightState waypointHighlightState;
 
-    /** Persistent camera: world point at viewport center, blocks-per-pixel zoom and reserved oblique state. */
+    /** Persistent camera: world point at viewport center and blocks-per-pixel zoom. */
     final MapCameraState camera = new MapCameraState();
 
     /** Recomputed every frame by {@link #drawWaypoints} - the marker nearest the cursor within {@link #HOVER_RADIUS_PX}, or none. */
@@ -1805,7 +1805,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             if (regionSelectDragging) {
                 regionSelectDragging = false;
                 final MapProjection.WorldPoint cursor = camera.projection(width, height)
-                    .screenToWorldAtReferenceY(mouseX, mouseY);
+                    .screenToWorld(mouseX, mouseY);
                 final int cursorX = (int) Math.floor(cursor.x());
                 final int cursorZ = (int) Math.floor(cursor.z());
                 regionSelection = ChunkSelectionMath.betweenBlocks(
@@ -1868,7 +1868,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 && Math.hypot(mouseX - regionSelectPressX, mouseY - regionSelectPressY) >= CLICK_DRAG_TOLERANCE_PX) {
                 regionSelectDragging = true;
                 final MapProjection.WorldPoint anchor = camera.projection(width, height)
-                    .screenToWorldAtReferenceY(regionSelectPressX, regionSelectPressY);
+                    .screenToWorld(regionSelectPressX, regionSelectPressY);
                 regionSelectAnchorX = (int) Math.floor(anchor.x());
                 regionSelectAnchorZ = (int) Math.floor(anchor.z());
             }
@@ -2155,8 +2155,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         final MapProjection projection = frame.projection();
-        final MapProjection.ScreenPoint topLeft = projection.projectAtReferenceY(bounds.minX(), bounds.minZ());
-        final MapProjection.ScreenPoint bottomRight = projection.projectAtReferenceY(
+        final MapProjection.ScreenPoint topLeft = projection.project(bounds.minX(), bounds.minZ());
+        final MapProjection.ScreenPoint bottomRight = projection.project(
             (long) bounds.maxX() + 1L, (long) bounds.maxZ() + 1L
         );
         final float left = topLeft.x();
