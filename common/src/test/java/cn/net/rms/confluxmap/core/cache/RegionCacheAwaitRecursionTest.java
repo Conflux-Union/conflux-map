@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -18,8 +19,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -27,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -165,20 +167,47 @@ class RegionCacheAwaitRecursionTest {
     }
 
     @Test
-    void awaitRegionLoadedFailsFastWhenExecutorIsShutDown() {
+    void awaitRegionLoadedSurfacesTheExecutorsOwnRejectionInOneSubmission() {
         final MapExecutors executors = new MapExecutors();
         try {
-            final Executor rejecting = command -> {
-                throw new RejectedExecutionException("executor unavailable");
-            };
-            final RegionDiskCache cache = newCache(executors, rejecting);
+            final AtomicInteger submissions = new AtomicInteger();
+            final RejectedExecutionException rejection =
+                new RejectedExecutionException("executor unavailable");
+            final RegionDiskCache cache = newCache(executors, command -> {
+                submissions.incrementAndGet();
+                throw rejection;
+            });
+
             final CompletableFuture<Void> future =
                 cache.awaitRegionLoaded(MapLayer.Type.SURFACE, 0, 0);
+
             assertTrue(future.isCompletedExceptionally());
-            final RuntimeException error = assertThrows(RuntimeException.class, future::join);
-            assertTrue(error instanceof CancellationException
-                    || error.getCause() instanceof CancellationException,
-                "shutdown must surface as CancellationException, not hang");
+            final CompletionException error = assertThrows(CompletionException.class, future::join);
+            assertSame(rejection, error.getCause(), "a caller must see why its load never started");
+            assertEquals(1, submissions.get(), "a rejected executor ends the await at once");
+        } finally {
+            executors.shutdown(1_000L);
+        }
+    }
+
+    @Test
+    void awaitRegionsLoadedSurfacesTheSameRejectionAndStopsAtTheFirstRegion() {
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final AtomicInteger submissions = new AtomicInteger();
+            final RejectedExecutionException rejection =
+                new RejectedExecutionException("executor unavailable");
+            final RegionDiskCache cache = newCache(executors, command -> {
+                submissions.incrementAndGet();
+                throw rejection;
+            });
+
+            final CompletableFuture<Void> group =
+                cache.awaitRegionsLoaded(MapLayer.Type.SURFACE, 0, 0, 4);
+
+            final CompletionException error = assertThrows(CompletionException.class, group::join);
+            assertSame(rejection, error.getCause());
+            assertEquals(1, submissions.get(), "no region after the first may be offered");
         } finally {
             executors.shutdown(1_000L);
         }
