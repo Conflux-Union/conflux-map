@@ -770,6 +770,12 @@ public final class ChunkCaptureService {
         }
         if (!isShellLayer(layer)) {
             activeShellSlice = null;
+            if (dirtyShellChunks.size() > 0) {
+                dirtyShellChunks.clear();
+            }
+            return;
+        }
+        if (activeShellSlice == null && dirtyShellChunks.size() == 0) {
             return;
         }
         final long deadline = System.nanoTime() + SHELL_TICK_BUDGET_NANOS;
@@ -867,7 +873,9 @@ public final class ChunkCaptureService {
         final long token = world.session().token();
         final DimensionId dimension = world.session().dimension();
         for (final Map.Entry<MapLayer, List<ChunkDelta>> entry : deltasByLayer.entrySet()) {
-            mutations.fireChunksChanged(token, dimension, entry.getKey(), entry.getValue());
+            // Announce shell updates on the dedicated channel so 2D TileService never recomposes
+            // or re-uploads 2D textures unnecessarily when only 2.5D ChunkShells changed.
+            mutations.fireShellsChanged(token, dimension, entry.getKey(), entry.getValue());
         }
     }
 

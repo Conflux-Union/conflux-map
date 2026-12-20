@@ -99,24 +99,25 @@ public final class SurfaceShellCodec {
             throw new IllegalStateException("Raw shell section exceeded 16 MiB after trimming: " + rawLen);
         }
 
-        final ByteArrayOutputStream compOut = new ByteArrayOutputStream(Math.max(256, rawLen / 4 + 64));
+        final ByteArrayOutputStream compOut = new ByteArrayOutputStream(Math.max(256, rawLen / 4 + 72));
+        // Reserve 8-byte frame header [compLen, rawLen] in-place to avoid a second full-array copy.
+        compOut.write(0); compOut.write(0); compOut.write(0); compOut.write(0);
+        compOut.write(0); compOut.write(0); compOut.write(0); compOut.write(0);
         final Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION);
         try (DeflaterOutputStream defOut = new DeflaterOutputStream(compOut, deflater, 8192)) {
             defOut.write(rawBuf, 0, rawLen);
         } finally {
             deflater.end();
         }
-        final byte[] compBytes = compOut.toByteArray();
-        if (compBytes.length > MAX_SHELL_COMPRESSED_BYTES) {
-            throw new IOException("Compressed shell section exceeded limit: " + compBytes.length);
+        final byte[] framed = compOut.toByteArray();
+        final int compBytesLen = framed.length - 8;
+        if (compBytesLen > MAX_SHELL_COMPRESSED_BYTES) {
+            throw new IOException("Compressed shell section exceeded limit: " + compBytesLen);
         }
-
-        final byte[] framed = new byte[8 + compBytes.length];
-        putIntBE(framed, 0, compBytes.length);
+        putIntBE(framed, 0, compBytesLen);
         putIntBE(framed, 4, rawLen);
-        System.arraycopy(compBytes, 0, framed, 8, compBytes.length);
         return new EncodeResult(
-            framed, rawLen, compBytes.length, present,
+            framed, rawLen, compBytesLen, present,
             trimmed, trimmedChunks, trimNanos
         );
     }
@@ -325,7 +326,12 @@ public final class SurfaceShellCodec {
         final Inflater inflater = new Inflater();
         final InflaterInputStream infIn = new InflaterInputStream(boundedComp, inflater, 8192);
         final BoundedInputStream boundedRaw = new BoundedInputStream(infIn, rawLen);
-        final DataInputStream dis = new DataInputStream(boundedRaw);
+        // Buffer reads from boundedRaw so DataInputStream does not invoke JNI Inflater.inflate
+        // 1 byte at a time; boundedRaw caps reads at rawLen, preserving the exact frame boundary.
+        final DataInputStream dis = new DataInputStream(new java.io.BufferedInputStream(boundedRaw, 8192));
+        final int sampleSourceCount = SampleSource.values().length;
+        final byte[] colCountsBuf = new byte[ChunkShell.COLUMNS];
+        byte[] bulkBuf = new byte[8192];
 
         try {
             final int ver = dis.readUnsignedByte();
@@ -346,7 +352,7 @@ public final class SurfaceShellCodec {
                 seen[chunkIndex] = true;
                 final byte qFlags = dis.readByte();
                 final int srcOrd = dis.readUnsignedByte();
-                if (srcOrd >= SampleSource.values().length) {
+                if (srcOrd >= sampleSourceCount) {
                     throw new ShellFormatException("Invalid shellSourceOrdinal: " + srcOrd);
                 }
                 final SampleSource source = SampleSource.byOrdinal(srcOrd);
@@ -358,15 +364,24 @@ public final class SurfaceShellCodec {
                 if (palSize > ChunkShell.MAX_PALETTE_PER_CHUNK) {
                     throw new ShellFormatException("paletteSize out of bounds: " + palSize);
                 }
+                final int palBytes = palSize * 4;
+                if (palBytes > bulkBuf.length) {
+                    bulkBuf = new byte[palBytes];
+                }
                 final int[] palTop = new int[palSize];
                 final int[] palSide = new int[palSize];
-                for (int p = 0; p < palSize; p++) palTop[p] = dis.readInt();
-                for (int p = 0; p < palSize; p++) palSide[p] = dis.readInt();
+                if (palSize > 0) {
+                    dis.readFully(bulkBuf, 0, palBytes);
+                    java.nio.ByteBuffer.wrap(bulkBuf, 0, palBytes).asIntBuffer().get(palTop);
+                    dis.readFully(bulkBuf, 0, palBytes);
+                    java.nio.ByteBuffer.wrap(bulkBuf, 0, palBytes).asIntBuffer().get(palSide);
+                }
 
+                dis.readFully(colCountsBuf);
                 final int[] colOffsets = new int[ChunkShell.COLUMNS + 1];
                 int totalNodes = 0;
                 for (int c = 0; c < ChunkShell.COLUMNS; c++) {
-                    final int cnt = dis.readUnsignedByte();
+                    final int cnt = colCountsBuf[c] & 0xFF;
                     if (cnt > ChunkShell.MAX_LAYERS_PER_COL_WIRE) {
                         throw new ShellFormatException("Layer count exceeds wire cap: " + cnt);
                     }
@@ -386,19 +401,29 @@ public final class SurfaceShellCodec {
                 final short[] palIdx = new short[totalNodes];
                 final byte[] light = new byte[totalNodes];
 
-                for (int i = 0; i < totalNodes; i++) yTop[i] = dis.readShort();
-                for (int i = 0; i < totalNodes; i++) thick[i] = dis.readByte();
-                for (int i = 0; i < totalNodes; i++) shape[i] = dis.readByte();
-                for (int i = 0; i < totalNodes; i++) meta[i] = dis.readShort();
-                for (int i = 0; i < totalNodes; i++) flags[i] = dis.readByte();
-                for (int i = 0; i < totalNodes; i++) palIdx[i] = dis.readShort();
-                for (int i = 0; i < totalNodes; i++) light[i] = dis.readByte();
+                if (totalNodes > 0) {
+                    final int shortBytes = totalNodes * 2;
+                    if (shortBytes > bulkBuf.length) {
+                        bulkBuf = new byte[shortBytes];
+                    }
+                    dis.readFully(bulkBuf, 0, shortBytes);
+                    java.nio.ByteBuffer.wrap(bulkBuf, 0, shortBytes).asShortBuffer().get(yTop);
+                    dis.readFully(thick);
+                    dis.readFully(shape);
+                    dis.readFully(bulkBuf, 0, shortBytes);
+                    java.nio.ByteBuffer.wrap(bulkBuf, 0, shortBytes).asShortBuffer().get(meta);
+                    dis.readFully(flags);
+                    dis.readFully(bulkBuf, 0, shortBytes);
+                    java.nio.ByteBuffer.wrap(bulkBuf, 0, shortBytes).asShortBuffer().get(palIdx);
+                    dis.readFully(light);
+                }
 
                 try {
                     out[chunkIndex] = new ChunkShell(
                         qFlags, source, revision, waterArgb, minY, maxY,
                         palTop, palSide, colOffsets,
-                        yTop, thick, shape, meta, flags, palIdx, light
+                        yTop, thick, shape, meta, flags, palIdx, light,
+                        false
                     );
                 } catch (final IllegalArgumentException e) {
                     throw new ShellFormatException("Invalid ChunkShell invariants at chunk " + chunkIndex + ": " + e.getMessage(), e);

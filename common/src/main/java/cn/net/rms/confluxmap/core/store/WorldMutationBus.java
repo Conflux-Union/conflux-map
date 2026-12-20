@@ -45,6 +45,24 @@ public final class WorldMutationBus {
         }
     }
 
+    public void fireShellsChanged(
+        final long sessionToken,
+        final DimensionId dimension,
+        final MapLayer layer,
+        final List<ChunkDelta> chunks
+    ) {
+        if (listeners.isEmpty()) {
+            return;
+        }
+        for (final WorldMutationListener listener : listeners) {
+            try {
+                listener.onShellsChanged(sessionToken, dimension, layer, chunks);
+            } catch (final RuntimeException e) {
+                LOGGER.warn("WorldMutationListener {} failed in onShellsChanged", listener, e);
+            }
+        }
+    }
+
     public void fireRegionsLoaded(
         final long sessionToken,
         final DimensionId dimension,

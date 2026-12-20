@@ -808,8 +808,11 @@ public final class RegionDiskCache implements RegionLoadAccess {
             // #249 clean read-only tracking: if every chunk came straight from disk without any
             // unflushed live writes before or during load, record flushedVersion so session-end
             // flush skips untouched NOT_LOADED regions without triggering Frame 2 reads/rewrites.
-            if (cleanBeforeLoad && regionAfter.version() == preLoadVersion + merged) {
-                flushedVersion.put(slot, regionAfter.version());
+            final int postLoadVersion = regionAfter.version();
+            if (cleanBeforeLoad
+                && (existingBefore == null || regionAfter == existingBefore)
+                && postLoadVersion == preLoadVersion + merged) {
+                flushedVersion.put(slot, postLoadVersion);
             }
         }
         regionMergedFromDisk.add(slot);
@@ -929,9 +932,9 @@ public final class RegionDiskCache implements RegionLoadAccess {
             regionMergedFromDisk.remove(slot);
             removeCompletedFuture(regionLoadCompletions, slot);
             removeCompletedFuture(shellLoadCompletions, slot);
-            mutations.fireRegionEvicted(token, dimension, type, region.regionX, region.regionZ);
-            return true;
         }
+        mutations.fireRegionEvicted(token, dimension, type, region.regionX, region.regionZ);
+        return true;
     }
 
     private boolean tryEvictReadOnlyRegion(
@@ -952,9 +955,9 @@ public final class RegionDiskCache implements RegionLoadAccess {
             regionMergedFromDisk.remove(slot);
             removeCompletedFuture(regionLoadCompletions, slot);
             removeCompletedFuture(shellLoadCompletions, slot);
-            mutations.fireRegionEvicted(token, dimension, type, region.regionX, region.regionZ);
-            return true;
         }
+        mutations.fireRegionEvicted(token, dimension, type, region.regionX, region.regionZ);
+        return true;
     }
 
     private static void removeCompletedFuture(
@@ -1174,15 +1177,18 @@ public final class RegionDiskCache implements RegionLoadAccess {
 
         synchronized (RegionFileWriter.lockFor(file)) {
             final boolean mergedColumns = regionMergedFromDisk.contains(slot);
+            boolean mergedUnhydratedDiskShells = false;
             if (copiedShellState == RegionColumns.ShellLoadState.CORRUPT_FALLBACK) {
                 // Frame 2 on disk is known corrupt: preserve valid Frame 1 if not merged, skip corrupt Frame 2
                 if (!mergedColumns && !mergeMissingColumnsOnlyFromDisk(file, type, data)) {
                     return -1;
                 }
             } else if (!mergedColumns) {
-                if (!mergeMissingChunksFromDisk(file, type, data, region)) {
+                final DiskMergeOutcome mergeOutcome = mergeMissingChunksFromDisk(file, type, data, region);
+                if (!mergeOutcome.ok()) {
                     return -1;
                 }
+                mergedUnhydratedDiskShells = mergeOutcome.mergedDiskShells();
             } else if (copiedShellState == RegionColumns.ShellLoadState.NOT_LOADED) {
                 // Section 3.2.3: never wipe unhydrated Frame 2 on disk; merge into flush copy ONLY!
                 if (!mergeDiskShellsForFlush(file, type, data, region)) {
@@ -1193,19 +1199,28 @@ public final class RegionDiskCache implements RegionLoadAccess {
             if (!RegionFileWriter.writeAtomic(file, data, type.ordinal(), logger)) {
                 return -1;
             }
-            region.onFlushSucceeded(copiedShellState, data.hasAnyShell());
+            if (copiedShellState == RegionColumns.ShellLoadState.ABSENT_ON_DISK && mergedUnhydratedDiskShells) {
+                // Disk shells were merged into the flush copy only (not hydrated into memory):
+                // transition ABSENT_ON_DISK -> NOT_LOADED so future flushes never wipe them.
+                region.markDiskShellPresence(true);
+            } else {
+                region.onFlushSucceeded(copiedShellState, data.hasAnyShell());
+            }
             return copiedVersion;
         }
+    }
+
+    private record DiskMergeOutcome(boolean ok, boolean mergedDiskShells) {
     }
 
     /**
      * Merges unexplored-in-memory chunks and shells from disk (with Frame 2 corruption isolation)
      * before overwriting a region that was never merged into memory this session.
-     * Returns {@code true} only when the existing file is confirmed absent or was decoded
+     * Returns {@code ok == true} only when the existing file is confirmed absent or was decoded
      * successfully; an existing file whose contents cannot be read or decoded must block the
      * write so the live data cannot clobber unexplored disk chunks.
      */
-    private boolean mergeMissingChunksFromDisk(
+    private DiskMergeOutcome mergeMissingChunksFromDisk(
         final Path file,
         final MapLayer.Type type,
         final RegionFileCodec.RegionData target,
@@ -1216,9 +1231,10 @@ public final class RegionDiskCache implements RegionLoadAccess {
             opened = openRegionInput.open(file);
         } catch (final NoSuchFileException e) {
             // The file genuinely does not exist yet, so creating it is safe.
-            return true;
+            return new DiskMergeOutcome(true, false);
         } catch (final IOException e) {
-            return regionMergeFailed(file, e);
+            regionMergeFailed(file, e);
+            return new DiskMergeOutcome(false, false);
         }
         try (InputStream in = new BufferedInputStream(opened)) {
             final RegionFileCodec.IsolatedDecodeResult res = RegionFileCodec.decodeWithFrame2Isolation(
@@ -1231,6 +1247,8 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     file, res.frame2Error()
                 );
             }
+            boolean mergedDiskShells = false;
+            final ChunkShell[] diskShells = disk.chunkShells();
             for (int chunkLocalZ = 0; chunkLocalZ < RegionColumns.CHUNKS; chunkLocalZ++) {
                 for (int chunkLocalX = 0; chunkLocalX < RegionColumns.CHUNKS; chunkLocalX++) {
                     final int chunkIndex = chunkLocalZ * RegionColumns.CHUNKS + chunkLocalX;
@@ -1238,17 +1256,29 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     final SampleSource diskSource = SampleSource.byOrdinal(disk.chunkSourceOrdinal()[chunkIndex]);
                     final boolean keepLiveColumns = !diskSource.isExplored()
                         || (liveSource.isExplored() && liveSource.overrides(diskSource));
+                    final ChunkShell diskShell = diskShells != null ? diskShells[chunkIndex] : null;
                     if (!keepLiveColumns) {
+                        final ChunkShell preservedLiveShell =
+                            target.chunkShells() != null ? target.chunkShells()[chunkIndex] : null;
                         RegionFileCodec.copyChunkColumns(disk, target, chunkLocalX, chunkLocalZ);
-                    } else if (disk.chunkShells() != null && disk.chunkShells()[chunkIndex] != null) {
+                        if (preservedLiveShell != null && target.chunkShells() != null) {
+                            target.chunkShells()[chunkIndex] = preservedLiveShell;
+                        }
+                        if (diskShell != null) {
+                            mergeOneDiskShellIntoFlushTarget(target, chunkIndex, diskShell);
+                            mergedDiskShells = true;
+                        }
+                    } else if (diskShell != null) {
                         // Preserve higher-priority / non-superseded disk shell even if live wrote K=1
-                        mergeOneDiskShellIntoFlushTarget(target, chunkIndex, disk.chunkShells()[chunkIndex]);
+                        mergeOneDiskShellIntoFlushTarget(target, chunkIndex, diskShell);
+                        mergedDiskShells = true;
                     }
                 }
             }
-            return true;
+            return new DiskMergeOutcome(true, mergedDiskShells);
         } catch (final IOException | RegionFileCodec.RegionFileException e) {
-            return regionMergeFailed(file, e);
+            regionMergeFailed(file, e);
+            return new DiskMergeOutcome(false, false);
         }
     }
 
@@ -1278,7 +1308,12 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     if (!diskSource.isExplored() || (liveSource.isExplored() && liveSource.overrides(diskSource))) {
                         continue;
                     }
+                    final ChunkShell preservedLiveShell =
+                        target.chunkShells() != null ? target.chunkShells()[chunkIndex] : null;
                     RegionFileCodec.copyChunkColumns(disk, target, chunkLocalX, chunkLocalZ);
+                    if (preservedLiveShell != null && target.chunkShells() != null) {
+                        target.chunkShells()[chunkIndex] = preservedLiveShell;
+                    }
                 }
             }
             return true;

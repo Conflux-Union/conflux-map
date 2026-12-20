@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -485,5 +486,42 @@ final class ObliqueTileServiceTest {
         } finally {
             executors.shutdown(5000);
         }
+    }
+
+    @Test
+    void tickAccelerationLockResetsOnBackwardClockJump() {
+        final TickAccelerationLock lock = new TickAccelerationLock();
+        lock.update(10_000L, 1000L, 20.0f, false);
+        lock.update(10_200L, 1004L, 20.0f, false);
+        // Backward clock jump must reset cleanly without sticking or throwing
+        assertFalse(lock.update(5_000L, 1004L, 20.0f, false));
+        assertFalse(lock.update(5_200L, 1008L, 20.0f, false));
+    }
+
+    @Test
+    void shellsChangedInvalidatesOnlyObliquePlaneAndRespectsDimension() {
+        final WorldMutationBus bus = new WorldMutationBus();
+        final int[] chunksChangedCount = {0};
+        final int[] shellsChangedCount = {0};
+        bus.subscribe(new WorldMutationListener() {
+            @Override
+            public void onChunksChanged(
+                final long sessionToken, final DimensionId dimension,
+                final MapLayer layer, final List<ChunkDelta> chunks
+            ) {
+                chunksChangedCount[0] += chunks.size();
+            }
+
+            @Override
+            public void onShellsChanged(
+                final long sessionToken, final DimensionId dimension,
+                final MapLayer layer, final List<ChunkDelta> chunks
+            ) {
+                shellsChangedCount[0] += chunks.size();
+            }
+        });
+        bus.fireShellsChanged(1L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(ChunkDelta.fullColumn(0, 0)));
+        assertEquals(0, chunksChangedCount[0], "2D onChunksChanged listeners must not fire for shell-only updates");
+        assertEquals(1, shellsChangedCount[0], "2.5D onShellsChanged listeners must receive shell updates");
     }
 }

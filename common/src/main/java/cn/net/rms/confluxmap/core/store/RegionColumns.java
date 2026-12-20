@@ -150,8 +150,8 @@ public final class RegionColumns {
                 && shell.shellRevision() < existing.shellRevision()) {
                 return false;
             }
-            if (existing.contentEquals(shell)
-                && existing.isProvisionalBorder() == shell.isProvisionalBorder()) {
+            if (existing.shellSource() == shell.shellSource()
+                && existing.contentEquals(shell)) {
                 return false;
             }
         }

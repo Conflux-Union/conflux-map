@@ -170,6 +170,9 @@ public final class RegionFileWriter {
             + ".v7.bak.tmp." + Thread.currentThread().getId() + "." + WRITE_SEQ.incrementAndGet());
         try {
             Files.copy(file, backupTmp, StandardCopyOption.REPLACE_EXISTING);
+            try (FileChannel ch = FileChannel.open(backupTmp, StandardOpenOption.WRITE)) {
+                ch.force(true);
+            }
             move(backupTmp, backup);
             return true;
         } catch (final IOException e) {

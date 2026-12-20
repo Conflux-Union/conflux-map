@@ -17,6 +17,15 @@ public interface WorldMutationListener {
     ) {
     }
 
+    /** Live 2.5D shell capture updated one or more chunk shells (2D planes ignore this). */
+    default void onShellsChanged(
+        final long sessionToken,
+        final DimensionId dimension,
+        final MapLayer layer,
+        final List<ChunkDelta> chunks
+    ) {
+    }
+
     /** Disk cache load or import populated one or more regions. */
     default void onRegionsLoaded(
         final long sessionToken,

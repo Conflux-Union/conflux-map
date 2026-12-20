@@ -164,6 +164,9 @@ public final class ObliqueTileRasterizer {
         // Level 1: Coarse region Y envelope culling
         for (int regZ = minRegionZ; regZ <= maxRegionZ; regZ++) {
             for (int regX = minRegionX; regX <= maxRegionX; regX++) {
+                if (cancelled.getAsBoolean()) {
+                    return null;
+                }
                 if (!view.regionYBounds(regX, regZ, regYBounds)) {
                     view.onRegionVisitedForDetail(regX, regZ);
                     continue;
@@ -396,6 +399,8 @@ public final class ObliqueTileRasterizer {
         }
 
         // K=1 fallback or unexplored cubiomes predicted terrain (renders terrain + 2-layer water!)
+        final int frontDx = yaw == CardinalYaw.EAST ? 1 : (yaw == CardinalYaw.WEST ? -1 : 0);
+        final int frontDz = yaw == CardinalYaw.NORTH ? 1 : (yaw == CardinalYaw.SOUTH ? -1 : 0);
         for (int lz = 0; lz < 16; lz++) {
             final int wz = baseWz + lz;
             for (int lx = 0; lx < 16; lx++) {
@@ -430,9 +435,7 @@ public final class ObliqueTileRasterizer {
                 } else {
                     final int sy = col.surfaceY();
                     // Skirt depth derived from lower front neighbor so cliffs never show holes
-                    final int frontWx = (int) Math.floor(yaw.viewToWorldX(colMinU + 0.5f, Math.max(yaw.worldToRz(wx, wz), yaw.worldToRz(wx + 1f, wz + 1f)) + 0.5f));
-                    final int frontWz = (int) Math.floor(yaw.viewToWorldZ(colMinU + 0.5f, Math.max(yaw.worldToRz(wx, wz), yaw.worldToRz(wx + 1f, wz + 1f)) + 0.5f));
-                    final CompositeColumnView.K1Column frontCol = view.sampleK1(frontWx, frontWz);
+                    final CompositeColumnView.K1Column frontCol = view.sampleK1(wx + frontDx, wz + frontDz);
                     int skirtBottom = sy - 10;
                     if (frontCol.valid() && !frontCol.voidColumn()) {
                         final int fy = frontCol.water() ? frontCol.floorY() : frontCol.surfaceY();
@@ -480,6 +483,17 @@ public final class ObliqueTileRasterizer {
         final int pxEnd = Math.min(BASE_SIZE - 1, (int) Math.ceil((rx1 - originU) * invUpp - 0.5f) - 1);
         if (pxStart > pxEnd) return;
 
+        // Compute vertical spans first so off-tile blocks exit before hashing/shading work.
+        final float topV0 = (rz0 - y1) * vScale;
+        final float topV1 = (rz1 - y1) * vScale;
+        final int tPy0 = Math.max(0, (int) Math.ceil((topV0 - originV) * invUpp - 0.5f));
+        final int tPy1 = Math.min(BASE_SIZE - 1, (int) Math.ceil((topV1 - originV) * invUpp - 0.5f) - 1);
+
+        final float frontV1 = (rz1 - y0) * vScale;
+        final int fPy0 = Math.max(0, (int) Math.ceil((topV1 - originV) * invUpp - 0.5f));
+        final int fPy1 = Math.min(BASE_SIZE - 1, (int) Math.ceil((frontV1 - originV) * invUpp - 0.5f) - 1);
+        if (tPy0 > tPy1 && fPy0 > fPy1) return;
+
         final boolean isFluid = (flags & ChunkShell.FLAG_FLUID) != 0;
         final boolean isGlass = !isFluid && ((flags & ChunkShell.FLAG_TRANSLUCENT) != 0) && Argb.alpha(topArgb) < 235;
         final boolean isEmissive = (flags & ChunkShell.FLAG_EMISSIVE) != 0;
@@ -490,95 +504,152 @@ public final class ObliqueTileRasterizer {
         final float microVar = 1.0f + (((bHash & 7) - 3.5f) * 0.008f);
 
         // ---- 1. Top face (+Y at y = y1): v in [(rz0 - y1)*s, (rz1 - y1)*s) ----
-        final float topV0 = (rz0 - y1) * vScale;
-        final float topV1 = (rz1 - y1) * vScale;
-        final int tPy0 = Math.max(0, (int) Math.ceil((topV0 - originV) * invUpp - 0.5f));
-        final int tPy1 = Math.min(BASE_SIZE - 1, (int) Math.ceil((topV1 - originV) * invUpp - 0.5f) - 1);
         if (tPy0 <= tPy1) {
             final int shadedTop = isFluid ? topArgb : Argb.scale(topArgb, TOP_SHADE * microVar);
-            final byte metaTop = (byte) (SurfaceHitBuffer.HIT_VALID | (isEmissive ? SurfaceHitBuffer.HIT_EMISSIVE : 0));
-            for (int py = tPy0; py <= tPy1; py++) {
-                final float vCenter = originV + (py + 0.5f) * upp;
-                final float d = vCenter * invVScale + 2.0f * y1;
-                final int row = py * BASE_SIZE;
-                for (int px = pxStart; px <= pxEnd; px++) {
-                    final int p = row + px;
-                    if (isFluid) {
-                        if (d > scratch.waterDepth[p]) {
-                            scratch.waterDepth[p] = d;
-                            scratch.waterColor[p] = shadedTop;
-                            scratch.waterWorldY[p] = y1;
-                            scratch.waterDepthHint[p] = (byte) Math.min(255, fluidDepthHint);
+            if (isFluid) {
+                final byte hintByte = (byte) Math.min(255, fluidDepthHint);
+                final float[] wDepth = scratch.waterDepth;
+                final int[] wColor = scratch.waterColor;
+                final float[] wWorldY = scratch.waterWorldY;
+                final byte[] wHint = scratch.waterDepthHint;
+                for (int py = tPy0; py <= tPy1; py++) {
+                    final float vCenter = originV + (py + 0.5f) * upp;
+                    final float d = vCenter * invVScale + 2.0f * y1;
+                    final int row = py * BASE_SIZE;
+                    for (int px = pxStart; px <= pxEnd; px++) {
+                        final int p = row + px;
+                        if (d > wDepth[p]) {
+                            wDepth[p] = d;
+                            wColor[p] = shadedTop;
+                            wWorldY[p] = y1;
+                            wHint[p] = hintByte;
                         }
-                    } else if (isGlass) {
-                        if (d > scratch.glassDepth[p]) {
-                            scratch.glassDepth[p] = d;
-                            scratch.glassColor[p] = shadedTop;
+                    }
+                }
+            } else if (isGlass) {
+                final float[] gDepth = scratch.glassDepth;
+                final int[] gColor = scratch.glassColor;
+                for (int py = tPy0; py <= tPy1; py++) {
+                    final float vCenter = originV + (py + 0.5f) * upp;
+                    final float d = vCenter * invVScale + 2.0f * y1;
+                    final int row = py * BASE_SIZE;
+                    for (int px = pxStart; px <= pxEnd; px++) {
+                        final int p = row + px;
+                        if (d > gDepth[p]) {
+                            gDepth[p] = d;
+                            gColor[p] = shadedTop;
                         }
-                    } else if (d > scratch.opaqueDepth[p]) {
-                        scratch.opaqueDepth[p] = d;
-                        scratch.opaqueColor[p] = shadedTop;
-                        scratch.opaqueWorldY[p] = y1;
-                        scratch.opaqueLight[p] = bl;
-                        scratch.opaqueMeta[p] = metaTop;
+                    }
+                }
+            } else {
+                final byte metaTop = (byte) (SurfaceHitBuffer.HIT_VALID | (isEmissive ? SurfaceHitBuffer.HIT_EMISSIVE : 0));
+                final float[] oDepth = scratch.opaqueDepth;
+                final int[] oColor = scratch.opaqueColor;
+                final float[] oWorldY = scratch.opaqueWorldY;
+                final byte[] oLight = scratch.opaqueLight;
+                final byte[] oMeta = scratch.opaqueMeta;
+                for (int py = tPy0; py <= tPy1; py++) {
+                    final float vCenter = originV + (py + 0.5f) * upp;
+                    final float d = vCenter * invVScale + 2.0f * y1;
+                    final int row = py * BASE_SIZE;
+                    for (int px = pxStart; px <= pxEnd; px++) {
+                        final int p = row + px;
+                        if (d > oDepth[p]) {
+                            oDepth[p] = d;
+                            oColor[p] = shadedTop;
+                            oWorldY[p] = y1;
+                            oLight[p] = bl;
+                            oMeta[p] = metaTop;
+                        }
                     }
                 }
             }
         }
 
         // ---- 2. Front face (+RZ at rz = rz1): v in [(rz1 - y1)*s, (rz1 - y0)*s) ----
-        final float frontV0 = topV1;
-        final float frontV1 = (rz1 - y0) * vScale;
-        final int fPy0 = Math.max(0, (int) Math.ceil((frontV0 - originV) * invUpp - 0.5f));
-        final int fPy1 = Math.min(BASE_SIZE - 1, (int) Math.ceil((frontV1 - originV) * invUpp - 0.5f) - 1);
         if (fPy0 <= fPy1) {
-            final boolean grassLip = allowGrassLip && !isFluid && !isGlass && looksLikeGrassOverDirt(topArgb, sideArgb);
-            final int grassLipColor = grassLip
-                ? Argb.scale(lerpRgb(sideArgb, topArgb, 0.58f), FRONT_SHADE_TOP)
-                : 0;
-            final byte metaFront = (byte) (SurfaceHitBuffer.HIT_VALID
-                | SurfaceHitBuffer.HIT_FRONT_FACE
-                | (isEmissive ? SurfaceHitBuffer.HIT_EMISSIVE : 0));
-
-            for (int py = fPy0; py <= fPy1; py++) {
-                final float vCenter = originV + (py + 0.5f) * upp;
-                final float yHit = rz1 - vCenter * invVScale;
-                // Tiny negative tie-break epsilon ensures that when a pixel center lands exactly on
-                // the shared edge between block[z]'s occluded front face and block[z+1]'s visible
-                // top face (e.g. every odd row at LOD 1 under 0.75 vertical scale), the closer top
-                // face deterministically wins regardless of rasterization order or cardinal yaw.
-                final float d = rz1 + yHit - 1e-4f;
-                final float fracDown = Math.max(0.0f, Math.min(1.0f, (y1 - yHit) / Math.max(0.25f, y1 - y0)));
-                final int shadedSide;
-                if (isFluid) {
-                    shadedSide = Argb.scale(sideArgb, 0.88f);
-                } else if (grassLip && (y1 - yHit) <= 0.28f) {
-                    shadedSide = grassLipColor;
-                } else {
-                    final float grad = FRONT_SHADE_TOP + (FRONT_SHADE_BOT - FRONT_SHADE_TOP) * fracDown;
-                    shadedSide = Argb.scale(sideArgb, grad * microVar);
+            if (isFluid) {
+                final int shadedSide = Argb.scale(sideArgb, 0.88f);
+                final byte hintByte = (byte) Math.min(255, fluidDepthHint);
+                final float[] wDepth = scratch.waterDepth;
+                final int[] wColor = scratch.waterColor;
+                final float[] wWorldY = scratch.waterWorldY;
+                final byte[] wHint = scratch.waterDepthHint;
+                for (int py = fPy0; py <= fPy1; py++) {
+                    final float vCenter = originV + (py + 0.5f) * upp;
+                    final float yHit = rz1 - vCenter * invVScale;
+                    final float d = rz1 + yHit - 1e-4f;
+                    final int row = py * BASE_SIZE;
+                    for (int px = pxStart; px <= pxEnd; px++) {
+                        final int p = row + px;
+                        if (d > wDepth[p]) {
+                            wDepth[p] = d;
+                            wColor[p] = shadedSide;
+                            wWorldY[p] = yHit;
+                            wHint[p] = hintByte;
+                        }
+                    }
                 }
-                final int row = py * BASE_SIZE;
-                for (int px = pxStart; px <= pxEnd; px++) {
-                    final int p = row + px;
-                    if (isFluid) {
-                        if (d > scratch.waterDepth[p]) {
-                            scratch.waterDepth[p] = d;
-                            scratch.waterColor[p] = shadedSide;
-                            scratch.waterWorldY[p] = yHit;
-                            scratch.waterDepthHint[p] = (byte) Math.min(255, fluidDepthHint);
+            } else if (isGlass) {
+                final float invSpanY = 1.0f / Math.max(0.25f, y1 - y0);
+                final float[] gDepth = scratch.glassDepth;
+                final int[] gColor = scratch.glassColor;
+                for (int py = fPy0; py <= fPy1; py++) {
+                    final float vCenter = originV + (py + 0.5f) * upp;
+                    final float yHit = rz1 - vCenter * invVScale;
+                    final float d = rz1 + yHit - 1e-4f;
+                    final float fracDown = Math.max(0.0f, Math.min(1.0f, (y1 - yHit) * invSpanY));
+                    final float grad = FRONT_SHADE_TOP + (FRONT_SHADE_BOT - FRONT_SHADE_TOP) * fracDown;
+                    final int shadedSide = Argb.scale(sideArgb, grad * microVar);
+                    final int row = py * BASE_SIZE;
+                    for (int px = pxStart; px <= pxEnd; px++) {
+                        final int p = row + px;
+                        if (d > gDepth[p]) {
+                            gDepth[p] = d;
+                            gColor[p] = shadedSide;
                         }
-                    } else if (isGlass) {
-                        if (d > scratch.glassDepth[p]) {
-                            scratch.glassDepth[p] = d;
-                            scratch.glassColor[p] = shadedSide;
+                    }
+                }
+            } else {
+                final boolean grassLip = allowGrassLip && looksLikeGrassOverDirt(topArgb, sideArgb);
+                final int grassLipColor = grassLip
+                    ? Argb.scale(lerpRgb(sideArgb, topArgb, 0.58f), FRONT_SHADE_TOP)
+                    : 0;
+                final byte metaFront = (byte) (SurfaceHitBuffer.HIT_VALID
+                    | SurfaceHitBuffer.HIT_FRONT_FACE
+                    | (isEmissive ? SurfaceHitBuffer.HIT_EMISSIVE : 0));
+                final float invSpanY = 1.0f / Math.max(0.25f, y1 - y0);
+                final float[] oDepth = scratch.opaqueDepth;
+                final int[] oColor = scratch.opaqueColor;
+                final float[] oWorldY = scratch.opaqueWorldY;
+                final byte[] oLight = scratch.opaqueLight;
+                final byte[] oMeta = scratch.opaqueMeta;
+                for (int py = fPy0; py <= fPy1; py++) {
+                    final float vCenter = originV + (py + 0.5f) * upp;
+                    final float yHit = rz1 - vCenter * invVScale;
+                    // Tiny negative tie-break epsilon ensures that when a pixel center lands exactly on
+                    // the shared edge between block[z]'s occluded front face and block[z+1]'s visible
+                    // top face (e.g. every odd row at LOD 1 under 0.75 vertical scale), the closer top
+                    // face deterministically wins regardless of rasterization order or cardinal yaw.
+                    final float d = rz1 + yHit - 1e-4f;
+                    final int shadedSide;
+                    if (grassLip && (y1 - yHit) <= 0.28f) {
+                        shadedSide = grassLipColor;
+                    } else {
+                        final float fracDown = Math.max(0.0f, Math.min(1.0f, (y1 - yHit) * invSpanY));
+                        final float grad = FRONT_SHADE_TOP + (FRONT_SHADE_BOT - FRONT_SHADE_TOP) * fracDown;
+                        shadedSide = Argb.scale(sideArgb, grad * microVar);
+                    }
+                    final int row = py * BASE_SIZE;
+                    for (int px = pxStart; px <= pxEnd; px++) {
+                        final int p = row + px;
+                        if (d > oDepth[p]) {
+                            oDepth[p] = d;
+                            oColor[p] = shadedSide;
+                            oWorldY[p] = yHit;
+                            oLight[p] = bl;
+                            oMeta[p] = metaFront;
                         }
-                    } else if (d > scratch.opaqueDepth[p]) {
-                        scratch.opaqueDepth[p] = d;
-                        scratch.opaqueColor[p] = shadedSide;
-                        scratch.opaqueWorldY[p] = yHit;
-                        scratch.opaqueLight[p] = bl;
-                        scratch.opaqueMeta[p] = metaFront;
                     }
                 }
             }
@@ -706,6 +777,14 @@ public final class ObliqueTileRasterizer {
                 return null;
             }
             final float uCenter = originU + (px + 0.5f) * upp;
+            final int fixedCoord = switch (yaw) {
+                case NORTH -> (int) Math.floor(uCenter);
+                case SOUTH -> (int) Math.floor(-uCenter);
+                case EAST -> (int) Math.floor(-uCenter);
+                case WEST -> (int) Math.floor(uCenter);
+            };
+            final boolean uIsX = yaw == CardinalYaw.NORTH || yaw == CardinalYaw.SOUTH;
+            final boolean rzNegated = yaw == CardinalYaw.SOUTH || yaw == CardinalYaw.WEST;
             int horizonPy = BASE_SIZE;
             boolean prevValid = false;
             int prevTopY = Integer.MIN_VALUE;
@@ -716,8 +795,9 @@ public final class ObliqueTileRasterizer {
                     break;
                 }
                 final float rzCenter = rzi + step * 0.5f;
-                final int wx = (int) Math.floor(yaw.viewToWorldX(uCenter, rzCenter));
-                final int wz = (int) Math.floor(yaw.viewToWorldZ(uCenter, rzCenter));
+                final int varyingCoord = (int) Math.floor(rzNegated ? -rzCenter : rzCenter);
+                final int wx = uIsX ? fixedCoord : varyingCoord;
+                final int wz = uIsX ? varyingCoord : fixedCoord;
                 final CompositeColumnView.K1Column col = view.sampleK1(wx, wz);
                 if (!col.valid() || col.voidColumn()) {
                     prevValid = false;

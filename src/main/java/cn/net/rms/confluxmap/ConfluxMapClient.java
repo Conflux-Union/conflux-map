@@ -416,6 +416,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
                 @Override
                 public void releaseTextures() {
                     tileTextureManager.releaseAll();
+                    obliqueShadowTexturePool.releaseAll();
                 }
 
                 @Override
@@ -944,6 +945,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         predictionBootstrap.onSessionChanged(session);
         predictionPaletteBuilder.onSessionChanged(session);
         predictionTileService.reloadAll();
+        obliqueTileService.invalidateAllBaseTiles();
         structureMarkerService.onSessionChanged(session);
         gameBridge.runOnRenderThread(tileTextureManager::releasePredicted);
     }

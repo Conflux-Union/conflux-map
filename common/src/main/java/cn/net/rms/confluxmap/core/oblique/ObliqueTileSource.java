@@ -75,7 +75,7 @@ public final class ObliqueTileSource implements TileSource<ObliqueTileKey> {
             key, projection, view, scratchLocal.get(), captureHits,
             () -> node.demand == 0 || sessionEpoch.getAsLong() != startEpoch
         );
-        if (result == null) {
+        if (result == null || sessionEpoch.getAsLong() != startEpoch) {
             return null;
         }
         if (captureHits && result.hitBuffer() != null && hitBufferSink != null) {

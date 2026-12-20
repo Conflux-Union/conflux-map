@@ -203,12 +203,14 @@ public final class ObliqueShadowCache {
         final ObliqueColumnSource view
     ) {
         final int slot = preset.shadowSlot();
-        final boolean hasShadowBits = entry != null && entry.isSlotComputed(slot);
+        // Snapshot the 2,113-byte slot once under the monitor instead of 81,920 synchronized getBit() calls.
+        final byte[] slotBits = (entry != null && entry.isSlotComputed(slot)) ? entry.copySlot(slot) : null;
         final int[] rgba = new int[SHADOW_SIZE * SHADOW_SIZE];
 
-        // Precompute soft radial blockLight bloom field for warm night lights
-        final float[] glowField = new float[SHADOW_SIZE * SHADOW_SIZE];
-        if (hits != null && preset.nightGlowStrength() > 0.01f) {
+        // Precompute soft radial blockLight bloom field for warm night lights (skip 64 KiB alloc in daytime)
+        final boolean hasNightGlow = hits != null && preset.nightGlowStrength() > 0.01f;
+        final float[] glowField = hasNightGlow ? new float[SHADOW_SIZE * SHADOW_SIZE] : null;
+        if (hasNightGlow) {
             for (int sy = 0; sy < SHADOW_SIZE; sy++) {
                 final int row = sy * SHADOW_SIZE;
                 for (int sx = 0; sx < SHADOW_SIZE; sx++) {
@@ -264,13 +266,18 @@ public final class ObliqueShadowCache {
                 // 1. Crisp 5-tap center-weighted PCF from 130x130 1-bit apron (pairs with GPU LINEAR
                 //    filtering without double-blurring high-zoom shadows into wide blobs).
                 float pcfShadow = 0.0f;
-                if (hasShadowBits) {
+                if (slotBits != null) {
+                    final int centerBit = ay * APRON_SIZE + ax;
                     int acc = 0;
-                    if (entry.getBit(slot, ax,     ay - 1)) acc += 1;
-                    if (entry.getBit(slot, ax - 1, ay    )) acc += 1;
-                    if (entry.getBit(slot, ax,     ay    )) acc += 4;
-                    if (entry.getBit(slot, ax + 1, ay    )) acc += 1;
-                    if (entry.getBit(slot, ax,     ay + 1)) acc += 1;
+                    final int upBit = centerBit - APRON_SIZE;
+                    if (((slotBits[upBit >>> 3] >>> (upBit & 7)) & 1) != 0) acc += 1;
+                    final int leftBit = centerBit - 1;
+                    if (((slotBits[leftBit >>> 3] >>> (leftBit & 7)) & 1) != 0) acc += 1;
+                    if (((slotBits[centerBit >>> 3] >>> (centerBit & 7)) & 1) != 0) acc += 4;
+                    final int rightBit = centerBit + 1;
+                    if (((slotBits[rightBit >>> 3] >>> (rightBit & 7)) & 1) != 0) acc += 1;
+                    final int downBit = centerBit + APRON_SIZE;
+                    if (((slotBits[downBit >>> 3] >>> (downBit & 7)) & 1) != 0) acc += 1;
                     pcfShadow = acc * (1.0f / 8.0f);
                 }
 
@@ -294,7 +301,7 @@ public final class ObliqueShadowCache {
                 final float effShadowA = Math.min(0.62f,
                     (pcfShadow * maxShadowA + ao * aoStrength) * lightDeduct);
 
-                final float glow = glowField[idx];
+                final float glow = glowField != null ? glowField[idx] : 0.0f;
                 if (glow > 0.015f) {
                     // Night/dusk warm torchlight/lantern/lava overlay in the same RGBA8 texture
                     final float glowA = Math.min(0.76f, glow * 0.68f);

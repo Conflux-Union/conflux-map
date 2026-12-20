@@ -425,6 +425,9 @@ final class ObliqueMapControls {
         draw.drawText(font, stateText, pillX + 4, r.y + (r.h - font.fontHeight) / 2 + 1, on ? TEXT_SELECTED : TEXT_MUTED);
     }
 
+    private static final float[] CARDINAL_SIN = {0.0f, 1.0f, 0.0f, -1.0f};
+    private static final float[] CARDINAL_COS = {1.0f, 0.0f, -1.0f, 0.0f};
+
     private void drawCompassCenter(
         final GuiDraw draw,
         final TextRenderer font,
@@ -443,9 +446,9 @@ final class ObliqueMapControls {
         // Mini vector North pointer triangle rotated by yaw.screenRotationDegrees()
         final float cx = r.x + 8.5f;
         final float cy = r.y + r.h * 0.5f;
-        final double rad = Math.toRadians(yaw.screenRotationDegrees());
-        final float sin = (float) Math.sin(rad);
-        final float cos = (float) Math.cos(rad);
+        final int yawIdx = yaw.index() & 3;
+        final float sin = CARDINAL_SIN[yawIdx];
+        final float cos = CARDINAL_COS[yawIdx];
         // Up vector rotated clockwise by rad: (sin, -cos)
         final float tipX = cx + sin * 4.5f;
         final float tipY = cy - cos * 4.5f;

@@ -181,6 +181,9 @@ public final class ChunkShell {
         this.flags = ownedFlags;
         this.paletteIdx = ownedPaletteIdx;
         this.light = ownedLight;
+        if (!trustedPrevalidated) {
+            validateInvariants();
+        }
         this.contentHash = computeContentHash();
         this.estimatedBytes = computeEstimatedBytes();
     }
@@ -623,10 +626,19 @@ public final class ChunkShell {
             return (prevSky >> 2) == (sky >> 2) && (prevBlock >> 2) == (block >> 2);
         }
 
+        private static final Comparator<CandidateNode> BY_YTOP_DESC =
+            Comparator.comparingInt(CandidateNode::yTop).reversed();
+
         public ChunkShell build() {
-            final Map<Long, Integer> paletteMap = new HashMap<>(64);
-            final List<Integer> palTop = new ArrayList<>(64);
-            final List<Integer> palSide = new ArrayList<>(64);
+            // Primitive open-addressed palette table: avoids Long/Integer boxing per node
+            int palCap = 64;
+            int palMask = palCap - 1;
+            long[] palKeys = new long[palCap];
+            int[] palVals = new int[palCap];
+            Arrays.fill(palVals, -1);
+            int[] palTop = new int[64];
+            int[] palSide = new int[64];
+            int palSize = 0;
 
             final int[] colOffsets = new int[COLUMNS + 1];
             @SuppressWarnings("unchecked")
@@ -637,38 +649,42 @@ public final class ChunkShell {
 
             for (int c = 0; c < COLUMNS; c++) {
                 final List<CandidateNode> raw = columns[c];
-                raw.sort(Comparator.comparingInt(CandidateNode::yTop).reversed());
-                final boolean layerTruncated = raw.size() > tier.maxLayers();
+                final int rawSize = raw.size();
+                if (rawSize > 1 && !isDescendingByYTop(raw)) {
+                    raw.sort(BY_YTOP_DESC);
+                }
+                final boolean layerTruncated = rawSize > tier.maxLayers();
                 if (layerTruncated) {
                     chunkHasLayerTruncation = true;
                 }
                 final List<CandidateNode> kept = selectDeterministicLayers(raw, tier.maxLayers());
-                final List<CandidateNode> finalized = new ArrayList<>(kept.size());
-                for (int i = 0; i < kept.size(); i++) {
-                    CandidateNode node = kept.get(i);
-                    if (i == kept.size() - 1) {
-                        byte f = node.flags();
-                        if (layerTruncated) {
-                            f |= FLAG_TRUNCATED_BY_LAYER_LIMIT;
-                        }
-                        if (colDepthTruncated[c]) {
-                            f |= FLAG_TRUNCATED_BY_SCAN_DEPTH;
-                        }
-                        if (f != node.flags()) {
-                            node = new CandidateNode(
-                                node.yTop(), node.thickness(), node.shape(), node.meta(), f,
-                                node.topArgb(), node.sideArgb(), node.skyLight(), node.blockLight(),
-                                node.airGapAbove()
-                            );
-                        }
-                    }
-                    finalized.add(node);
+                final int keptSize = kept.size();
+                for (int i = 0; i < keptSize; i++) {
+                    final CandidateNode node = kept.get(i);
                     minY = Math.min(minY, node.yBottom());
                     maxY = Math.max(maxY, node.yTop());
                 }
-                selected[c] = finalized;
+                if (keptSize > 0 && (layerTruncated || colDepthTruncated[c])) {
+                    final int lastIdx = keptSize - 1;
+                    final CandidateNode last = kept.get(lastIdx);
+                    byte f = last.flags();
+                    if (layerTruncated) {
+                        f |= FLAG_TRUNCATED_BY_LAYER_LIMIT;
+                    }
+                    if (colDepthTruncated[c]) {
+                        f |= FLAG_TRUNCATED_BY_SCAN_DEPTH;
+                    }
+                    if (f != last.flags()) {
+                        kept.set(lastIdx, new CandidateNode(
+                            last.yTop(), last.thickness(), last.shape(), last.meta(), f,
+                            last.topArgb(), last.sideArgb(), last.skyLight(), last.blockLight(),
+                            last.airGapAbove()
+                        ));
+                    }
+                }
+                selected[c] = kept;
                 colOffsets[c] = totalNodes;
-                totalNodes += finalized.size();
+                totalNodes += keptSize;
             }
             colOffsets[COLUMNS] = totalNodes;
 
@@ -682,32 +698,66 @@ public final class ChunkShell {
 
             int cursor = 0;
             for (int c = 0; c < COLUMNS; c++) {
-                for (final CandidateNode node : selected[c]) {
-                    final long palKey = (((long) node.topArgb()) << 32) | (node.sideArgb() & 0xFFFFFFFFL);
-                    Integer pIdx = paletteMap.get(palKey);
-                    if (pIdx == null) {
-                        pIdx = palTop.size();
-                        paletteMap.put(palKey, pIdx);
-                        palTop.add(node.topArgb());
-                        palSide.add(node.sideArgb());
+                final List<CandidateNode> col = selected[c];
+                for (int i = 0, n = col.size(); i < n; i++) {
+                    final CandidateNode node = col.get(i);
+                    final int topArgb = node.topArgb();
+                    final int sideArgb = node.sideArgb();
+                    final long palKey = (((long) topArgb) << 32) | (sideArgb & 0xFFFFFFFFL);
+                    int slot = mixKey(palKey) & palMask;
+                    int pIdx;
+                    while (true) {
+                        final int existing = palVals[slot];
+                        if (existing < 0) {
+                            pIdx = palSize++;
+                            if (pIdx == palTop.length) {
+                                palTop = Arrays.copyOf(palTop, palTop.length << 1);
+                                palSide = Arrays.copyOf(palSide, palSide.length << 1);
+                            }
+                            palTop[pIdx] = topArgb;
+                            palSide[pIdx] = sideArgb;
+                            palKeys[slot] = palKey;
+                            palVals[slot] = pIdx;
+                            if ((palSize << 1) >= palCap) {
+                                palCap <<= 1;
+                                palMask = palCap - 1;
+                                final long[] newKeys = new long[palCap];
+                                final int[] newVals = new int[palCap];
+                                Arrays.fill(newVals, -1);
+                                for (int k = 0; k < palVals.length; k++) {
+                                    if (palVals[k] >= 0) {
+                                        int ns = mixKey(palKeys[k]) & palMask;
+                                        while (newVals[ns] >= 0) {
+                                            ns = (ns + 1) & palMask;
+                                        }
+                                        newKeys[ns] = palKeys[k];
+                                        newVals[ns] = palVals[k];
+                                    }
+                                }
+                                palKeys = newKeys;
+                                palVals = newVals;
+                            }
+                            break;
+                        }
+                        if (palKeys[slot] == palKey) {
+                            pIdx = existing;
+                            break;
+                        }
+                        slot = (slot + 1) & palMask;
                     }
                     yTopArr[cursor] = node.yTop();
                     thickArr[cursor] = (byte) (node.thickness() - 1);
                     shapeArr[cursor] = node.shape().id();
                     metaArr[cursor] = node.meta();
                     flagsArr[cursor] = node.flags();
-                    palIdxArr[cursor] = (short) pIdx.intValue();
+                    palIdxArr[cursor] = (short) pIdx;
                     lightArr[cursor] = packLight(node.skyLight(), node.blockLight());
                     cursor++;
                 }
             }
 
-            final int[] topPalette = new int[palTop.size()];
-            final int[] sidePalette = new int[palSide.size()];
-            for (int i = 0; i < palTop.size(); i++) {
-                topPalette[i] = palTop.get(i);
-                sidePalette[i] = palSide.get(i);
-            }
+            final int[] topPalette = Arrays.copyOf(palTop, palSize);
+            final int[] sidePalette = Arrays.copyOf(palSide, palSize);
 
             byte qFlags = (byte) (tier.code() & CHUNK_FLAG_TIER_MASK);
             if (provisionalBorder) qFlags |= CHUNK_FLAG_PROVISIONAL_BORDER;
@@ -720,8 +770,23 @@ public final class ChunkShell {
             return new ChunkShell(
                 qFlags, source, revision, chunkWaterArgb, finalMinY, finalMaxY,
                 topPalette, sidePalette, colOffsets,
-                yTopArr, thickArr, shapeArr, metaArr, flagsArr, palIdxArr, lightArr
+                yTopArr, thickArr, shapeArr, metaArr, flagsArr, palIdxArr, lightArr,
+                false
             );
+        }
+
+        private static boolean isDescendingByYTop(final List<CandidateNode> list) {
+            for (int i = 1, n = list.size(); i < n; i++) {
+                if (list.get(i).yTop() > list.get(i - 1).yTop()) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static int mixKey(final long key) {
+            final long h = key ^ (key >>> 33);
+            return (int) (h ^ (h >>> 17));
         }
     }
 }

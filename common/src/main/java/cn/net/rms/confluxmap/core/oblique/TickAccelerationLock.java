@@ -57,11 +57,11 @@ public final class TickAccelerationLock {
     ) {
         final boolean directAccel = sprinting || tickRate > TICK_RATE_THRESHOLD;
 
+        if (lastSampleMs >= 0L && nowMs < lastSampleMs) {
+            reset();
+        }
         // Record sliding window sample at ~100ms cadence so 16 entries span >= 1.5s cleanly
         if (lastSampleMs < 0L || nowMs - lastSampleMs >= 100L) {
-            if (lastSampleMs >= 0L && nowMs < lastSampleMs) {
-                reset();
-            }
             sampleTimeMs[sampleHead] = nowMs;
             sampleDayTime[sampleHead] = dayTime;
             sampleHead = (sampleHead + 1) % RING_SIZE;

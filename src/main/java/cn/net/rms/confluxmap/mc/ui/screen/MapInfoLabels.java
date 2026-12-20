@@ -212,7 +212,7 @@ final class MapInfoLabels {
         } else if (frame.projection().isOblique()) {
             final ObliqueProjection.PickHit hit = screen.cursorPickHit(mouseX, mouseY);
             if (hit != null) {
-                final String biomeName = cursorBiomeName(hit.blockX(), hit.blockZ());
+                final String biomeName = cursorBiomeName(hit.blockX(), hit.blockZ(), frame.lod());
                 text = hit.blockX() + ", " + hit.blockY() + ", " + hit.blockZ()
                     + (biomeName == null ? "" : " · " + biomeName);
             } else {
@@ -220,7 +220,7 @@ final class MapInfoLabels {
                     frame.projection().screenToWorldAtReferenceY(mouseX, mouseY);
                 final int blockX = (int) Math.floor(cursor.x());
                 final int blockZ = (int) Math.floor(cursor.z());
-                final String biomeName = cursorBiomeName(blockX, blockZ);
+                final String biomeName = cursorBiomeName(blockX, blockZ, frame.lod());
                 text = blockX + ", " + blockZ + (biomeName == null ? "" : " · " + biomeName);
             }
         } else {

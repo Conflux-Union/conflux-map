@@ -661,11 +661,11 @@ public final class RegionFileCodec {
         final int expectedLayerOrdinal
     ) throws IOException, RegionFileException {
         final DataInputStream header = new DataInputStream(rawIn);
-        final ParsedHeader hdr = readAndValidateHeader(header, expectedRx, expectedRz, expectedLayerOrdinal);
-        if (hdr.schemaVersion() < 8 || !hdr.hasSurfaceShell()) {
-            return null;
-        }
         try {
+            final ParsedHeader hdr = readAndValidateHeader(header, expectedRx, expectedRz, expectedLayerOrdinal);
+            if (hdr.schemaVersion() < 8 || !hdr.hasSurfaceShell()) {
+                return null;
+            }
             rawIn.skipNBytes(CHUNK_TABLE_SIZE);
             final long v7CompLen = Integer.toUnsignedLong(header.readInt());
             if (v7CompLen == 0 || v7CompLen > MAX_V7_COMPRESSED_BYTES) {

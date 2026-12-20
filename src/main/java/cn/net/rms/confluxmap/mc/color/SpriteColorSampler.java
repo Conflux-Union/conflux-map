@@ -605,7 +605,7 @@ public final class SpriteColorSampler {
 
     private TopSideSample computeTopSide(final BlockState state, final BlockView world, final BlockPos pos) {
         final int fallbackTop = baseColorFor(state, world, pos);
-        final boolean isFluid = !state.getFluidState().isEmpty();
+        final boolean isFluid = state.isOf(Blocks.WATER) || state.isOf(Blocks.LAVA);
         if (isFluid) {
             return new TopSideSample(fallbackTop, true, fallbackTop, true, fallbackTop, false);
         }

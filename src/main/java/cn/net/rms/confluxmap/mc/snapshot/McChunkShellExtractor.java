@@ -386,11 +386,19 @@ public final class McChunkShellExtractor {
     private record ClassifiedShape(ShellShape shape, short meta, byte flags) {
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<BlockState, ClassifiedShape> SHAPE_CACHE =
+        new java.util.concurrent.ConcurrentHashMap<>(512);
+
     /**
      * Property- and registry-path-driven classifier mapping live Minecraft {@link BlockState}s
      * to all 11 {@link ShellShape} categories cleanly across MC 1.17.1–26.4.
+     * Results are cached by singleton {@link BlockState}.
      */
     static ClassifiedShape classifyBlockState(final BlockState state) {
+        return SHAPE_CACHE.computeIfAbsent(state, McChunkShellExtractor::computeClassifyBlockState);
+    }
+
+    private static ClassifiedShape computeClassifyBlockState(final BlockState state) {
         final Block block = state.getBlock();
         final Identifier id = Regs.blocks().getId(block);
         final String path = id == null ? "" : id.getPath();

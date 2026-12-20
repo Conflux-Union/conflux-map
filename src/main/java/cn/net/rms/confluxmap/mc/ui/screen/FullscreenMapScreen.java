@@ -500,7 +500,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     /** True when the fullscreen map is currently rendering and interacting in 2.5D. */
     boolean isObliqueMode() {
-        return camera.obliqueMode()
+        return obliqueTiles != null
+            && camera.obliqueMode()
             && timeline == null
             && !mapBrowser.browsing()
             && !biomeMode();
@@ -1295,6 +1296,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         final FullscreenDisplayMode current = displayMode();
         if (mode == FullscreenDisplayMode.CHUNK_LOAD_STATE) timingOverlay.close();
+        if (mode == FullscreenDisplayMode.BIOME) {
+            obliqueControls.closePopover();
+            if (obliqueTiles != null) {
+                obliqueTiles.clearViewport();
+            }
+            camera.invalidatePickCache();
+        }
         config.fullscreenDisplayMode = mode;
         if (current == FullscreenDisplayMode.CHUNK_LOAD_STATE
             && mode != FullscreenDisplayMode.CHUNK_LOAD_STATE) {
@@ -1683,7 +1691,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (canNavigateMap(false) && !shiftActive && !controlDown && !altDown
             && timeline == null && !mapBrowser.browsing()) {
             if (keyCode == Keys.V) {
-                setObliqueMode(!camera.obliqueMode());
+                setObliqueMode(!isObliqueMode());
                 return true;
             }
             if (isObliqueMode()) {
@@ -4048,7 +4056,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final float right,
         final float bottom
     ) {
-        if (timeline == null && !exportControls.selecting()
+        if (timeline == null && !mapBrowser.browsing() && !exportControls.selecting()
             && obliqueControls.intersects(left, top, right, bottom)) {
             return true;
         }

@@ -49,15 +49,16 @@ public final class ObliqueShadowTexturePool {
 
     private final LinkedHashMap<ObliqueTileKey, Entry> entries = new LinkedHashMap<>(64, 0.75f, true);
     private final ArrayDeque<MutableTexture> freeTextures = new ArrayDeque<>(32);
-    private final Set<ObliqueTileKey> drawnThisFrame = new HashSet<>();
-    private final Set<ObliqueTileKey> drawnLastFrame = new HashSet<>();
+    private Set<ObliqueTileKey> drawnThisFrame = new HashSet<>();
+    private Set<ObliqueTileKey> drawnLastFrame = new HashSet<>();
     private int uploadsThisFrame;
     private long frameNowNanos;
 
     public void beginFrame() {
         assert RenderSystem.isOnRenderThread() : "ObliqueShadowTexturePool.beginFrame must run on render thread";
-        drawnLastFrame.clear();
-        drawnLastFrame.addAll(drawnThisFrame);
+        final Set<ObliqueTileKey> recycled = drawnLastFrame;
+        drawnLastFrame = drawnThisFrame;
+        drawnThisFrame = recycled;
         drawnThisFrame.clear();
         uploadsThisFrame = 0;
         frameNowNanos = System.nanoTime();
@@ -144,6 +145,19 @@ public final class ObliqueShadowTexturePool {
         if (recycled != null) {
             return recycled;
         }
+        // When already at pool cap, steal the oldest non-drawn entry's texture directly to avoid
+        // GL texture / 64 KiB NativeImage alloc/free churn while keeping total VRAM <= MAX_POOL_SIZE.
+        if (entries.size() >= MAX_POOL_SIZE) {
+            final Iterator<Map.Entry<ObliqueTileKey, Entry>> it = entries.entrySet().iterator();
+            while (it.hasNext()) {
+                final Map.Entry<ObliqueTileKey, Entry> candidate = it.next();
+                final ObliqueTileKey key = candidate.getKey();
+                if (!drawnThisFrame.contains(key) && !drawnLastFrame.contains(key)) {
+                    it.remove();
+                    return candidate.getValue().texture;
+                }
+            }
+        }
         return new MutableTexture("Conflux Map 2.5D shadow", SHADOW_SIZE, SHADOW_SIZE);
     }
 
@@ -157,13 +171,13 @@ public final class ObliqueShadowTexturePool {
             }
             it.remove();
             final Entry victim = candidate.getValue();
-            if (freeTextures.size() < 32 && entries.size() + freeTextures.size() < MAX_POOL_SIZE) {
+            if (freeTextures.size() < 32) {
                 freeTextures.addLast(victim.texture);
             } else {
                 victim.texture.close();
             }
         }
-        while (entries.size() + freeTextures.size() > MAX_POOL_SIZE && !freeTextures.isEmpty()) {
+        while (entries.size() + freeTextures.size() > MAX_POOL_SIZE + 32 && !freeTextures.isEmpty()) {
             freeTextures.pollLast().close();
         }
     }

@@ -124,19 +124,21 @@ public final class ObliqueProjection {
         boolean prevChunkValid = false;
         int prevChunkMinY = 0;
         int prevChunkMaxY = 0;
+        ChunkShell prevShell = null;
 
         for (int rz = maxRzBlock; rz >= minRzBlock; rz--) {
             // World block corresponding to continuous point (u, rz + 0.5)
             final int wx = (int) Math.floor(yaw.viewToWorldX(u, rz + 0.5f));
             final int wz = (int) Math.floor(yaw.viewToWorldZ(u, rz + 0.5f));
-            final int cx = Math.floorDiv(wx, 16);
-            final int cz = Math.floorDiv(wz, 16);
+            final int cx = wx >> 4;
+            final int cz = wz >> 4;
             if (cx != prevCx || cz != prevCz) {
                 prevCx = cx;
                 prevCz = cz;
                 prevChunkValid = view.chunkYBounds(cx, cz, chunkBounds);
                 prevChunkMinY = chunkBounds[0];
                 prevChunkMaxY = chunkBounds[1];
+                prevShell = prevChunkValid ? view.getShell(cx, cz) : null;
             }
             if (!prevChunkValid) continue;
 
@@ -152,10 +154,10 @@ public final class ObliqueProjection {
                 break;
             }
 
-            final ChunkShell shell = view.getShell(cx, cz);
+            final ChunkShell shell = prevShell;
             if (shell != null) {
-                final int lx = Math.floorMod(wx, 16);
-                final int lz = Math.floorMod(wz, 16);
+                final int lx = wx & 15;
+                final int lz = wz & 15;
                 final int colIdx = (lz << 4) | lx;
                 final int start = shell.columnStart(colIdx);
                 final int end = shell.columnEnd(colIdx);
@@ -165,12 +167,27 @@ public final class ObliqueProjection {
                     if (nTop + 1.0f < rayYLow - 0.1f || nBot > rayYHigh + 0.1f) {
                         continue;
                     }
-                    final ShellShape shape = shell.nodeShape(i);
+                    final byte sId = shell.nodeShapeId(i);
+                    final byte flags = shell.nodeFlags(i);
+                    // Zero-allocation fast path for common FULL_CUBE (non-waterlogged)
+                    if (sId == 0 && (flags & ChunkShell.FLAG_WATERLOGGED) == 0) {
+                        final float t = rayAabb(ox, oy, oz, dx, dy, dz, wx, nBot, wz, wx + 1.0f, nTop + 1.0f, wz + 1.0f);
+                        if (t < bestT) {
+                            bestT = t;
+                            final float hx = ox + t * dx;
+                            final float hy = oy + t * dy;
+                            final float hz = oz + t * dz;
+                            final int hitY = Math.max(nBot, Math.min(nTop, (int) Math.floor(hy - 1e-4f)));
+                            bestHit = new PickHit(wx, hitY, wz, i, ShellShape.FULL_CUBE, hx, hy, hz, false);
+                        }
+                        continue;
+                    }
+                    final ShellShape shape = ShellShape.byId(sId & 0xFF);
                     final ShellShapeGeometry.ShapeGeometry geom = ShellShapeGeometry.expand(
                         shape, shell.nodeMeta(i),
                         wx, nBot, nTop, wz,
                         shell.nodeTopArgb(i), shell.nodeSideArgb(i),
-                        shell.nodeFlags(i), shell.chunkWaterArgb()
+                        flags, shell.chunkWaterArgb()
                     );
                     for (final ShellShapeGeometry.SubBox box : geom.boxes()) {
                         final float t = box.rayIntersect(ox, oy, oz, dx, dy, dz);
@@ -199,13 +216,12 @@ public final class ObliqueProjection {
                 final CompositeColumnView.K1Column col = view.sampleK1(wx, wz);
                 if (!col.valid() || col.voidColumn()) continue;
                 final int sy = col.surfaceY();
-                final ShellShapeGeometry.SubBox box = new ShellShapeGeometry.SubBox(
-                    wx, sy - 16.0f, wz,
-                    wx + 1.0f, sy + (col.water() ? 14.0f / 16.0f : 1.0f), wz + 1.0f,
-                    col.topArgb(), col.sideArgb(),
-                    col.water() ? ChunkShell.FLAG_FLUID : (byte) 0
-                );
-                final float t = box.rayIntersect(ox, oy, oz, dx, dy, dz);
+                final float boxTop = sy + (col.water() ? 14.0f / 16.0f : 1.0f);
+                final float boxBot = sy - 16.0f;
+                if (boxTop < rayYLow - 0.1f || boxBot > rayYHigh + 0.1f) {
+                    continue;
+                }
+                final float t = rayAabb(ox, oy, oz, dx, dy, dz, wx, boxBot, wz, wx + 1.0f, boxTop, wz + 1.0f);
                 if (t < bestT) {
                     bestT = t;
                     final float hx = ox + t * dx;
@@ -220,6 +236,51 @@ public final class ObliqueProjection {
             }
         }
         return bestHit;
+    }
+
+    /** Zero-allocation slab ray-AABB intersection matching {@link ShellShapeGeometry.SubBox#rayIntersect}. */
+    private static float rayAabb(
+        final float ox, final float oy, final float oz,
+        final float dx, final float dy, final float dz,
+        final float x0, final float y0, final float z0,
+        final float x1, final float y1, final float z1
+    ) {
+        float tMin = 0.0f;
+        float tMax = Float.POSITIVE_INFINITY;
+        if (Math.abs(dx) < 1e-7f) {
+            if (ox < x0 || ox > x1) return Float.POSITIVE_INFINITY;
+        } else {
+            final float inv = 1.0f / dx;
+            float t1 = (x0 - ox) * inv;
+            float t2 = (x1 - ox) * inv;
+            if (t1 > t2) { final float tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) return Float.POSITIVE_INFINITY;
+        }
+        if (Math.abs(dy) < 1e-7f) {
+            if (oy < y0 || oy > y1) return Float.POSITIVE_INFINITY;
+        } else {
+            final float inv = 1.0f / dy;
+            float t1 = (y0 - oy) * inv;
+            float t2 = (y1 - oy) * inv;
+            if (t1 > t2) { final float tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) return Float.POSITIVE_INFINITY;
+        }
+        if (Math.abs(dz) < 1e-7f) {
+            if (oz < z0 || oz > z1) return Float.POSITIVE_INFINITY;
+        } else {
+            final float inv = 1.0f / dz;
+            float t1 = (z0 - oz) * inv;
+            float t2 = (z1 - oz) * inv;
+            if (t1 > t2) { final float tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) return Float.POSITIVE_INFINITY;
+        }
+        return tMin;
     }
 
     /** Computes world-space axis-aligned block bounds for a rotated view box {@code [u0,u1] x [rz0,rz1]}. */
