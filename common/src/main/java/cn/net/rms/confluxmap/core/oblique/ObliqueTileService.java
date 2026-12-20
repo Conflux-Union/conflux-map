@@ -190,6 +190,11 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     }
 
     @Override
+    public void onUploadCapacityFreed() {
+        scheduler.onUploadDrained();
+    }
+
+    @Override
     public void onUploadDisplaced(final TileCacheKey key) {
         if (!owns(key)) {
             return;
@@ -293,15 +298,15 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     public void onSessionChanged(final SessionGuard.Session session) {
         sessionEpoch.incrementAndGet();
         pyramid.clearDemand(DemandRegistry.OBLIQUE_FULLSCREEN);
-        // Drop only this plane's queued uploads from the shared mailbox; other planes' pending
-        // work survives. The dropped nodes must not keep waiting on uploads that will never land.
-        final List<TileCacheKey> dropped = uploadBus.discardForPlane(this);
-        pyramid.clearUploadQueued(dropped);
-        pyramid.clearAll();
         scheduler.abandonRunning();
         for (final InputEpochs.Input input : InputEpochs.Input.values()) {
             epochs.bump(input);
         }
+        // Drop only this plane's queued uploads from the shared mailbox after epochs are bumped
+        // and running work abandoned so no in-flight worker can enqueue a stale-session tile
+        // behind this cleanup. Other planes' pending work survives and learns of freed capacity.
+        pyramid.discardQueuedUploads(uploadBus, this::owns);
+        pyramid.clearAll();
         shadowStates.clear();
         visibleDetailKeys = List.of();
         cachedPredictedKey = null;

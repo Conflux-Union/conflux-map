@@ -98,8 +98,8 @@ public final class TickAccelerationLock {
         // across >= 3 consecutive intervals so a single `/time set` command never false-triggers.
         final int oldestIdx = sampleCount < RING_SIZE ? 0 : sampleHead;
         int fastIntervals = 0;
-        long windowStartMs = -1L;
-        long windowStartDay = 0L;
+        long totalDt = 0L;
+        long totalDd = 0L;
         long prevMs = -1L;
         long prevDay = 0L;
         for (int i = 0; i < sampleCount; i++) {
@@ -109,30 +109,29 @@ public final class TickAccelerationLock {
                 continue;
             }
             final long d = sampleDayTime[idx];
-            if (windowStartMs < 0L) {
-                windowStartMs = t;
-                windowStartDay = d;
-            }
             if (prevMs >= 0L) {
                 final long dtMs = t - prevMs;
-                final long dd = d - prevDay;
+                long dd = d - prevDay;
+                if (dd < -12_000L && dd >= -24_000L) {
+                    // Handle 24000-tick day-cycle wrap (23999 -> 0) cleanly.
+                    dd += 24_000L;
+                }
                 // Ignore huge one-shot /time set jumps (> 2000 ticks in one 100ms step) and backwards steps
-                if (dtMs > 0L && dd > 0L && dd < 2000L) {
-                    final double ticksPerSec = (dd * 1000.0) / dtMs;
-                    if (ticksPerSec > DAY_TIME_RATE_THRESHOLD) {
-                        fastIntervals++;
+                if (dtMs > 0L && dd >= 0L && dd < 2000L) {
+                    totalDt += dtMs;
+                    totalDd += dd;
+                    if (dd > 0L) {
+                        final double ticksPerSec = (dd * 1000.0) / dtMs;
+                        if (ticksPerSec > DAY_TIME_RATE_THRESHOLD) {
+                            fastIntervals++;
+                        }
                     }
                 }
             }
             prevMs = t;
             prevDay = d;
         }
-        if (fastIntervals < 3 || windowStartMs < 0L || prevMs <= windowStartMs) {
-            return false;
-        }
-        final long totalDt = prevMs - windowStartMs;
-        final long totalDd = prevDay - windowStartDay;
-        if (totalDt < 400L || totalDd <= 0L) {
+        if (fastIntervals < 3 || totalDt < 400L || totalDd <= 0L) {
             return false;
         }
         final double avgRate = (totalDd * 1000.0) / totalDt;

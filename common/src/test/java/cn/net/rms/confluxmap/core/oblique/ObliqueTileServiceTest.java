@@ -21,12 +21,14 @@ import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.predict.PredictionState;
 import cn.net.rms.confluxmap.core.pyramid.DemandRegistry;
+import cn.net.rms.confluxmap.core.pyramid.TilePlane;
 import cn.net.rms.confluxmap.core.pyramid.TileUploadBus;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
 import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
 import cn.net.rms.confluxmap.core.store.WorldMutationBus;
+import cn.net.rms.confluxmap.core.store.WorldMutationListener;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.ResidentTileHierarchy;
@@ -373,5 +375,115 @@ final class ObliqueTileServiceTest {
             windowLocked = lock.update(t, day, 20.0f, false);
         }
         assertTrue(windowLocked, "Sliding window must detect sustained > 25 ticks/s acceleration");
+    }
+
+    @Test
+    void tickAccelerationLockHandlesDayCycleWrapAcrossMidnight() {
+        final TickAccelerationLock lock = new TickAccelerationLock();
+        long t = 1_000L;
+        long day = 23_985L;
+        boolean locked = false;
+        // 60 ticks/s (6 ticks per 100ms) crossing 23999 -> 0 midnight wrap cleanly
+        for (int i = 0; i < 8; i++) {
+            locked = lock.update(t, day, 20.0f, false);
+            t += 100L;
+            day = (day + 6L) % 24_000L;
+        }
+        assertTrue(locked, "Sustained acceleration across 23999 -> 0 day wrap must trigger lock");
+    }
+
+    @Test
+    void shellHydrationMutationIsolatesThrowingListener() {
+        final WorldMutationBus bus = new WorldMutationBus();
+        final int[] delivered = {0};
+        bus.subscribe(new WorldMutationListener() {
+            @Override
+            public void onRegionShellsHydrated(
+                final long sessionToken,
+                final DimensionId dimension,
+                final MapLayer.Type layerType,
+                final int regionX,
+                final int regionZ
+            ) {
+                throw new IllegalStateException("boom");
+            }
+        });
+        bus.subscribe(new WorldMutationListener() {
+            @Override
+            public void onRegionShellsHydrated(
+                final long sessionToken,
+                final DimensionId dimension,
+                final MapLayer.Type layerType,
+                final int regionX,
+                final int regionZ
+            ) {
+                delivered[0]++;
+            }
+        });
+        bus.fireRegionShellsHydrated(1L, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 2, -3);
+        assertEquals(1, delivered[0], "Subsequent listeners must still receive shell hydration");
+    }
+
+    @Test
+    void sessionChangeDiscardsObliqueUploadsAndNotifiesPeerCapacityFreed() throws Exception {
+        final MapWorldService worlds = new MapWorldService();
+        final MapExecutors executors = new MapExecutors(2);
+        final ConfluxConfig config = new ConfluxConfig();
+        config.predictionEnabled = false;
+        final ViewportPinRegistry pins = new ViewportPinRegistry();
+        final TileUploadBus uploadBus = new TileUploadBus();
+        final int[] capacityFreedNotifications = {0};
+        uploadBus.registerPlane(new TilePlane() {
+            @Override
+            public boolean owns(final TileCacheKey key) {
+                return key.kind() == TileCacheKey.Kind.WORLD_2D;
+            }
+
+            @Override
+            public void requestTile(final TileCacheKey key) {
+            }
+
+            @Override
+            public void onUploadsDrained(final List<TileUpdate> drained) {
+            }
+
+            @Override
+            public void onUploadDisplaced(final TileCacheKey key) {
+            }
+
+            @Override
+            public void onUploadCapacityFreed() {
+                capacityFreedNotifications[0]++;
+            }
+
+            @Override
+            public void onTileEvicted(final TileCacheKey key) {
+            }
+        });
+        try {
+            final SessionGuard.Session session1 = new SessionGuard.Session(30L, WORLD, DimensionId.OVERWORLD);
+            worlds.switchSession(session1);
+            final ObliqueTileService oblique = new ObliqueTileService(
+                worlds, executors, config, uploadBus, pins, () -> null,
+                new PredictionState(), () -> false
+            );
+            final ObliqueTileKey key = new ObliqueTileKey(
+                WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, 0
+            );
+            uploadBus.mailbox().submit(TileUpdate.fullTile(key, new int[0]));
+            assertEquals(1, uploadBus.mailbox().pending());
+
+            final SessionGuard.Session session2 = new SessionGuard.Session(31L, WORLD, DimensionId.OVERWORLD);
+            worlds.switchSession(session2);
+            oblique.onSessionChanged(session2);
+
+            assertEquals(0, uploadBus.mailbox().pending(), "Stale oblique uploads must be discarded");
+            assertEquals(
+                1, capacityFreedNotifications[0],
+                "Peer planes must be notified when oblique session teardown frees mailbox capacity"
+            );
+        } finally {
+            executors.shutdown(5000);
+        }
     }
 }

@@ -74,7 +74,13 @@ public final class WorldMutationBus {
             return;
         }
         for (final WorldMutationListener listener : listeners) {
-            listener.onRegionShellsHydrated(sessionToken, dimension, layerType, regionX, regionZ);
+            try {
+                listener.onRegionShellsHydrated(sessionToken, dimension, layerType, regionX, regionZ);
+            } catch (final RuntimeException e) {
+                LOGGER.warn(
+                    "WorldMutationListener {} failed in onRegionShellsHydrated", listener, e
+                );
+            }
         }
     }
 
