@@ -129,7 +129,8 @@ public final class WebAvatarCache {
         final HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(3)).GET().build();
         return client.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray()).thenApply(response -> {
             if (response.statusCode() != 200 || response.body().length > 65_536) return null;
-            return JsonParser.parseString(new String(response.body(), java.nio.charset.StandardCharsets.UTF_8))
+            // MC 1.17.1 bundles Gson 2.8.0, which predates JsonParser.parseString (added in 2.8.6).
+            return new JsonParser().parse(new String(response.body(), java.nio.charset.StandardCharsets.UTF_8))
                 .getAsJsonObject();
         });
     }
