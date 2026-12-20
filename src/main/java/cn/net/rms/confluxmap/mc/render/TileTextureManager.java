@@ -318,7 +318,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
         }
     }
 
-    private static boolean coversFullTile(final List<TileUpdate.Rect> rects) {
+    static boolean coversFullTile(final List<TileUpdate.Rect> rects) {
         for (int i = 0; i < rects.size(); i++) {
             final TileUpdate.Rect rect = rects.get(i);
             if (rect.x() == 0 && rect.y() == 0
