@@ -78,4 +78,29 @@ class ClientSessionCoordinatorTest {
 
         assertEquals(0, postedTasks.size());
     }
+
+    @Test
+    void throwingCleanupDoesNotSkipLaterGpuReleasesOrPhases() {
+        final List<String> events = new ArrayList<>();
+        final ClientSessionCoordinator coordinator = new ClientSessionCoordinator(Runnable::run)
+            .addPersistStep(session -> {
+                events.add("persist:throw");
+                throw new IllegalStateException("persist boom");
+            })
+            .addPersistStep(session -> events.add("persist:ok"))
+            .addResetStep(session -> events.add("reset:ok"))
+            .addRenderCleanup(() -> {
+                events.add("render:throw");
+                throw new IllegalStateException("cleanup boom");
+            })
+            .addRenderCleanup(() -> events.add("render:gpu-release"));
+        coordinator.bindExternalApi(session -> events.add("api:notified"));
+
+        coordinator.onSessionChanged(SESSION);
+
+        assertEquals(
+            List.of("persist:throw", "persist:ok", "reset:ok", "render:throw", "render:gpu-release", "api:notified"),
+            events
+        );
+    }
 }

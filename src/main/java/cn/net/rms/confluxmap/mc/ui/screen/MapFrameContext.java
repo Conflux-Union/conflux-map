@@ -5,6 +5,8 @@ import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.util.MapProjection;
 
+import java.util.Objects;
+
 /**
  * Immutable snapshot of everything one rendered map frame needs: viewport geometry, projection,
  * viewed target identity and data access.
@@ -31,8 +33,12 @@ record MapFrameContext(
     SplitMapLayout splitLayout
 ) {
     MapFrameContext {
+        Objects.requireNonNull(projection, "projection");
         if (viewportWidth < 0 || viewportHeight < 0) {
             throw new IllegalArgumentException("viewport must be non-negative");
+        }
+        if (!Double.isFinite(scale) || scale <= 0.0) {
+            throw new IllegalArgumentException("scale must be finite and positive");
         }
         if (embeddedSplitPass && splitLayout == null) {
             throw new IllegalArgumentException("embedded split pass requires a split layout");

@@ -91,7 +91,8 @@ class ModuleBoundaryGuardTest {
                 return owner + " must not reference concrete tile type " + target;
             }
         }
-        if (owner.equals(TILE + "TileService") && isUnder(target, PREDICT)
+        if ((owner.equals(TILE + "TileService") || owner.startsWith(TILE + "TileService$"))
+            && isUnder(target, PREDICT)
             && target.startsWith(PREDICT + "PredictionTileService")) {
             return owner + " must not reference sibling plane " + target;
         }

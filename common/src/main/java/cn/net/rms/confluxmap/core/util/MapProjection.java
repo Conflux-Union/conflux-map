@@ -32,6 +32,13 @@ public final class MapProjection {
         final double viewportHeight,
         final double blocksPerPixel
     ) {
+        if (!Double.isFinite(viewportWidth) || viewportWidth < 0.0
+            || !Double.isFinite(viewportHeight) || viewportHeight < 0.0) {
+            throw new IllegalArgumentException("viewport dimensions must be finite and non-negative");
+        }
+        if (!Double.isFinite(blocksPerPixel) || blocksPerPixel <= 0.0) {
+            throw new IllegalArgumentException("blocksPerPixel must be finite and positive");
+        }
         this.centerX = centerX;
         this.centerZ = centerZ;
         this.screenCenterX = screenCenterX;
@@ -99,6 +106,9 @@ public final class MapProjection {
         final double anchorCenterY,
         final double newScale
     ) {
+        if (!Double.isFinite(newScale) || newScale <= 0.0) {
+            throw new IllegalArgumentException("newScale must be finite and positive");
+        }
         final double deltaScale = blocksPerPixel - newScale;
         final double shiftScreenU = (mouseX - anchorCenterX) * deltaScale;
         final double shiftScreenV = (mouseY - anchorCenterY) * deltaScale;

@@ -80,6 +80,36 @@ public final class TileUploadBus {
         }
     }
 
+    /** Render thread: whether any registered plane requested per-tile upload timing. */
+    public boolean needsUploadTiming() {
+        for (final TilePlane plane : planes) {
+            if (plane.needsUploadTiming()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Render thread: notify the owning plane that {@code key}'s GPU upload completed. */
+    public void notifyTileUploaded(final TileCacheKey key, final long uploadNanos) {
+        for (final TilePlane plane : planes) {
+            if (plane.owns(key)) {
+                plane.onTileUploaded(key, uploadNanos);
+                return;
+            }
+        }
+    }
+
+    /**
+     * Any thread: notify all registered planes that queued uploads were discarded and mailbox
+     * capacity is available again. Must be called outside pyramid and mailbox monitors.
+     */
+    public void notifyUploadCapacityFreed() {
+        for (final TilePlane plane : planes) {
+            plane.onUploadCapacityFreed();
+        }
+    }
+
     /**
      * Atomically drops the queued uploads owned by {@code plane} and returns the removed keys,
      * so the plane can clear the matching nodes' {@code uploadQueued} flags. Other planes'

@@ -29,7 +29,7 @@ import net.minecraft.client.texture.NativeImage;
  * Render-thread-only cache of {@link TileKey} to GPU texture, an LRU whose cap at
  * {@link ConfluxConfig#gpuTileCacheLimit} never evicts a tile a recent frame drew (see
  * {@link #evictOverLimit}). Pulls finished compositions off
- * {@link TileService}'s upload queue and writes their pixels into a
+ * {@link TileUploadBus} and writes their pixels into a
  * {@link MutableTexture}; {@link NativeImages} normalizes the version-specific
  * native pixel representation to the core's ARGB colors.
  *
@@ -297,8 +297,13 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
                 }
             }
         }
+        final boolean measureUpload = uploadBus.needsUploadTiming();
+        final long uploadStartNanos = measureUpload ? System.nanoTime() : 0L;
         entry.texture.upload();
         entry.texture.configureNearestClamp();
+        if (measureUpload) {
+            uploadBus.notifyTileUploaded(key, System.nanoTime() - uploadStartNanos);
+        }
     }
 
     /**

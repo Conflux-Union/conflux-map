@@ -29,6 +29,25 @@ public interface TilePlane {
     /** Any thread: the mailbox displaced an un-drained update for capacity; re-queue it. */
     void onUploadDisplaced(TileCacheKey key);
 
+    /**
+     * Any thread: queued uploads were discarded from the shared mailbox, freeing capacity. Planes
+     * should release scheduler back-pressure so parked compositions can proceed.
+     */
+    default void onUploadCapacityFreed() {
+    }
+
+    /** Render thread: whether this plane wants per-tile GPU upload timing callbacks. */
+    default boolean needsUploadTiming() {
+        return false;
+    }
+
+    /**
+     * Render thread: the GPU texture upload for {@code key} finished in {@code uploadNanos}.
+     * Called only when {@link #needsUploadTiming()} returned {@code true} for the upload.
+     */
+    default void onTileUploaded(TileCacheKey key, long uploadNanos) {
+    }
+
     /** Render thread: the GPU texture or tracked empty-tile slot for {@code key} was evicted. */
     void onTileEvicted(TileCacheKey key);
 }

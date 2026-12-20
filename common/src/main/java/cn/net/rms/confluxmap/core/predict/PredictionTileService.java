@@ -285,6 +285,23 @@ public final class PredictionTileService implements TilePlane {
     }
 
     @Override
+    public void onUploadCapacityFreed() {
+        scheduler.onUploadDrained();
+    }
+
+    @Override
+    public boolean needsUploadTiming() {
+        return debugTimingEnabled();
+    }
+
+    @Override
+    public void onTileUploaded(final TileCacheKey key, final long uploadNanos) {
+        if (owns(key)) {
+            onPredictedUploaded((TileKey) key, uploadNanos);
+        }
+    }
+
+    @Override
     public void onTileEvicted(final TileCacheKey key) {
         if (owns(key)) {
             pyramid.textureEvicted((TileKey) key);
@@ -673,6 +690,9 @@ public final class PredictionTileService implements TilePlane {
         scheduler.abandonRunning();
         bumpAllEpochs();
         CubiomesContexts.bumpEpoch();
+        // Drop dead-session predicted uploads after epochs are bumped and running work abandoned
+        // so no in-flight worker can enqueue a stale tile behind this cleanup.
+        pyramid.discardQueuedUploads(uploadBus, this::owns);
     }
 
     /**
@@ -688,10 +708,11 @@ public final class PredictionTileService implements TilePlane {
             queuedAtNanos.clear();
             source.clearCachedState();
         }
-        final List<TileCacheKey> dropped = uploadBus.discardForPlane(this);
-        pyramid.clearUploadQueued(dropped);
+        // Bump epochs before discarding so no in-flight compose can commit a pre-reload tile
+        // into the mailbox behind the discard.
         bumpAllEpochs();
         CubiomesContexts.bumpEpoch();
+        pyramid.discardQueuedUploads(uploadBus, this::owns);
     }
 
     /** Bumps every input domain: the identity signal reload and session end both carry. */

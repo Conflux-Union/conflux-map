@@ -27,6 +27,7 @@ class TileUploadBusTest {
 
     private static final class RecordingPlane implements TilePlane {
         private final Predicate<TileCacheKey> owns;
+        private boolean wantsTiming;
         private final List<String> events = new ArrayList<>();
         private final List<TileUpdate> drained = new ArrayList<>();
 
@@ -63,6 +64,21 @@ class TileUploadBusTest {
         @Override
         public void onTileEvicted(final TileCacheKey key) {
             events.add("evicted:" + key.planeId());
+        }
+
+        @Override
+        public void onUploadCapacityFreed() {
+            events.add("capacity-freed");
+        }
+
+        @Override
+        public boolean needsUploadTiming() {
+            return wantsTiming;
+        }
+
+        @Override
+        public void onTileUploaded(final TileCacheKey key, final long uploadNanos) {
+            events.add("uploaded:" + key.planeId() + ":" + uploadNanos);
         }
     }
 
@@ -158,5 +174,22 @@ class TileUploadBusTest {
         assertEquals(List.of(realKey), dropped);
         assertEquals(1, bus.mailbox().pending());
         assertEquals(List.of(predKey), bus.drainUploads(4).stream().map(TileUpdate::world2dKey).toList());
+    }
+
+    @Test
+    void uploadTimingAndCapacityFreedRouteThroughTheBus() {
+        final TileUploadBus bus = new TileUploadBus();
+        final RecordingPlane real = realPlane();
+        final RecordingPlane pred = predictedPlane();
+        pred.wantsTiming = true;
+        bus.registerPlane(real);
+        bus.registerPlane(pred);
+
+        assertTrue(bus.needsUploadTiming());
+        bus.notifyTileUploaded(key("surface!pred", 2), 42L);
+        bus.notifyUploadCapacityFreed();
+
+        assertEquals(List.of("uploaded:surface!pred:42", "capacity-freed"), pred.events);
+        assertEquals(List.of("capacity-freed"), real.events);
     }
 }
