@@ -5,6 +5,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 
@@ -20,6 +21,12 @@ import java.nio.charset.StandardCharsets;
  * {@link MsgCodec}.
  */
 final class WireIo {
+    private static final ThreadLocal<CharsetDecoder> UTF8_DECODER = ThreadLocal.withInitial(() ->
+        StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+    );
+
     private WireIo() {
     }
 
@@ -50,9 +57,7 @@ final class WireIo {
         final byte[] bytes = new byte[len];
         in.readFully(bytes);
         try {
-            return StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            return UTF8_DECODER.get().reset()
                 .decode(ByteBuffer.wrap(bytes))
                 .toString();
         } catch (final CharacterCodingException e) {

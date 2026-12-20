@@ -97,9 +97,6 @@ public final class ConfigIo {
             ? preservedSchemaVersion
             : Math.max(config.schemaVersion, ConfluxConfig.SCHEMA_VERSION);
         currentObj.addProperty("schemaVersion", version);
-        if (preservedRoot != null) {
-            preservedRoot = copyJsonObject(currentObj);
-        }
         AtomicFiles.writeStringAtomic(file, GSON.toJson(currentObj), logger, "Failed to save config to {}");
     }
 
@@ -195,9 +192,10 @@ public final class ConfigIo {
             return;
         }
         config.schemaVersion = ConfluxConfig.SCHEMA_VERSION;
-        if (!GSON.toJson(config).equals(onDisk)) {
+        final String serialized = GSON.toJson(config);
+        if (!serialized.equals(onDisk)) {
             logger.info("Updating config {} to the current schema (missing fields added)", file);
-            save(config);
+            AtomicFiles.writeStringAtomic(file, serialized, logger, "Failed to save config to {}");
         }
     }
 }

@@ -254,11 +254,11 @@ public final class TileService implements WorldMutationListener, TilePlane {
      * every domain is identity here).
      */
     public void onSessionChanged(final SessionGuard.Session session) {
+        // Every session has its own tile identity (including timeline snapshots in the same world),
+        // so clear all nodes before clearing demands to avoid scanning/dispatching dying work.
+        pyramid.clearAll();
         pyramid.clearDemand(DemandRegistry.FULLSCREEN);
         pyramid.clearDemand(DemandRegistry.MINIMAP);
-        // Every session has its own tile identity (including timeline snapshots in the same world),
-        // so stale nodes, uploadQueued flags, and in-flight compose entries must not survive.
-        pyramid.clearAll();
         // The dead session's running compositions stop counting against admission at once;
         // their workers drop their results on the way out.
         scheduler.abandonRunning();

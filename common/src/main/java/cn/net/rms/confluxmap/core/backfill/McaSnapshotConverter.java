@@ -36,8 +36,8 @@ public final class McaSnapshotConverter {
         if (region.sampleStride() != 1) {
             throw new IllegalArgumentException("backfill scans must use the full column stride");
         }
-        final List<ChunkSnapshot> out = new ArrayList<>();
         final SummaryCodec.SampledChunk[] chunks = region.chunks();
+        final List<ChunkSnapshot> out = new ArrayList<>(chunks.length);
         for (int index = 0; index < chunks.length; index++) {
             final SummaryCodec.SampledChunk chunk = chunks[index];
             if (!chunk.generated()) {
@@ -63,9 +63,10 @@ public final class McaSnapshotConverter {
     ) {
         final ChunkSnapshotArrays arrays = new ChunkSnapshotArrays();
 
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                final int index = z * 16 + x;
+        for (int z = 0; z < 16; z++) {
+            final int row = z * 16;
+            for (int x = 0; x < 16; x++) {
+                final int index = row + x;
                 final SummaryCodec.Column column = chunk.column(x, z);
                 final SurfaceKind surfaceKind = SurfaceKind.byOrdinal(column.kind());
                 arrays.kind[index] = (byte) surfaceKind.ordinal();

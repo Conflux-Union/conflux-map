@@ -184,9 +184,7 @@ public final class WaypointIo {
         for (final Waypoint waypoint : state.waypoints()) {
             shape.waypoints.add(toEntry(waypoint));
         }
-        final Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.writeString(tmp, GSON.toJson(shape), StandardCharsets.UTF_8);
-        AtomicFiles.moveReplacing(tmp, file);
+        AtomicFiles.writeStringAtomicOrThrow(file, GSON.toJson(shape));
     }
 
     private static JsonArray records(final JsonObject root, final String name, final boolean allowNull) {

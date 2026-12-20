@@ -30,9 +30,14 @@ public final class WebSkinTexture {
     }
 
     public static URI officialUri(final String url) {
+        if (url == null) {
+            return null;
+        }
         try {
             // Older profiles can advertise HTTP. Always download the official texture over TLS.
-            final URI uri = URI.create(url.startsWith("http://") ? "https://" + url.substring(7) : url);
+            final URI uri = URI.create(
+                url.regionMatches(true, 0, "http://", 0, 7) ? "https://" + url.substring(7) : url
+            );
             return WebAvatarCache.allowed(uri) ? uri : null;
         } catch (final IllegalArgumentException invalid) {
             return null;

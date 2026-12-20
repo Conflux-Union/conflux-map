@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.cache;
 
+import java.io.BufferedOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -45,7 +46,8 @@ public final class RegionFileWriter {
 
     /** Striped per-file lock serializing read-modify-write merges, lazy Frame 2 loads, and evictions. */
     public static Object lockFor(final Path file) {
-        return FILE_LOCKS[(file.toAbsolutePath().normalize().hashCode() & 0x7fffffff) % FILE_LOCKS.length];
+        final Path normalized = file.isAbsolute() ? file.normalize() : file.toAbsolutePath().normalize();
+        return FILE_LOCKS[normalized.hashCode() & (FILE_LOCKS.length - 1)];
     }
 
     /** Sibling path for the one-time legacy backup written before a v3–v7 file is first upgraded to v8. */
@@ -112,9 +114,10 @@ public final class RegionFileWriter {
         }
         final Path tmp = tempFileFor(file);
         try {
-            try (FileOutputStream fos = new FileOutputStream(tmp.toFile())) {
-                RegionFileCodec.encode(fos, layerOrdinal, data);
-                fos.flush();
+            try (FileOutputStream fos = new FileOutputStream(tmp.toFile());
+                 BufferedOutputStream bos = new BufferedOutputStream(fos, 16 * 1024)) {
+                RegionFileCodec.encode(bos, layerOrdinal, data);
+                bos.flush();
                 fos.getChannel().force(true);
             }
             move(tmp, file);
@@ -188,7 +191,10 @@ public final class RegionFileWriter {
      */
     public static void copyAtomicOrThrow(final Path source, final Path target) throws IOException {
         synchronized (lockFor(target)) {
-            Files.createDirectories(target.getParent());
+            final Path parent = target.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
             final Path tmp = tempFileFor(target);
             try {
                 Files.copy(source, tmp, StandardCopyOption.REPLACE_EXISTING);

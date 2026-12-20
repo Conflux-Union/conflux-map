@@ -254,13 +254,17 @@ public final class ChunkCaptureService {
      * ring is ready immediately and {@link ChunkTintSampler}'s clamped window keeps its border
      * tint honest without requiring a second capture.
      */
+    private final DirtyChunkSet.ChunkPredicate chunkLoadedPredicate = this::isChunkLoaded;
+    private final DirtyChunkSet.ChunkReadiness readinessProbe = this::captureReadiness;
+    private boolean tickNeedsTintNeighbors;
+
     private DirtyChunkSet.Readiness captureReadiness(final int chunkX, final int chunkZ) {
         return captureReadiness(
             chunkX,
             chunkZ,
             localCaptureViewport,
-            this::isChunkLoaded,
-            needsTintNeighbors(MinecraftAccess.biomeBlendRadius(client))
+            chunkLoadedPredicate,
+            tickNeedsTintNeighbors
         );
     }
 
@@ -370,9 +374,10 @@ public final class ChunkCaptureService {
         final MapWorld world = worlds.current();
         final ClientPlayerEntity player = client.player;
         final PlayerView viewpoint = gameBridge.viewpoint().orElse(null);
-        if (world == null || player == null || viewpoint == null) {
+        if (world == null || player == null || viewpoint == null || client.world == null) {
             return;
         }
+        tickNeedsTintNeighbors = needsTintNeighbors(MinecraftAccess.biomeBlendRadius(client));
         final long token = world.session().token();
         final int playerChunkX = player.getBlockPos().getX() >> 4;
         final int playerChunkZ = player.getBlockPos().getZ() >> 4;
@@ -434,7 +439,7 @@ public final class ChunkCaptureService {
                 tickBudget.maximumCandidates(),
                 viewpointChunkX,
                 viewpointChunkZ,
-                this::captureReadiness
+                readinessProbe
             );
         }
         final List<CapturedSnapshot> captured = new ArrayList<>(Math.max(
@@ -474,14 +479,21 @@ public final class ChunkCaptureService {
                 Math.min(backgroundChunkBudget, remainingBackgroundChunks),
                 viewpointChunkX,
                 viewpointChunkZ,
-                this::captureReadiness
+                readinessProbe
             );
+            List<LayerSelector.Decision> visibleBackgroundPlan = null;
             for (final long[] chunk : background) {
-                final List<LayerSelector.Decision> chunkPlan = backgroundCapturePlan(
-                    decision,
-                    worldTopY,
-                    visible != null && visible.contains((int) chunk[0], (int) chunk[1])
-                );
+                final boolean insideVisible =
+                    visible != null && visible.contains((int) chunk[0], (int) chunk[1]);
+                final List<LayerSelector.Decision> chunkPlan;
+                if (insideVisible) {
+                    if (visibleBackgroundPlan == null) {
+                        visibleBackgroundPlan = backgroundCapturePlan(decision, worldTopY, true);
+                    }
+                    chunkPlan = visibleBackgroundPlan;
+                } else {
+                    chunkPlan = backgroundPlan;
+                }
                 if (!captureChunk(
                     captured,
                     chunk,

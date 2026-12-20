@@ -83,14 +83,18 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
      * predicted, minimap, fallbacks): eviction skips them, so the cap limits tiles nothing is
      * looking at.
      */
-    private final Set<TileCacheKey> drawnThisFrame = new HashSet<>();
-    private final Set<TileCacheKey> drawnLastFrame = new HashSet<>();
-    private final Set<TileKey> emptyProbedThisFrame = new HashSet<>();
-    private final Set<TileKey> emptyProbedLastFrame = new HashSet<>();
+    private Set<TileCacheKey> drawnThisFrame = new HashSet<>();
+    private Set<TileCacheKey> drawnLastFrame = new HashSet<>();
+    private Set<TileKey> emptyProbedThisFrame = new HashSet<>();
+    private Set<TileKey> emptyProbedLastFrame = new HashSet<>();
     private boolean used2dThisFrame;
     private boolean used2dLastFrame;
     private boolean usedObliqueThisFrame;
     private boolean usedObliqueLastFrame;
+    /** Cached daylight/gamma bucket once every resident tile is up to date; avoids O(N) relight scans. */
+    private float lastCleanDaylight = Float.NaN;
+    private float lastCleanGamma = Float.NaN;
+    private boolean relightClean;
     /** Set once per hard-cap excursion so the warning can't spam every frame. */
     private boolean hardCapLogged;
     /** Decides which protocol call runs the frame's one roll and relight (see {@link TileFrameGate}). */
@@ -211,13 +215,16 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
         uploadAndEvict();
     }
 
-    /** One roll of the drawn-set eviction guard. */
+    /** One roll of the drawn-set eviction guard (O(1) reference swap + clear). */
     private void rollDrawSets() {
-        drawnLastFrame.clear();
-        drawnLastFrame.addAll(drawnThisFrame);
+        final Set<TileCacheKey> recycledDrawn = drawnLastFrame;
+        drawnLastFrame = drawnThisFrame;
+        drawnThisFrame = recycledDrawn;
         drawnThisFrame.clear();
-        emptyProbedLastFrame.clear();
-        emptyProbedLastFrame.addAll(emptyProbedThisFrame);
+
+        final Set<TileKey> recycledEmpty = emptyProbedLastFrame;
+        emptyProbedLastFrame = emptyProbedThisFrame;
+        emptyProbedThisFrame = recycledEmpty;
         emptyProbedThisFrame.clear();
         used2dLastFrame = used2dThisFrame;
         used2dThisFrame = false;
@@ -283,7 +290,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
             return;
         }
         final TileUpdate.Relight relight = oblique ? null : update.relight();
-        if (fresh && !oblique) {
+        if (fresh && !oblique && !coversFullTile(update.changed())) {
             // A NativeImage's content is undefined until written; with partial coverage the
             // unclaimed area must start transparent, not as whatever the allocation held.
             for (int y = 0; y < TILE_SIZE; y++) {
@@ -291,7 +298,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
                     NativeImages.setArgb(image, x, y, Argb.TRANSPARENT);
                 }
             }
-        } else if (relight != null && entry.lightLevels != null
+        } else if (!fresh && relight != null && entry.lightLevels != null
             && !DaylightModel.sameBucket(
                 entry.appliedDaylight,
                 entry.appliedGamma,
@@ -316,6 +323,11 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
             entry.lightStyle = relight.style();
             if (entry.lightLevels == null) {
                 entry.lightLevels = new byte[TILE_SIZE * TILE_SIZE];
+            }
+            if (relightClean && !DaylightModel.sameBucket(
+                entry.appliedDaylight, entry.appliedGamma, lastCleanDaylight, lastCleanGamma
+            )) {
+                relightClean = false;
             }
         }
         final int[] pixels = update.argbPixels();
@@ -346,6 +358,17 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
         }
     }
 
+    private static boolean coversFullTile(final List<TileUpdate.Rect> rects) {
+        for (int i = 0; i < rects.size(); i++) {
+            final TileUpdate.Rect rect = rects.get(i);
+            if (rect.x() == 0 && rect.y() == 0
+                && rect.width() == TILE_SIZE && rect.height() == TILE_SIZE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Rewrites up to {@link #RELIGHTS_PER_FRAME} resident SURFACE textures whose baked daylight
      * or gamma has drifted a full quantization bucket away from the model. Tiles the
@@ -357,10 +380,14 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
         final DaylightModel.State lighting = daylightModel.state();
         final float target = lighting.daylight();
         final float targetGamma = lighting.gamma();
+        if (relightClean && DaylightModel.sameBucket(lastCleanDaylight, lastCleanGamma, target, targetGamma)) {
+            return;
+        }
         int budget = RELIGHTS_PER_FRAME;
         final Iterator<Map.Entry<TileCacheKey, TileTexture>> it = textures.iterator();
         while (it.hasNext()) {
             if (budget == 0) {
+                relightClean = false;
                 return;
             }
             final TileTexture entry = it.next().getValue();
@@ -387,6 +414,9 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
             entry.texture.upload();
             budget--;
         }
+        lastCleanDaylight = target;
+        lastCleanGamma = targetGamma;
+        relightClean = true;
     }
 
     /** Rewrites every pixel from the daylight it was darkened with to {@code to}, per its block light. */
@@ -408,7 +438,9 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
                 final float ratio = ratios[Math.min(15, light[row + x] & 0xFF)];
                 if (ratio != 1f) {
                     final int argb = NativeImages.getArgb(image, x, y);
-                    NativeImages.setArgb(image, x, y, ShadingPipeline.applyBrightnessMultiplier(argb, ratio));
+                    if (argb != 0) {
+                        NativeImages.setArgb(image, x, y, ShadingPipeline.applyBrightnessMultiplier(argb, ratio));
+                    }
                 }
             }
         }

@@ -100,22 +100,15 @@ public final class AnnotationIo {
             logger.warn("Refusing to overwrite read-only future-schema annotation file {}", file);
             return false;
         }
-        try {
-            Files.createDirectories(file.getParent());
-            final FileShape shape = new FileShape();
-            for (final Annotation annotation : state.annotations()) {
-                if (annotation.persistence() == AnnotationPersistence.PERSISTENT) {
-                    shape.annotations.add(toEntry(annotation));
-                }
+        final FileShape shape = new FileShape();
+        for (final Annotation annotation : state.annotations()) {
+            if (annotation.persistence() == AnnotationPersistence.PERSISTENT) {
+                shape.annotations.add(toEntry(annotation));
             }
-            final Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
-            Files.writeString(temporary, GSON.toJson(shape), StandardCharsets.UTF_8);
-            move(temporary, file);
-            return true;
-        } catch (final IOException | RuntimeException e) {
-            logger.error("Failed to save annotations to {}", file, e);
-            return false;
         }
+        return cn.net.rms.confluxmap.core.util.AtomicFiles.writeStringAtomicChecked(
+            file, GSON.toJson(shape), logger, "Failed to save annotations to {}"
+        );
     }
 
     private static Annotation toAnnotation(final Entry entry) {

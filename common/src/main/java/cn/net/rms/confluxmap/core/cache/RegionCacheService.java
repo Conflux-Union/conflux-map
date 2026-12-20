@@ -184,11 +184,26 @@ public final class RegionCacheService {
             return CompletableFuture.completedFuture(null);
         }
         // Barrier queued on the FIFO IO executor: covers the ending session flush and every
-        // queued store save that used the old namespace.
+        // queued store save that used the old namespace. Run adoption on snapshots() so no
+        // snapshotTail task ever submits back to io(), keeping the executor graph acyclic.
         final CompletableFuture<Void> ioBarrier = runOn(executors.io(), () -> { });
-        return enqueueSnapshot(() -> ioBarrier.thenCompose(ignored -> runOn(executors.io(), () ->
-            NamespaceAdoption.adopt(stores, identity, legacyWorldId, adoptionLogger)
-        )));
+        final CompletableFuture<Void> adoption = enqueueSnapshot(() ->
+            ioBarrier.thenCompose(ignored -> runOn(executors.snapshots(), () ->
+                NamespaceAdoption.adopt(stores, identity, legacyWorldId, adoptionLogger)
+            ))
+        );
+        try {
+            executors.io().execute(() -> {
+                try {
+                    adoption.join();
+                } catch (final RuntimeException ignored) {
+                    // Failures are reported via the returned future and adoptionLogger.
+                }
+            });
+        } catch (final RejectedExecutionException ignored) {
+            // Executors are shutting down.
+        }
+        return adoption;
     }
 
     public CompletableFuture<List<Long>> deleteSnapshot(final WorldIdentity world, final long timestamp) {
@@ -267,5 +282,11 @@ public final class RegionCacheService {
     /** The disk cache for the active session, or null between sessions. */
     public RegionDiskCache current() {
         return current;
+    }
+
+    /** The active disk cache only when it belongs to {@code token}, otherwise null. */
+    public RegionDiskCache ifCurrent(final long token) {
+        final RegionDiskCache cache = current;
+        return cache != null && cache.token() == token ? cache : null;
     }
 }

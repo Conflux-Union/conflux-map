@@ -2183,6 +2183,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final float tickDelta,
         final SplitMapLayout layout
     ) {
+        updateKeyboard(embeddedFrame(layout));
         final MapFrameContext frame = embeddedFrame(layout);
         final boolean pointerInside = layout.containsMap(mouseX, mouseY);
         final int mapMouseX = pointerInside ? mouseX : (int) layout.mapCenterX();
@@ -2243,6 +2244,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     @Override
     protected void renderContents(final GuiDraw draw, final int mouseX, final int mouseY, final float tickDelta) {
+        updateKeyboard(currentFrameContext());
         renderContents(draw, mouseX, mouseY, tickDelta, currentFrameContext());
     }
 
@@ -2258,14 +2260,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         final MatrixStack matrices = draw.matrices();
         camera.invalidatePickCache();
-        updateKeyboard(frame);
         applyToolGroupFlight();
         final TileService visibleTiles = viewTiles();
         if (mapBrowser.browsing()) {
             mapBrowser.textures().beginFrame();
+        } else {
+            // Once per frame; where the HUD owner is skipped (a hidden GUI on 26.1+) this call rolls and relights.
+            textures.joinFrame();
         }
-        // Once per frame; where the HUD owner is skipped (a hidden GUI on 26.1+) this call rolls and relights.
-        viewTextures().joinFrame();
         visibleTiles.setViewpoint((int) Math.floor(frame.centerX()), (int) Math.floor(frame.centerZ()));
         predictionTiles.setViewpoint((int) Math.floor(frame.centerX()), (int) Math.floor(frame.centerZ()));
         // This screen owns radarViewRange while it's open (MinimapHudRenderer stops writing it -
@@ -2852,6 +2854,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             drawTexture(matrices, x + leftW, y, 200 - rightW, v, rightW, topH);
             drawTexture(matrices, x, y + topH, 0, v + 20 - bottomH, leftW, bottomH);
             drawTexture(matrices, x + leftW, y + topH, 200 - rightW, v + 20 - bottomH, rightW, bottomH);
+            RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
             drawContents(GuiDraw.of(matrices), x, y);
         }
         //#endif
@@ -3412,8 +3415,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 }
                 final float dx = screenX - viewportWidth / 2f;
                 final float dy = screenY - viewportHeight / 2f;
-                final float xLimit = viewportWidth / 2f - Math.max(8f, config.radarIconSize);
-                final float yLimit = viewportHeight / 2f - Math.max(8f, config.radarIconSize);
+                final float xLimit = Math.max(0f, viewportWidth / 2f - Math.max(8f, config.radarIconSize));
+                final float yLimit = Math.max(0f, viewportHeight / 2f - Math.max(8f, config.radarIconSize));
                 final float factor = Math.min(
                     dx == 0f ? Float.POSITIVE_INFINITY : xLimit / Math.abs(dx),
                     dy == 0f ? Float.POSITIVE_INFINITY : yLimit / Math.abs(dy)

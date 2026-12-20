@@ -227,7 +227,7 @@ final class MapInfoLabels {
             final var cursor = frame.cursorWorld(mouseX, mouseY);
             final int blockX = (int) Math.floor(cursor.x());
             final int blockZ = (int) Math.floor(cursor.z());
-            final String biomeName = cursorBiomeName(blockX, blockZ);
+            final String biomeName = cursorBiomeName(blockX, blockZ, frame.lod());
             text = blockX + ", " + blockZ + (biomeName == null ? "" : " · " + biomeName);
         }
         final int textWidth = screen.font().getWidth(text);
@@ -244,7 +244,7 @@ final class MapInfoLabels {
      * unexplored columns fall back to the same predicted biome sample and LOD as the rendered
      * underlay. Returns null when neither source has a resolvable biome identifier.
      */
-    private String cursorBiomeName(final int blockX, final int blockZ) {
+    private String cursorBiomeName(final int blockX, final int blockZ, final int lod) {
         final SessionGuard.Session session = screen.viewSession();
         final MapLayer layer = screen.viewLayer();
         final ClientWorld world = screen.client().world;
@@ -267,7 +267,7 @@ final class MapInfoLabels {
             return null;
         }
         final OptionalInt predicted = screen.predictionTiles.predictedBiomeAt(
-            session.dimension(), layer, screen.currentLod(), blockX, blockZ
+            session.dimension(), layer, lod, blockX, blockZ
         );
         if (predicted.isEmpty()) {
             return null;

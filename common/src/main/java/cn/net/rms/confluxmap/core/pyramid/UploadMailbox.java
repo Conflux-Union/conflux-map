@@ -121,34 +121,37 @@ public final class UploadMailbox {
      * urgent/viewport band first, then ring-only, submission order within each.
      */
     public List<TileUpdate> drain(final int max) {
-        final List<TileUpdate> result = new ArrayList<>(Math.min(max, CAPACITY));
+        if (max <= 0) {
+            return List.of();
+        }
         synchronized (this) {
+            if (uploads.isEmpty()) {
+                return List.of();
+            }
+            final List<TileUpdate> result = new ArrayList<>(Math.min(max, uploads.size()));
             collectBand(result, max, true);
-            if (result.size() < max) {
+            if (result.size() < max && !uploads.isEmpty()) {
                 collectBand(result, max, false);
             }
+            return result;
         }
-        return result;
     }
 
     /** Caller must hold the monitor: pops one band in submission order, removing what it takes. */
     private void collectBand(
         final List<TileUpdate> result, final int max, final boolean visible
     ) {
-        final List<TileCacheKey> taken = new ArrayList<>();
-        for (final Map.Entry<TileCacheKey, TileUpdate> entry : uploads.entrySet()) {
-            if (result.size() >= max) {
-                break;
-            }
-            final int tier = tiers.getOrDefault(entry.getKey(), 0);
+        final java.util.Iterator<Map.Entry<TileCacheKey, TileUpdate>> it =
+            uploads.entrySet().iterator();
+        while (it.hasNext() && result.size() < max) {
+            final Map.Entry<TileCacheKey, TileUpdate> entry = it.next();
+            final TileCacheKey key = entry.getKey();
+            final int tier = tiers.getOrDefault(key, 0);
             if (((tier & (DemandRegistry.URGENT | DemandRegistry.VIEWPORT)) != 0) == visible) {
                 result.add(entry.getValue());
-                taken.add(entry.getKey());
+                it.remove();
+                tiers.remove(key);
             }
-        }
-        for (final TileCacheKey key : taken) {
-            uploads.remove(key);
-            tiers.remove(key);
         }
     }
 
