@@ -406,7 +406,7 @@ public final class McChunkShellExtractor {
         }
     }
 
-    private record ClassifiedShape(ShellShape shape, short meta, byte flags) {
+    record ClassifiedShape(ShellShape shape, short meta, byte flags) {
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<BlockState, ClassifiedShape> SHAPE_CACHE =
@@ -625,7 +625,7 @@ public final class McChunkShellExtractor {
         //#endif
     }
 
-    private static int blockLuminance(final BlockState state) {
+    static int blockLuminance(final BlockState state) {
         //#if MC>=260100
         //$$ return state.getLightEmission();
         //#else
@@ -633,7 +633,7 @@ public final class McChunkShellExtractor {
         //#endif
     }
 
-    private static boolean isFullOpaqueBlock(final BlockState state, final ClientWorld world, final BlockPos pos) {
+    static boolean isFullOpaqueBlock(final BlockState state, final ClientWorld world, final BlockPos pos) {
         if (!state.isOpaque()) {
             return false;
         }

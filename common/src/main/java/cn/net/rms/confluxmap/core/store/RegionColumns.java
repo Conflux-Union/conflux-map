@@ -229,15 +229,12 @@ public final class RegionColumns {
                 if (existing != null && !shouldShellReplace(existing, incoming.shellSource(), incoming.shellRevision())) {
                     continue;
                 }
-                // Also protect a newer or higher-priority live K=1 chunk written while NOT_LOADED
+                // Also protect a newer or higher-priority live K=1 chunk written while NOT_LOADED,
+                // using the exact same single source of truth as writeChunk (shouldClearExistingShell)
+                // so real disk shells are never dropped solely because K=1 ticked later than the shell.
                 if (existing == null) {
                     final SampleSource liveChunkSrc = SampleSource.byOrdinal(chunkSource[i]);
-                    if (liveChunkSrc.priority() > incoming.shellSource().priority()) {
-                        continue;
-                    }
-                    if (liveChunkSrc == incoming.shellSource()
-                        && chunkSourceRevision[i] != Long.MIN_VALUE
-                        && chunkSourceRevision[i] > incoming.shellRevision()) {
+                    if (shouldClearExistingShell(incoming, liveChunkSrc, chunkSourceRevision[i])) {
                         continue;
                     }
                 }
@@ -268,7 +265,8 @@ public final class RegionColumns {
         // capture is in flight (which causes visible flickering between shells and K=1 pillars).
         if (incomingSource == SampleSource.REAL_LIVE
             && (existing.shellSource() == SampleSource.REAL_LIVE
-                || existing.shellSource() == SampleSource.REAL_CACHED)) {
+                || existing.shellSource() == SampleSource.REAL_CACHED
+                || existing.shellSource() == SampleSource.REAL_SCAN)) {
             return false;
         }
         final int incPri = incomingSource.priority();

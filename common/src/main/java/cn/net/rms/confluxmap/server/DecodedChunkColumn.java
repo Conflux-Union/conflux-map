@@ -48,6 +48,11 @@ public abstract class DecodedChunkColumn implements ChunkColumnSource {
         return bottomY;
     }
 
+    /** Decoded vertical sections for offline multi-layer 2.5D shell extraction. */
+    public List<Section> sections() {
+        return sections;
+    }
+
     @Override
     public int motionBlockingHeight(final int x, final int z) {
         return bottomY + PackedBits.decode(heights, 9, columnIndex(x, z));

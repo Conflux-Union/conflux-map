@@ -100,6 +100,15 @@ public final class SpriteColorSampler {
         final BlockPos pos,
         final int biomeTint
     ) {
+        return applyTopSideTint(resolveTopSideSample(state, world, pos), biomeTint);
+    }
+
+    /** Main-thread only: resolves and caches the untinted top/side sprite breakdown for {@code state}. */
+    public TopSideSample resolveTopSideSample(
+        final BlockState state,
+        final BlockView world,
+        final BlockPos pos
+    ) {
         final int id = Block.getRawIdFromState(state);
         TopSideSample sample = (id >= 0 && id < topSideCache.length) ? topSideCache[id] : null;
         if (sample == null) {
@@ -111,6 +120,11 @@ public final class SpriteColorSampler {
                 topSideCache[id] = sample;
             }
         }
+        return sample;
+    }
+
+    /** Thread-safe: applies {@code biomeTint} to a cached {@link TopSideSample}, packing {@code (top << 32) | side}. */
+    public static long applyTopSideTint(final TopSideSample sample, final int biomeTint) {
         final int topBase = sample.topArgb();
         final int topArgb = sample.topTinted() ? Argb.multiply(topBase, biomeTint) : topBase;
         final int sideArgb;
@@ -718,7 +732,7 @@ public final class SpriteColorSampler {
         );
     }
 
-    private record TopSideSample(
+    public record TopSideSample(
         int topArgb,
         boolean topTinted,
         int sideTintedArgb,

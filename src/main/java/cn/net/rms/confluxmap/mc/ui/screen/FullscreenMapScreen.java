@@ -3181,6 +3181,20 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 tiles.clearViewport();
                 predictionTiles.clearViewport();
                 ConfluxMapClient.get().mapSyncClient().clearViewport();
+                if (!mapBrowser.browsing()) {
+                    final int backfillLod = frame.lod();
+                    final TileViewport backfillVp = TileViewport.covering(
+                        frame.centerX(), frame.centerZ(), frame.viewportWidth(), frame.viewportHeight(),
+                        frame.scale(), backfillLod
+                    );
+                    ConfluxMapClient.get().mcaBackfillService().reportViewport(
+                        frame.viewSession().dimension(), backfillLod,
+                        backfillVp.minTileX(), backfillVp.maxTileX(),
+                        backfillVp.minTileZ(), backfillVp.maxTileZ()
+                    );
+                } else {
+                    ConfluxMapClient.get().mcaBackfillService().clearViewport();
+                }
             }
             obliqueBackend.render(
                 matrices,

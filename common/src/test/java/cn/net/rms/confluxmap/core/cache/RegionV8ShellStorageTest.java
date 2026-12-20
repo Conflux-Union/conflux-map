@@ -491,6 +491,22 @@ class RegionV8ShellStorageTest {
             "Live K=1 recapture must preserve existing REAL_LIVE ChunkShell until sliced capture replaces it");
         assertTrue(liveShell.contentEquals(reg.chunkShell(0, 0)));
 
+        // Reloading Frame 2 from disk (mergeDiskShells): must NOT drop a REAL_LIVE or REAL_SCAN
+        // disk shell when memory has REAL_LIVE K=1 with a newer revision and null shell.
+        putChunkWithShell(2, 0, (short) 72, null, SampleSource.REAL_LIVE, 500L);
+        putChunkWithShell(3, 0, (short) 72, null, SampleSource.REAL_LIVE, 500L);
+        assertNull(reg.chunkShell(2, 0));
+        assertNull(reg.chunkShell(3, 0));
+        final ChunkShell[] diskReload = new ChunkShell[RegionColumns.CHUNKS * RegionColumns.CHUNKS];
+        final ChunkShell olderLiveShell = makeSampleShell(SampleSource.REAL_LIVE, 100L, 72, 0xFF228822);
+        final ChunkShell scanShell = makeSampleShell(SampleSource.REAL_SCAN, 50L, 72, 0xFF336699);
+        diskReload[2] = olderLiveShell;
+        diskReload[3] = scanShell;
+        final int mergedReload = reg.mergeDiskShells(diskReload, RegionColumns.ShellLoadState.LOADED);
+        assertEquals(2, mergedReload, "mergeDiskShells must accept older-rev REAL_LIVE and REAL_SCAN shells under REAL_LIVE K=1");
+        assertTrue(olderLiveShell.contentEquals(reg.chunkShell(2, 0)));
+        assertTrue(scanShell.contentEquals(reg.chunkShell(3, 0)));
+
         // Shell-only change (identical v7 planes, different ChunkShell underside) MUST bump version++!
         final ChunkShell bridgeA = makeSampleShell(SampleSource.REAL_LIVE, 1L, 70, 0xFF888888);
         final ChunkShell bridgeB = makeSampleShell(SampleSource.REAL_LIVE, 2L, 70, 0xFF996633);

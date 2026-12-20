@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.mc.snapshot;
 import cn.net.rms.confluxmap.compat.Regs;
 import cn.net.rms.confluxmap.core.backfill.McaColumnBaker;
 import cn.net.rms.confluxmap.core.color.MaterialDetailProfile;
+import cn.net.rms.confluxmap.core.model.ShellShape;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.net.SummaryCodec;
 import cn.net.rms.confluxmap.core.predict.BiomeTable;
@@ -51,7 +52,14 @@ public final class McaSnapshotBaker implements McaColumnBaker {
         MaterialDetailProfile detail,
         int patternSalt,
         SyncedMaterialPalette.Tint tint,
-        int fixedTintArgb
+        int fixedTintArgb,
+        boolean air,
+        boolean opaqueOccluder,
+        SpriteColorSampler.TopSideSample topSide,
+        ShellShape shape,
+        short shapeMeta,
+        byte shellFlags,
+        int luminance
     ) {}
 
     public McaSnapshotBaker(final MinecraftClient client) {
@@ -92,6 +100,38 @@ public final class McaSnapshotBaker implements McaColumnBaker {
             tintFor(skin, cubiomesBiomeId),
             0,
             0
+        );
+    }
+
+    @Override
+    public ShellBlock bakeShellBlock(
+        final String blockId,
+        final SurfaceKind fluidKind,
+        final int cubiomesBiomeId
+    ) {
+        if (blockId == null || blockId.isEmpty()
+            || "minecraft:air".equals(blockId)
+            || "minecraft:cave_air".equals(blockId)
+            || "minecraft:void_air".equals(blockId)) {
+            return ShellBlock.AIR;
+        }
+        final StateMaterial mat = material(blockId);
+        if (mat.air()) {
+            return ShellBlock.AIR;
+        }
+        final int tint = (fluidKind == SurfaceKind.WATER && "minecraft:water".equals(blockId))
+            ? waterTint(cubiomesBiomeId)
+            : tintFor(mat, cubiomesBiomeId);
+        final long packed = SpriteColorSampler.applyTopSideTint(mat.topSide(), tint);
+        return new ShellBlock(
+            false,
+            mat.opaqueOccluder(),
+            (int) (packed >>> 32),
+            (int) packed,
+            mat.shape(),
+            mat.shapeMeta(),
+            mat.shellFlags(),
+            mat.luminance()
         );
     }
 
@@ -153,6 +193,13 @@ public final class McaSnapshotBaker implements McaColumnBaker {
             return unknown();
         }
         final BlockPos reference = client.player == null ? BlockPos.ORIGIN : client.player.getBlockPos();
+        final boolean air = state.isAir();
+        final McChunkShellExtractor.ClassifiedShape classified = air
+            ? null
+            : McChunkShellExtractor.classifyBlockState(state);
+        final SpriteColorSampler.TopSideSample topSide = air
+            ? UNKNOWN_TOP_SIDE
+            : sampler.resolveTopSideSample(state, world, reference);
         return new StateMaterial(
             sampler.baseColorFor(state, world, reference),
             sampler.xaeroColorFor(state, world, reference),
@@ -163,14 +210,25 @@ public final class McaSnapshotBaker implements McaColumnBaker {
                 : sampler.detailProfileFor(state, world, reference),
             state.toString().hashCode(),
             tints.syncedTint(state),
-            tints.fixedSyncedTint(state)
+            tints.fixedSyncedTint(state),
+            air,
+            !air && McChunkShellExtractor.isFullOpaqueBlock(state, world, reference),
+            topSide,
+            classified == null ? ShellShape.FULL_CUBE : classified.shape(),
+            classified == null ? 0 : classified.meta(),
+            classified == null ? 0 : classified.flags(),
+            air ? 0 : McChunkShellExtractor.blockLuminance(state)
         );
     }
+
+    private static final SpriteColorSampler.TopSideSample UNKNOWN_TOP_SIDE =
+        new SpriteColorSampler.TopSideSample(UNKNOWN_BASE, false, UNKNOWN_BASE, false, UNKNOWN_BASE, true);
 
     private static StateMaterial unknown() {
         return new StateMaterial(
             UNKNOWN_BASE, UNKNOWN_BASE, MaterialDetailProfile.flat(), 0,
-            SyncedMaterialPalette.Tint.NONE, NEUTRAL_TINT
+            SyncedMaterialPalette.Tint.NONE, NEUTRAL_TINT,
+            false, true, UNKNOWN_TOP_SIDE, ShellShape.FULL_CUBE, (short) 0, (byte) 0, 0
         );
     }
 
