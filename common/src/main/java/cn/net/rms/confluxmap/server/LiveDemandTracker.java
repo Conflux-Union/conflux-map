@@ -64,12 +64,17 @@ public final class LiveDemandTracker {
         final long expiresAt = nowNanos + REQUEST_TTL_NANOS;
         for (final MapRegionViewReqC2S.RegionReq region : request.regions()) {
             final ChunkRegionSlice slice = region.slice();
+            final long baseX = (long) slice.regionX() * ChunkRegionSlice.REGION_CHUNKS;
+            final long baseZ = (long) slice.regionZ() * ChunkRegionSlice.REGION_CHUNKS;
+            final long minX = baseX + slice.minLocalChunkX();
+            final long minZ = baseZ + slice.minLocalChunkZ();
+            final long maxX = baseX + slice.maxLocalChunkX();
+            final long maxZ = baseZ + slice.maxLocalChunkZ();
+            if (!insideInt(minX, maxX) || !insideInt(minZ, maxZ)) {
+                continue;
+            }
             requests.add(new Demand(
-                request.dimIndex(),
-                slice.minChunkX(),
-                slice.minChunkZ(),
-                slice.minChunkX() + slice.width() - 1,
-                slice.minChunkZ() + slice.height() - 1,
+                request.dimIndex(), (int) minX, (int) minZ, (int) maxX, (int) maxZ,
                 expiresAt
             ));
         }
