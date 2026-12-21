@@ -1,0 +1,232 @@
+package cn.net.rms.confluxmap.mc.oblique.gpu;
+
+//#if MC<260200
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL13;
+import org.lwjgl.opengl.GL14;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL31;
+
+/**
+ * Complete raw OpenGL state snapshot and {@link #restore()} for try/finally isolation from
+ * vanilla {@code GlStateManager}, Sodium, and Iris.
+ *
+ * <p>The GL33 oblique backend issues raw LWJGL calls while running inside the GUI stage. Raw GL
+ * bypasses vanilla's state cache, so every piece of context state the backend can touch is read
+ * on entry and written back on exit, leaving both the raw driver state and vanilla's cached
+ * assumptions exactly as they were before the frame. The snapshot covers:
+ *
+ * <ul>
+ *   <li>FBO bindings (framebuffer, read, draw), viewport, renderbuffer binding;</li>
+ *   <li>active program, VAO, array/element/uniform buffer bindings and UBO binding points 0/1;</li>
+ *   <li>active texture unit plus the unit-0 and active-unit 2D texture bindings;</li>
+ *   <li>depth test/func/mask, color write mask, blend enable/func/equations, cull face/mode and
+ *       front face, scissor test/box, polygon offset fill/factor/units, clear color and depth.</li>
+ * </ul>
+ *
+ * <p>Instances are reusable on the render thread: call {@link #capture()} before raw GL work and
+ * {@link #restore()} in a {@code finally} block.
+ */
+public final class GlStateSnapshot {
+    private int framebufferBinding;
+    private int readFramebufferBinding;
+    private int drawFramebufferBinding;
+    private final int[] viewport = new int[4];
+    private int currentProgram;
+    private int vertexArrayBinding;
+    private int arrayBufferBinding;
+    private int elementArrayBufferBinding;
+    private int uniformBufferBinding;
+    private int uniformBindingPoint0;
+    private int uniformBindingPoint1;
+    private int renderbufferBinding;
+    private int activeTexture;
+    private int unit0TextureBinding;
+    private int activeUnitTextureBinding;
+    private boolean depthTest;
+    private boolean blend;
+    private boolean cullFace;
+    private boolean scissorTest;
+    private boolean polygonOffsetFill;
+    private int depthFunc;
+    private boolean depthWriteMask;
+    private final int[] colorWriteMask = new int[4];
+    private int cullFaceMode;
+    private int frontFace;
+    private final int[] scissorBox = new int[4];
+    private int blendSrcRgb;
+    private int blendDstRgb;
+    private int blendSrcAlpha;
+    private int blendDstAlpha;
+    private int blendEquationRgb;
+    private int blendEquationAlpha;
+    private float polygonOffsetFactor;
+    private float polygonOffsetUnits;
+    private final float[] clearColor = new float[4];
+    private float clearDepth;
+
+    public GlStateSnapshot() {
+    }
+
+    /** Captures the current raw GL state. Render thread only. */
+    public void capture() {
+        framebufferBinding = GL11.glGetInteger(GL30.GL_FRAMEBUFFER_BINDING);
+        readFramebufferBinding = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        drawFramebufferBinding = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        getInt(GL11.GL_VIEWPORT, viewport);
+        currentProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
+        vertexArrayBinding = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+        arrayBufferBinding = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+        elementArrayBufferBinding = GL11.glGetInteger(GL15.GL_ELEMENT_ARRAY_BUFFER_BINDING);
+        uniformBufferBinding = GL11.glGetInteger(GL31.GL_UNIFORM_BUFFER_BINDING);
+        uniformBindingPoint0 = GL30.glGetIntegeri(GL31.GL_UNIFORM_BUFFER_BINDING, 0);
+        uniformBindingPoint1 = GL30.glGetIntegeri(GL31.GL_UNIFORM_BUFFER_BINDING, 1);
+        renderbufferBinding = GL11.glGetInteger(GL30.GL_RENDERBUFFER_BINDING);
+
+        activeTexture = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        unit0TextureBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        if (activeTexture != GL13.GL_TEXTURE0) {
+            GL13.glActiveTexture(activeTexture);
+            activeUnitTextureBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        } else {
+            activeUnitTextureBinding = unit0TextureBinding;
+        }
+
+        depthTest = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+        blend = GL11.glIsEnabled(GL11.GL_BLEND);
+        cullFace = GL11.glIsEnabled(GL11.GL_CULL_FACE);
+        scissorTest = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        polygonOffsetFill = GL11.glIsEnabled(GL11.GL_POLYGON_OFFSET_FILL);
+        depthFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
+        depthWriteMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
+        getInt(GL11.GL_COLOR_WRITEMASK, colorWriteMask);
+        cullFaceMode = GL11.glGetInteger(GL11.GL_CULL_FACE_MODE);
+        frontFace = GL11.glGetInteger(GL11.GL_FRONT_FACE);
+        getInt(GL11.GL_SCISSOR_BOX, scissorBox);
+        blendSrcRgb = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB);
+        blendDstRgb = GL11.glGetInteger(GL14.GL_BLEND_DST_RGB);
+        blendSrcAlpha = GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA);
+        blendDstAlpha = GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA);
+        blendEquationRgb = GL11.glGetInteger(GL20.GL_BLEND_EQUATION_RGB);
+        blendEquationAlpha = GL11.glGetInteger(GL20.GL_BLEND_EQUATION_ALPHA);
+        polygonOffsetFactor = GL11.glGetFloat(GL11.GL_POLYGON_OFFSET_FACTOR);
+        polygonOffsetUnits = GL11.glGetFloat(GL11.GL_POLYGON_OFFSET_UNITS);
+        GL11.glGetFloatv(GL11.GL_COLOR_CLEAR_VALUE, clearColor);
+        clearDepth = GL11.glGetFloat(GL11.GL_DEPTH_CLEAR_VALUE);
+    }
+
+    /** Restores the state captured by {@link #capture()}. Safe to call in a finally block. */
+    public void restore() {
+        GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, drawFramebufferBinding);
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, readFramebufferBinding);
+        GL11.glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        GL11.glScissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
+        setEnabled(GL11.GL_SCISSOR_TEST, scissorTest);
+        GL20.glUseProgram(currentProgram);
+
+        if (activeTexture != GL13.GL_TEXTURE0) {
+            GL13.glActiveTexture(activeTexture);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, activeUnitTextureBinding);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, unit0TextureBinding);
+            GL13.glActiveTexture(activeTexture);
+        } else {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, unit0TextureBinding);
+        }
+
+        GL30.glBindVertexArray(vertexArrayBinding);
+        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, uniformBindingPoint0);
+        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 1, uniformBindingPoint1);
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, arrayBufferBinding);
+        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, elementArrayBufferBinding);
+        GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, uniformBufferBinding);
+        GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, renderbufferBinding);
+
+        setEnabled(GL11.GL_BLEND, blend);
+        GL14.glBlendFuncSeparate(blendSrcRgb, blendDstRgb, blendSrcAlpha, blendDstAlpha);
+        GL20.glBlendEquationSeparate(blendEquationRgb, blendEquationAlpha);
+        setEnabled(GL11.GL_DEPTH_TEST, depthTest);
+        GL11.glDepthFunc(depthFunc);
+        GL11.glDepthMask(depthWriteMask);
+        GL11.glColorMask(
+            colorWriteMask[0] != 0,
+            colorWriteMask[1] != 0,
+            colorWriteMask[2] != 0,
+            colorWriteMask[3] != 0
+        );
+        setEnabled(GL11.GL_CULL_FACE, cullFace);
+        GL11.glCullFace(cullFaceMode);
+        GL11.glFrontFace(frontFace);
+        setEnabled(GL11.GL_POLYGON_OFFSET_FILL, polygonOffsetFill);
+        GL11.glPolygonOffset(polygonOffsetFactor, polygonOffsetUnits);
+        GL11.glClearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
+        GL11.glClearDepth(clearDepth);
+    }
+
+    private static void setEnabled(final int capability, final boolean enabled) {
+        if (enabled) {
+            GL11.glEnable(capability);
+        } else {
+            GL11.glDisable(capability);
+        }
+    }
+
+    private static void getInt(final int pname, final int[] out) {
+        GL11.glGetIntegerv(pname, out);
+    }
+
+    // ---- Package-private readers used to resynchronise vanilla GlStateManager on MC < 1.21.5 ----
+
+    int framebufferBinding() {
+        return framebufferBinding;
+    }
+
+    int readFramebufferBinding() {
+        return readFramebufferBinding;
+    }
+
+    int activeTexture() {
+        return activeTexture;
+    }
+
+    int unit0TextureBinding() {
+        return unit0TextureBinding;
+    }
+
+    int activeUnitTextureBinding() {
+        return activeUnitTextureBinding;
+    }
+
+    boolean depthTestEnabled() {
+        return depthTest;
+    }
+
+    boolean blendEnabled() {
+        return blend;
+    }
+
+    int[] colorWriteMask() {
+        return colorWriteMask;
+    }
+
+    boolean depthWriteMask() {
+        return depthWriteMask;
+    }
+
+    float[] clearColor() {
+        return clearColor;
+    }
+
+    float clearDepth() {
+        return clearDepth;
+    }
+
+    int[] viewport() {
+        return viewport;
+    }
+}
+//#endif
