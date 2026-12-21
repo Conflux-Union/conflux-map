@@ -33,10 +33,13 @@ package cn.net.rms.confluxmap.core.oblique;
  * <pre>
  *   ndcX = (p - center) · right   / halfWidthBlocks     in [-1, 1]
  *   ndcY = (p - center) · up      / halfHeightBlocks    in [-1, 1]
- *   ndcZ = (p - center) · forward / DEPTH_HALF_EXTENT   in [-1, 1] at depth = +/-DEPTH_HALF_EXTENT
+ *   ndcZ = (p - center) · forward / depthHalfExtent    in [-1, 1] at depth = +/-depthHalfExtent
  * </pre>
- * The near plane ({@code ndcZ = -1}) lies {@link #DEPTH_HALF_EXTENT} blocks behind the target
+ * The near plane ({@code ndcZ = -1}) lies {@link #depthHalfExtent()} blocks behind the target
  * toward the viewer; {@link FreeOrbitProjection#screenToRay} emits rays from that plane.
+ * {@code depthHalfExtent} is derived dynamically from the viewport height, zoom, pitch, and the
+ * world vertical terrain slab so that the bottom of the screen is never clipped at low pitch or
+ * zoomed-out scales, with a safe floor of {@link #MIN_DEPTH_HALF_EXTENT}.
  */
 public final class FreeOrbitCamera {
     public static final double MIN_PITCH_DEG = 15.0;
@@ -45,11 +48,22 @@ public final class FreeOrbitCamera {
     /** Default orbit sensitivity for {@link #rotateByScreenDelta(double, double)}. */
     public static final double DEFAULT_ORBIT_DEGREES_PER_PIXEL = 0.35;
     /**
-     * Half extent of the orthographic depth window around the target plane, in blocks. The
-     * near plane is at depth {@code -DEPTH_HALF_EXTENT} and the far plane at
-     * {@code +DEPTH_HALF_EXTENT}.
+     * Safe minimum half extent of the orthographic depth window around the target plane, in
+     * blocks. The near plane is at depth {@code -depthHalfExtent()} and the far plane at
+     * {@code +depthHalfExtent()}.
      */
-    public static final double DEPTH_HALF_EXTENT = 4096.0;
+    public static final double MIN_DEPTH_HALF_EXTENT = 4096.0;
+    /**
+     * Legacy constant alias for {@link #MIN_DEPTH_HALF_EXTENT}. Cameras derive their actual
+     * depth window dynamically via {@link #depthHalfExtent()}.
+     */
+    public static final double DEPTH_HALF_EXTENT = MIN_DEPTH_HALF_EXTENT;
+    /** Default world vertical terrain slab minimum Y used to size the depth window. */
+    public static final double DEFAULT_TERRAIN_MIN_Y = -64.0;
+    /** Default world vertical terrain slab maximum Y used to size the depth window. */
+    public static final double DEFAULT_TERRAIN_MAX_Y = 320.0;
+    /** Safety margin applied to the dynamically derived depth window. */
+    private static final double DEPTH_MARGIN_FACTOR = 1.1;
 
     /** Immutable 3D vector used for camera basis vectors and pan deltas. */
     public record Vec3(double x, double y, double z) {
@@ -78,6 +92,7 @@ public final class FreeOrbitCamera {
 
     private final double halfWidthBlocks;
     private final double halfHeightBlocks;
+    private final double depthHalfExtent;
     private final float[] viewProjectionMatrix;
     private final float[] inverseViewProjectionMatrix;
 
@@ -131,6 +146,18 @@ public final class FreeOrbitCamera {
 
         this.halfWidthBlocks = viewportWidth * 0.5 * blocksPerPixel;
         this.halfHeightBlocks = viewportHeight * 0.5 * blocksPerPixel;
+        // Depth needed to cover every visible point whose vertical coordinate lies in the terrain
+        // slab: d = (centerY + cos(pitch) * vy - y) / sin(pitch), for vy in [-hh, hh].
+        final double verticalReach = Math.max(
+            Math.abs(centerY - DEFAULT_TERRAIN_MIN_Y),
+            Math.abs(centerY - DEFAULT_TERRAIN_MAX_Y)
+        );
+        final double requiredDepth =
+            (Math.abs(cp) * this.halfHeightBlocks + verticalReach) / sp * DEPTH_MARGIN_FACTOR;
+        this.depthHalfExtent = Math.max(
+            MIN_DEPTH_HALF_EXTENT,
+            Math.ceil(requiredDepth)
+        );
         this.viewProjectionMatrix = buildViewProjectionMatrix();
         this.inverseViewProjectionMatrix = buildInverseViewProjectionMatrix();
     }
@@ -244,6 +271,12 @@ public final class FreeOrbitCamera {
     public double halfHeightBlocks() { return halfHeightBlocks; }
 
     /**
+     * Half extent of this camera's dynamic orthographic depth window around the target plane,
+     * in blocks. Always at least {@link #MIN_DEPTH_HALF_EXTENT}.
+     */
+    public double depthHalfExtent() { return depthHalfExtent; }
+
+    /**
      * Column-major OpenGL view-projection matrix ({@code float[16]}), returning a copy.
      * See the class javadoc for the exact clip-space convention.
      */
@@ -270,7 +303,7 @@ public final class FreeOrbitCamera {
         final double[] m = new double[16];
         final double invHw = 1.0 / halfWidthBlocks;
         final double invHh = 1.0 / halfHeightBlocks;
-        final double invD = 1.0 / DEPTH_HALF_EXTENT;
+        final double invD = 1.0 / depthHalfExtent;
         final double cDotRight = centerX * right.x() + centerY * right.y() + centerZ * right.z();
         final double cDotUp = centerX * up.x() + centerY * up.y() + centerZ * up.z();
         final double cDotForward = centerX * forward.x() + centerY * forward.y() + centerZ * forward.z();
@@ -300,7 +333,7 @@ public final class FreeOrbitCamera {
 
     private float[] buildInverseViewProjectionMatrix() {
         final double[] m = new double[16];
-        // world = center + right * (X * hw) + up * (Y * hh) + forward * (Z * DEPTH_HALF_EXTENT)
+        // world = center + right * (X * hw) + up * (Y * hh) + forward * (Z * depthHalfExtent)
         m[0] = right.x() * halfWidthBlocks;
         m[1] = right.y() * halfWidthBlocks;
         m[2] = right.z() * halfWidthBlocks;
@@ -311,9 +344,9 @@ public final class FreeOrbitCamera {
         m[6] = up.z() * halfHeightBlocks;
         m[7] = 0.0;
 
-        m[8] = forward.x() * DEPTH_HALF_EXTENT;
-        m[9] = forward.y() * DEPTH_HALF_EXTENT;
-        m[10] = forward.z() * DEPTH_HALF_EXTENT;
+        m[8] = forward.x() * depthHalfExtent;
+        m[9] = forward.y() * depthHalfExtent;
+        m[10] = forward.z() * depthHalfExtent;
         m[11] = 0.0;
 
         m[12] = centerX;

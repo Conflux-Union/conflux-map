@@ -23,7 +23,7 @@ public interface ObliqueMeshFeed {
      * @param originX world-space X origin added to vertex-local positions
      * @param originY world-space Y origin added to vertex-local positions
      * @param originZ world-space Z origin added to vertex-local positions
-     * @param revision revision/content-epoch marker of the mesh data
+     * @param revision monotonic per-mesh revision that changes whenever the mesh is rebuilt
      */
     record MeshEntry(
         ChunkMeshKey key,
@@ -44,7 +44,8 @@ public interface ObliqueMeshFeed {
      * @param dimension    dimension whose chunks are streamed
      * @param layerType    map layer type (SURFACE, CAVE_AUTO, ...)
      * @param projection   current free-orbit projection supplying visible world bounds
-     * @param lod          mesh level of detail ({@code 0..4})
+     * @param lod          mesh level of detail (clamped to the implementation's supported range,
+     *                     currently {@code 0..4})
      * @param minY         lowest world Y of the terrain slab in view
      * @param maxY         highest world Y of the terrain slab in view
      * @param contentEpoch content epoch used to key mesh cache entries

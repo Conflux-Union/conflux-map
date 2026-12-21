@@ -21,7 +21,7 @@ public final class FreeOrbitProjection {
 
     /**
      * Orthographic world-space ray. {@code dir} is the unit camera forward vector; the origin
-     * lies on the camera near plane (depth {@code -FreeOrbitCamera.DEPTH_HALF_EXTENT}).
+     * lies on the camera near plane (depth {@code -camera.depthHalfExtent()}).
      */
     public record Ray(
         double originX,
@@ -131,6 +131,14 @@ public final class FreeOrbitProjection {
     ) {
     }
 
+    /**
+     * Maximum horizontal distance from the camera center, in blocks, for enumerated visible world
+     * bounds. Caps low-pitch / extreme zoom-out ground-plane projections so chunk enumeration
+     * stays bounded. This is larger than the default depth window floor plus its viewport margin
+     * so normal views remain fully conservative.
+     */
+    public static final double MAX_VISIBLE_HORIZON_BLOCKS = 5120.0;
+
     private final FreeOrbitCamera camera;
 
     public FreeOrbitProjection(final FreeOrbitCamera camera) {
@@ -144,7 +152,7 @@ public final class FreeOrbitProjection {
     /**
      * Projects world point {@code (worldX, worldY, worldZ)} to screen pixels plus view depth.
      * Equivalent to applying the camera's view-projection matrix and converting clip-space to
-     * pixels (depth equals {@code ndcZ * FreeOrbitCamera.DEPTH_HALF_EXTENT}).
+     * pixels (depth equals {@code ndcZ * camera.depthHalfExtent()}).
      */
     public ScreenPoint project(final double worldX, final double worldY, final double worldZ) {
         final double dx = worldX - camera.centerX();
@@ -175,7 +183,7 @@ public final class FreeOrbitProjection {
         final FreeOrbitCamera.Vec3 right = camera.right();
         final FreeOrbitCamera.Vec3 up = camera.up();
         final FreeOrbitCamera.Vec3 forward = camera.forward();
-        final double nearDepth = -FreeOrbitCamera.DEPTH_HALF_EXTENT;
+        final double nearDepth = -camera.depthHalfExtent();
         return new Ray(
             camera.centerX() + right.x() * vx + up.x() * vy + forward.x() * nearDepth,
             camera.centerY() + right.y() * vx + up.y() * vy + forward.y() * nearDepth,
@@ -217,13 +225,14 @@ public final class FreeOrbitProjection {
         final double cz = camera.centerZ();
         final double hw = camera.halfWidthBlocks();
         final double hh = camera.halfHeightBlocks();
-        final double depthExtent = FreeOrbitCamera.DEPTH_HALF_EXTENT;
+        final double depthExtent = camera.depthHalfExtent();
 
         final BoundsAccumulator acc = new BoundsAccumulator();
 
         // Family A: screen-rect corners at both depth extremes.
-        // Family B: screen-rect vertical edges at depth extremes intersected with y = loY / hiY.
-        // Family C: screen-rect corners at y = loY / hiY (depth solved).
+        // Family B: screen-rect vertical edges at depth extremes clipped to y = loY / hiY.
+        // Family C: screen-rect corners at y = loY / hiY (depth solved and clamped to the depth
+        //           window so grazing pitch never projects ground intersections to infinity).
         // The union covers every vertex of the visible (screen x depth x height) prism.
         final double[] signs = { -1.0, 1.0 };
         for (final double sx : signs) {
@@ -235,13 +244,17 @@ public final class FreeOrbitProjection {
                         cx + right.x() * (sx * hw) + up.x() * (sy * hh) + forward.x() * d,
                         cz + right.z() * (sx * hw) + up.z() * (sy * hh) + forward.z() * d
                     );
-                    // C: corner at y = hiY / loY (depth solved).
-                    final double dHigh = (hiY - cy - up.y() * (sy * hh)) / forward.y();
+                    // C: corner at y = hiY / loY (depth solved, clamped to the depth window).
+                    final double dHigh = clampDepth(
+                        (hiY - cy - up.y() * (sy * hh)) / forward.y(), depthExtent
+                    );
                     acc.add(
                         cx + right.x() * (sx * hw) + up.x() * (sy * hh) + forward.x() * dHigh,
                         cz + right.z() * (sx * hw) + up.z() * (sy * hh) + forward.z() * dHigh
                     );
-                    final double dLow = (loY - cy - up.y() * (sy * hh)) / forward.y();
+                    final double dLow = clampDepth(
+                        (loY - cy - up.y() * (sy * hh)) / forward.y(), depthExtent
+                    );
                     acc.add(
                         cx + right.x() * (sx * hw) + up.x() * (sy * hh) + forward.x() * dLow,
                         cz + right.z() * (sx * hw) + up.z() * (sy * hh) + forward.z() * dLow
@@ -250,12 +263,16 @@ public final class FreeOrbitProjection {
                 // B: vertical screen edge at depth extremes clipped to y = loY / hiY.
                 for (final double sd : signs) {
                     final double d = sd * depthExtent;
-                    final double vyHigh = (hiY - cy - forward.y() * d) / up.y();
+                    final double vyHigh = clampScreenVertical(
+                        (hiY - cy - forward.y() * d) / up.y(), hh
+                    );
                     acc.add(
                         cx + right.x() * (sx * hw) + up.x() * vyHigh + forward.x() * d,
                         cz + right.z() * (sx * hw) + up.z() * vyHigh + forward.z() * d
                     );
-                    final double vyLow = (loY - cy - forward.y() * d) / up.y();
+                    final double vyLow = clampScreenVertical(
+                        (loY - cy - forward.y() * d) / up.y(), hh
+                    );
                     acc.add(
                         cx + right.x() * (sx * hw) + up.x() * vyLow + forward.x() * d,
                         cz + right.z() * (sx * hw) + up.z() * vyLow + forward.z() * d
@@ -264,21 +281,49 @@ public final class FreeOrbitProjection {
             }
         }
 
-        final int minBx = (int) Math.floor(acc.minX);
-        final int maxBx = (int) Math.ceil(acc.maxX);
-        final int minBz = (int) Math.floor(acc.minZ);
-        final int maxBz = (int) Math.ceil(acc.maxZ);
+        // Cap the horizontal extent around the camera center (visible horizon cap) so low-pitch
+        // ground-plane intersections at extreme zoom-out never explode chunk enumeration.
+        final double horizon = MAX_VISIBLE_HORIZON_BLOCKS;
+        final double minX = Math.max(acc.minX, cx - horizon);
+        final double maxX = Math.min(acc.maxX, cx + horizon);
+        final double minZ = Math.max(acc.minZ, cz - horizon);
+        final double maxZ = Math.min(acc.maxZ, cz + horizon);
+
+        final int minBx = (int) Math.floor(minX);
+        final int maxBx = (int) Math.ceil(maxX);
+        final int minBz = (int) Math.floor(minZ);
+        final int maxBz = (int) Math.ceil(maxZ);
         final int minCx = Math.floorDiv(minBx, 16);
         final int maxCx = Math.floorDiv(maxBx, 16);
         final int minCz = Math.floorDiv(minBz, 16);
         final int maxCz = Math.floorDiv(maxBz, 16);
         return new VisibleBounds(
-            acc.minX, acc.maxX, acc.minZ, acc.maxZ,
+            minX, maxX, minZ, maxZ,
             minBx, maxBx, minBz, maxBz,
             minCx, maxCx, minCz, maxCz,
             Math.floorDiv(minCx, 16), Math.floorDiv(maxCx, 16),
             Math.floorDiv(minCz, 16), Math.floorDiv(maxCz, 16)
         );
+    }
+
+    private static double clampDepth(final double depth, final double depthExtent) {
+        if (depth < -depthExtent) {
+            return -depthExtent;
+        }
+        if (depth > depthExtent) {
+            return depthExtent;
+        }
+        return depth;
+    }
+
+    private static double clampScreenVertical(final double vy, final double halfHeightBlocks) {
+        if (vy < -halfHeightBlocks) {
+            return -halfHeightBlocks;
+        }
+        if (vy > halfHeightBlocks) {
+            return halfHeightBlocks;
+        }
+        return vy;
     }
 
     // Mutable accumulator helper used by visibleWorldBounds without boxing.
@@ -336,7 +381,7 @@ public final class FreeOrbitProjection {
         final double tStart = oy > topLimit ? (topLimit - oy) / dy : 0.0;
         // Stop once the ray drops below minY or exits the camera's far depth plane.
         double tEnd = (minY - oy) / dy;
-        final double farPlaneT = 2.0 * FreeOrbitCamera.DEPTH_HALF_EXTENT;
+        final double farPlaneT = 2.0 * camera.depthHalfExtent();
         if (farPlaneT < tEnd) {
             tEnd = farPlaneT;
         }

@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.core.oblique;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -55,6 +56,21 @@ class ObliqueM2MeshFeedTest {
         );
         for (int lz = 0; lz < 4; lz++) {
             for (int lx = 0; lx < 4; lx++) {
+                b.addSegment(
+                    lx, lz, topY, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                    GROUND_TOP, GROUND_SIDE, 15, 0, 16
+                );
+            }
+        }
+        return b.build();
+    }
+
+    private static ChunkShell fullPatchShell(final int topY) {
+        final ChunkShell.Builder b = new ChunkShell.Builder(
+            ChunkShell.QualityTier.COMPACT, SampleSource.REAL_LIVE, 1L
+        );
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
                 b.addSegment(
                     lx, lz, topY, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
                     GROUND_TOP, GROUND_SIDE, 15, 0, 16
@@ -126,7 +142,7 @@ class ObliqueM2MeshFeedTest {
             assertEquals(MapLayer.Type.SURFACE, k.layerType());
             assertEquals(0, k.lod());
             assertEquals(EPOCH, k.contentEpoch());
-            assertEquals(EPOCH, e.revision(), "revision mirrors content epoch");
+            assertTrue(e.revision() > 0L, "revision is a positive monotonic mesh counter");
             assertFalse(e.data().isEmpty(), "empty meshes are never emitted");
             assertEquals(k.chunkX() * 16, e.data().originX());
             assertEquals(0, e.data().originY());
@@ -399,10 +415,6 @@ class ObliqueM2MeshFeedTest {
         assertThrows(IllegalArgumentException.class, () -> new ObliqueM2MeshFeed(view, -1));
         assertThrows(IllegalArgumentException.class,
             () -> feed.setMaxBuildsPerFrame(-2));
-        assertThrows(IllegalArgumentException.class, () -> feed.collectVisible(
-            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 5, -64, 320, EPOCH, sink::add));
-        assertThrows(IllegalArgumentException.class, () -> feed.collectVisible(
-            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, -1, -64, 320, EPOCH, sink::add));
         assertThrows(NullPointerException.class, () -> feed.collectVisible(
             null, MapLayer.Type.SURFACE, projection, 0, -64, 320, EPOCH, sink::add));
         assertThrows(NullPointerException.class, () -> feed.collectVisible(
@@ -415,6 +427,203 @@ class ObliqueM2MeshFeedTest {
             () -> feed.invalidateRegion(null, MapLayer.Type.SURFACE, 0, 0));
         assertThrows(NullPointerException.class,
             () -> feed.invalidateRegion(DimensionId.OVERWORLD, null, 0, 0));
+    }
+
+    @Test
+    void lodIsClampedToMesherRange() {
+        final CompositeColumnView view = new CompositeColumnView();
+        view.putChunkShell(-2, -3, fullPatchShell(64));
+        final FreeOrbitProjection projection = visibleProjection();
+
+        final ObliqueM2MeshFeed highFeed = new ObliqueM2MeshFeed(view, 8);
+        final List<ObliqueMeshFeed.MeshEntry> high = collect(
+            highFeed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 9, EPOCH
+        );
+        assertEquals(1, high.size());
+        assertEquals(ChunkShellMesher.MAX_LOD, high.get(0).key().lod());
+        assertEquals(ChunkShellMesher.MAX_LOD, high.get(0).data().lod());
+
+        final ObliqueM2MeshFeed lowFeed = new ObliqueM2MeshFeed(view, 8);
+        final List<ObliqueMeshFeed.MeshEntry> low = collect(
+            lowFeed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, -3, EPOCH
+        );
+        assertEquals(1, low.size());
+        assertEquals(ChunkShellMesher.MIN_LOD, low.get(0).key().lod());
+        assertEquals(ChunkShellMesher.MIN_LOD, low.get(0).data().lod());
+    }
+
+    @Test
+    void revisionIsStableOnCacheHitAndMonotonicAfterInvalidationAndRemesh() {
+        final CompositeColumnView view = new CompositeColumnView();
+        view.putChunkShell(-2, -3, patchShell(64)); // region (-1, -1)
+        view.putChunkShell(-3, -3, patchShell(70)); // region (-1, -1)
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, 16);
+        final FreeOrbitProjection projection = visibleProjection();
+        final ChunkMeshKey keyA = key(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, -2, -3, EPOCH);
+        final ChunkMeshKey keyB = key(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, -3, -3, EPOCH);
+
+        final List<ObliqueMeshFeed.MeshEntry> first = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(2, first.size());
+        final long revA1 = revisionOf(first, keyA);
+        final long revB1 = revisionOf(first, keyB);
+        assertTrue(revA1 > 0L && revB1 > 0L);
+        assertNotEquals(revA1, revB1, "each freshly meshed chunk gets a distinct revision");
+
+        final List<ObliqueMeshFeed.MeshEntry> cached = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(2, cached.size());
+        assertEquals(revA1, revisionOf(cached, keyA), "cache hit preserves revision");
+        assertEquals(revB1, revisionOf(cached, keyB), "cache hit preserves revision");
+
+        feed.invalidateRegion(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, -1, -1);
+        final List<ObliqueMeshFeed.MeshEntry> remeshed = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(2, remeshed.size());
+        final long longMax = Math.max(revA1, revB1);
+        final long revA2 = revisionOf(remeshed, keyA);
+        final long revB2 = revisionOf(remeshed, keyB);
+        assertTrue(revA2 > longMax, "remesh advances monotonic revision");
+        assertTrue(revB2 > longMax, "remesh advances monotonic revision");
+        assertNotEquals(revA2, revB2);
+        assertEquals(2, feed.buildsThisFrame());
+        assertEquals(4L, feed.totalBuilds());
+    }
+
+    private static long revisionOf(
+        final List<ObliqueMeshFeed.MeshEntry> entries,
+        final ChunkMeshKey key
+    ) {
+        for (final ObliqueMeshFeed.MeshEntry entry : entries) {
+            if (entry.key().equals(key)) {
+                return entry.revision();
+            }
+        }
+        throw new AssertionError("missing entry for key " + key);
+    }
+
+    @Test
+    void visitedRegionsAreDeduplicatedAndDispatchedByLodTier() {
+        final CompositeColumnView delegate = new CompositeColumnView();
+        delegate.putChunkShell(-2, -3, patchShell(64)); // region (-1, -1)
+        delegate.putChunkShell(-3, -3, patchShell(70)); // region (-1, -1)
+        delegate.putChunkShell(0, 0, patchShell(62));   // region (0, 0)
+        final TrackingView view = new TrackingView(delegate);
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, new ChunkMeshCache(), 0);
+        // High pitch + wide-enough viewport crosses regions (-1,-1) and (0,0) with few chunks.
+        final FreeOrbitProjection projection = new FreeOrbitProjection(
+            FreeOrbitCamera.of(-24.0, 64.0, -40.0, 0.0, 89.0, 64.0, 64.0, 1.0)
+        );
+
+        for (final int detailLod : new int[] { 0, 1 }) {
+            view.reset();
+            collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, detailLod, EPOCH);
+            assertFalse(view.detailCalls.isEmpty(), "detail hooks fired at LOD " + detailLod);
+            assertTrue(view.coarseCalls.isEmpty(), "coarse hooks must not fire at LOD " + detailLod);
+            assertEquals(view.detailCalls.size(), new HashSet<>(view.detailCalls).size(),
+                "detail region hooks are deduplicated per frame");
+            assertTrue(view.detailCalls.contains(regionCoord(-1, -1)));
+            assertTrue(view.detailCalls.contains(regionCoord(0, 0)));
+        }
+
+        for (final int coarseLod : new int[] { 2, 3, 4 }) {
+            view.reset();
+            collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, coarseLod, EPOCH);
+            assertFalse(view.coarseCalls.isEmpty(), "coarse hooks fired at LOD " + coarseLod);
+            assertTrue(view.detailCalls.isEmpty(), "detail hooks must not fire at LOD " + coarseLod);
+            assertEquals(view.coarseCalls.size(), new HashSet<>(view.coarseCalls).size(),
+                "coarse region hooks are deduplicated per frame");
+            assertTrue(view.coarseCalls.contains(regionCoord(-1, -1)));
+            assertTrue(view.coarseCalls.contains(regionCoord(0, 0)));
+        }
+    }
+
+    private static long regionCoord(final int regionX, final int regionZ) {
+        return (((long) regionX) << 32) ^ (regionZ & 0xFFFFFFFFL);
+    }
+
+    /** Delegating view recording lazy-hydration hook invocations. */
+    private static final class TrackingView implements ObliqueColumnSource {
+        private final CompositeColumnView delegate;
+        final List<Long> detailCalls = new ArrayList<>();
+        final List<Long> coarseCalls = new ArrayList<>();
+
+        TrackingView(final CompositeColumnView delegate) {
+            this.delegate = delegate;
+        }
+
+        void reset() {
+            detailCalls.clear();
+            coarseCalls.clear();
+        }
+
+        @Override
+        public void onRegionVisitedForDetail(final int regionX, final int regionZ) {
+            detailCalls.add(regionCoord(regionX, regionZ));
+        }
+
+        @Override
+        public void onRegionVisitedForCoarse(final int regionX, final int regionZ) {
+            coarseCalls.add(regionCoord(regionX, regionZ));
+        }
+
+        @Override
+        public boolean regionYBounds(final int regionX, final int regionZ, final int[] outMinMax) {
+            return delegate.regionYBounds(regionX, regionZ, outMinMax);
+        }
+
+        @Override
+        public boolean chunkYBounds(final int chunkX, final int chunkZ, final int[] outMinMax) {
+            return delegate.chunkYBounds(chunkX, chunkZ, outMinMax);
+        }
+
+        @Override
+        public ChunkShell getShell(final int chunkX, final int chunkZ) {
+            return delegate.getShell(chunkX, chunkZ);
+        }
+
+        @Override
+        public boolean isChunkExplored(final int chunkX, final int chunkZ) {
+            return delegate.isChunkExplored(chunkX, chunkZ);
+        }
+
+        @Override
+        public CompositeColumnView.K1Column sampleK1(final int wx, final int wz) {
+            return delegate.sampleK1(wx, wz);
+        }
+
+        @Override
+        public boolean isShadowOccluder(final int wx, final float wy, final int wz) {
+            return delegate.isShadowOccluder(wx, wy, wz);
+        }
+
+        @Override
+        public int globalMinY() {
+            return delegate.globalMinY();
+        }
+
+        @Override
+        public int globalMaxY() {
+            return delegate.globalMaxY();
+        }
+
+        @Override
+        public int neighborSurfaceY(final int wx, final int wz, final int refY) {
+            return delegate.neighborSurfaceY(wx, wz, refY);
+        }
+
+        @Override
+        public int overheadClearance(final int wx, final int wy, final int wz) {
+            return delegate.overheadClearance(wx, wy, wz);
+        }
+
+        @Override
+        public CompositeColumnView.PredictedSource predictedSource() {
+            return delegate.predictedSource();
+        }
     }
 
     /** Delegating view that claims every chunk has data the Y envelope test should accept. */

@@ -294,6 +294,84 @@ final class FreeOrbitProjectionTest {
         assertNotNull(proj.visibleWorldBounds(64, 64));
     }
 
+    @Test
+    void dynamicDepthHalfExtentCoversVisibleTerrainAtWideZoom() {
+        final double minY = FreeOrbitCamera.DEFAULT_TERRAIN_MIN_Y;
+        final double maxY = FreeOrbitCamera.DEFAULT_TERRAIN_MAX_Y;
+        final double[] pitches = { 15.0, 30.0, 45.0, 60.0, 89.0 };
+        final double[] screenXs = { 0.0, VIEW_W * 0.5, VIEW_W };
+        final double[] screenYs = { 0.0, VIEW_H * 0.5, VIEW_H };
+        for (final double bpp : new double[] { 16.0, 64.0 }) {
+            for (final double pitch : pitches) {
+                final FreeOrbitCamera cam = FreeOrbitCamera.of(
+                    0.0, 64.0, 0.0, 37.0, pitch, VIEW_W, VIEW_H, bpp
+                );
+                final FreeOrbitProjection proj = new FreeOrbitProjection(cam);
+                final double depth = cam.depthHalfExtent();
+                assertTrue(depth >= FreeOrbitCamera.MIN_DEPTH_HALF_EXTENT,
+                    "depth floor bpp=" + bpp + " pitch=" + pitch);
+                final float[] m = cam.viewProjectionMatrix();
+                for (final double sx : screenXs) {
+                    for (final double sy : screenYs) {
+                        final FreeOrbitProjection.Ray ray = proj.screenToRay(sx, sy);
+                        final FreeOrbitProjection.ScreenPoint origin = proj.project(
+                            ray.originX(), ray.originY(), ray.originZ()
+                        );
+                        assertEquals(-depth, origin.depth(), 1e-4,
+                            "near plane depth bpp=" + bpp + " pitch=" + pitch);
+                        for (final double h : new double[] { minY, maxY }) {
+                            final double t = (h - ray.originY()) / ray.dirY();
+                            final double wx = ray.originX() + t * ray.dirX();
+                            final double wy = ray.originY() + t * ray.dirY();
+                            final double wz = ray.originZ() + t * ray.dirZ();
+                            final FreeOrbitProjection.ScreenPoint sp = proj.project(wx, wy, wz);
+                            assertTrue(Math.abs(sp.depth()) <= depth + 1e-4,
+                                "ground point outside depth window bpp=" + bpp
+                                    + " pitch=" + pitch + " depth=" + sp.depth());
+                            final double[] clip = mulMatVec(m, wx, wy, wz, 1.0);
+                            final double ndcZ = clip[2] / clip[3];
+                            assertTrue(Math.abs(ndcZ) <= 1.0 + 1e-4,
+                                "ground point clipped in ndcZ bpp=" + bpp
+                                    + " pitch=" + pitch + " ndcZ=" + ndcZ);
+                        }
+                    }
+                }
+            }
+            final FreeOrbitCamera wide = FreeOrbitCamera.of(
+                0.0, 64.0, 0.0, 0.0, 45.0, VIEW_W, VIEW_H, bpp
+            );
+            assertTrue(wide.depthHalfExtent() > FreeOrbitCamera.MIN_DEPTH_HALF_EXTENT,
+                "wide zoom bpp=" + bpp + " must grow the depth window");
+        }
+        final double depth16 = FreeOrbitCamera.of(
+            0.0, 64.0, 0.0, 0.0, 15.0, VIEW_W, VIEW_H, 16.0
+        ).depthHalfExtent();
+        final double depth64 = FreeOrbitCamera.of(
+            0.0, 64.0, 0.0, 0.0, 15.0, VIEW_W, VIEW_H, 64.0
+        ).depthHalfExtent();
+        assertTrue(depth64 > depth16, "depth window grows with zoom-out");
+    }
+
+    @Test
+    void visibleWorldBoundsRemainBoundedAtLowPitchAndHighZoom() {
+        final FreeOrbitCamera cam = FreeOrbitCamera.of(
+            123.5, 64.25, -87.75, 37.0, 15.0, VIEW_W, VIEW_H, 64.0
+        );
+        final FreeOrbitProjection proj = new FreeOrbitProjection(cam);
+        final FreeOrbitProjection.VisibleBounds vb = proj.visibleWorldBounds(-64.0, 320.0);
+        assertTrue(Double.isFinite(vb.minX()) && Double.isFinite(vb.maxX()));
+        assertTrue(Double.isFinite(vb.minZ()) && Double.isFinite(vb.maxZ()));
+        final double horizon = FreeOrbitProjection.MAX_VISIBLE_HORIZON_BLOCKS;
+        assertTrue(vb.minX() >= cam.centerX() - horizon - 1e-6);
+        assertTrue(vb.maxX() <= cam.centerX() + horizon + 1e-6);
+        assertTrue(vb.minZ() >= cam.centerZ() - horizon - 1e-6);
+        assertTrue(vb.maxZ() <= cam.centerZ() + horizon + 1e-6);
+        final long chunksX = (long) vb.maxChunkX() - vb.minChunkX() + 1L;
+        final long chunksZ = (long) vb.maxChunkZ() - vb.minChunkZ() + 1L;
+        assertTrue(chunksX * chunksZ <= 1_000_000L,
+            "visible chunk count must stay bounded, got " + chunksX * chunksZ);
+    }
+
     // ------------------------------------------------------------------
     // Orbit drag / pan / zoom / Lite conversion / MapProjection wiring
     // ------------------------------------------------------------------
