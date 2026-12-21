@@ -18,7 +18,9 @@ public final class MapProjection {
 
     public enum Mode {
         WORLD_2D,
-        OBLIQUE_25D
+        OBLIQUE_25D,
+        /** Full Mode free-orbit 3D camera delegation (see {@link FreeOrbitCamera}). */
+        FREE_ORBIT_3D
     }
 
     public record ScreenPoint(float x, float y) {
@@ -50,6 +52,8 @@ public final class MapProjection {
     private final double pxPerUnit;
     private final double centerU;
     private final double centerV;
+    private final FreeOrbitCamera freeOrbitCamera;
+    private final FreeOrbitProjection freeOrbitProjection;
 
     private MapProjection(
         final Mode mode,
@@ -91,6 +95,32 @@ public final class MapProjection {
             this.centerU = centerX;
             this.centerV = centerZ;
         }
+        this.freeOrbitCamera = null;
+        this.freeOrbitProjection = null;
+    }
+
+    private MapProjection(final FreeOrbitCamera camera) {
+        if (camera == null) {
+            throw new IllegalArgumentException("camera must not be null");
+        }
+        this.mode = Mode.FREE_ORBIT_3D;
+        this.freeOrbitCamera = camera;
+        this.freeOrbitProjection = new FreeOrbitProjection(camera);
+        this.centerX = camera.centerX();
+        this.centerY = camera.centerY();
+        this.centerZ = camera.centerZ();
+        this.yaw = camera.toCardinalYaw();
+        final double pitchRad = Math.toRadians(camera.pitchDeg());
+        this.verticalScale = Math.cos(pitchRad);
+        this.invVerticalScale = 1.0 / this.verticalScale;
+        this.screenCenterX = camera.viewportWidth() * 0.5;
+        this.screenCenterY = camera.viewportHeight() * 0.5;
+        this.viewportWidth = camera.viewportWidth();
+        this.viewportHeight = camera.viewportHeight();
+        this.blocksPerPixel = camera.blocksPerPixel();
+        this.pxPerUnit = 1.0 / this.blocksPerPixel;
+        this.centerU = camera.centerX();
+        this.centerV = camera.centerZ();
     }
 
     public static MapProjection world2d(
@@ -121,8 +151,45 @@ public final class MapProjection {
         );
     }
 
+    /** Full Mode free-orbit 3D projection (continuous yaw, pitch in {@code [15, 89]}). */
+    public static MapProjection freeOrbit3d(final FreeOrbitCamera camera) {
+        return new MapProjection(camera);
+    }
+
+    /** Convenience factory building a {@link FreeOrbitCamera} from raw parameters. */
+    public static MapProjection freeOrbit3d(
+        final double centerX,
+        final double centerY,
+        final double centerZ,
+        final double yawDeg,
+        final double pitchDeg,
+        final double viewportWidth,
+        final double viewportHeight,
+        final double blocksPerPixel
+    ) {
+        return new MapProjection(FreeOrbitCamera.of(
+            centerX, centerY, centerZ, yawDeg, pitchDeg,
+            viewportWidth, viewportHeight, blocksPerPixel
+        ));
+    }
+
     public Mode mode() { return mode; }
     public boolean isOblique() { return mode == Mode.OBLIQUE_25D; }
+    public boolean isFreeOrbit3d() { return mode == Mode.FREE_ORBIT_3D; }
+    /** Underlying camera in {@code FREE_ORBIT_3D} mode, otherwise {@code null}. */
+    public FreeOrbitCamera freeOrbitCamera() { return freeOrbitCamera; }
+    /** Underlying math helper in {@code FREE_ORBIT_3D} mode, otherwise {@code null}. */
+    public FreeOrbitProjection freeOrbitProjection() { return freeOrbitProjection; }
+    /** Continuous yaw in degrees: free-orbit yaw, cardinal offset, or 0 in 2D. */
+    public double yawDeg() {
+        if (mode == Mode.FREE_ORBIT_3D) return freeOrbitCamera.yawDeg();
+        return mode == Mode.OBLIQUE_25D ? yaw.screenRotationDegrees() : 0.0;
+    }
+    /** Camera pitch in degrees: free-orbit pitch, 45 in 2.5D, or 90 in 2D top-down. */
+    public double pitchDeg() {
+        if (mode == Mode.FREE_ORBIT_3D) return freeOrbitCamera.pitchDeg();
+        return mode == Mode.OBLIQUE_25D ? 45.0 : 90.0;
+    }
     public double centerX() { return centerX; }
     public double centerY() { return centerY; }
     public double centerZ() { return centerZ; }
@@ -138,13 +205,20 @@ public final class MapProjection {
     public double centerU() { return centerU; }
     public double centerV() { return centerV; }
 
-    /** Clockwise screen rotation offset in degrees (0 in 2D; 0/90/180/270 in 2.5D). */
+    /** Clockwise screen rotation offset in degrees (0 in 2D; cardinal in 2.5D; continuous in free orbit). */
     public float yawOffsetDegrees() {
+        if (mode == Mode.FREE_ORBIT_3D) {
+            return (float) freeOrbitCamera.yawDeg();
+        }
         return mode == Mode.OBLIQUE_25D ? yaw.screenRotationDegrees() : 0.0f;
     }
 
     /** Projects 3D world point {@code (wx, wy, wz)} to screen pixels. */
     public ScreenPoint project(final double wx, final double wy, final double wz) {
+        if (mode == Mode.FREE_ORBIT_3D) {
+            final FreeOrbitProjection.ScreenPoint sp = freeOrbitProjection.project(wx, wy, wz);
+            return new ScreenPoint((float) sp.x(), (float) sp.y());
+        }
         if (mode == Mode.WORLD_2D) {
             return new ScreenPoint(
                 (float) (screenCenterX + (wx - centerX) * pxPerUnit),
@@ -200,6 +274,10 @@ public final class MapProjection {
 
     /** Unprojects screen pixel {@code (sx, sy)} onto the horizontal plane {@code y = refY}. */
     public WorldPoint screenToWorldAtY(final double screenX, final double screenY, final double refY) {
+        if (mode == Mode.FREE_ORBIT_3D) {
+            final FreeOrbitProjection.WorldXZ wp = freeOrbitProjection.screenToWorldAtY(screenX, screenY, refY);
+            return new WorldPoint(wp.x(), wp.z());
+        }
         if (mode == Mode.WORLD_2D) {
             return new WorldPoint(
                 centerX + (screenX - screenCenterX) * blocksPerPixel,
@@ -222,6 +300,10 @@ public final class MapProjection {
      * moves the viewport right/down in screen space) into world {@code (dCenterX, dCenterZ)}.
      */
     public WorldPoint screenPanToWorldDelta(final double screenDeltaX, final double screenDeltaY) {
+        if (mode == Mode.FREE_ORBIT_3D) {
+            final FreeOrbitCamera panned = freeOrbitCamera.panByScreenDelta(screenDeltaX, screenDeltaY);
+            return new WorldPoint(panned.centerX() - centerX, panned.centerZ() - centerZ);
+        }
         if (mode == Mode.WORLD_2D) {
             return new WorldPoint(screenDeltaX * blocksPerPixel, screenDeltaY * blocksPerPixel);
         }
@@ -246,6 +328,19 @@ public final class MapProjection {
             throw new IllegalArgumentException("newScale must be finite and positive");
         }
         final double deltaScale = blocksPerPixel - newScale;
+        if (mode == Mode.FREE_ORBIT_3D) {
+            // Horizontal center shift preserving centerY: solve Δ·right = A and Δ·up = B for Δy = 0.
+            final double a = (mouseX - anchorCenterX) * deltaScale;
+            final double b = (anchorCenterY - mouseY) * deltaScale;
+            final FreeOrbitCamera.Vec3 right = freeOrbitCamera.right();
+            final double sinPitch = Math.sin(Math.toRadians(freeOrbitCamera.pitchDeg()));
+            final double rhsAlongHorizontalForward = b / sinPitch;
+            final double cosYaw = right.x();
+            final double sinYaw = -right.z();
+            final double dx = cosYaw * a - sinYaw * rhsAlongHorizontalForward;
+            final double dz = -sinYaw * a - cosYaw * rhsAlongHorizontalForward;
+            return new WorldPoint(centerX + dx, centerZ + dz);
+        }
         final double shiftScreenU = (mouseX - anchorCenterX) * deltaScale;
         final double shiftScreenV = (mouseY - anchorCenterY) * deltaScale;
         if (mode == Mode.WORLD_2D) {
@@ -263,6 +358,10 @@ public final class MapProjection {
      * {@code [minY, maxY]}. Used for overlay culling and 2.5D region eviction pinning.
      */
     public WorldBlockBounds visibleWorldBlockBounds(final double minY, final double maxY) {
+        if (mode == Mode.FREE_ORBIT_3D) {
+            final FreeOrbitProjection.VisibleBounds vb = freeOrbitProjection.visibleWorldBounds(minY, maxY);
+            return new WorldBlockBounds(vb.minBlockX(), vb.maxBlockX(), vb.minBlockZ(), vb.maxBlockZ());
+        }
         if (mode == Mode.WORLD_2D) {
             final int minX = (int) Math.floor(centerX - screenCenterX * blocksPerPixel);
             final int maxX = (int) Math.ceil(centerX + (viewportWidth - screenCenterX) * blocksPerPixel);
