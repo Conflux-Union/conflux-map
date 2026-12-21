@@ -3,10 +3,8 @@ package cn.net.rms.confluxmap.paper;
 import cn.net.rms.confluxmap.core.net.CorrectionProfile;
 import cn.net.rms.confluxmap.core.net.ErrorS2C;
 import cn.net.rms.confluxmap.core.net.MapInvalidateS2C;
-import cn.net.rms.confluxmap.core.net.MapInvalidationPublisher;
 import cn.net.rms.confluxmap.core.net.MapPatchS2C;
 import cn.net.rms.confluxmap.core.net.MapRegionInvalidateS2C;
-import cn.net.rms.confluxmap.core.net.MapRegionInvalidationPublisher;
 import cn.net.rms.confluxmap.core.net.MapRegionPatchS2C;
 import cn.net.rms.confluxmap.core.net.MapRegionSyncSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.MapRegionViewReqC2S;
@@ -16,6 +14,7 @@ import cn.net.rms.confluxmap.core.net.Proto;
 import cn.net.rms.confluxmap.core.net.SummaryCodec;
 import cn.net.rms.confluxmap.core.predict.FlatBaseline;
 import cn.net.rms.confluxmap.core.util.ChunkRegionSlice;
+import cn.net.rms.confluxmap.server.CorrectionSyncState;
 import cn.net.rms.confluxmap.server.ProgressivePolicy;
 import cn.net.rms.confluxmap.server.ProgressiveTaskEviction;
 import cn.net.rms.confluxmap.server.RequestBytes;
@@ -25,7 +24,7 @@ import cn.net.rms.confluxmap.server.CorrectionSlotQueue;
 import cn.net.rms.confluxmap.server.EncodedResponse;
 import cn.net.rms.confluxmap.server.MessageSender;
 import cn.net.rms.confluxmap.server.PatchBuilder;
-import cn.net.rms.confluxmap.server.PlayerBudget;
+import cn.net.rms.confluxmap.server.PlayerCorrectionChannel;
 import cn.net.rms.confluxmap.server.RegionPatchBuilder;
 import cn.net.rms.confluxmap.server.ServerConfig;
 import cn.net.rms.confluxmap.server.SyncPerformanceMonitor;
@@ -70,19 +69,11 @@ final class PaperCorrectionService implements AutoCloseable {
     ) {
     }
 
-    private static final class PlayerChannel {
-        final PlayerBudget budget;
-        final CorrectionSlotQueue<TileQueueKey> tiles;
+    private static final class PlayerChannel extends PlayerCorrectionChannel<TileQueueKey> {
         final CorrectionSlotQueue<RegionQueueKey> regions;
-        final SyncPerformanceMonitor performance = new SyncPerformanceMonitor();
-        volatile MessageSender sender;
 
         PlayerChannel(final ServerConfig config, final ExecutorService workers) {
-            budget = new PlayerBudget(
-                config.maxBytesPerSecondPerPlayer,
-                config.minRequestIntervalMs
-            );
-            tiles = new CorrectionSlotQueue<>(config.maxPendingTilesPerPlayer, workers);
+            super(config, workers);
             regions = new CorrectionSlotQueue<>(config.maxPendingTilesPerPlayer, workers);
         }
     }
@@ -98,10 +89,7 @@ final class PaperCorrectionService implements AutoCloseable {
     private final LiveChunkSummaryCache live = new LiveChunkSummaryCache();
     private final PatchBuilder patchBuilder = new PatchBuilder();
     private final RegionPatchBuilder regionPatchBuilder = new RegionPatchBuilder();
-    private final MapInvalidationPublisher invalidations = new MapInvalidationPublisher();
-    private final MapRegionInvalidationPublisher regionInvalidations =
-        new MapRegionInvalidationPublisher();
-    private final PaperLiveDemandTracker liveDemand = new PaperLiveDemandTracker();
+    private final CorrectionSyncState sync = new CorrectionSyncState();
     private final Map<UUID, PlayerChannel> channels = new ConcurrentHashMap<>();
     private final Map<ProgressiveKey, PaperProgressiveTile> progressiveTiles =
         new LinkedHashMap<>();
@@ -273,9 +261,7 @@ final class PaperCorrectionService implements AutoCloseable {
         final MapViewReqC2S acceptedRequest = new MapViewReqC2S(
             request.reqId(), request.dimIndex(), request.lod(), acceptedTiles
         );
-        invalidations.acknowledge(playerId, acceptedRequest);
-        regionInvalidations.acknowledge(playerId, acceptedRequest);
-        liveDemand.nominate(acceptedRequest, now);
+        sync.acknowledge(playerId, acceptedRequest, now);
     }
 
     void requestRegions(
@@ -354,8 +340,7 @@ final class PaperCorrectionService implements AutoCloseable {
         final MapRegionViewReqC2S acceptedRequest = new MapRegionViewReqC2S(
             request.reqId(), request.dimIndex(), request.lod(), acceptedRegions
         );
-        regionInvalidations.acknowledge(playerId, acceptedRequest);
-        liveDemand.nominate(acceptedRequest, now);
+        sync.acknowledge(playerId, acceptedRequest, now);
     }
 
     boolean subscribe(
@@ -364,16 +349,8 @@ final class PaperCorrectionService implements AutoCloseable {
         final MessageSender sender
     ) {
         channel(playerId, sender);
-        if ((request.active() && worlds.at(request.dimIndex()) == null)
-            || !invalidations.subscribe(playerId, request)) {
-            return false;
-        }
-        if (!liveDemand.watch(playerId, request)) {
-            invalidations.remove(playerId);
-            liveDemand.remove(playerId);
-            return false;
-        }
-        return true;
+        return (!request.active() || worlds.at(request.dimIndex()) != null)
+            && sync.subscribeTiles(playerId, request);
     }
 
     boolean subscribeRegions(
@@ -382,21 +359,13 @@ final class PaperCorrectionService implements AutoCloseable {
         final MessageSender sender
     ) {
         channel(playerId, sender);
-        if ((request.active() && worlds.at(request.dimIndex()) == null)
-            || !regionInvalidations.subscribe(playerId, request)) {
-            return false;
-        }
-        if (!liveDemand.watch(playerId, request)) {
-            regionInvalidations.remove(playerId);
-            liveDemand.remove(playerId);
-            return false;
-        }
-        return true;
+        return (!request.active() || worlds.at(request.dimIndex()) != null)
+            && sync.subscribeRegions(playerId, request);
     }
 
     void tick() {
         final long now = System.nanoTime();
-        liveDemand.tick(now);
+        sync.tick(now);
         // Each tickProgressive call advances exactly one incomplete tile by one worker
         // step; two calls per server tick match the two-thread anvil pool, and a tile
         // whose async step is still in flight is a no-op, so this never double-queues
@@ -410,29 +379,27 @@ final class PaperCorrectionService implements AutoCloseable {
             if (sender == null) {
                 continue;
             }
-            final MapInvalidateS2C tileInvalidation = invalidations.poll(playerId);
+            final MapInvalidateS2C tileInvalidation = sync.pollTiles(playerId);
             if (tileInvalidation != null) {
                 sender.send(tileInvalidation);
             }
-            final MapRegionInvalidateS2C regionInvalidation = regionInvalidations.poll(playerId);
+            final MapRegionInvalidateS2C regionInvalidation = sync.pollRegions(playerId);
             if (regionInvalidation != null) {
                 sender.send(regionInvalidation);
             }
-            channel.tiles.drain(channel.budget, sender::sendEncoded, channel.performance, now);
+            channel.drainTiles(now);
             channel.regions.drain(channel.budget, sender::sendEncoded, channel.performance, now);
         }
     }
 
     List<SyncPerformanceMonitor.LodSnapshot> performance(final UUID playerId) {
         final PlayerChannel channel = channels.get(playerId);
-        return channel == null ? List.of() : channel.performance.snapshots();
+        return channel == null ? List.of() : channel.performanceSnapshots();
     }
 
     void remove(final UUID playerId) {
         channels.remove(playerId);
-        invalidations.remove(playerId);
-        regionInvalidations.remove(playerId);
-        liveDemand.remove(playerId);
+        sync.remove(playerId);
     }
 
     boolean liveSummaryDemanded(
@@ -442,7 +409,7 @@ final class PaperCorrectionService implements AutoCloseable {
         final long nowNanos
     ) {
         return world != null
-            && liveDemand.contains(world.index(), chunkX, chunkZ, nowNanos);
+            && sync.demand().contains(world.index(), chunkX, chunkZ, nowNanos);
     }
 
     private EncodedResponse buildTile(
@@ -737,8 +704,7 @@ final class PaperCorrectionService implements AutoCloseable {
     ) {
         final int regionX = Math.floorDiv(chunkX, 16);
         final int regionZ = Math.floorDiv(chunkZ, 16);
-        invalidations.invalidateRegion(world.index(), regionX, regionZ);
-        regionInvalidations.invalidateRegion(world.index(), regionX, regionZ);
+        sync.invalidateRegion(world.index(), regionX, regionZ);
         for (final Map.Entry<ProgressiveKey, PaperProgressiveTile> entry
             : progressiveTiles.entrySet()) {
             if (entry.getKey().world() == world
@@ -774,7 +740,7 @@ final class PaperCorrectionService implements AutoCloseable {
     }
 
     private boolean watched(final ProgressiveKey key) {
-        return invalidations.watches(
+        return sync.watches(
             key.world().index(), key.lod(), key.tileX(), key.tileZ()
         );
     }
@@ -802,9 +768,7 @@ final class PaperCorrectionService implements AutoCloseable {
             Thread.currentThread().interrupt();
         }
         channels.clear();
-        invalidations.clear();
-        regionInvalidations.clear();
-        liveDemand.clear();
+        sync.clear();
         live.clear();
     }
 }

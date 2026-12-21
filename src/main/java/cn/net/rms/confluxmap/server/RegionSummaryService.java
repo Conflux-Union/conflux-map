@@ -4,10 +4,8 @@ import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.core.net.CorrectionProfile;
 import cn.net.rms.confluxmap.core.net.ErrorS2C;
 import cn.net.rms.confluxmap.core.net.MapPatchS2C;
-import cn.net.rms.confluxmap.core.net.MapInvalidationPublisher;
 import cn.net.rms.confluxmap.core.net.MapInvalidateS2C;
 import cn.net.rms.confluxmap.core.net.MapRegionInvalidateS2C;
-import cn.net.rms.confluxmap.core.net.MapRegionInvalidationPublisher;
 import cn.net.rms.confluxmap.core.net.MapRegionPatchS2C;
 import cn.net.rms.confluxmap.core.net.MapRegionSyncSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.MapRegionViewReqC2S;
@@ -50,7 +48,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Predicate;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -83,9 +80,8 @@ public final class RegionSummaryService {
     private final ChunkSummarizer summarizer = new ChunkSummarizer(new RegistryMapColors());
     private final PatchBuilder patchBuilder = new PatchBuilder();
     private final Map<UUID, PlayerChannel> channels = new ConcurrentHashMap<>();
-    private final MapInvalidationPublisher invalidations = new MapInvalidationPublisher();
-    private final MapRegionInvalidationPublisher regionInvalidations =
-        new MapRegionInvalidationPublisher();
+    private final LiveDemandTracker liveDemand = new LiveDemandTracker();
+    private final CorrectionSyncState sync = new CorrectionSyncState(liveDemand);
     private final RegionPatchBuilder regionPatchBuilder = new RegionPatchBuilder();
     private final ConcurrentLinkedQueue<ChangedRegion> changedRegions = new ConcurrentLinkedQueue<>();
     /** Mirrors changedRegions.size(); ConcurrentLinkedQueue.size() is O(n) on the chunk hot path. */
@@ -118,10 +114,17 @@ public final class RegionSummaryService {
     /** Access-ordered global task cache; identical player requests reuse the same validated scan. */
     private final LinkedHashMap<ProgressiveKey, ProgressiveRegionPatch> progressiveTasks =
         new LinkedHashMap<>(16, 0.75f, true);
-    private final LinkedHashMap<RegionPageKey, RegionPageTask> regionPageTasks =
-        new LinkedHashMap<>(64, 0.75f, true);
-    private final LinkedHashMap<RegionBaselineKey, RegionBaselineTask> regionBaselineTasks =
-        new LinkedHashMap<>(8, 0.75f, true);
+    private final RegionPageTaskCache<RegionPageKey, RegionPageResult> regionPageTasks =
+        new RegionPageTaskCache<>(
+            REGION_PAGE_CACHE_LIMIT,
+            ProgressivePolicy.IDLE_TTL_NANOS,
+            result -> result.mode() == Proto.PATCH_MODE_UNAVAILABLE,
+            cause -> cause instanceof RegionPageTaskCache.SourceChangedException,
+            RegionSummaryService::unavailableRegionResult
+        );
+    private final BoundedTaskCache<RegionBaselineKey, PatchBuilder.PreparedBaseline>
+        regionBaselineTasks =
+            new BoundedTaskCache<>(REGION_BASELINE_CACHE_LIMIT, ProgressivePolicy.IDLE_TTL_NANOS);
     private final AnvilMcaScanner regionMcaScanner = new AnvilMcaScanner();
     private ProgressiveKey activeProgressiveKey;
     private Path diskRoot;
@@ -188,34 +191,17 @@ public final class RegionSummaryService {
         }
     }
 
-    private static final class RegionSourceChangedException extends RuntimeException {
-    }
-
-    static final class RegionPageTask {
-        final CompletableFuture<RegionPageResult> future;
-        long lastRequestedAtNanos;
-
-        RegionPageTask(
-            final CompletableFuture<RegionPageResult> future, final long lastRequestedAtNanos
-        ) {
-            this.future = future;
-            this.lastRequestedAtNanos = lastRequestedAtNanos;
-        }
-    }
-
-    private static final class RegionBaselineTask {
-        final CompletableFuture<PatchBuilder.PreparedBaseline> future;
+    private static final class RegionBaselineTask
+        extends BoundedTaskCache.Task<PatchBuilder.PreparedBaseline> {
         final RegionPageWork work;
-        long lastRequestedAtNanos;
 
         RegionBaselineTask(
             final CompletableFuture<PatchBuilder.PreparedBaseline> future,
             final RegionPageWork work,
             final long lastRequestedAtNanos
         ) {
-            this.future = future;
+            super(future, lastRequestedAtNanos);
             this.work = work;
-            this.lastRequestedAtNanos = lastRequestedAtNanos;
         }
 
         SyncPerformanceMonitor.CumulativeWork workSnapshot() {
@@ -247,25 +233,19 @@ public final class RegionSummaryService {
     private record ChangedRegion(String dimension, int regionX, int regionZ) {
     }
 
-    private static final class PlayerChannel {
-        final PlayerBudget budget;
-        final CorrectionSlotQueue<TileQueueKey> tiles;
+    private static final class PlayerChannel extends PlayerCorrectionChannel<TileQueueKey> {
         final LinkedHashMap<RegionJobKey, RegionJob> regionQueue = new LinkedHashMap<>();
-        final SyncPerformanceMonitor performance;
-        volatile MessageSender sender;
 
         PlayerChannel(final ServerConfig config, final ExecutorService tileWorkers) {
-            budget = new PlayerBudget(
-                config.maxBytesPerSecondPerPlayer, config.minRequestIntervalMs
-            );
-            tiles = new CorrectionSlotQueue<>(config.maxPendingTilesPerPlayer, tileWorkers);
-            performance = new SyncPerformanceMonitor();
+            super(config, tileWorkers);
         }
     }
 
     public RegionSummaryService(final ServerConfig config) {
         this.config = config;
-        this.liveChunks = new LiveChunkSummaryTracker(config, summarizer, this::onRegionChanged);
+        this.liveChunks = new LiveChunkSummaryTracker(
+            config, summarizer, liveDemand, this::onRegionChanged
+        );
     }
 
     /**
@@ -380,10 +360,8 @@ public final class RegionSummaryService {
         final MapViewReqC2S acceptedRequest = new MapViewReqC2S(
             request.reqId(), request.dimIndex(), request.lod(), acceptedTiles
         );
-        invalidations.acknowledge(clientId, acceptedRequest);
-        regionInvalidations.acknowledge(clientId, acceptedRequest);
-        liveChunks.nominate(acceptedRequest, now);
-        drain(channel, now);
+        sync.acknowledge(clientId, acceptedRequest, now);
+        channel.drainTiles(now);
     }
 
     public void requestRegions(
@@ -498,8 +476,7 @@ public final class RegionSummaryService {
         final MapRegionViewReqC2S acceptedRequest = new MapRegionViewReqC2S(
             request.reqId(), request.dimIndex(), request.lod(), acceptedRegions
         );
-        regionInvalidations.acknowledge(clientId, acceptedRequest);
-        liveChunks.nominate(acceptedRequest, now);
+        sync.acknowledge(clientId, acceptedRequest, now);
         drainRegions(server, channel, now);
     }
 
@@ -514,15 +491,7 @@ public final class RegionSummaryService {
         }
         final PlayerChannel channel = channels.computeIfAbsent(player, ignored -> newPlayerChannel());
         channel.sender = sender;
-        if (!invalidations.subscribe(player, request)) {
-            return false;
-        }
-        if (!liveChunks.watch(player, request)) {
-            invalidations.remove(player);
-            liveChunks.unwatch(player);
-            return false;
-        }
-        return true;
+        return sync.subscribeTiles(player, request);
     }
 
     public boolean subscribeRegions(
@@ -537,15 +506,7 @@ public final class RegionSummaryService {
         }
         final PlayerChannel channel = channels.computeIfAbsent(player, ignored -> newPlayerChannel());
         channel.sender = sender;
-        if (!regionInvalidations.subscribe(player, request)) {
-            return false;
-        }
-        if (!liveChunks.watch(player, request)) {
-            regionInvalidations.remove(player);
-            liveChunks.unwatch(player);
-            return false;
-        }
-        return true;
+        return sync.subscribeRegions(player, request);
     }
 
     /** Server tick: keep draining queued patches as each player's byte budget refills. */
@@ -555,31 +516,30 @@ public final class RegionSummaryService {
         final long now = System.nanoTime();
         drainChangedRegions(server);
         tickProgressive(server, now);
-        evictRegionPageTasks(now);
-        evictRegionBaselineTasks(now);
+        regionPageTasks.evict(now);
+        regionBaselineTasks.evict(now);
         for (final Map.Entry<UUID, PlayerChannel> entry : channels.entrySet()) {
             final PlayerChannel channel = entry.getValue();
-            final MapInvalidateS2C invalidation = invalidations.poll(entry.getKey());
-            if (invalidation != null && channel.sender != null) {
-                channel.sender.send(invalidation);
+            final MessageSender sender = channel.sender;
+            final MapInvalidateS2C invalidation = sync.pollTiles(entry.getKey());
+            if (invalidation != null && sender != null) {
+                sender.send(invalidation);
             }
-            final MapRegionInvalidateS2C regionInvalidation = regionInvalidations.poll(entry.getKey());
-            if (regionInvalidation != null && channel.sender != null) {
-                channel.sender.send(regionInvalidation);
+            final MapRegionInvalidateS2C regionInvalidation = sync.pollRegions(entry.getKey());
+            if (regionInvalidation != null && sender != null) {
+                sender.send(regionInvalidation);
             }
-            if (channel.sender != null) {
-                drain(channel, now);
+            if (sender != null) {
+                channel.drainTiles(now);
             }
-            if (!channel.regionQueue.isEmpty() && channel.sender != null) {
+            if (!channel.regionQueue.isEmpty() && sender != null) {
                 drainRegions(server, channel, now);
             }
         }
     }
 
     public void remove(final UUID player) {
-        invalidations.remove(player);
-        regionInvalidations.remove(player);
-        liveChunks.unwatch(player);
+        sync.remove(player);
         final PlayerChannel channel = channels.remove(player);
         if (channel != null) {
             channel.tiles.clear();
@@ -592,7 +552,7 @@ public final class RegionSummaryService {
     /** Completed sync-item averages for one player's current server connection. */
     public List<SyncPerformanceMonitor.LodSnapshot> performance(final UUID player) {
         final PlayerChannel channel = channels.get(player);
-        return channel == null ? List.of() : channel.performance.snapshots();
+        return channel == null ? List.of() : channel.performanceSnapshots();
     }
 
     /** Captures chunks still loaded when vanilla begins its final save/unload sequence. */
@@ -603,8 +563,7 @@ public final class RegionSummaryService {
     /** Flushes captured unloads after vanilla has saved every dimension, then drops session state. */
     public void close(final MinecraftServer server) {
         liveChunks.close(server, diskFor(server));
-        invalidations.clear();
-        regionInvalidations.clear();
+        sync.clear();
         changedRegions.clear();
         changedRegionCount.set(0);
         channels.clear();
@@ -614,18 +573,8 @@ public final class RegionSummaryService {
             }
             progressiveTasks.clear();
         }
-        synchronized (regionPageTasks) {
-            for (final RegionPageTask task : regionPageTasks.values()) {
-                task.future.cancel(false);
-            }
-            regionPageTasks.clear();
-        }
-        synchronized (regionBaselineTasks) {
-            for (final RegionBaselineTask task : regionBaselineTasks.values()) {
-                task.future.cancel(false);
-            }
-            regionBaselineTasks.clear();
-        }
+        regionPageTasks.cancelAll();
+        regionBaselineTasks.cancelAll();
         progressiveScanWorker.shutdownNow();
         progressiveWorker.shutdownNow();
         anvilWorkers.shutdownNow();
@@ -636,14 +585,6 @@ public final class RegionSummaryService {
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-    }
-
-    private void drain(final PlayerChannel channel, final long nowNanos) {
-        final MessageSender sender = channel.sender;
-        if (sender == null || channel.tiles.isEmpty()) {
-            return;
-        }
-        channel.tiles.drain(channel.budget, sender::sendEncoded, channel.performance, nowNanos);
     }
 
     private PlayerChannel newPlayerChannel() {
@@ -760,14 +701,8 @@ public final class RegionSummaryService {
             world, job.lod(), job.request().slice(), job.forceAbsolute(),
             job.correctionProfile()
         );
-        final RegionPageTask task;
-        synchronized (regionPageTasks) {
-            RegionPageTask existing = regionPageTasks.get(key);
-            if (existing == null) {
-                makeRegionPageCapacity(nowNanos);
-                if (regionPageTasks.size() >= REGION_PAGE_CACHE_LIMIT) {
-                    return null;
-                }
+        final BoundedTaskCache.Task<RegionPageResult> task = regionPageTasks.acquire(
+            key, nowNanos, () -> {
                 final RegionBaselineTask baseline = regionBaseline(
                     world, job.lod(), job.request().slice(), job.forceAbsolute(), nowNanos
                 );
@@ -782,62 +717,21 @@ public final class RegionSummaryService {
                     },
                     progressiveScanWorker
                 );
-                existing = new RegionPageTask(future, nowNanos);
-                regionPageTasks.put(key, existing);
-            } else {
-                existing.lastRequestedAtNanos = nowNanos;
+                return new BoundedTaskCache.Task<>(future, nowNanos);
             }
-            task = existing;
-        }
-        return pollRegionPage(
-            regionPageTasks, key, task, job.dimIndex(),
-            result -> regionPageCurrent(world, key.slice(), result)
         );
-    }
-
-    static RegionPageResult pollRegionPage(
-        final Map<RegionPageKey, RegionPageTask> tasks,
-        final RegionPageKey key,
-        final RegionPageTask task,
-        final int dimIndex,
-        final Predicate<RegionPageResult> current
-    ) {
-        if (!task.future.isDone()) {
+        if (task == null) {
             return null;
         }
-        try {
-            final RegionPageResult result = task.future.join();
-            if (result.mode() != Proto.PATCH_MODE_UNAVAILABLE && !current.test(result)) {
-                synchronized (tasks) {
-                    tasks.remove(key, task);
-                }
-                return null;
-            }
-            return result;
-        } catch (final CompletionException | java.util.concurrent.CancellationException e) {
-            final Throwable cause = e instanceof CompletionException && e.getCause() != null
-                ? e.getCause() : e;
-            if (cause instanceof RegionSourceChangedException) {
-                // Keep the queued request pending so the next poll can build from the new source.
-                synchronized (tasks) {
-                    tasks.remove(key, task);
-                }
-                return null;
-            }
-            ConfluxMapMod.LOGGER.warn(
+        return regionPageTasks.poll(
+            key, task,
+            result -> regionPageCurrent(world, key.slice(), result),
+            cause -> ConfluxMapMod.LOGGER.warn(
                 "[ConfluxMap] companion: failed to build region page dim {} region {},{} lod {} ({})",
-                dimIndex, key.slice().regionX(), key.slice().regionZ(), key.lod(), cause.toString()
-            );
-            // Cache the bounded degraded result so a deterministic failure is not rebuilt on
-            // every poll and cannot starve later region requests in the player's queue.
-            final RegionPageResult degraded = unavailableRegionResult();
-            synchronized (tasks) {
-                tasks.put(key, new RegionPageTask(
-                    CompletableFuture.completedFuture(degraded), task.lastRequestedAtNanos
-                ));
-            }
-            return degraded;
-        }
+                job.dimIndex(), key.slice().regionX(), key.slice().regionZ(),
+                key.lod(), cause.toString()
+            )
+        );
     }
 
     private RegionPageResult buildRegionPage(
@@ -884,7 +778,7 @@ public final class RegionSummaryService {
                     if (scanned == null) {
                         return unavailableRegionResult(work.snapshot());
                     }
-                    requireUnchangedRegionSource(
+                    RegionPageTaskCache.requireUnchangedSource(
                         mtimeBefore, scanned.sourceMcaMtimeMs(), liveEpochBefore, liveEpochBefore
                     );
                     region = scanned;
@@ -901,7 +795,7 @@ public final class RegionSummaryService {
         }
         final PatchBuilder.PreparedBaseline prepared;
         try {
-            final PatchBuilder.PreparedBaseline completed = baselineTask.future.join();
+            final PatchBuilder.PreparedBaseline completed = baselineTask.future().join();
             prepared = completed == null
                 ? PatchBuilder.PreparedBaseline.absoluteOnly() : completed;
         } catch (final CompletionException | java.util.concurrent.CancellationException e) {
@@ -928,20 +822,13 @@ public final class RegionSummaryService {
         final long liveEpochAfter = liveChunks.regionEpoch(
             dimension, slice.regionX(), slice.regionZ()
         );
-        requireUnchangedRegionSource(mtimeBefore, mtimeAfter, liveEpochBefore, liveEpochAfter);
+        RegionPageTaskCache.requireUnchangedSource(
+            mtimeBefore, mtimeAfter, liveEpochBefore, liveEpochAfter
+        );
         return new RegionPageResult(
             built.mode(), built.revision(), built.body(), mtimeAfter, liveEpochAfter,
             work.snapshot(), baselineTask.workSnapshot()
         );
-    }
-
-    static void requireUnchangedRegionSource(
-        final long mtimeBefore, final long mtimeAfter,
-        final long liveEpochBefore, final long liveEpochAfter
-    ) {
-        if (mtimeBefore != mtimeAfter || liveEpochBefore != liveEpochAfter) {
-            throw new RegionSourceChangedException();
-        }
     }
 
     private boolean regionPageCurrent(
@@ -1001,19 +888,8 @@ public final class RegionSummaryService {
         final RegionBaselineKey key = new RegionBaselineKey(
             world, lod, tileX, tileZ, pixelWindow(lod, slice)
         );
-        synchronized (regionBaselineTasks) {
-            RegionBaselineTask existing = regionBaselineTasks.get(key);
-            if (existing == null) {
-                makeRegionBaselineCapacity(nowNanos);
-                if (regionBaselineTasks.size() >= REGION_BASELINE_CACHE_LIMIT) {
-                    return new RegionBaselineTask(
-                        CompletableFuture.completedFuture(
-                            PatchBuilder.PreparedBaseline.absoluteOnly()
-                        ),
-                        null,
-                        nowNanos
-                    );
-                }
+        final RegionBaselineTask acquired = (RegionBaselineTask) regionBaselineTasks.acquire(
+            key, nowNanos, () -> {
                 final ProgressiveRegionPatch.BaselineFactory factory = regionBaselineFactory(
                     world, lod, slice
                 );
@@ -1033,13 +909,17 @@ public final class RegionSummaryService {
                             work.addCompute(System.nanoTime() - started);
                         }
                     }, progressiveWorker);
-                existing = new RegionBaselineTask(future, work, nowNanos);
-                regionBaselineTasks.put(key, existing);
-            } else {
-                existing.lastRequestedAtNanos = nowNanos;
+                return new RegionBaselineTask(future, work, nowNanos);
             }
-            return existing;
+        );
+        if (acquired != null) {
+            return acquired;
         }
+        return new RegionBaselineTask(
+            CompletableFuture.completedFuture(PatchBuilder.PreparedBaseline.absoluteOnly()),
+            null,
+            nowNanos
+        );
     }
 
     private static SummaryCodec.SampledRegion emptySampledRegion(
@@ -1337,7 +1217,7 @@ public final class RegionSummaryService {
     private boolean watched(final MinecraftServer server, final ProgressiveKey key) {
         final int dimIndex = Dimensions.indexOf(server, key.world());
         return dimIndex >= 0
-            && invalidations.watches(dimIndex, key.lod(), key.tileX(), key.tileZ());
+            && sync.watches(dimIndex, key.lod(), key.tileX(), key.tileZ());
     }
 
     /** Removes idle tasks; under capacity pressure, completed entries are safe to recreate. */
@@ -1537,106 +1417,26 @@ public final class RegionSummaryService {
             changedRegionCount.decrementAndGet();
             final int dimIndex = Dimensions.indexOf(server, DimensionId.parse(changed.dimension()));
             if (dimIndex >= 0) {
-                invalidations.invalidateRegion(dimIndex, changed.regionX(), changed.regionZ());
-                regionInvalidations.invalidateRegion(dimIndex, changed.regionX(), changed.regionZ());
-                synchronized (regionPageTasks) {
-                    final Iterator<Map.Entry<RegionPageKey, RegionPageTask>> pages =
-                        regionPageTasks.entrySet().iterator();
-                    while (pages.hasNext()) {
-                        final Map.Entry<RegionPageKey, RegionPageTask> page = pages.next();
-                        if (Dimensions.indexOf(server, page.getKey().world()) == dimIndex
-                            && page.getKey().slice().regionX() == changed.regionX()
-                            && page.getKey().slice().regionZ() == changed.regionZ()) {
-                            page.getValue().future.cancel(false);
-                            pages.remove();
-                        }
-                    }
-                }
+                final int changedRegionX = changed.regionX();
+                final int changedRegionZ = changed.regionZ();
+                sync.invalidateRegion(dimIndex, changedRegionX, changedRegionZ);
+                regionPageTasks.removeMatching(page ->
+                    page.slice().regionX() == changedRegionX
+                        && page.slice().regionZ() == changedRegionZ
+                        && Dimensions.indexOf(server, page.world()) == dimIndex);
                 synchronized (progressiveTasks) {
                     for (final Map.Entry<ProgressiveKey, ProgressiveRegionPatch> entry
                         : progressiveTasks.entrySet()) {
                         if (Dimensions.indexOf(server, entry.getKey().world()) == dimIndex) {
-                            entry.getValue().invalidateRegion(changed.regionX(), changed.regionZ());
+                            entry.getValue().invalidateRegion(changedRegionX, changedRegionZ);
                         }
                     }
                 }
                 for (final PlayerChannel channel : channels.values()) {
-                    final int changedRegionX = changed.regionX();
-                    final int changedRegionZ = changed.regionZ();
                     channel.tiles.restartMatching(key -> key.dimIndex() == dimIndex
                         && Math.floorDiv(changedRegionX, 1 << key.lod()) == key.tileX()
                         && Math.floorDiv(changedRegionZ, 1 << key.lod()) == key.tileZ());
                 }
-            }
-        }
-    }
-
-    private void evictRegionPageTasks(final long nowNanos) {
-        synchronized (regionPageTasks) {
-            final Iterator<Map.Entry<RegionPageKey, RegionPageTask>> iterator =
-                regionPageTasks.entrySet().iterator();
-            while (iterator.hasNext()) {
-                final RegionPageTask task = iterator.next().getValue();
-                final boolean expired = nowNanos - task.lastRequestedAtNanos
-                    > ProgressivePolicy.IDLE_TTL_NANOS;
-                final boolean overLimit = regionPageTasks.size() > REGION_PAGE_CACHE_LIMIT
-                    && task.future.isDone();
-                if (expired || overLimit) {
-                    task.future.cancel(false);
-                    iterator.remove();
-                }
-                if (regionPageTasks.size() <= REGION_PAGE_CACHE_LIMIT && !expired) {
-                    break;
-                }
-            }
-        }
-    }
-
-    private void makeRegionPageCapacity(final long nowNanos) {
-        final Iterator<Map.Entry<RegionPageKey, RegionPageTask>> iterator =
-            regionPageTasks.entrySet().iterator();
-        while (regionPageTasks.size() >= REGION_PAGE_CACHE_LIMIT && iterator.hasNext()) {
-            final RegionPageTask task = iterator.next().getValue();
-            final boolean expired = nowNanos - task.lastRequestedAtNanos
-                > ProgressivePolicy.IDLE_TTL_NANOS;
-            if (expired || task.future.isDone()) {
-                task.future.cancel(false);
-                iterator.remove();
-            }
-        }
-    }
-
-    private void evictRegionBaselineTasks(final long nowNanos) {
-        synchronized (regionBaselineTasks) {
-            final Iterator<Map.Entry<RegionBaselineKey, RegionBaselineTask>> iterator =
-                regionBaselineTasks.entrySet().iterator();
-            while (iterator.hasNext()) {
-                final RegionBaselineTask task = iterator.next().getValue();
-                final boolean expired = nowNanos - task.lastRequestedAtNanos
-                    > ProgressivePolicy.IDLE_TTL_NANOS;
-                final boolean overLimit = regionBaselineTasks.size() > REGION_BASELINE_CACHE_LIMIT
-                    && task.future.isDone();
-                if (expired || overLimit) {
-                    task.future.cancel(false);
-                    iterator.remove();
-                }
-                if (regionBaselineTasks.size() <= REGION_BASELINE_CACHE_LIMIT && !expired) {
-                    break;
-                }
-            }
-        }
-    }
-
-    private void makeRegionBaselineCapacity(final long nowNanos) {
-        final Iterator<Map.Entry<RegionBaselineKey, RegionBaselineTask>> iterator =
-            regionBaselineTasks.entrySet().iterator();
-        while (regionBaselineTasks.size() >= REGION_BASELINE_CACHE_LIMIT && iterator.hasNext()) {
-            final RegionBaselineTask task = iterator.next().getValue();
-            final boolean expired = nowNanos - task.lastRequestedAtNanos
-                > ProgressivePolicy.IDLE_TTL_NANOS;
-            if (expired || task.future.isDone()) {
-                task.future.cancel(false);
-                iterator.remove();
             }
         }
     }
