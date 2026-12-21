@@ -779,7 +779,10 @@ public final class RegionSummaryService {
                         return unavailableRegionResult(work.snapshot());
                     }
                     RegionPageTaskCache.requireUnchangedSource(
-                        mtimeBefore, scanned.sourceMcaMtimeMs(), liveEpochBefore, liveEpochBefore
+                        mtimeBefore,
+                        scanned.sourceMcaMtimeMs(),
+                        liveEpochBefore,
+                        liveChunks.regionEpoch(dimension, slice.regionX(), slice.regionZ())
                     );
                     region = scanned;
                 }

@@ -57,6 +57,25 @@ class LiveDemandTrackerTest {
     }
 
     @Test
+    void outOfRangeRegionRequestDemandIsSkippedWithoutOverflow() {
+        final LiveDemandTracker tracker = new LiveDemandTracker();
+        tracker.nominate(new MapRegionViewReqC2S(
+            1, 0, 0,
+            List.of(new MapRegionViewReqC2S.RegionReq(
+                new ChunkRegionSlice(Integer.MAX_VALUE, 0, 0, 0, 15, 15), Long.MIN_VALUE
+            ))
+        ), 0L);
+        tracker.nominate(new MapRegionViewReqC2S(
+            1, 0, 0,
+            List.of(new MapRegionViewReqC2S.RegionReq(
+                new ChunkRegionSlice(0, Integer.MIN_VALUE, 0, 0, 15, 15), Long.MIN_VALUE
+            ))
+        ), 0L);
+
+        assertEquals(0, tracker.pendingRequests());
+    }
+
+    @Test
     void viewportDemandSurvivesUntilUnsubscribed() {
         final LiveDemandTracker tracker = new LiveDemandTracker();
         final UUID player = UUID.fromString("00000000-0000-0000-0000-000000000001");

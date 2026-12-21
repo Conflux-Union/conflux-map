@@ -960,6 +960,60 @@ class XaeroImportServiceTest {
     }
 
     @Test
+    void liveImportFailsWhenRegionFlushFailsInsteadOfReportingDone() throws Exception {
+        final Path gameDir = tempDir.resolve("live-flush-game");
+        final Path layer = gameDir.resolve("xaero/world-map/Multiplayer_127.0.0.1/null/mw$default");
+        Files.createDirectories(layer);
+        writeXaeroRegion(layer, 0, 0, 0, 0, 90);
+        final Path cacheRoot = tempDir.resolve("live-flush-cache");
+        final WorldIdentity world = WorldIdentity.multiplayer("127.0.0.1:25565");
+        final Path regionPath = WorldStorageMigration.directory(cacheRoot, world, LOGGER)
+            .resolve("minecraft_overworld").resolve("surface").resolve("r.0.0.cfr");
+
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final WorldMutationBus mutations = new WorldMutationBus();
+            final RegionCacheService cache = new RegionCacheService(
+                cacheRoot, mapWorlds, executors, mutations, new ViewportPinRegistry(), LOGGER
+            );
+            final AtomicBoolean blocked = new AtomicBoolean();
+            final XaeroColumnBaker blockingBaker = (column, worldX, worldZ, waterDepth, biomeId, ceiling) -> {
+                if (blocked.compareAndSet(false, true)) {
+                    try {
+                        // Wait for the cache pre-read queued before this bake to drain, then make
+                        // the target region file unwritable by placing a directory at its path.
+                        executors.io().submit(() -> { }).get(10, TimeUnit.SECONDS);
+                        Files.createDirectories(regionPath);
+                    } catch (final Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+                return BAKER.bake(column, worldX, worldZ, waterDepth, biomeId, ceiling);
+            };
+            final XaeroImportService service = new XaeroImportService(
+                mapWorlds, cache, mutations, cacheRoot, blockingBaker, LOGGER
+            );
+            cache.onSessionChanged(new SessionGuard.Session(
+                1L, world, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD
+            ));
+            final XaeroImportService.ScanResult result = service.scan(gameDir, "127.0.0.1:25565", false);
+            assertNotNull(result);
+            service.start(planFor(result, "overworld"));
+            awaitTerminal(service);
+
+            final XaeroImportService.Progress progress = service.progress();
+            assertEquals(XaeroImportService.State.FAILED, progress.state(),
+                "a failed live-dimension flush must never report DONE: " + progress.message());
+            assertNotNull(progress.message());
+            assertTrue(progress.message().contains("r.0.0"),
+                "failure message must identify the offending region: " + progress.message());
+        } finally {
+            executors.shutdown(1000L);
+        }
+    }
+
+    @Test
     void liveImportFailsWhenCachePreReadFails() throws Exception {
         final Path gameDir = tempDir.resolve("game");
         final Path layer = gameDir.resolve("xaero/world-map/Multiplayer_127.0.0.1/null/mw$default");

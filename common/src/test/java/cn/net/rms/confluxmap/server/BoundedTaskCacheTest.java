@@ -95,6 +95,24 @@ class BoundedTaskCacheTest {
     }
 
     @Test
+    void evictRemovesExpiredEntryBehindFreshAccessOrderedEntry() {
+        final BoundedTaskCache<String, Integer> cache = new BoundedTaskCache<>(4, TTL);
+        final CompletableFuture<Integer> stale = new CompletableFuture<>();
+        cache.acquire("stale", 0L, () -> new BoundedTaskCache.Task<>(stale, 0L));
+        cache.acquire("fresh", 100L, () -> new BoundedTaskCache.Task<>(
+            new CompletableFuture<>(), 100L
+        ));
+        // A peek reorders access order without refreshing the stale entry's timestamp.
+        assertSame(stale, cache.get("stale").future());
+
+        cache.evict(101L);
+
+        assertFalse(cache.containsKey("stale"), "expiry is checked across the whole cache");
+        assertTrue(stale.isCancelled());
+        assertTrue(cache.containsKey("fresh"));
+    }
+
+    @Test
     void evictRemovesIdleEntriesEvenWhenInFlight() {
         final BoundedTaskCache<String, Integer> cache = new BoundedTaskCache<>(4, TTL);
         final CompletableFuture<Integer> old = new CompletableFuture<>();

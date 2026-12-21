@@ -78,20 +78,29 @@ public final class RegionPageTaskCache<K, R> {
         } catch (final CompletionException | CancellationException e) {
             final Throwable cause = e instanceof CompletionException && e.getCause() != null
                 ? e.getCause() : e;
+            if (cause instanceof CancellationException) {
+                // Cache eviction, region invalidation, or shutdown cancelled the build; drop the
+                // entry without logging a permanent failure or caching a degraded result.
+                tasks.remove(key, task);
+                return null;
+            }
             if (transientFailure.test(cause)) {
                 // Keep the queued request pending so the next poll can build from the new source.
                 tasks.remove(key, task);
                 return null;
             }
+            final R result = degraded.get();
+            // Cache the bounded degraded result so a deterministic failure is not rebuilt on
+            // every poll and cannot starve later region requests in the player's queue. A stale
+            // poll must not overwrite a newer task or resurrect a removed entry.
+            if (!tasks.replaceIfSame(key, task, new BoundedTaskCache.Task<>(
+                CompletableFuture.completedFuture(result), task.lastRequestedAtNanos()
+            ))) {
+                return null;
+            }
             if (onPermanentFailure != null) {
                 onPermanentFailure.accept(cause);
             }
-            final R result = degraded.get();
-            // Cache the bounded degraded result so a deterministic failure is not rebuilt on
-            // every poll and cannot starve later region requests in the player's queue.
-            tasks.replace(key, new BoundedTaskCache.Task<>(
-                CompletableFuture.completedFuture(result), task.lastRequestedAtNanos()
-            ));
             return result;
         }
     }
