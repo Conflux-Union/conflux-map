@@ -232,6 +232,101 @@ class RegionCacheReadFailureTest {
     }
 
     @Test
+    void strictWaitRecoversFromTransientReadFailureWithinOneCall() throws Exception {
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final SessionGuard.Session session = session();
+            final MapWorldService mapWorlds = new MapWorldService();
+            mapWorlds.switchSession(session);
+            final Path worldDir = tempDir.resolve("strict-transient");
+            writeRegion(worldDir, session, 0, 0);
+            final AtomicInteger opens = new AtomicInteger();
+            final RegionDiskCache cache = new RegionDiskCache(
+                session, worldDir, mapWorlds, executors.io(), new WorldMutationBus(),
+                new ViewportPinRegistry(), LOGGER, true, false,
+                file -> {
+                    if (opens.incrementAndGet() == 1) {
+                        throw new IOException("simulated transient lock");
+                    }
+                    return Files.newInputStream(file);
+                }
+            );
+
+            cache.awaitRegionLoadedStrict(MapLayer.Type.SURFACE, 0, 0).join();
+
+            assertEquals(2, opens.get(), "strict wait must retry the failed read once");
+            assertTrue(
+                mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0),
+                "strict wait must load the region after a transient failure clears"
+            );
+        } finally {
+            executors.shutdown(1_000L);
+        }
+    }
+
+    @Test
+    void strictWaitFailsForCorruptRegionFileAndQuarantinesIt() throws Exception {
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final SessionGuard.Session session = session();
+            final MapWorldService mapWorlds = new MapWorldService();
+            mapWorlds.switchSession(session);
+            final Path worldDir = tempDir.resolve("corrupt-strict");
+            final Path region = writeRegion(worldDir, session, 0, 0);
+            final byte[] corrupt = new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+            Files.write(region, corrupt);
+            final RegionDiskCache cache = new RegionDiskCache(
+                session, worldDir, mapWorlds, executors.io(), new WorldMutationBus(),
+                new ViewportPinRegistry(), LOGGER, true, false, Files::newInputStream
+            );
+
+            final CompletionException error = assertThrows(
+                CompletionException.class,
+                () -> cache.awaitRegionsLoaded(MapLayer.Type.SURFACE, 0, 0, 1).join()
+            );
+            final RegionDiskCache.RegionReadException readFailure =
+                findCause(error, RegionDiskCache.RegionReadException.class);
+            assertNotNull(readFailure, () -> "expected RegionReadException in " + error);
+            assertFalse(readFailure.retryable(), "corrupt files must not be retried after quarantine");
+            assertEquals(region, readFailure.path());
+            assertTrue(readFailure.getMessage().contains("r.0.0.cfr"), readFailure.getMessage());
+            assertFalse(Files.exists(region));
+            final Path quarantined = region.resolveSibling("r.0.0.cfr.bad");
+            assertTrue(Files.isRegularFile(quarantined), "corrupt region file must be quarantined");
+            assertArrayEquals(corrupt, Files.readAllBytes(quarantined));
+            assertFalse(mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
+        } finally {
+            executors.shutdown(1_000L);
+        }
+    }
+
+    @Test
+    void interactiveLoadDegradesCorruptRegionFileToEmpty() throws Exception {
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final SessionGuard.Session session = session();
+            final MapWorldService mapWorlds = new MapWorldService();
+            mapWorlds.switchSession(session);
+            final Path worldDir = tempDir.resolve("corrupt-interactive");
+            final Path region = writeRegion(worldDir, session, 0, 0);
+            Files.write(region, new byte[] {1, 2, 3, 4, 5, 6, 7, 8});
+
+            final RegionDiskCache cache = new RegionDiskCache(
+                session, worldDir, mapWorlds, executors.io(), new WorldMutationBus(),
+                new ViewportPinRegistry(), LOGGER, true, false, Files::newInputStream
+            );
+            cache.ensureRegionLoaded(MapLayer.Type.SURFACE, 0, 0);
+            cache.awaitRegionLoaded(MapLayer.Type.SURFACE, 0, 0).join();
+
+            assertFalse(mapWorlds.current().store(MapLayer.SURFACE).hasRealChunk(0, 0),
+                "interactive load of a corrupt file must degrade to an empty region");
+            assertTrue(Files.isRegularFile(region.resolveSibling("r.0.0.cfr.bad")));
+        } finally {
+            executors.shutdown(1_000L);
+        }
+    }
+
+    @Test
     void exportFailsWithActionableErrorAndCleansTempFilesThenRecovers() throws Exception {
         final SessionGuard guard = new SessionGuard();
         final SessionGuard.Session session = guard.begin(

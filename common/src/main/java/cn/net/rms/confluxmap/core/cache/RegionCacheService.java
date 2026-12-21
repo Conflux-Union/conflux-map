@@ -36,8 +36,9 @@ public final class RegionCacheService {
     /** Serializes snapshot operations and namespace moves; always completed normally. */
     private CompletableFuture<Void> snapshotTail = CompletableFuture.completedFuture(null);
     /**
-     * Completion of the most recent session-end region cache flush. Namespace migration chains on
-     * it so a failed flush is never treated as success; exposed for observers/tests.
+     * Completion of all session-end region cache flushes queued by this service. Namespace
+     * migration and adoption chain on it so an earlier failed flush is never treated as success
+     * just because a later session's flush completed; exposed for observers/tests.
      */
     private volatile CompletableFuture<Void> lastSessionEndFlush = CompletableFuture.completedFuture(null);
 
@@ -81,7 +82,9 @@ public final class RegionCacheService {
         final CompletableFuture<Void> endingFlush = !readOnly && endingCache != null && endingWorld != null
             ? endingCache.flushAllOnSessionEnd(endingWorld)
             : CompletableFuture.completedFuture(null);
-        lastSessionEndFlush = endingFlush;
+        final CompletableFuture<Void> pendingFlush =
+            chainSessionEndFlushes(lastSessionEndFlush, endingFlush);
+        lastSessionEndFlush = pendingFlush;
         endingFlush.whenComplete((ignored, error) -> {
             if (error != null) {
                 logger.error(
@@ -106,7 +109,7 @@ public final class RegionCacheService {
             // session IO work behind the move so it cannot recreate the old namespace first.
             // A failed flush fails this chain, so migration never runs as if it succeeded.
             final CompletableFuture<Void> migration = enqueueSnapshot(() ->
-                endingFlush.thenCompose(ignored -> runOn(executors.snapshots(), () -> {
+                pendingFlush.thenCompose(ignored -> runOn(executors.snapshots(), () -> {
                     WorldStorageMigration.directory(root, session.world(), logger);
                     WorldStorageMigration.directory(
                         root.resolveSibling("snapshots"), session.world(), logger
@@ -138,9 +141,33 @@ public final class RegionCacheService {
         currentSession = session;
     }
 
-    /** Completion of the most recent session-end region cache flush; fails with concrete errors. */
+    /** Completion of the pending session-end region cache flushes; fails with concrete errors. */
     public CompletableFuture<Void> lastSessionEndFlush() {
         return lastSessionEndFlush;
+    }
+
+    /**
+     * Chains every session-end flush so a later successful flush cannot hide an earlier failure
+     * when sessions switch before namespace migration/adoption runs. Waits for both stages before
+     * surfacing the earlier failure.
+     */
+    private static CompletableFuture<Void> chainSessionEndFlushes(
+        final CompletableFuture<Void> pending,
+        final CompletableFuture<Void> next
+    ) {
+        return pending.handle((ignored, pendingError) -> pendingError)
+            .thenCompose(pendingError -> pendingError == null
+                ? next
+                : next.handle((ignored, nextError) -> {
+                    if (pendingError instanceof RuntimeException runtime) {
+                        throw runtime;
+                    }
+                    if (pendingError instanceof Error fatal) {
+                        throw fatal;
+                    }
+                    throw new CompletionException(pendingError);
+                })
+            );
     }
 
     private static String rootCauseMessage(final Throwable error) {

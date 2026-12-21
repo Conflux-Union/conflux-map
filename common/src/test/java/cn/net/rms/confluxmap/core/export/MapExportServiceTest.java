@@ -440,6 +440,52 @@ final class MapExportServiceTest {
         );
     }
 
+    @Test
+    void nonOutOfMemoryErrorPublishesFailedStatusAndCleansTempFiles() throws Exception {
+        final SessionGuard guard = new SessionGuard();
+        final SessionGuard.Session session = guard.begin(
+            new WorldIdentity("server", "world"), DimensionId.OVERWORLD
+        );
+        try (MapExportService service = new MapExportService(temp, guard, request -> {
+            throw new AssertionError("export exploded");
+        })) {
+            service.start(request(session));
+            final MapExportStatus status = waitForTerminal(service);
+
+            assertEquals(MapExportStatus.State.FAILED, status.state());
+            assertFalse(status.active());
+            assertNotNull(status.error());
+            assertTrue(status.error().contains("export exploded"), status.error());
+            try (var paths = Files.list(temp)) {
+                assertEquals(0L, paths.count(), "a failed export must leave no temp files");
+            }
+        }
+    }
+
+    @Test
+    void rejectedExecutorStartPublishesFailedStatusInsteadOfStayingActive() throws Exception {
+        final SessionGuard guard = new SessionGuard();
+        final SessionGuard.Session session = guard.begin(
+            new WorldIdentity("server", "world"), DimensionId.OVERWORLD
+        );
+        try (MapExportService service = new MapExportService(
+            temp, guard, request -> key -> CompletableFuture.completedFuture(solidTile())
+        )) {
+            final java.lang.reflect.Field executorField =
+                MapExportService.class.getDeclaredField("executor");
+            executorField.setAccessible(true);
+            ((java.util.concurrent.ExecutorService) executorField.get(service)).shutdown();
+
+            service.start(request(session));
+
+            final MapExportStatus status = service.status();
+            assertEquals(MapExportStatus.State.FAILED, status.state());
+            assertFalse(status.active());
+            assertNotNull(status.error());
+            assertTrue(status.error().contains("could not start"), status.error());
+        }
+    }
+
     private static MapExportStatus waitForTerminal(final MapExportService service) throws Exception {
         final long deadline = System.nanoTime() + 5_000_000_000L;
         while (!service.status().terminal() && System.nanoTime() < deadline) {
