@@ -37,6 +37,62 @@ public final class FreeOrbitProjection {
     public record WorldXZ(double x, double z) {
     }
 
+    /**
+     * Axis-aligned world-space bounds {@code [minX, maxX] x [minY, maxY] x [minZ, maxZ]} used to
+     * fit an orthographic light-space shadow frustum tightly around the visible terrain slab.
+     * Bounds are normalized on construction so {@code min <= max} on every axis.
+     */
+    public record WorldBounds(
+        double minX,
+        double maxX,
+        double minY,
+        double maxY,
+        double minZ,
+        double maxZ
+    ) {
+        public WorldBounds {
+            if (!Double.isFinite(minX) || !Double.isFinite(maxX)
+                || !Double.isFinite(minY) || !Double.isFinite(maxY)
+                || !Double.isFinite(minZ) || !Double.isFinite(maxZ)) {
+                throw new IllegalArgumentException("WorldBounds must be finite");
+            }
+            if (minX > maxX) {
+                final double t = minX;
+                minX = maxX;
+                maxX = t;
+            }
+            if (minY > maxY) {
+                final double t = minY;
+                minY = maxY;
+                maxY = t;
+            }
+            if (minZ > maxZ) {
+                final double t = minZ;
+                minZ = maxZ;
+                maxZ = t;
+            }
+        }
+
+        /**
+         * Creates bounds from a flat {@code [minX, maxX, minY, maxY, minZ, maxZ]} array.
+         */
+        public static WorldBounds of(final double[] minMax) {
+            if (minMax == null || minMax.length < 6) {
+                throw new IllegalArgumentException(
+                    "Expected [minX, maxX, minY, maxY, minZ, maxZ] array of length 6"
+                );
+            }
+            return new WorldBounds(
+                minMax[0], minMax[1], minMax[2], minMax[3], minMax[4], minMax[5]
+            );
+        }
+
+        /** Flat {@code [minX, maxX, minY, maxY, minZ, maxZ]} representation. */
+        public double[] toArray() {
+            return new double[] { minX, maxX, minY, maxY, minZ, maxZ };
+        }
+    }
+
     /** Exact block hit produced by {@link #pickBlock}. */
     public record PickHit(
         int blockX,

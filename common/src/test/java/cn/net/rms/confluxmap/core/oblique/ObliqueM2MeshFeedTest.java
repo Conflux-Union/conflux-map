@@ -1,0 +1,487 @@
+package cn.net.rms.confluxmap.core.oblique;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import cn.net.rms.confluxmap.core.model.ChunkShell;
+import cn.net.rms.confluxmap.core.model.DimensionId;
+import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.SampleSource;
+import cn.net.rms.confluxmap.core.model.ShellShape;
+import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshCache;
+import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshData;
+import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshKey;
+import cn.net.rms.confluxmap.core.oblique.mesh.ChunkShellMesher;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Verifies {@link ObliqueM2MeshFeed}: visible chunk enumeration including negative coordinates,
+ * cache-hit streaming, bounded per-frame builds, empty-mesh skipping, and scoped invalidation.
+ */
+class ObliqueM2MeshFeedTest {
+    private static final int GROUND_TOP = 0xFF5B8C3A;
+    private static final int GROUND_SIDE = 0xFF6B4A2E;
+    private static final long EPOCH = 7L;
+
+    /**
+     * Narrow FOV-ish camera centered on chunk (-2, -3): with yaw 0, pitch 15 and a 64x64 viewport
+     * at 1 block/pixel the visible bounds cover x in about [-56, 8] (chunks -4..0) and roughly
+     * +/-4000 blocks in Z, keeping the enumerated visible chunk set small and deterministic.
+     */
+    private static FreeOrbitProjection visibleProjection() {
+        return new FreeOrbitProjection(
+            FreeOrbitCamera.of(-24.0, 64.0, -40.0, 0.0, 15.0, 64.0, 64.0, 1.0)
+        );
+    }
+
+    /** Ultra-narrow camera covering a single chunk column around chunk (-2, -3). */
+    private static FreeOrbitProjection singleColumnProjection() {
+        return new FreeOrbitProjection(
+            FreeOrbitCamera.of(-24.0, 64.0, -40.0, 0.0, 15.0, 1.0, 1.0, 1.0)
+        );
+    }
+
+    private static ChunkShell patchShell(final int topY) {
+        final ChunkShell.Builder b = new ChunkShell.Builder(
+            ChunkShell.QualityTier.COMPACT, SampleSource.REAL_LIVE, 1L
+        );
+        for (int lz = 0; lz < 4; lz++) {
+            for (int lx = 0; lx < 4; lx++) {
+                b.addSegment(
+                    lx, lz, topY, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                    GROUND_TOP, GROUND_SIDE, 15, 0, 16
+                );
+            }
+        }
+        return b.build();
+    }
+
+    private static ChunkMeshKey key(
+        final DimensionId dim,
+        final MapLayer.Type layer,
+        final int lod,
+        final int cx,
+        final int cz,
+        final long epoch
+    ) {
+        return new ChunkMeshKey(dim, layer, lod, cx, cz, epoch);
+    }
+
+    private static List<ObliqueMeshFeed.MeshEntry> collect(
+        final ObliqueMeshFeed feed,
+        final DimensionId dim,
+        final MapLayer.Type layer,
+        final FreeOrbitProjection projection,
+        final int lod,
+        final long epoch
+    ) {
+        final List<ObliqueMeshFeed.MeshEntry> out = new ArrayList<>();
+        feed.collectVisible(dim, layer, projection, lod, -64, 320, epoch, out::add);
+        return out;
+    }
+
+    private static Set<Long> chunkCoords(final List<ObliqueMeshFeed.MeshEntry> entries) {
+        final Set<Long> out = new HashSet<>();
+        for (final ObliqueMeshFeed.MeshEntry e : entries) {
+            out.add((((long) e.key().chunkX()) << 32) ^ (e.key().chunkZ() & 0xFFFFFFFFL));
+        }
+        return out;
+    }
+
+    private static long coord(final int cx, final int cz) {
+        return (((long) cx) << 32) ^ (cz & 0xFFFFFFFFL);
+    }
+
+    @Test
+    void enumeratesVisibleChunksIncludingNegativeCoordinates() {
+        final CompositeColumnView view = new CompositeColumnView();
+        view.putChunkShell(-2, -3, patchShell(64));
+        view.putChunkShell(-3, -3, patchShell(70));
+        view.putChunkShell(0, 0, patchShell(62));
+        view.putChunkShell(100, 100, patchShell(64)); // far outside the viewport
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, 64);
+
+        final List<ObliqueMeshFeed.MeshEntry> entries = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, visibleProjection(), 0, EPOCH
+        );
+
+        assertEquals(3, entries.size(), "Only visible non-empty chunks are emitted");
+        final Set<Long> coords = chunkCoords(entries);
+        assertTrue(coords.contains(coord(-2, -3)), "negative chunk (-2,-3) visible");
+        assertTrue(coords.contains(coord(-3, -3)), "negative chunk (-3,-3) visible");
+        assertTrue(coords.contains(coord(0, 0)), "chunk (0,0) visible");
+        assertFalse(coords.contains(coord(100, 100)), "far chunk (100,100) must not be enumerated");
+
+        for (final ObliqueMeshFeed.MeshEntry e : entries) {
+            final ChunkMeshKey k = e.key();
+            assertEquals(DimensionId.OVERWORLD, k.dimension());
+            assertEquals(MapLayer.Type.SURFACE, k.layerType());
+            assertEquals(0, k.lod());
+            assertEquals(EPOCH, k.contentEpoch());
+            assertEquals(EPOCH, e.revision(), "revision mirrors content epoch");
+            assertFalse(e.data().isEmpty(), "empty meshes are never emitted");
+            assertEquals(k.chunkX() * 16, e.data().originX());
+            assertEquals(0, e.data().originY());
+            assertEquals(k.chunkZ() * 16, e.data().originZ());
+            assertEquals(e.data().originX(), e.originX(), 0.0f);
+            assertEquals(e.data().originY(), e.originY(), 0.0f);
+            assertEquals(e.data().originZ(), e.originZ(), 0.0f);
+            assertEquals(0, e.data().lod());
+        }
+
+        assertEquals(3, feed.buildsThisFrame());
+        assertEquals(3L, feed.totalBuilds());
+        assertEquals(3, feed.cache().residentCount());
+        assertNull(feed.cache().get(key(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, 100, 100, EPOCH)),
+            "invisible chunk must not be built or cached");
+        assertEquals(0, feed.knownEmptyCount());
+    }
+
+    @Test
+    void cacheHitsAreEmittedWithoutRebuilding() {
+        final CompositeColumnView view = new CompositeColumnView();
+        view.putChunkShell(-2, -3, patchShell(64));
+        view.putChunkShell(-3, -3, patchShell(70));
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, 16);
+        final FreeOrbitProjection projection = visibleProjection();
+
+        final List<ObliqueMeshFeed.MeshEntry> first = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(2, first.size());
+        assertEquals(2L, feed.totalBuilds());
+        assertEquals(0L, feed.totalCacheHits());
+
+        final List<ObliqueMeshFeed.MeshEntry> second = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(2, second.size());
+        assertEquals(0, feed.buildsThisFrame(), "no builds when all visible chunks are cached");
+        assertEquals(2L, feed.totalBuilds(), "cache hits must not rebuild");
+        assertEquals(2L, feed.totalCacheHits());
+        assertEquals(2, feed.cache().residentCount());
+
+        // Same mesh data (cache identity) is emitted on the hit frame.
+        final ChunkMeshKey keyA = key(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, -2, -3, EPOCH);
+        ChunkMeshData firstA = null;
+        ChunkMeshData secondA = null;
+        for (final ObliqueMeshFeed.MeshEntry e : first) {
+            if (e.key().equals(keyA)) firstA = e.data();
+        }
+        for (final ObliqueMeshFeed.MeshEntry e : second) {
+            if (e.key().equals(keyA)) secondA = e.data();
+        }
+        assertNotNull(firstA);
+        assertTrue(firstA == secondA, "cache hit must emit the same immutable mesh instance");
+    }
+
+    @Test
+    void externallyCachedVisibleChunkIsEmittedAsCacheHit() {
+        final CompositeColumnView view = new CompositeColumnView();
+        view.putChunkShell(-2, -3, patchShell(64));
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, 8);
+
+        // Build a mesh from a separate view and pre-populate the cache for a visible chunk that
+        // has no data in the feed's own view (simulates an entry built by an earlier session).
+        final CompositeColumnView other = new CompositeColumnView();
+        other.putChunkShell(-1, -2, patchShell(60));
+        final ChunkMeshData external = ChunkShellMesher.meshChunk(other, -1, -2, 0);
+        assertFalse(external.isEmpty());
+        final ChunkMeshKey externalKey = key(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, -1, -2, EPOCH
+        );
+        feed.cache().put(externalKey, external);
+
+        final List<ObliqueMeshFeed.MeshEntry> entries = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, visibleProjection(), 0, EPOCH
+        );
+        assertEquals(2, entries.size(), "external cache hit plus the built chunk");
+        boolean sawExternal = false;
+        for (final ObliqueMeshFeed.MeshEntry e : entries) {
+            if (e.key().equals(externalKey)) {
+                sawExternal = true;
+                assertTrue(e.data() == external);
+                assertEquals(-16.0f, e.originX(), 0.0f);
+                assertEquals(-32.0f, e.originZ(), 0.0f);
+            }
+        }
+        assertTrue(sawExternal, "pre-populated cache entry must be streamed");
+        assertEquals(1L, feed.totalBuilds(), "(-2,-3) built, (-1,-2) served from cache");
+        assertEquals(1L, feed.totalCacheHits());
+    }
+
+    @Test
+    void buildsAreBoundedPerFrameAndDrainAcrossFrames() {
+        final CompositeColumnView view = new CompositeColumnView();
+        final int[][] visibleChunks = {
+            { -2, -3 }, { -3, -3 }, { -2, -2 }, { -1, -2 }, { 0, 0 }
+        };
+        for (final int[] c : visibleChunks) {
+            view.putChunkShell(c[0], c[1], patchShell(64));
+        }
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, new ChunkMeshCache(), 2);
+        final FreeOrbitProjection projection = visibleProjection();
+        final Set<Long> expected = new HashSet<>();
+        for (final int[] c : visibleChunks) {
+            expected.add(coord(c[0], c[1]));
+        }
+
+        final List<ObliqueMeshFeed.MeshEntry> frame1 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(2, frame1.size(), "frame 1 emits at most the 2-build budget");
+        assertEquals(2, feed.buildsThisFrame());
+        assertEquals(2L, feed.totalBuilds());
+
+        final List<ObliqueMeshFeed.MeshEntry> frame2 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(4, frame2.size(), "frame 2 emits 2 cached + 2 new");
+        assertEquals(2, feed.buildsThisFrame());
+        assertEquals(4L, feed.totalBuilds());
+        assertTrue(chunkCoords(frame1).size() == 2);
+        assertTrue(chunkCoords(frame2).containsAll(chunkCoords(frame1)),
+            "previously built chunks stay visible via cache");
+
+        final List<ObliqueMeshFeed.MeshEntry> frame3 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(5, frame3.size(), "frame 3 adds the final chunk");
+        assertEquals(1, feed.buildsThisFrame());
+        assertEquals(5L, feed.totalBuilds());
+        assertEquals(expected, chunkCoords(frame3));
+
+        final List<ObliqueMeshFeed.MeshEntry> frame4 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(5, frame4.size());
+        assertEquals(0, feed.buildsThisFrame(), "all chunks cached -> no further builds");
+        assertEquals(5L, feed.totalBuilds());
+        assertEquals(expected, chunkCoords(frame4));
+
+        // Changing the per-frame budget is honored on the next incremental build round.
+        view.putChunkShell(-4, -3, patchShell(66));
+        expected.add(coord(-4, -3));
+        feed.setMaxBuildsPerFrame(0);
+        final List<ObliqueMeshFeed.MeshEntry> frame5 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(5, frame5.size(), "budget 0 performs cache hits only");
+        assertEquals(0, feed.buildsThisFrame());
+        feed.setMaxBuildsPerFrame(4);
+        final List<ObliqueMeshFeed.MeshEntry> frame6 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(6, frame6.size());
+        assertEquals(1, feed.buildsThisFrame());
+        assertEquals(expected, chunkCoords(frame6));
+    }
+
+    @Test
+    void invalidationIsScopedToDimensionLayerAndRegion() {
+        final CompositeColumnView view = new CompositeColumnView();
+        view.putChunkShell(-2, -3, patchShell(64)); // region (-1, -1)
+        view.putChunkShell(-3, -3, patchShell(70)); // region (-1, -1)
+        view.putChunkShell(0, 0, patchShell(62));   // region (0, 0)
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, 32);
+        final FreeOrbitProjection projection = visibleProjection();
+        final ChunkMeshKey surfNeg1 = key(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, -2, -3, EPOCH);
+        final ChunkMeshKey surfNeg2 = key(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, -3, -3, EPOCH);
+        final ChunkMeshKey surfZero = key(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, 0, 0, EPOCH);
+        final ChunkMeshKey caveNeg1 = key(DimensionId.OVERWORLD, MapLayer.Type.CAVE_AUTO, 0, -2, -3, EPOCH);
+        final ChunkMeshKey netherNeg1 = key(DimensionId.NETHER, MapLayer.Type.SURFACE, 0, -2, -3, EPOCH);
+
+        assertEquals(3, collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH).size());
+        assertEquals(3, collect(feed, DimensionId.OVERWORLD, MapLayer.Type.CAVE_AUTO, projection, 0, EPOCH).size());
+        assertEquals(3, collect(feed, DimensionId.NETHER, MapLayer.Type.SURFACE, projection, 0, EPOCH).size());
+        assertEquals(9L, feed.totalBuilds());
+        assertEquals(9, feed.cache().residentCount());
+        assertNotNull(feed.cache().get(surfNeg1));
+        assertNotNull(feed.cache().get(surfNeg2));
+        assertNotNull(feed.cache().get(surfZero));
+        assertNotNull(feed.cache().get(caveNeg1));
+        assertNotNull(feed.cache().get(netherNeg1));
+
+        // Invalidate only OVERWORLD / SURFACE / region (-1, -1).
+        feed.invalidateRegion(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, -1, -1);
+        assertNull(feed.cache().get(surfNeg1), "region (-1,-1) chunk (-2,-3) invalidated");
+        assertNull(feed.cache().get(surfNeg2), "region (-1,-1) chunk (-3,-3) invalidated");
+        assertNotNull(feed.cache().get(surfZero), "region (0,0) chunk (0,0) untouched");
+        assertNotNull(feed.cache().get(caveNeg1), "other layer untouched");
+        assertNotNull(feed.cache().get(netherNeg1), "other dimension untouched");
+
+        final List<ObliqueMeshFeed.MeshEntry> rebuilt = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(3, rebuilt.size());
+        assertEquals(2, feed.buildsThisFrame(), "only the two invalidated chunks rebuild");
+        assertEquals(11L, feed.totalBuilds());
+        assertNotNull(feed.cache().get(surfNeg1));
+        assertNotNull(feed.cache().get(surfNeg2));
+
+        // Region-scoped invalidation also covers a different dimension without touching the rest.
+        feed.invalidateRegion(DimensionId.NETHER, MapLayer.Type.SURFACE, -1, -1);
+        assertNull(feed.cache().get(netherNeg1));
+        assertNotNull(feed.cache().get(surfNeg1));
+        assertNotNull(feed.cache().get(caveNeg1));
+
+        // Session clear drops all cached meshes and feed bookkeeping.
+        feed.clear();
+        assertEquals(0, feed.cache().residentCount());
+        assertEquals(0L, feed.cache().residentBytes());
+        assertEquals(0, feed.knownEmptyCount());
+        assertEquals(0L, feed.totalBuilds());
+        final List<ObliqueMeshFeed.MeshEntry> afterClear = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(3, afterClear.size());
+        assertEquals(3L, feed.totalBuilds(), "everything rebuilds after clear");
+    }
+
+    @Test
+    void emptyMeshesAreSkippedAndNeverCached() {
+        // An empty shell is recognized by chunkYBounds as having no data and skipped for free.
+        final CompositeColumnView view = new CompositeColumnView();
+        view.putChunkShell(-2, -3, new ChunkShell.Builder(
+            ChunkShell.QualityTier.COMPACT, SampleSource.REAL_LIVE, 1L
+        ).build());
+        view.putChunkShell(-3, -3, patchShell(70));
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, 8);
+        final List<ObliqueMeshFeed.MeshEntry> entries = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, visibleProjection(), 0, EPOCH
+        );
+        assertEquals(1, entries.size());
+        assertEquals(-3, entries.get(0).key().chunkX());
+        assertEquals(-3, entries.get(0).key().chunkZ());
+        assertEquals(1, feed.cache().residentCount());
+        assertEquals(1, feed.buildsThisFrame(), "absent empty shell must not consume budget");
+
+        // A source that claims every chunk has data but yields no geometry must skip empties,
+        // keep them out of the cache, and remember them so they are not re-meshed.
+        final ObliqueM2MeshFeed emptyFeed = new ObliqueM2MeshFeed(
+            new AlwaysPresentView(new CompositeColumnView()), new ChunkMeshCache(), 10_000
+        );
+        final List<ObliqueMeshFeed.MeshEntry> first = new ArrayList<>();
+        final FreeOrbitProjection narrow = singleColumnProjection();
+        emptyFeed.collectVisible(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, narrow, 0, -64, 320, EPOCH, first::add
+        );
+        assertTrue(first.isEmpty(), "no empty mesh may be emitted");
+        assertEquals(0, emptyFeed.cache().residentCount(), "empty meshes must not be cached");
+        final long builtFirst = emptyFeed.totalBuilds();
+        assertTrue(builtFirst > 0, "empty chunks were attempted within the budget");
+        assertEquals(builtFirst, (long) emptyFeed.knownEmptyCount(),
+            "each empty build is remembered in the bounded LRU");
+
+        final List<ObliqueMeshFeed.MeshEntry> second = new ArrayList<>();
+        emptyFeed.collectVisible(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, narrow, 0, -64, 320, EPOCH, second::add
+        );
+        assertTrue(second.isEmpty());
+        assertEquals(0, emptyFeed.buildsThisFrame(), "remembered empty chunks are not rebuilt");
+        assertEquals(builtFirst, emptyFeed.totalBuilds(), "no additional builds on the next frame");
+    }
+
+    @Test
+    void invalidArgumentsAreRejected() {
+        final CompositeColumnView view = new CompositeColumnView();
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, 4);
+        final FreeOrbitProjection projection = visibleProjection();
+        final List<ObliqueMeshFeed.MeshEntry> sink = new ArrayList<>();
+        assertThrows(IllegalArgumentException.class, () -> new ObliqueM2MeshFeed(view, -1));
+        assertThrows(IllegalArgumentException.class,
+            () -> feed.setMaxBuildsPerFrame(-2));
+        assertThrows(IllegalArgumentException.class, () -> feed.collectVisible(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 5, -64, 320, EPOCH, sink::add));
+        assertThrows(IllegalArgumentException.class, () -> feed.collectVisible(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, -1, -64, 320, EPOCH, sink::add));
+        assertThrows(NullPointerException.class, () -> feed.collectVisible(
+            null, MapLayer.Type.SURFACE, projection, 0, -64, 320, EPOCH, sink::add));
+        assertThrows(NullPointerException.class, () -> feed.collectVisible(
+            DimensionId.OVERWORLD, null, projection, 0, -64, 320, EPOCH, sink::add));
+        assertThrows(NullPointerException.class, () -> feed.collectVisible(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, null, 0, -64, 320, EPOCH, sink::add));
+        assertThrows(NullPointerException.class, () -> feed.collectVisible(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, -64, 320, EPOCH, null));
+        assertThrows(NullPointerException.class,
+            () -> feed.invalidateRegion(null, MapLayer.Type.SURFACE, 0, 0));
+        assertThrows(NullPointerException.class,
+            () -> feed.invalidateRegion(DimensionId.OVERWORLD, null, 0, 0));
+    }
+
+    /** Delegating view that claims every chunk has data the Y envelope test should accept. */
+    private static final class AlwaysPresentView implements ObliqueColumnSource {
+        private final CompositeColumnView delegate;
+
+        AlwaysPresentView(final CompositeColumnView delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public boolean regionYBounds(final int regionX, final int regionZ, final int[] outMinMax) {
+            outMinMax[0] = -64;
+            outMinMax[1] = 320;
+            return true;
+        }
+
+        @Override
+        public boolean chunkYBounds(final int chunkX, final int chunkZ, final int[] outMinMax) {
+            outMinMax[0] = -64;
+            outMinMax[1] = 320;
+            return true;
+        }
+
+        @Override
+        public ChunkShell getShell(final int chunkX, final int chunkZ) {
+            return delegate.getShell(chunkX, chunkZ);
+        }
+
+        @Override
+        public boolean isChunkExplored(final int chunkX, final int chunkZ) {
+            return delegate.isChunkExplored(chunkX, chunkZ);
+        }
+
+        @Override
+        public CompositeColumnView.K1Column sampleK1(final int wx, final int wz) {
+            return delegate.sampleK1(wx, wz);
+        }
+
+        @Override
+        public boolean isShadowOccluder(final int wx, final float wy, final int wz) {
+            return delegate.isShadowOccluder(wx, wy, wz);
+        }
+
+        @Override
+        public int globalMinY() {
+            return delegate.globalMinY();
+        }
+
+        @Override
+        public int globalMaxY() {
+            return delegate.globalMaxY();
+        }
+
+        @Override
+        public int neighborSurfaceY(final int wx, final int wz, final int refY) {
+            return delegate.neighborSurfaceY(wx, wz, refY);
+        }
+
+        @Override
+        public int overheadClearance(final int wx, final int wy, final int wz) {
+            return delegate.overheadClearance(wx, wy, wz);
+        }
+
+        @Override
+        public CompositeColumnView.PredictedSource predictedSource() {
+            return delegate.predictedSource();
+        }
+    }
+}
