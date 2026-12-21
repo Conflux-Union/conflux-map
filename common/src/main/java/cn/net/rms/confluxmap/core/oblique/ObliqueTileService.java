@@ -264,6 +264,8 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         invalidateRegionBatch(dimension, layer.type(), regions, false);
     }
 
+    private volatile long activeSessionToken = -1L;
+
     @Override
     public void onRegionShellsHydrated(
         final long sessionToken,
@@ -272,6 +274,10 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final int regionX,
         final int regionZ
     ) {
+        final long current = activeSessionToken;
+        if (current != -1L && sessionToken != current) {
+            return;
+        }
         final float minWx = regionX << 8;
         final float minWz = regionZ << 8;
         invalidateWorldBoxByLayerType(
@@ -312,6 +318,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
 
     /** Main thread: clear all oblique nodes, RAM shadows, and predicted caches on session change. */
     public void onSessionChanged(final SessionGuard.Session session) {
+        activeSessionToken = session != null ? session.token() : -1L;
         sessionEpoch.incrementAndGet();
         pyramid.clearDemand(DemandRegistry.OBLIQUE_FULLSCREEN);
         scheduler.abandonRunning();

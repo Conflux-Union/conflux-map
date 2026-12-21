@@ -321,6 +321,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
 
     private void loadShellsForRegion(final RegionSlot slot, final CompletableFuture<Void> completion) {
         boolean hydrated = false;
+        Throwable failure = null;
         try {
             final MapWorld world = mapWorlds.ifCurrent(token);
             if (world == null) {
@@ -333,7 +334,11 @@ public final class RegionDiskCache implements RegionLoadAccess {
             }
             final Path file = regionFile(slot.layer, slot.regionX, slot.regionZ);
             synchronized (RegionFileWriter.lockFor(file)) {
-                // Re-check under file lock in case eviction or concurrent load occurred
+                // Re-check session liveness and region state under file lock in case a session
+                // switch, eviction, or concurrent load happened while waiting on the lock.
+                if (mapWorlds.ifCurrent(token) != world) {
+                    return;
+                }
                 final RegionColumns current = world.store(new MapLayer(slot.layer, 0))
                     .region(slot.regionX, slot.regionZ);
                 if (current != region || region.shellLoadState() != RegionColumns.ShellLoadState.NOT_LOADED) {
@@ -371,14 +376,21 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     region.mergeDiskShells(null, RegionColumns.ShellLoadState.ABSENT_ON_DISK);
                 }
             }
-            if (hydrated) {
+            if (hydrated && mapWorlds.ifCurrent(token) == world) {
                 mutations.fireRegionShellsHydrated(
                     token, dimension, slot.layer, slot.regionX, slot.regionZ
                 );
             }
+        } catch (final Throwable e) {
+            failure = e;
+            throw e;
         } finally {
             shellLoadCompletions.remove(slot, completion);
-            completion.complete(null);
+            if (failure == null) {
+                completion.complete(null);
+            } else {
+                completion.completeExceptionally(failure);
+            }
         }
     }
 
@@ -806,7 +818,12 @@ public final class RegionDiskCache implements RegionLoadAccess {
         if (mapWorlds.ifCurrent(token) != world) {
             return false;
         }
-        final RegionColumns regionAfter = store.region(regionX, regionZ);
+        RegionColumns regionAfter = store.region(regionX, regionZ);
+        boolean discoveredShellOnly = false;
+        if (regionAfter == null && decoded.hasSurfaceShell()) {
+            regionAfter = store.ensureRegionForDiskShells(regionX, regionZ);
+            discoveredShellOnly = true;
+        }
         if (regionAfter != null) {
             regionAfter.markDiskShellPresence(decoded.hasSurfaceShell());
             // #249 clean read-only tracking: if every chunk came straight from disk without any
@@ -818,9 +835,9 @@ public final class RegionDiskCache implements RegionLoadAccess {
                 && postLoadVersion == preLoadVersion + merged) {
                 flushedVersion.put(slot, postLoadVersion);
             }
+            regionMergedFromDisk.add(slot);
         }
-        regionMergedFromDisk.add(slot);
-        if (merged > 0) {
+        if (merged > 0 || discoveredShellOnly) {
             logger.info("cache: loaded region r.{}.{} layer={} ({} chunks, shellsOnDisk={}) from disk",
                 regionX, regionZ, layerType.id(), merged, decoded.hasSurfaceShell());
             return true;

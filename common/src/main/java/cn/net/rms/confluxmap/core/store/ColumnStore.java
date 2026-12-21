@@ -101,6 +101,22 @@ public final class ColumnStore {
         return regions.get(key(regionX, regionZ));
     }
 
+    /**
+     * Ensures a {@link RegionColumns} entry exists for a shell-only v8 region discovered on disk
+     * so lazy Frame 2 hydration can track and load its shells without being clobbered later.
+     */
+    public RegionColumns ensureRegionForDiskShells(final int regionX, final int regionZ) {
+        lifecycle.readLock().lock();
+        try {
+            return regions.computeIfAbsent(
+                key(regionX, regionZ),
+                ignored -> new RegionColumns(regionX, regionZ)
+            );
+        } finally {
+            lifecycle.readLock().unlock();
+        }
+    }
+
     public int regionCount() {
         return regions.size();
     }
