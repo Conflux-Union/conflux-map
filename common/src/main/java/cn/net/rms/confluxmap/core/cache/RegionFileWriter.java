@@ -72,13 +72,36 @@ public final class RegionFileWriter {
         final Logger logger,
         final UsableSpaceProbe spaceProbe
     ) {
+        return writeAtomicWithFailure(file, data, layerOrdinal, logger, spaceProbe) == null;
+    }
+
+    /**
+     * Same as {@link #writeAtomic} but returns the failure instead of only logging it, so flush
+     * callers can report which region/path could not be persisted.
+     */
+    static IOException writeAtomicWithFailure(
+        final Path file,
+        final RegionFileCodec.RegionData data,
+        final int layerOrdinal,
+        final Logger logger
+    ) {
+        return writeAtomicWithFailure(file, data, layerOrdinal, logger, DEFAULT_SPACE_PROBE);
+    }
+
+    static IOException writeAtomicWithFailure(
+        final Path file,
+        final RegionFileCodec.RegionData data,
+        final int layerOrdinal,
+        final Logger logger,
+        final UsableSpaceProbe spaceProbe
+    ) {
         synchronized (lockFor(file)) {
             try {
                 writeAtomicLocked(file, data, layerOrdinal, logger, spaceProbe);
-                return true;
+                return null;
             } catch (final IOException e) {
                 logger.warn("cache: failed to write region file {} ({})", file, e.toString());
-                return false;
+                return e;
             }
         }
     }
