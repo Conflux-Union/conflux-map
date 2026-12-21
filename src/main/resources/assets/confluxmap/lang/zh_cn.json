@@ -1002,5 +1002,10 @@
   "confluxmap.map.oblique.terrain_diff": "地形改造对比 Diff",
   "confluxmap.map.oblique.terrain_diff.tooltip": "对比实测地表与原始种子基线，高亮垫高（绿）与挖掘（红）区域",
   "confluxmap.map.oblique.tick_accel_locked": "检测到 tick 加速，地图阴影已固定 (14:00)",
-  "confluxmap.map.oblique.depth_estimated": "估算深度 %s"
+  "confluxmap.map.oblique.depth_estimated": "估算深度 %s",
+  "confluxmap.oblique.mode.lite": "轻量 2.5D 模式",
+  "confluxmap.oblique.mode.full3d": "完整 3D 模式",
+  "confluxmap.oblique.mode.fallback_cpu": "完整 3D 正在使用 CPU 回退渲染",
+  "confluxmap.oblique.pitch_label": "俯仰角：%s°",
+  "confluxmap.oblique.orbit_hint": "拖动旋转视角 · 滚轮缩放 · 右键拖动平移"
 }

@@ -1002,5 +1002,10 @@
   "confluxmap.map.oblique.terrain_diff": "Terrain Modification Diff",
   "confluxmap.map.oblique.terrain_diff.tooltip": "Highlight raised (green) and excavated (red) terrain vs raw seed baseline",
   "confluxmap.map.oblique.tick_accel_locked": "Tick acceleration detected — map shadows locked at 14:00",
-  "confluxmap.map.oblique.depth_estimated": "Estimated depth %s"
+  "confluxmap.map.oblique.depth_estimated": "Estimated depth %s",
+  "confluxmap.oblique.mode.lite": "Lite 2.5D Mode",
+  "confluxmap.oblique.mode.full3d": "Full 3D Mode",
+  "confluxmap.oblique.mode.fallback_cpu": "Full 3D is using the CPU fallback renderer",
+  "confluxmap.oblique.pitch_label": "Pitch: %s°",
+  "confluxmap.oblique.orbit_hint": "Drag to orbit · Scroll to zoom · Right-drag to pan"
 }

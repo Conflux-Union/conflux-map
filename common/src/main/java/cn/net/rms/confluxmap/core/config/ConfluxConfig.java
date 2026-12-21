@@ -528,6 +528,8 @@ public final class ConfluxConfig {
     public int obliqueManualHour = 14;
     /** 2.5D Lite Mode terrain modification diff overlay comparing explored surface vs raw cubiomes baseline. */
     public boolean obliqueTerrainDiff;
+    /** Opt-in Full 3D free-orbit mode on top of 2.5D; off keeps Lite Mode as the default view. */
+    public boolean obliqueFull3dMode = false;
 
     public ConfluxConfig copy() {
         final ConfluxConfig c = new ConfluxConfig();
@@ -670,6 +672,7 @@ public final class ConfluxConfig {
         c.obliqueAutoDaylight = obliqueAutoDaylight;
         c.obliqueManualHour = obliqueManualHour;
         c.obliqueTerrainDiff = obliqueTerrainDiff;
+        c.obliqueFull3dMode = obliqueFull3dMode;
         return c;
     }
 

@@ -1,6 +1,8 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
+import cn.net.rms.confluxmap.core.oblique.FreeOrbitCamera;
+import cn.net.rms.confluxmap.core.oblique.FreeOrbitProjection;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.oblique.ObliqueProjection;
 import java.util.function.DoubleUnaryOperator;
@@ -24,6 +26,9 @@ final class MapCameraState {
     private double obliqueCenterY = DEFAULT_OBLIQUE_CENTER_Y;
     private boolean obliqueMode;
     private CardinalYaw obliqueYaw = CardinalYaw.NORTH;
+    private boolean full3dMode;
+    private double orbitYawDeg = CardinalYaw.NORTH.screenRotationDegrees();
+    private double orbitPitchDeg = FreeOrbitCamera.DEFAULT_PITCH_DEG;
     private boolean pickCacheValid;
     private int pickCacheMouseX = Integer.MIN_VALUE;
     private int pickCacheMouseY = Integer.MIN_VALUE;
@@ -97,6 +102,91 @@ final class MapCameraState {
     void setObliqueYaw(final CardinalYaw obliqueYaw) {
         this.obliqueYaw = obliqueYaw == null ? CardinalYaw.NORTH : obliqueYaw;
         invalidatePickCache();
+    }
+
+    boolean full3dMode() {
+        return full3dMode;
+    }
+
+    /** Normalized free-orbit yaw in {@code [0, 360)} degrees. */
+    double orbitYawDeg() {
+        return orbitYawDeg;
+    }
+
+    /** Free-orbit pitch clamped to {@code [15, 89]} degrees. */
+    double orbitPitchDeg() {
+        return orbitPitchDeg;
+    }
+
+    /**
+     * Switches between Lite 2.5D and Full 3D free-orbit. Enabling seeds the orbit from the
+     * current Lite yaw at the default 45° pitch; disabling snaps the Lite cardinal yaw to the
+     * nearest cardinal of the current orbit yaw so the view stays continuous.
+     */
+    void setFull3dMode(final boolean enabled) {
+        if (full3dMode == enabled) {
+            return;
+        }
+        full3dMode = enabled;
+        if (enabled) {
+            orbitYawDeg = FreeOrbitCamera.normalizeYawDeg(obliqueYaw.screenRotationDegrees());
+            orbitPitchDeg = FreeOrbitCamera.DEFAULT_PITCH_DEG;
+        } else {
+            obliqueYaw = nearestCardinalYaw(orbitYawDeg);
+        }
+        invalidatePickCache();
+    }
+
+    /** Continuous 360° yaw and clamped {@code [15, 89]} pitch orbit drag. */
+    void rotateOrbitByScreenDelta(final double deltaX, final double deltaY) {
+        if (!Double.isFinite(deltaX) || !Double.isFinite(deltaY)) {
+            throw new IllegalArgumentException("orbit deltas must be finite");
+        }
+        orbitYawDeg = FreeOrbitCamera.normalizeYawDeg(
+            orbitYawDeg + deltaX * FreeOrbitCamera.DEFAULT_ORBIT_DEGREES_PER_PIXEL
+        );
+        orbitPitchDeg = FreeOrbitCamera.clampPitchDeg(
+            orbitPitchDeg + deltaY * FreeOrbitCamera.DEFAULT_ORBIT_DEGREES_PER_PIXEL
+        );
+        invalidatePickCache();
+    }
+
+    /**
+     * Full Mode free-orbit projection for this camera, or {@code null} unless both 2.5D and
+     * Full 3D mode are enabled and the viewport is usable.
+     */
+    FreeOrbitProjection buildFreeOrbitProjection(final int viewportWidth, final int viewportHeight) {
+        if (!obliqueMode || !full3dMode || viewportWidth <= 0 || viewportHeight <= 0) {
+            return null;
+        }
+        return new FreeOrbitProjection(buildFreeOrbitCamera(viewportWidth, viewportHeight));
+    }
+
+    /**
+     * Nearest Lite 2.5D projection for the current free-orbit camera, used as the CPU render
+     * fallback so the fallback frame stays aligned with the Full 3D view. Falls back to the
+     * regular projection when Full 3D is not active.
+     */
+    MapProjection buildCpuFallbackProjection(final int viewportWidth, final int viewportHeight) {
+        if (obliqueMode && full3dMode && viewportWidth > 0 && viewportHeight > 0) {
+            return buildFreeOrbitCamera(viewportWidth, viewportHeight).toLiteProjection();
+        }
+        return projection(viewportWidth, viewportHeight);
+    }
+
+    private FreeOrbitCamera buildFreeOrbitCamera(final int viewportWidth, final int viewportHeight) {
+        return FreeOrbitCamera.of(
+            centerX, obliqueCenterY, centerZ,
+            orbitYawDeg, orbitPitchDeg,
+            viewportWidth, viewportHeight, scale
+        );
+    }
+
+    /** Nearest cardinal yaw for a continuous yaw in degrees. */
+    private static CardinalYaw nearestCardinalYaw(final double yawDeg) {
+        final double normalized = FreeOrbitCamera.normalizeYawDeg(yawDeg);
+        final int index = (int) Math.floor((normalized + 45.0) / 90.0) & 3;
+        return CardinalYaw.values()[index];
     }
 
     boolean hasCachedPick(final int mouseX, final int mouseY) {
