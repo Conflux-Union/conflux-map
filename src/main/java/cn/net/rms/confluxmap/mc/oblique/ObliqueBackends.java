@@ -1,0 +1,149 @@
+package cn.net.rms.confluxmap.mc.oblique;
+
+import cn.net.rms.confluxmap.ConfluxMapMod;
+import java.util.Objects;
+import java.util.function.Supplier;
+
+/**
+ * Fault-isolated backend router for ConfluxMap Full Mode (M5).
+ *
+ * <p>Non-Full-3D requests delegate directly to the CPU backend, preserving the exact existing
+ * 2D/Lite Mode path and never probing the GPU factory. The first Full-3D request lazily probes
+ * the GPU factory; any {@link Throwable} during probe/init or rendering permanently disables the
+ * GPU for the rest of the session, closes the failed backend quietly, logs once, and transparently
+ * falls back to the CPU backend on the frame's CPU-2.5D projection.
+ */
+public final class ObliqueBackends implements ObliqueRenderBackend {
+    private final ObliqueRenderBackend cpu;
+    private final Supplier<ObliqueRenderBackend> gpuFactory;
+    private ObliqueRenderBackend gpu;
+    private boolean gpuAttempted;
+    private boolean gpuDisabled;
+    private String disabledReason = "";
+    private FrameStats lastStats;
+
+    public ObliqueBackends(final CpuObliqueBackend cpu) {
+        this((ObliqueRenderBackend) Objects.requireNonNull(cpu, "cpu"), ObliqueBackends::createGpuBackend);
+    }
+
+    ObliqueBackends(final CpuObliqueBackend cpu, final Supplier<ObliqueRenderBackend> gpuFactory) {
+        this((ObliqueRenderBackend) Objects.requireNonNull(cpu, "cpu"), gpuFactory);
+    }
+
+    /** Test seam: accepts any CPU-shaped backend so router tests need no GL context. */
+    ObliqueBackends(final ObliqueRenderBackend cpu, final Supplier<ObliqueRenderBackend> gpuFactory) {
+        this.cpu = Objects.requireNonNull(cpu, "cpu");
+        this.gpuFactory = Objects.requireNonNull(gpuFactory, "gpuFactory");
+        this.lastStats = cpu.lastStats();
+    }
+
+    private static ObliqueRenderBackend createGpuBackend() {
+        // TODO(full3d/Wave B): wire Gl33ObliqueBackend.create() (MC<260200) and
+        // NativeGpuObliqueBackend.create() (MC>=260200) once those backends land.
+        return null;
+    }
+
+    @Override
+    public void render(final ObliqueRenderRequest request) {
+        if (!request.full3d()) {
+            cpu.render(request);
+            lastStats = cpu.lastStats();
+            return;
+        }
+        if (!gpuAttempted) {
+            gpuAttempted = true;
+            try {
+                gpu = gpuFactory.get();
+                if (gpu == null || !gpu.isOperational()) {
+                    disableGpu("probe returned unavailable");
+                }
+            } catch (final Throwable error) {
+                disableGpu(describe(error));
+            }
+        }
+        if (!gpuDisabled && gpu != null) {
+            try {
+                gpu.render(request);
+                lastStats = gpu.lastStats();
+                return;
+            } catch (final Throwable error) {
+                // Never crash the game on a GPU/GL/pipeline failure: release and permanently use CPU this session.
+                disableGpu(describe(error));
+            }
+        }
+        cpu.render(request.forCpuFallback());
+        lastStats = cpu.lastStats();
+    }
+
+    private void disableGpu(final String reason) {
+        gpuDisabled = true;
+        disabledReason = reason;
+        if (gpu != null) {
+            try {
+                gpu.close();
+            } catch (final Throwable ignored) {
+            }
+            gpu = null;
+        }
+        try {
+            ConfluxMapMod.LOGGER.warn(
+                "ConfluxMap Full-3D GPU backend disabled ({}); using CPU 2.5D fallback", reason
+            );
+        } catch (final Throwable ignored) {
+        }
+    }
+
+    private static String describe(final Throwable t) {
+        final String message = t.getMessage();
+        return t.getClass().getSimpleName()
+            + (message == null || message.isEmpty() ? "" : ": " + message);
+    }
+
+    /** True once the GPU backend failed probing or rendering and the session is pinned to CPU. */
+    public boolean isGpuDisabled() {
+        return gpuDisabled;
+    }
+
+    /** Human-readable failure reason recorded when the GPU backend was disabled; empty otherwise. */
+    public String disabledReason() {
+        return disabledReason;
+    }
+
+    @Override
+    public String id() {
+        return gpu != null && !gpuDisabled ? gpu.id() : cpu.id();
+    }
+
+    @Override
+    public boolean isOperational() {
+        return true;
+    }
+
+    @Override
+    public FrameStats lastStats() {
+        return lastStats;
+    }
+
+    @Override
+    public void resetPlanners() {
+        cpu.resetPlanners();
+        if (gpu != null) {
+            try {
+                gpu.resetPlanners();
+            } catch (final Throwable error) {
+                disableGpu(describe(error));
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        if (gpu != null) {
+            try {
+                gpu.close();
+            } catch (final Throwable ignored) {
+            }
+            gpu = null;
+        }
+    }
+}
