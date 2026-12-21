@@ -1,0 +1,194 @@
+package cn.net.rms.confluxmap.core.oblique.mesh;
+
+import cn.net.rms.confluxmap.core.model.DimensionId;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Thread-safe bounded LRU cache of {@link ChunkMeshData} buffers keyed by {@link ChunkMeshKey}.
+ *
+ * <p>Enforces a configurable resident heap budget (default 64 MiB) using
+ * {@link ChunkMeshData#estimatedHeapBytes()}, evicting least-recently-used entries. Supports
+ * targeted chunk/region invalidation, stale content-epoch invalidation, and session clear.
+ */
+public final class ChunkMeshCache {
+    public static final long DEFAULT_MAX_BYTES = 64L * 1024L * 1024L;
+
+    private final long maxBytes;
+    private final LinkedHashMap<ChunkMeshKey, ChunkMeshData> entries;
+
+    private long residentBytes;
+    private long evictions;
+    private long hits;
+    private long misses;
+
+    public ChunkMeshCache() {
+        this(DEFAULT_MAX_BYTES);
+    }
+
+    public ChunkMeshCache(final long maxBytes) {
+        if (maxBytes <= 0L) {
+            throw new IllegalArgumentException("maxBytes must be positive: " + maxBytes);
+        }
+        this.maxBytes = maxBytes;
+        this.entries = new LinkedHashMap<>(64, 0.75f, true);
+    }
+
+    public long maxBytes() {
+        return maxBytes;
+    }
+
+    /** Returns the cached mesh and marks it most-recently-used, or {@code null} on a miss. */
+    public synchronized ChunkMeshData get(final ChunkMeshKey key) {
+        Objects.requireNonNull(key, "key");
+        final ChunkMeshData mesh = entries.get(key);
+        if (mesh == null) {
+            misses++;
+        } else {
+            hits++;
+        }
+        return mesh;
+    }
+
+    /**
+     * Stores {@code mesh} under {@code key}, evicting least-recently-used entries until the byte
+     * budget is satisfied. A mesh larger than the whole budget is not retained.
+     *
+     * @return the previous mesh stored under {@code key}, or {@code null}
+     */
+    public synchronized ChunkMeshData put(final ChunkMeshKey key, final ChunkMeshData mesh) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(mesh, "mesh");
+        final ChunkMeshData previous = entries.remove(key);
+        if (previous != null) {
+            residentBytes -= previous.estimatedHeapBytes();
+        }
+        final long meshBytes = mesh.estimatedHeapBytes();
+        if (meshBytes <= maxBytes) {
+            entries.put(key, mesh);
+            residentBytes += meshBytes;
+        } else if (previous != null) {
+            evictions++;
+        }
+        while (residentBytes > maxBytes && !entries.isEmpty()) {
+            final Iterator<Map.Entry<ChunkMeshKey, ChunkMeshData>> it =
+                entries.entrySet().iterator();
+            final Map.Entry<ChunkMeshKey, ChunkMeshData> eldest = it.next();
+            it.remove();
+            residentBytes -= eldest.getValue().estimatedHeapBytes();
+            evictions++;
+        }
+        return previous;
+    }
+
+    /** Removes exactly {@code key}; returns the removed mesh or {@code null}. */
+    public synchronized ChunkMeshData remove(final ChunkMeshKey key) {
+        Objects.requireNonNull(key, "key");
+        final ChunkMeshData removed = entries.remove(key);
+        if (removed != null) {
+            residentBytes -= removed.estimatedHeapBytes();
+        }
+        return removed;
+    }
+
+    /**
+     * Removes every entry for {@code (dimension, chunkX, chunkZ)} across all layers, LODs, and
+     * epochs.
+     *
+     * @return number of entries removed
+     */
+    public synchronized int invalidateChunk(
+        final DimensionId dimension,
+        final int chunkX,
+        final int chunkZ
+    ) {
+        Objects.requireNonNull(dimension, "dimension");
+        return removeWhere(key -> key.dimension().equals(dimension)
+            && key.chunkX() == chunkX
+            && key.chunkZ() == chunkZ);
+    }
+
+    /**
+     * Removes every entry whose chunk coordinates fall inside region
+     * {@code (regionX, regionZ)} (16x16 chunks per region) for {@code dimension}.
+     *
+     * @return number of entries removed
+     */
+    public synchronized int invalidateRegion(
+        final DimensionId dimension,
+        final int regionX,
+        final int regionZ
+    ) {
+        Objects.requireNonNull(dimension, "dimension");
+        return removeWhere(key -> key.dimension().equals(dimension)
+            && Math.floorDiv(key.chunkX(), 16) == regionX
+            && Math.floorDiv(key.chunkZ(), 16) == regionZ);
+    }
+
+    /**
+     * Removes every entry for {@code dimension} whose content epoch differs from
+     * {@code currentEpoch}.
+     *
+     * @return number of entries removed
+     */
+    public synchronized int invalidateStaleEpoch(
+        final DimensionId dimension,
+        final long currentEpoch
+    ) {
+        Objects.requireNonNull(dimension, "dimension");
+        return removeWhere(key -> key.dimension().equals(dimension)
+            && key.contentEpoch() != currentEpoch);
+    }
+
+    /** Removes every entry for {@code dimension}. Returns the number of entries removed. */
+    public synchronized int invalidateDimension(final DimensionId dimension) {
+        Objects.requireNonNull(dimension, "dimension");
+        return removeWhere(key -> key.dimension().equals(dimension));
+    }
+
+    /** Clears all cached meshes and resets session statistics (resident bytes return to 0). */
+    public synchronized void clear() {
+        entries.clear();
+        residentBytes = 0L;
+        evictions = 0L;
+        hits = 0L;
+        misses = 0L;
+    }
+
+    private int removeWhere(final java.util.function.Predicate<ChunkMeshKey> predicate) {
+        int removed = 0;
+        final Iterator<Map.Entry<ChunkMeshKey, ChunkMeshData>> it =
+            entries.entrySet().iterator();
+        while (it.hasNext()) {
+            final Map.Entry<ChunkMeshKey, ChunkMeshData> entry = it.next();
+            if (predicate.test(entry.getKey())) {
+                it.remove();
+                residentBytes -= entry.getValue().estimatedHeapBytes();
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    public synchronized int residentCount() {
+        return entries.size();
+    }
+
+    public synchronized long residentBytes() {
+        return residentBytes;
+    }
+
+    public synchronized long evictions() {
+        return evictions;
+    }
+
+    public synchronized long hits() {
+        return hits;
+    }
+
+    public synchronized long misses() {
+        return misses;
+    }
+}
