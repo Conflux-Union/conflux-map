@@ -28,6 +28,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -240,6 +243,64 @@ class PredictedTileSourceRenderThreadCorrectionTest {
                 store.loadedCoverage(WORLD, DIM, LOD, 0, 0),
                 "a known miss must not allocate a correction tile"
             );
+        }
+    }
+
+    @Test
+    void lookupAndCheapForDoNotBlockBehindAStalledWorkerDiskProbe(@TempDir final Path tempDir)
+        throws Exception {
+        final CountDownLatch probeEntered = new CountDownLatch(1);
+        final CountDownLatch releaseProbe = new CountDownLatch(1);
+        final CorrectionStore store = new CorrectionStore(
+            tempDir,
+            path -> {
+                probeEntered.countDown();
+                try {
+                    releaseProbe.await(10, TimeUnit.SECONDS);
+                } catch (final InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                return Files.isRegularFile(path);
+            },
+            System::nanoTime
+        );
+        store.setNamespace(WORLD);
+        final ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            final Future<CorrectionTile> workerLoad = pool.submit(
+                () -> store.residentOrPersisted(DIM, LOD, 0, 0)
+            );
+            assertTrue(
+                probeEntered.await(2, TimeUnit.SECONDS),
+                "the worker must reach the stalled disk probe"
+            );
+            final TileNode<TileKey> node = new TileNode<>(tileKey(0));
+            try (SourceHarness harness = new SourceHarness(store)) {
+                final Future<CorrectionStore.MemoryLookup> lookup = pool.submit(
+                    () -> store.lookupResident(DIM, LOD, 0, 0)
+                );
+                final CorrectionStore.MemoryLookup memory = lookup.get(2, TimeUnit.SECONDS);
+                assertEquals(
+                    CorrectionStore.MemoryState.UNKNOWN, memory.state(),
+                    "an unresolved key must answer UNKNOWN without waiting on disk I/O"
+                );
+                final Future<Boolean> cheap = pool.submit(
+                    () -> harness.source.cheapFor(node)
+                );
+                assertFalse(
+                    cheap.get(2, TimeUnit.SECONDS),
+                    "cheapFor must answer from memory without waiting on stalled disk I/O"
+                );
+            } finally {
+                releaseProbe.countDown();
+            }
+            assertNull(
+                workerLoad.get(2, TimeUnit.SECONDS),
+                "the released probe resolves the empty directory as a miss"
+            );
+        } finally {
+            releaseProbe.countDown();
+            pool.shutdownNow();
         }
     }
 
