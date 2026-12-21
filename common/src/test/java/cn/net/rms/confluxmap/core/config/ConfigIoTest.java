@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.model.DimensionId;
-import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.predict.StructureIndex;
 import cn.net.rms.confluxmap.core.survey.SurveyReminderSchedule;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
@@ -668,134 +667,79 @@ class ConfigIoTest {
     }
 
     @Test
-    void loadKeepsNewerSchemaFileIntact(@TempDir final Path tmp) throws IOException {
+    void newerSchemaFileWithAChangedFieldTypeLoadsDefaultsAndIsNeverQuarantined(
+        @TempDir final Path tmp
+    ) throws IOException {
+        // A later build turned a known field into an object; a typed parse of that looks corrupt.
         final Path file = tmp.resolve("config.json");
-        final int futureSchema = ConfluxConfig.SCHEMA_VERSION + 1;
-        final String futureJson = "{\"schemaVersion\": " + futureSchema + ", \"futureField\": true}";
+        final String futureJson = "{\"schemaVersion\":999,\"futureField\":true,\"minimapSize\":{}}";
         Files.writeString(file, futureJson, StandardCharsets.UTF_8);
 
         final ConfluxConfig loaded = new ConfigIo(file, LOGGER).load();
 
-        assertEquals(futureSchema, loaded.schemaVersion);
+        assertEquals(ConfluxConfig.DEFAULT_MINIMAP_SIZE, loaded.minimapSize);
         assertEquals(futureJson, Files.readString(file, StandardCharsets.UTF_8));
+        assertFalse(Files.exists(tmp.resolve("config.json.bad")));
     }
 
     @Test
-    void newerSchemaUnknownFieldsAndVersionSurviveLaterSaves(@TempDir final Path tmp) throws IOException {
+    void newerSchemaFileStaysByteForByteThroughEveryKindOfSave(@TempDir final Path tmp)
+        throws IOException
+    {
         final Path file = tmp.resolve("config.json");
         final ConfigIo io = new ConfigIo(file, LOGGER);
-        final int futureSchema = ConfluxConfig.SCHEMA_VERSION + 2;
-        final String futureJson = "{\"schemaVersion\":" + futureSchema
-            + ",\"minimapSize\":100"
-            + ",\"_futureShadowFlag\":true"
-            + ",\"_futureTier\":\"DEEP\""
-            + ",\"_futureBlock\":{\"a\":1,\"nested\":{\"b\":\"c\"}}}";
+        final String futureJson =
+            "{\"schemaVersion\":999,\"futureField\":true,\"minimapSize\":128}";
         Files.writeString(file, futureJson, StandardCharsets.UTF_8);
+        final FileTime stamp = FileTime.fromMillis(1_000_000L);
+        Files.setLastModifiedTime(file, stamp);
 
         final ConfluxConfig loaded = io.load();
-        assertEquals(futureSchema, loaded.schemaVersion);
-        assertEquals(100, loaded.minimapSize);
+        assertEquals(ConfluxConfig.DEFAULT_MINIMAP_SIZE, loaded.minimapSize);
+
+        loaded.minimapSize = 96;
+        io.save(loaded);
+        io.save(loaded.copy());
+        io.save(new ConfluxConfig());
+
         assertEquals(futureJson, Files.readString(file, StandardCharsets.UTF_8));
-
-        loaded.minimapSize = 128;
-        loaded.showCoordinates = false;
-        io.save(loaded);
-
-        final JsonObject saved = JsonParser.parseString(
-            Files.readString(file, StandardCharsets.UTF_8)
-        ).getAsJsonObject();
-        assertEquals(futureSchema, saved.get("schemaVersion").getAsInt());
-        assertEquals(128, saved.get("minimapSize").getAsInt());
-        assertFalse(saved.get("showCoordinates").getAsBoolean());
-        assertTrue(saved.get("_futureShadowFlag").getAsBoolean());
-        assertEquals("DEEP", saved.get("_futureTier").getAsString());
-        final JsonObject futureBlock = saved.getAsJsonObject("_futureBlock");
-        assertEquals(1, futureBlock.get("a").getAsInt());
-        assertEquals("c", futureBlock.getAsJsonObject("nested").get("b").getAsString());
-
-        // A second save from the already-merged instance keeps the same preserved state.
-        loaded.minimapSize = 160;
-        io.save(loaded);
-        final JsonObject savedAgain = JsonParser.parseString(
-            Files.readString(file, StandardCharsets.UTF_8)
-        ).getAsJsonObject();
-        assertEquals(futureSchema, savedAgain.get("schemaVersion").getAsInt());
-        assertEquals(160, savedAgain.get("minimapSize").getAsInt());
-        assertTrue(savedAgain.get("_futureShadowFlag").getAsBoolean());
-        assertEquals(1, savedAgain.getAsJsonObject("_futureBlock").get("a").getAsInt());
+        assertEquals(stamp, Files.getLastModifiedTime(file));
+        assertFalse(Files.exists(tmp.resolve("config.json.bad")));
     }
 
     @Test
-    void newerSchemaSavePreservesUnknownNestedKeysButNeverResurrectsDeletedMapEntries(
-        @TempDir final Path tmp
-    ) throws IOException {
+    void readOnlyLastsOnlyWhileTheNewerSchemaFileIsTheOneOnDisk(@TempDir final Path tmp)
+        throws IOException
+    {
         final Path file = tmp.resolve("config.json");
         final ConfigIo io = new ConfigIo(file, LOGGER);
-        final int futureSchema = ConfluxConfig.SCHEMA_VERSION + 2;
-        final WorldIdentity world = WorldIdentity.multiplayer("play.example.net", "survival");
-        final String futureJson = "{\"schemaVersion\":" + futureSchema
-            + ",\"minimapSize\":100"
-            + ",\"_futureBlock\":{\"a\":1,\"nested\":{\"b\":\"c\"}}"
-            + ",\"predictionManualSeeds\":{\"servers\":{\"play.example.net\":{\"survival\":"
-            + "{\"seedInput\":\"Conflux Map\",\"seed\":474293735,\"worldgenVersion\":\"1.21.1\"}}}}}";
-        Files.writeString(file, futureJson, StandardCharsets.UTF_8);
-
-        final ConfluxConfig loaded = io.load();
-        assertTrue(loaded.predictionManualSeeds.get(world).isPresent());
-        assertTrue(loaded.predictionManualSeeds.clear(world));
-        io.save(loaded);
-
-        final JsonObject saved = JsonParser.parseString(
-            Files.readString(file, StandardCharsets.UTF_8)
-        ).getAsJsonObject();
-        assertEquals(futureSchema, saved.get("schemaVersion").getAsInt());
-        final JsonObject futureBlock = saved.getAsJsonObject("_futureBlock");
-        assertEquals(1, futureBlock.get("a").getAsInt());
-        assertEquals("c", futureBlock.getAsJsonObject("nested").get("b").getAsString());
-        final JsonObject seedRoot = saved.getAsJsonObject("predictionManualSeeds");
-        final JsonObject servers = seedRoot == null ? null : seedRoot.getAsJsonObject("servers");
-        assertTrue(
-            servers == null || servers.isEmpty(),
-            "a deleted dynamic-map entry must not be resurrected from the preserved snapshot"
-        );
-        assertTrue(loaded.predictionManualSeeds.get(world).isEmpty());
-    }
-
-    @Test
-    void clearedNullableKnownFieldIsNotResurrectedFromNewerSchemaSnapshot(
-        @TempDir final Path tmp
-    ) throws IOException {
-        final Path file = tmp.resolve("config.json");
-        final int futureVersion = ConfluxConfig.SCHEMA_VERSION + 1;
         Files.writeString(
-            file,
-            "{\"schemaVersion\":" + futureVersion
-                + ",\"predictionStructureMaxLod\":3"
-                + ",\"futureNested\":{\"arr\":[1,\"two\",true,null]}}",
-            StandardCharsets.UTF_8
+            file, "{\"schemaVersion\":999,\"futureField\":true}", StandardCharsets.UTF_8
         );
+        io.load();
+
+        Files.writeString(
+            file, "{\"schemaVersion\":12,\"minimapSize\":64}", StandardCharsets.UTF_8
+        );
+        final ConfluxConfig reloaded = io.load();
+        assertEquals(64, reloaded.minimapSize);
+        reloaded.minimapSize = 96;
+        io.save(reloaded);
+        assertTrue(Files.readString(file, StandardCharsets.UTF_8).contains("\"minimapSize\": 96"));
+    }
+
+    @Test
+    void quotedFutureSchemaVersionIsReadOnlyToo(@TempDir final Path tmp) throws IOException {
+        // Gson reads a quoted number as an int, so the version gate must too.
+        final Path file = tmp.resolve("config.json");
+        final String futureJson = "{\"schemaVersion\":\"999\",\"minimapSize\":128}";
+        Files.writeString(file, futureJson, StandardCharsets.UTF_8);
 
         final ConfigIo io = new ConfigIo(file, LOGGER);
         final ConfluxConfig loaded = io.load();
-        // Migration clears predictionStructureMaxLod to null.
-        loaded.predictionStructureMaxLod = null;
         io.save(loaded);
 
-        final JsonObject saved = JsonParser.parseString(
-            Files.readString(file, StandardCharsets.UTF_8)
-        ).getAsJsonObject();
-        assertFalse(
-            saved.has("predictionStructureMaxLod"),
-            "cleared nullable known field must not be resurrected from preservedRoot"
-        );
-        assertEquals(futureVersion, saved.get("schemaVersion").getAsInt());
-        assertEquals(
-            "two",
-            saved.getAsJsonObject("futureNested").getAsJsonArray("arr").get(1).getAsString()
-        );
-        assertTrue(
-            saved.getAsJsonObject("futureNested").getAsJsonArray("arr").get(3).isJsonNull()
-        );
+        assertEquals(futureJson, Files.readString(file, StandardCharsets.UTF_8));
     }
 
     @Test
@@ -822,29 +766,30 @@ class ConfigIoTest {
     }
 
     @Test
-    void corruptFileQuarantineClearsPreservedUnknownFields(@TempDir final Path tmp) throws IOException {
+    void corruptFileQuarantineReplacesItWithWritableDefaults(@TempDir final Path tmp)
+        throws IOException
+    {
         final Path file = tmp.resolve("config.json");
         final ConfigIo io = new ConfigIo(file, LOGGER);
         Files.writeString(
             file,
-            "{\"schemaVersion\":" + (ConfluxConfig.SCHEMA_VERSION + 1)
-                + ",\"minimapSize\":100,\"_futureShadowFlag\":true}",
+            "{\"schemaVersion\":" + (ConfluxConfig.SCHEMA_VERSION + 1) + ",\"minimapSize\":100}",
             StandardCharsets.UTF_8
         );
-        assertEquals(100, io.load().minimapSize);
+        io.load();
 
         Files.writeString(file, "{not valid json", StandardCharsets.UTF_8);
         final ConfluxConfig recovered = io.load();
 
         assertTrue(Files.exists(tmp.resolve("config.json.bad")));
-        assertEquals(ConfluxConfig.SCHEMA_VERSION, recovered.schemaVersion);
-        final String rewritten = Files.readString(file, StandardCharsets.UTF_8);
-        assertFalse(rewritten.contains("_futureShadowFlag"));
-
-        io.save(recovered);
-        assertFalse(
-            Files.readString(file, StandardCharsets.UTF_8).contains("_futureShadowFlag")
+        assertTrue(
+            Files.readString(file, StandardCharsets.UTF_8)
+                .contains("\"schemaVersion\": " + ConfluxConfig.SCHEMA_VERSION),
+            "the previous load's read-only state must not block the recovery write"
         );
+        recovered.minimapSize = 96;
+        io.save(recovered);
+        assertTrue(Files.readString(file, StandardCharsets.UTF_8).contains("\"minimapSize\": 96"));
     }
 
     @Test

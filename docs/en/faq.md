@@ -17,6 +17,9 @@ title: FAQ & compatibility
 ??? question "Is MaliLib required?"
     **Optional.** Installing [MaliLib](https://modrinth.com/mod/malilib) enables multi-key combinations and adds Conflux Map to MaliLib's `A+C` settings switcher; without it, vanilla controls are used.
 
+??? question "Why are my settings not saved after switching back to an older mod version?"
+    A config file written by a newer version is opened **read-only**: that session runs on default settings and leaves `config/confluxmap/config.json` untouched, so the older version never discards settings only the newer one knows. Changes made in the settings screen last until you quit but are not written back. Switch back to the version that wrote the file, or delete it to start from defaults, and settings save normally again.
+
 ## Map Autofill & Chest Loot Preview
 
 ??? question "Why isn't predicted terrain showing up on a multiplayer server?"

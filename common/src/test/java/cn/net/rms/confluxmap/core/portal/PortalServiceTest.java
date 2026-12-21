@@ -7,10 +7,14 @@ import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.Test;
@@ -183,6 +187,57 @@ class PortalServiceTest {
     }
 
     @Test
+    void supersededSaveReportsSuccessOnlyOnceTheLatestSnapshotIsOnDisk() throws Exception {
+        final WorldIdentity world = new WorldIdentity("server", "coalesced");
+        final CountDownLatch releaseIo = new CountDownLatch(1);
+        final MapExecutors executors = new MapExecutors();
+        final Path file = tempDir.resolve("server").resolve("coalesced.json");
+        try {
+            final PortalService service = new PortalService(tempDir, executors, LOGGER);
+            service.onSessionChanged(session(1L, world, DimensionId.OVERWORLD));
+            blockIo(executors, releaseIo);
+            final PortalMarker first = new PortalMarker(
+                DimensionId.OVERWORLD, 6, 6, PortalKind.NETHER_PORTAL, 100, 100
+            );
+            final PortalMarker second = new PortalMarker(
+                DimensionId.OVERWORLD, 1, 1, PortalKind.END_PORTAL, 40, 55
+            );
+            service.applyChunkScan(DimensionId.OVERWORLD, 6, 6, List.of(first));
+
+            // Each flush returns the future of the save its own mutation queued.
+            final CompletableFuture<Boolean> superseded = assertTimeoutPreemptively(
+                Duration.ofMillis(200), service::flushAsync
+            );
+            service.applyChunkScan(DimensionId.OVERWORLD, 1, 1, List.of(second));
+            final CompletableFuture<Boolean> latest = assertTimeoutPreemptively(
+                Duration.ofMillis(200), service::flushAsync
+            );
+            assertFalse(superseded.isDone());
+            assertFalse(latest.isDone());
+
+            final AtomicReference<Set<PortalMarker>> onDiskWhenSupersededCompleted =
+                new AtomicReference<>();
+            final CompletableFuture<Boolean> observed = superseded.whenComplete(
+                (ok, error) -> onDiskWhenSupersededCompleted.set(markersOnDisk(file))
+            );
+
+            releaseIo.countDown();
+            assertTrue(observed.get(2L, TimeUnit.SECONDS));
+            assertTrue(latest.get(2L, TimeUnit.SECONDS));
+            assertEquals(
+                Set.of(first, second),
+                onDiskWhenSupersededCompleted.get(),
+                "a superseded save must not report success before the latest snapshot is on disk"
+            );
+            assertEquals(Set.of(first, second), markersOnDisk(file));
+            assertFalse(service.hasUnsavedChanges());
+        } finally {
+            releaseIo.countDown();
+            executors.shutdown(2000L);
+        }
+    }
+
+    @Test
     void flushAsyncReportsWriteFailure() throws Exception {
         final Path blocked = tempDir.resolve("blocked");
         Files.writeString(blocked, "preserve");
@@ -236,6 +291,12 @@ class PortalServiceTest {
         assertTrue(result.markers().isEmpty());
         assertTrue(result.persistenceWritable());
         assertTrue(Files.exists(tempDir.resolve("fractional.json.bad")));
+    }
+
+    /** The Overworld markers currently in the portal file. */
+    private static Set<PortalMarker> markersOnDisk(final Path file) {
+        final Map<DimensionId, List<PortalMarker>> byDimension = PortalIo.load(file, LOGGER);
+        return new HashSet<>(byDimension.getOrDefault(DimensionId.OVERWORLD, List.of()));
     }
 
     private static void blockIo(final MapExecutors executors, final CountDownLatch releaseIo)

@@ -80,6 +80,8 @@ public final class MapAppearanceController {
      * Last values actually applied through this controller, tracked independently from
      * {@code config} so callers that mutate {@code config} before invoking {@code on*Changed()}
      * still trigger a reload, while duplicate calls with the already-applied value are no-ops.
+     * A marker advances only once its apply steps have returned, so an apply that threw part-way
+     * is retried by the next call instead of being swallowed as a duplicate.
      */
     private MapColorStyle appliedMapColorStyle;
     private ConfluxConfig.VoidColumnColor appliedVoidColumnColor;
@@ -211,9 +213,9 @@ public final class MapAppearanceController {
         final MapColorStyle target = style == null ? MapColorStyle.CONFLUX : style;
         config.mapColorStyle = target;
         if (target != appliedMapColorStyle) {
-            appliedMapColorStyle = target;
             predictionTiles.setMapColorStyle(target);
             terrain.reloadMapColorStyle();
+            appliedMapColorStyle = target;
             notifyAll(mapColorStyleListeners);
             ConfluxMapMod.LOGGER.info("Map color style changed to {}", target);
         }
@@ -233,9 +235,9 @@ public final class MapAppearanceController {
             : color;
         config.voidColumnColor = target;
         if (target != appliedVoidColumnColor) {
-            appliedVoidColumnColor = target;
             predictionTiles.setVoidColumnColor(target);
             terrain.reloadVoidColumnColor();
+            appliedVoidColumnColor = target;
             notifyAll(voidColumnColorListeners);
             ConfluxMapMod.LOGGER.info("Void column color changed to {}", target);
         }
@@ -253,10 +255,10 @@ public final class MapAppearanceController {
     public void setNetherCeilingBedrockThickness(final boolean enabled, final boolean save) {
         config.showNetherCeilingBedrockThickness = enabled;
         if (enabled != appliedNetherCeilingBedrockThickness) {
-            appliedNetherCeilingBedrockThickness = enabled;
             terrain.invalidateCompositions();
             renderThreadExecutor.accept(terrain::releaseTextures);
             terrain.recaptureCurrentView();
+            appliedNetherCeilingBedrockThickness = enabled;
             notifyAll(terrainRecaptureListeners);
             ConfluxMapMod.LOGGER.info(
                 "Nether ceiling bedrock thickness shading toggled to {}", enabled

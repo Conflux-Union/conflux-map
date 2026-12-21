@@ -32,7 +32,7 @@ import org.junit.jupiter.api.Test;
  */
 class TileServiceUploadQueueTest {
     /** Comfortably past {@code UploadMailbox.CAPACITY}, whatever the render thread does. */
-    private static final int REGIONS = 160;
+    private static final int REGIONS = 96;
 
     @Test
     void visibleViewportUsesEveryCompositionWorker() {

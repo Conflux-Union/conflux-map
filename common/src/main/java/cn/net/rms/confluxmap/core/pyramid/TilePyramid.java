@@ -183,22 +183,6 @@ public final class TilePyramid<K extends TileCacheKey> {
     }
 
     /**
-     * Clears the {@code uploadQueued} flags for the given keys: the plane dropped their queued
-     * uploads from the shared mailbox, so no surviving node may keep waiting on one. Keys with
-     * no live node are ignored.
-     */
-    public void clearUploadQueued(final Collection<? extends TileCacheKey> keys) {
-        synchronized (this) {
-            for (final TileCacheKey key : keys) {
-                final TileNode<K> node = nodes.get(key);
-                if (node != null) {
-                    node.uploadQueued = false;
-                }
-            }
-        }
-    }
-
-    /**
      * Atomically discards matching queued uploads from {@code bus} and clears the matching nodes'
      * {@code uploadQueued} flags under this pyramid's monitor (preserving the {@code TilePyramid ->
      * UploadMailbox} lock order used by {@link #commit}). Any freed capacity is broadcast to

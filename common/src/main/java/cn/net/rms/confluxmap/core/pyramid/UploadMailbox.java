@@ -30,7 +30,7 @@ import java.util.function.Predicate;
  */
 public final class UploadMailbox {
     /** Maximum queued uploads; a submission over this evicts the oldest pending entry. */
-    public static final int CAPACITY = 128;
+    public static final int CAPACITY = 64;
 
     private final Consumer<TileCacheKey> onEvicted;
     /** Guarded by {@code this}: pending uploads in submission order, merged per key. */
@@ -44,14 +44,6 @@ public final class UploadMailbox {
 
     public UploadMailbox(final Consumer<TileCacheKey> onEvicted) {
         this.onEvicted = onEvicted;
-    }
-
-    /** Drops every queued upload without requeueing any of them: session invalidation. */
-    public void clear() {
-        synchronized (this) {
-            uploads.clear();
-            tiers.clear();
-        }
     }
 
     /** Snapshot of the queued count, for producer-side capacity checks. */

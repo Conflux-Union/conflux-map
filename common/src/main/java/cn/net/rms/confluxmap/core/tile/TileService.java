@@ -41,7 +41,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CancellationException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -223,15 +222,6 @@ public final class TileService implements WorldMutationListener, TilePlane {
     /** Registers the prediction-plane invalidator for newly available real-map coverage. */
     public void bindRealCoverageListener(final Consumer<TileKey> listener) {
         realCoverageListener = listener == null ? ignored -> { } : listener;
-    }
-
-    /**
-     * The shared bounded upload queue every composition producer feeds. The prediction
-     * facade binds this instance into its pyramid and scheduler so commit's enqueue, the
-     * scheduler's back-pressure term, and the render-thread drain all see one queue.
-     */
-    public UploadMailbox uploadQueue() {
-        return uploads;
     }
 
     /** Publishes the server send-distance snapshot used for local source authority. */
@@ -681,22 +671,6 @@ public final class TileService implements WorldMutationListener, TilePlane {
         scheduler.onUploadDrained();
     }
 
-    /**
-     * Render thread: {@code key} has a texture again. Normally {@link #requestTile} already said
-     * so, but an upload composed before an eviction can land after it - and a tile the renderer
-     * holds while this service has forgotten it is exactly the tile that would freeze on screen,
-     * since {@code bind} only re-requests a texture that is missing outright. The body is the
-     * thin {@link TilePyramid#uploadLanded} notification; the method stays because it is part
-     * of the facade's API.
-     */
-    public void retainTile(final TileKey key) {
-        if (owns(key)) {
-            pyramid.uploadLanded(key);
-        } else {
-            uploadBus.notifyTileRetained(key);
-        }
-    }
-
     /** The bus displacement callback: hand the dropped owned key back to this plane's pyramid. */
     private void recomposeEvicted(final TileKey key) {
         final MapWorld world = mapWorlds.current();
@@ -719,11 +693,6 @@ public final class TileService implements WorldMutationListener, TilePlane {
      */
     public void submitUpload(final TileUpdate update) {
         uploads.submit(update);
-    }
-
-    /** Drops queued uploads matching a predicate and clears the matching nodes' upload flags. */
-    public List<TileCacheKey> discardUploads(final Predicate<TileCacheKey> predicate) {
-        return pyramid.discardQueuedUploads(uploadBus, key -> owns(key) && predicate.test(key));
     }
 
     /** Pending uploads waiting for the render thread to drain them. */

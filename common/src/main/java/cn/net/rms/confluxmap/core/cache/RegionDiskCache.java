@@ -91,9 +91,15 @@ public final class RegionDiskCache implements RegionLoadAccess {
     private record FlushResult(boolean written, int diskVersion) {
     }
 
-    private record ScheduleResult(CompletableFuture<Void> completion, boolean queueFull) {
+    /**
+     * Exactly one outcome: an accepted load's completion, a full queue to retry once capacity
+     * frees, or the executor's rejection, handed back to the waiter unchanged.
+     */
+    private record ScheduleResult(
+        CompletableFuture<Void> completion, boolean queueFull, RejectedExecutionException rejection
+    ) {
         static ScheduleResult scheduled(final CompletableFuture<Void> completion) {
-            return new ScheduleResult(completion, false);
+            return new ScheduleResult(completion, false, null);
         }
     }
 
@@ -393,7 +399,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
             return ScheduleResult.scheduled(existing);
         }
         if (pendingRegionLoads.get() >= MAX_PENDING_REGION_LOADS) {
-            return new ScheduleResult(null, true);
+            return new ScheduleResult(null, true, null);
         }
         final CompletableFuture<Void> completion = new CompletableFuture<>();
         final QueuedLoad queuedLoad = new QueuedLoad(slot, completion);
@@ -413,7 +419,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
             pendingRegionLoads.decrementAndGet();
             regionLoadCompletions.remove(slot, completion);
             completion.completeExceptionally(e);
-            return new ScheduleResult(null, false);
+            return new ScheduleResult(null, false, e);
         }
     }
 
@@ -557,6 +563,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
     private void pumpRegionLoadWaiters(final boolean releaseSlot) {
         final List<WaiterBridge> bridges = new ArrayList<>();
         final List<CompletableFuture<Void>> unavailable = new ArrayList<>();
+        RejectedExecutionException rejection = null;
         synchronized (this) {
             if (releaseSlot) {
                 // Release the finished slot atomically with waiter promotion so concurrent
@@ -583,6 +590,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     // Executor is shut down; never leave a waiter hanging forever.
                     iterator.remove();
                     unavailable.add(waiter);
+                    rejection = scheduled.rejection();
                     continue;
                 }
                 iterator.remove();
@@ -590,9 +598,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
             }
         }
         for (final CompletableFuture<Void> waiter : unavailable) {
-            waiter.completeExceptionally(
-                new CancellationException("Region load executor is unavailable")
-            );
+            waiter.completeExceptionally(rejection);
         }
         for (final WaiterBridge bridge : bridges) {
             bridge.load().whenComplete((ignored, error) -> {
@@ -634,9 +640,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
                 return scheduled.completion();
             }
             if (!scheduled.queueFull()) {
-                return CompletableFuture.failedFuture(
-                    new CancellationException("Region load executor unavailable")
-                );
+                return CompletableFuture.failedFuture(scheduled.rejection());
             }
             final CompletableFuture<Void> existing = regionLoadWaiters.get(slot);
             if (existing != null && !existing.isDone()) {

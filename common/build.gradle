@@ -24,7 +24,9 @@ configurations.consumable('qualityElements') {
 dependencies {
     // The core api implementation lives here, so api types are part of common's contract.
     api project(':api')
-    compileOnly 'com.google.code.gson:gson:2.13.2'
+    // Oldest Gson the mod runs on (MC 1.17.1 bundles 2.8.0 and the mod ships none); :common:test
+    // runs on the newer testImplementation, so a missing member only fails inside that client.
+    compileOnly 'com.google.code.gson:gson:2.8.0'
     compileOnlyApi 'org.apache.logging.log4j:log4j-api:2.25.3'
     implementation 'org.nanohttpd:nanohttpd-websocket:2.3.1'
     testImplementation sourceSets.quality.output

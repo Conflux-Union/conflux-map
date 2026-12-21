@@ -155,19 +155,6 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
     }
 
     /**
-     * Compatibility overload for callers still holding the concrete planes: all traffic goes
-     * through the real plane's upload bus, so the prediction argument is deliberately ignored.
-     */
-    public TileTextureManager(
-        final ConfluxConfig config,
-        final TileService tiles,
-        final PredictionTileService ignoredPredictionTiles,
-        final DaylightModel daylightModel
-    ) {
-        this(config, tiles.uploadBus(), daylightModel);
-    }
-
-    /**
      * Render thread: drains a handful of freshly-composed tiles and uploads them to the GPU.
      *
      * <p>Owner entry of the per-frame protocol (see {@link #joinFrame()} and
@@ -358,7 +345,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
         }
     }
 
-    private static boolean coversFullTile(final List<TileUpdate.Rect> rects) {
+    static boolean coversFullTile(final List<TileUpdate.Rect> rects) {
         for (int i = 0; i < rects.size(); i++) {
             final TileUpdate.Rect rect = rects.get(i);
             if (rect.x() == 0 && rect.y() == 0
