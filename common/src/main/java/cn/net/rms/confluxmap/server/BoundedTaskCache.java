@@ -77,7 +77,7 @@ public final class BoundedTaskCache<K, R> {
         return created;
     }
 
-    /** Drops expired entries and completed entries above capacity, oldest access first. */
+    /** Drops every expired entry and completed entries above capacity, oldest access first. */
     public synchronized void evict(final long nowNanos) {
         final Iterator<Map.Entry<K, Task<R>>> iterator = tasks.entrySet().iterator();
         while (iterator.hasNext()) {
@@ -88,9 +88,6 @@ public final class BoundedTaskCache<K, R> {
                 task.future.cancel(false);
                 iterator.remove();
             }
-            if (tasks.size() <= capacity && !expired) {
-                break;
-            }
         }
     }
 
@@ -99,8 +96,20 @@ public final class BoundedTaskCache<K, R> {
         return tasks.remove(key, task);
     }
 
-    public synchronized void replace(final K key, final Task<R> task) {
-        tasks.put(key, task);
+    /**
+     * Replaces the mapping only when it still points at {@code expected}, so a stale poll can
+     * never overwrite a newer task or resurrect a removed entry.
+     */
+    public synchronized boolean replaceIfSame(
+        final K key,
+        final Task<R> expected,
+        final Task<R> replacement
+    ) {
+        if (tasks.get(key) != expected) {
+            return false;
+        }
+        tasks.put(key, replacement);
+        return true;
     }
 
     /** Removes matching entries, handing each removed task to {@code onRemoved}. */

@@ -166,17 +166,49 @@ class RegionPageTaskCacheTest {
     }
 
     @Test
-    void cancelledBuildUsesThePermanentFailurePath() {
+    void cancelledBuildIsDroppedWithoutCachingDegradedResult() {
         final Fixture fixture = new Fixture(4);
         final BoundedTaskCache.Task<PageResult> cancelled = fixture.acquire(
             "page", 1L, CompletableFuture.failedFuture(new CancellationException("cancelled"))
         );
 
-        final PageResult degraded = fixture.poll("page", cancelled, result -> true);
+        assertNull(fixture.poll("page", cancelled, result -> true));
 
-        assertEquals(UNAVAILABLE, degraded.mode());
-        assertEquals(1, fixture.permanentFailures.size());
-        assertTrue(fixture.permanentFailures.get(0) instanceof CancellationException);
+        assertTrue(fixture.permanentFailures.isEmpty(), "cancellation is not a permanent failure");
+        assertFalse(fixture.cache.containsKey("page"), "the cancelled entry is dropped");
+        assertNull(fixture.cache.get("page"), "no degraded result is cached");
+    }
+
+    @Test
+    void stalePollCannotResurrectARemovedEntry() {
+        final Fixture fixture = new Fixture(4);
+        final BoundedTaskCache.Task<PageResult> failed = fixture.acquire(
+            "page", 1L, CompletableFuture.failedFuture(new IllegalStateException("boom"))
+        );
+        fixture.cache.removeMatching(key -> key.equals("page"));
+
+        assertNull(fixture.poll("page", failed, result -> true));
+
+        assertFalse(fixture.cache.containsKey("page"), "a stale poll must not resurrect the entry");
+        assertTrue(fixture.permanentFailures.isEmpty(), "stale poll reports no permanent failure");
+    }
+
+    @Test
+    void stalePollCannotOverwriteANewerTask() {
+        final Fixture fixture = new Fixture(4);
+        final BoundedTaskCache.Task<PageResult> stale = fixture.acquire(
+            "page", 1L, CompletableFuture.failedFuture(new IllegalStateException("boom"))
+        );
+        fixture.cache.removeMatching(key -> key.equals("page"));
+        final CompletableFuture<PageResult> newerFuture = new CompletableFuture<>();
+        final BoundedTaskCache.Task<PageResult> newer =
+            fixture.acquire("page", 2L, newerFuture);
+
+        assertNull(fixture.poll("page", stale, result -> true));
+
+        assertSame(newer, fixture.cache.get("page"), "the newer task stays cached");
+        assertFalse(newerFuture.isDone(), "the newer task is not replaced by a degraded result");
+        assertTrue(fixture.permanentFailures.isEmpty(), "stale poll reports no permanent failure");
     }
 
     @Test
