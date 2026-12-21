@@ -23,24 +23,9 @@ import cn.net.rms.confluxmap.mc.world.ClientChunkLookup;
 import cn.net.rms.confluxmap.mc.world.FullscreenMapLayerPolicy;
 import java.util.Optional;
 import java.util.OptionalInt;
-import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
-//#if MC>=12000
-//$$ import net.minecraft.client.gui.DrawContext;
-//#endif
-//#if MC>=12109
-//$$ import net.minecraft.client.gui.Click;
-//$$ import net.minecraft.client.input.KeyInput;
-//#endif
-import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.widget.ButtonWidget;
-import net.minecraft.client.gui.widget.ClickableWidget;
-import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.render.GameRenderer;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.client.world.ClientWorld;
-import net.minecraft.entity.Entity;
-import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import static cn.net.rms.confluxmap.mc.ui.screen.FullscreenMapScreen.*;

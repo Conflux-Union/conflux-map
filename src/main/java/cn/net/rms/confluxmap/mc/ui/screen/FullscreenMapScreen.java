@@ -127,11 +127,9 @@ import net.minecraft.client.render.GameRenderer;
 //$$ import net.minecraft.client.render.RenderLayer;
 //#endif
 import net.minecraft.client.util.math.MatrixStack;
-import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
-import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 
 /**
@@ -497,10 +495,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         // The view toggle shows the new state.
         rebuildWaypointControls();
-    }
-
-    CardinalYaw obliqueYaw() {
-        return camera.obliqueYaw();
     }
 
     /** The compass's yaw: the flat map is always north-up, whatever the 2.5D view was last turned to. */
