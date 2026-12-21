@@ -538,7 +538,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
         if (pendingRegionLoads.get() >= MAX_PENDING_REGION_LOADS) {
             return new ScheduleResult(null, true, null);
         }
-        final CompletableFuture<Void> completion = new CompletableFuture<>();
+        final CompletableFuture<Void> completion = new LoadCompletion();
         final QueuedLoad queuedLoad = new QueuedLoad(slot, completion);
         regionLoadCompletions.put(slot, completion);
         pendingRegionLoads.incrementAndGet();
@@ -605,9 +605,11 @@ public final class RegionDiskCache implements RegionLoadAccess {
                 for (final QueuedLoad queued : batch) {
                     final RegionSlot slot = queued.slot();
                     final CompletableFuture<Void> completion = queued.completion();
+                    final LoadCompletion loadCompletion =
+                        completion instanceof LoadCompletion lc ? lc : null;
                     Throwable failure = null;
                     try {
-                        if (loadRegion(slot.layer(), slot.regionX(), slot.regionZ())) {
+                        if (loadRegion(slot.layer(), slot.regionX(), slot.regionZ(), loadCompletion)) {
                             merged.computeIfAbsent(slot.layer(), ignored -> new ArrayList<>())
                                 .add(new RegionCoord(slot.regionX(), slot.regionZ()));
                         }
@@ -620,9 +622,9 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     } else {
                         completion.completeExceptionally(failure);
                     }
-                    if (completion.isCancelled()) {
-                        // A caller cancelled a directly-requested handle; drop it so later awaits
-                        // for this region can load afresh.
+                    if (completion.isCancelled() || failure != null) {
+                        // A caller cancelled a directly-requested handle or the load threw an
+                        // unexpected error; drop it so later awaits for this region can retry.
                         regionLoadCompletions.remove(slot, completion);
                     }
                     pumpRegionLoadWaiters(true);
@@ -740,6 +742,10 @@ public final class RegionDiskCache implements RegionLoadAccess {
         for (final WaiterBridge bridge : bridges) {
             bridge.load().whenComplete((ignored, error) -> {
                 if (error == null) {
+                    if (bridge.load() instanceof LoadCompletion load
+                        && bridge.waiter() instanceof LoadCompletion waiter) {
+                        waiter.readFailure = load.readFailure;
+                    }
                     bridge.waiter().complete(null);
                 } else {
                     bridge.waiter().completeExceptionally(error);
@@ -783,7 +789,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
             if (existing != null && !existing.isDone()) {
                 return existing;
             }
-            waiter = new CompletableFuture<>();
+            waiter = new LoadCompletion();
             regionLoadWaiters.put(slot, waiter);
         }
         waiter.whenComplete((ignored, error) -> {
@@ -799,12 +805,33 @@ public final class RegionDiskCache implements RegionLoadAccess {
     }
 
     /**
-     * Whether the latest read attempt for this region failed with an ordinary IO error (as opposed
-     * to the file simply being absent). Callers that must not merge on top of an unverified disk
-     * state, such as the live-dimension terrain import, use this after awaiting a region load.
+     * Strict single-region load wait for callers that must not merge on top of an unverified disk
+     * state (such as live-dimension terrain import). Completes exceptionally with
+     * {@link RegionReadException} if the awaited load generation failed with an IO error, bound
+     * directly to that completion handle so concurrent sweeps cannot erase the failure signal.
      */
-    public boolean regionLoadFailed(final MapLayer.Type layerType, final int regionX, final int regionZ) {
-        return regionLoadFailures.contains(new RegionSlot(layerType, regionX, regionZ));
+    public CompletableFuture<Void> awaitRegionLoadedStrict(
+        final MapLayer.Type layerType, final int regionX, final int regionZ
+    ) {
+        final CompletableFuture<Void> step = awaitRegionLoaded(layerType, regionX, regionZ);
+        if (step.isDone()) {
+            final Throwable error = failureOf(step);
+            if (error != null) {
+                return CompletableFuture.failedFuture(error);
+            }
+            final RegionReadException readFailure = readFailureOf(step);
+            if (readFailure != null) {
+                return CompletableFuture.failedFuture(readFailure);
+            }
+            return CompletableFuture.completedFuture(null);
+        }
+        return step.thenCompose(ignored -> {
+            final RegionReadException readFailure = readFailureOf(step);
+            if (readFailure != null) {
+                return CompletableFuture.failedFuture(readFailure);
+            }
+            return CompletableFuture.completedFuture(null);
+        });
     }
 
     /**
@@ -868,10 +895,10 @@ public final class RegionDiskCache implements RegionLoadAccess {
                         return;
                     }
                     final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
-                    final RegionReadException readFailure = regionReadFailures.get(slot);
+                    final RegionReadException readFailure = readFailureOf(step);
                     if (readFailure != null) {
                         if (attemptAtAwait + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
-                            && discardRecordedReadFailure(slot)) {
+                            && discardRecordedReadFailure(slot, step, readFailure)) {
                             awaitNextRegion(
                                 layerType, baseRegionX, baseRegionZ, regionsPerSide,
                                 nextIndex, attemptAtAwait + 1, result
@@ -893,10 +920,10 @@ public final class RegionDiskCache implements RegionLoadAccess {
                 return;
             }
             final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
-            final RegionReadException readFailure = regionReadFailures.get(slot);
+            final RegionReadException readFailure = readFailureOf(step);
             if (readFailure != null) {
                 if (attempt + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
-                    && discardRecordedReadFailure(slot)) {
+                    && discardRecordedReadFailure(slot, step, readFailure)) {
                     attempt++;
                     continue;
                 }
@@ -911,23 +938,37 @@ public final class RegionDiskCache implements RegionLoadAccess {
 
     /**
      * Clears a failed read slot so a strict snapshot/export wait can retry it immediately instead
-     * of waiting for the next periodic sweep. Returns false when another caller already moved it.
+     * of waiting for the next periodic sweep. Returns true if either this caller cleared the failed
+     * completion or another caller/sweep already moved the slot past that failed completion.
      */
-    private synchronized boolean discardRecordedReadFailure(final RegionSlot slot) {
-        final RegionReadException failure = regionReadFailures.get(slot);
-        if (failure == null) {
-            return false;
+    private synchronized boolean discardRecordedReadFailure(
+        final RegionSlot slot,
+        final CompletableFuture<Void> failedStep,
+        final RegionReadException failure
+    ) {
+        final CompletableFuture<Void> current = regionLoadCompletions.get(slot);
+        if (current != null && !current.isDone()) {
+            // A fresh retry is already in flight; awaiting again will attach to it.
+            return true;
         }
-        final CompletableFuture<Void> completion = regionLoadCompletions.get(slot);
-        if (completion != null && !completion.isDone()) {
-            return false;
+        if (current == failedStep || current == null || readFailureOf(current) != null) {
+            regionReadFailures.remove(slot, failure);
+            regionLoadFailures.remove(slot);
+            if (current != null) {
+                regionLoadCompletions.remove(slot, current);
+            }
+            return true;
         }
-        regionReadFailures.remove(slot, failure);
-        regionLoadFailures.remove(slot);
-        if (completion != null) {
-            regionLoadCompletions.remove(slot, completion);
-        }
+        // Slot already transitioned to a newer completed load; re-awaiting will observe it.
         return true;
+    }
+
+    private static RegionReadException readFailureOf(final CompletableFuture<Void> step) {
+        return step instanceof LoadCompletion lc ? lc.readFailure : null;
+    }
+
+    private static final class LoadCompletion extends CompletableFuture<Void> {
+        volatile RegionReadException readFailure;
     }
 
     private static Throwable failureOf(final CompletableFuture<Void> step) {
@@ -941,7 +982,12 @@ public final class RegionDiskCache implements RegionLoadAccess {
         }
     }
 
-    private boolean loadRegion(final MapLayer.Type layerType, final int regionX, final int regionZ) {
+    private boolean loadRegion(
+        final MapLayer.Type layerType,
+        final int regionX,
+        final int regionZ,
+        final LoadCompletion completion
+    ) {
         final Path file = regionFile(layerType, regionX, regionZ);
         final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
         final RegionFileCodec.ColumnsDecodeResult decoded;
@@ -955,7 +1001,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
             } catch (final NoSuchFileException e) {
                 return false;
             } catch (final IOException e) {
-                recordReadFailure(layerType, regionX, regionZ, file, e);
+                recordReadFailure(layerType, regionX, regionZ, file, e, completion);
                 return false;
             }
             try (InputStream raw = openRegionInput.open(file);
@@ -977,7 +1023,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
                 // The file exists (or an IO error occurred while opening it) and the read failed.
                 // Leave the file in place for retry; interactive paths keep degrading to empty,
                 // while strict snapshot/export waits surface this failure and never panic-blank.
-                recordReadFailure(layerType, regionX, regionZ, file, e);
+                recordReadFailure(layerType, regionX, regionZ, file, e, completion);
                 return false;
             }
         }
@@ -1049,11 +1095,15 @@ public final class RegionDiskCache implements RegionLoadAccess {
         final int regionX,
         final int regionZ,
         final Path file,
-        final IOException cause
+        final IOException cause,
+        final LoadCompletion completion
     ) {
         final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
         final RegionReadException failure =
             new RegionReadException(file, layerType, regionX, regionZ, cause);
+        if (completion != null) {
+            completion.readFailure = failure;
+        }
         regionLoadFailures.add(slot);
         regionReadFailures.put(slot, failure);
         logger.warn(

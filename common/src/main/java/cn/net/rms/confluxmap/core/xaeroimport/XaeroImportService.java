@@ -380,7 +380,7 @@ public final class XaeroImportService {
         for (int dx = 0; dx < 2; dx++) {
             for (int dz = 0; dz < 2; dz++) {
                 final CompletableFuture<Void> load =
-                    disk.awaitRegionLoaded(plan.layer().type(), baseX + dx, baseZ + dz);
+                    disk.awaitRegionLoadedStrict(plan.layer().type(), baseX + dx, baseZ + dz);
                 loads.add(new PrefetchedRegion(baseX + dx, baseZ + dz, load));
             }
         }
@@ -421,12 +421,6 @@ public final class XaeroImportService {
                             + " before importing " + plan.dimension(), cause
                     );
                 }
-            }
-            if (prefetch.disk().regionLoadFailed(plan.layer().type(), region.regionX(), region.regionZ())) {
-                throw new IOException(
-                    "could not pre-read cache region r." + region.regionX() + "." + region.regionZ()
-                        + " before importing " + plan.dimension()
-                );
             }
         }
         return true;
