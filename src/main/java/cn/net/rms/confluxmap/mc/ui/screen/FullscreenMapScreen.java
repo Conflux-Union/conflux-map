@@ -170,6 +170,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private static final int CONTROL_ICON_SIZE = 16;
     static final int CONTROL_GAP = 3;
     /**
+     * Clear map between the compass and the buttons on its right: as wide as the gap the scale label
+     * leaves above the compass. The label's Chinese glyphs hang one pixel below its digits.
+     */
+    static final int COMPASS_GAP = 11;
+    /**
      * Share of the tool-group flight timeline that each button waits behind the previous
      * one; the slices compress per-button flights by the same factor, so the group still
      * finishes together.
@@ -220,6 +225,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private static final Identifier TIMING_ICON = Ids.of("confluxmap", "textures/gui/chunk_timings.png");
     private static final Identifier MAP_CHUNK_GRID_ICON = Ids.of(
         "confluxmap", "textures/gui/map_chunk_grid.png"
+    );
+    private static final Identifier OBLIQUE_VIEW_ICON = Ids.of(
+        "confluxmap", "textures/gui/map_oblique.png"
     );
     private static final Identifier MAP_SETTINGS_ICON = Ids.of(
         "confluxmap", "textures/gui/map_settings.png"
@@ -348,7 +356,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private final ObliqueTileService obliqueTiles;
     private final ObliqueShadowTexturePool obliqueShadowPool;
     private final CpuObliqueBackend obliqueBackend = new CpuObliqueBackend();
-    private final ObliqueMapControls obliqueControls;
+    /** The compass, placed by {@link #rebuildWaypointControls}; null while a timeline owns the toolbar. */
+    private MapCompassLayout compass;
+    /**
+     * Where the compass is drawn this frame: laid out for the way the map is turned now, and shifted
+     * left while expanded tool buttons pass over its place.
+     */
+    private MapCompassLayout compassFrame;
     private MapTimeline timeline;
     private boolean openingChildScreen;
     private boolean mapViewReleased;
@@ -439,9 +453,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         this.infoLabels = new MapInfoLabels(this);
         this.obliqueTiles = app.obliqueTileService();
         this.obliqueShadowPool = app.obliqueShadowTexturePool();
-        this.obliqueControls = new ObliqueMapControls(
-            config, app.appearance(), obliqueTiles, obliqueBackend, new ObliqueHost()
-        );
 
         final DimensionId dimension = gameBridge.session().dimension();
         final Optional<PlayerView> player = gameBridge.viewpoint();
@@ -458,44 +469,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         camera.setObliqueCenterY(
             player.isPresent() ? player.get().y() : MapCameraState.DEFAULT_OBLIQUE_CENTER_Y
         );
-    }
-
-    /** Narrow seam between the 2.5D controls and this screen's camera state. */
-    private final class ObliqueHost implements ObliqueMapControls.ObliqueControlsHost {
-        @Override
-        public boolean isObliqueMode() {
-            return FullscreenMapScreen.this.isObliqueMode();
-        }
-
-        @Override
-        public void setObliqueMode(final boolean enabled) {
-            FullscreenMapScreen.this.setObliqueMode(enabled);
-        }
-
-        @Override
-        public CardinalYaw obliqueYaw() {
-            return camera.obliqueYaw();
-        }
-
-        @Override
-        public void rotateObliqueYaw(final boolean clockwise) {
-            FullscreenMapScreen.this.rotateObliqueYaw(clockwise);
-        }
-
-        @Override
-        public void setObliqueYaw(final CardinalYaw yaw) {
-            FullscreenMapScreen.this.setObliqueYaw(yaw);
-        }
-
-        @Override
-        public int viewportHeight() {
-            return height;
-        }
-
-        @Override
-        public int margin() {
-            return MARGIN;
-        }
     }
 
     /** True when the fullscreen map is currently rendering and interacting in 2.5D. */
@@ -519,16 +492,20 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             predictionTiles.clearViewport();
             ConfluxMapClient.get().mapSyncClient().clearViewport();
             obliqueBackend.resetPlanners();
-        } else {
-            obliqueControls.closePopover();
-            if (obliqueTiles != null) {
-                obliqueTiles.clearViewport();
-            }
+        } else if (obliqueTiles != null) {
+            obliqueTiles.clearViewport();
         }
+        // The view toggle shows the new state.
+        rebuildWaypointControls();
     }
 
     CardinalYaw obliqueYaw() {
         return camera.obliqueYaw();
+    }
+
+    /** The compass's yaw: the flat map is always north-up, whatever the 2.5D view was last turned to. */
+    private CardinalYaw compassYaw() {
+        return isObliqueMode() ? camera.obliqueYaw() : CardinalYaw.NORTH;
     }
 
     void rotateObliqueYaw(final boolean clockwise) {
@@ -692,6 +669,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         structureSearchButton = null;
         annotations.clearControls();
         displayModeButton = null;
+        compass = null;
+        compassFrame = null;
         mapExportButton = null;
         clientWorldButton = null;
         selectors.clearButtons();
@@ -717,7 +696,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final int top = MARGIN + this.textRenderer.fontHeight + 5;
         int y = top;
         final int step = CONTROL_SIZE + CONTROL_GAP;
-        addCoordinateJumpButton(x, top);
+        compass = compassBeside(width, width, top, compassYaw(), MapCompass.letterWidth(font()));
+        compassFrame = compass;
+        addCoordinateJumpButton(x, y);
         y += step;
         final int groupTop = y;
         viewGroupButton = addToolGroupButton(
@@ -922,6 +903,24 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             applyExpansionFlight();
         }
         applyRetiringFlight();
+        compassFrame = compassClearOfTools();
+    }
+
+    /** The compass resting beside the first toolbar button, or left of whichever expanded tool button reaches furthest. */
+    private MapCompassLayout compassClearOfTools() {
+        if (compass == null) {
+            return null;
+        }
+        int leftmost = width;
+        for (final FullscreenMapToolPanel.FlyingButton flying : expansionButtons) {
+            leftmost = Math.min(leftmost, Widgets.x(flying.button()));
+        }
+        if (toolPanel.retiring() != null) {
+            for (final FullscreenMapToolPanel.FlyingButton flying : toolPanel.retiring().buttons()) {
+                leftmost = Math.min(leftmost, Widgets.x(flying.button()));
+            }
+        }
+        return compassBeside(width, leftmost, compass.y(), compassYaw(), MapCompass.letterWidth(font()));
     }
 
     /** Dismisses a fly-back that just landed; its buttons sit on their group button, at alpha 0. */
@@ -1041,6 +1040,22 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         return width - MARGIN - CONTROL_SIZE * 2 - CONTROL_GAP;
     }
 
+    /**
+     * The compass turned to {@code yaw}, in the row that starts at {@code top}. Nothing it draws comes
+     * within {@link #COMPASS_GAP} of the first toolbar button, nor of an expanded tool button
+     * ({@code leftmostToolButton}, {@code width} when none is) that opens further left.
+     */
+    static MapCompassLayout compassBeside(
+        final int width,
+        final int leftmostToolButton,
+        final int top,
+        final CardinalYaw yaw,
+        final int letterWidth
+    ) {
+        final int toolbar = Math.min(width - MARGIN - CONTROL_SIZE, leftmostToolButton);
+        return new MapCompassLayout(yaw, letterWidth, 0, top).clearOf(toolbar, COMPASS_GAP);
+    }
+
     private void rebuildViewControls(final int top) {
         final int x = secondaryControlsX();
         for (final FullscreenDisplayMode mode : FullscreenDisplayMode.values()) {
@@ -1060,6 +1075,15 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 displayModeButton = button;
             }
         }
+
+        final boolean oblique = isObliqueMode();
+        final MapIconButton obliqueViewButton = addViewToggle(
+            x, top, OBLIQUE_VIEW_ICON, "confluxmap.map.oblique.view", oblique,
+            oblique ? "confluxmap.map.oblique.view.on" : "confluxmap.map.oblique.view.off",
+            () -> setObliqueMode(!oblique)
+        );
+        // A browsed world is always drawn flat, so the toggle could not take effect there.
+        obliqueViewButton.active = !mapBrowser.browsing();
 
         final boolean loadedRangeVisible = config.fullscreenLoadedRangeVisible;
         addViewToggle(x, top, MAP_LOADED_RANGE_ICON, "confluxmap.map.loaded_range", loadedRangeVisible,
@@ -1082,7 +1106,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         refreshDisplayModeButton();
     }
 
-    private void addViewToggle(
+    private MapIconButton addViewToggle(
         final int x, final int top, final Identifier icon, final String key,
         final boolean selected, final String tooltipKey, final Runnable toggle
     ) {
@@ -1092,6 +1116,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         trackExpansionButton(button);
         button.setSelected(selected);
         setHoverTooltip(button, tooltipKey);
+        return button;
     }
 
     private void rebuildWaypointGroupControls(final int top) {
@@ -1297,7 +1322,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final FullscreenDisplayMode current = displayMode();
         if (mode == FullscreenDisplayMode.CHUNK_LOAD_STATE) timingOverlay.close();
         if (mode == FullscreenDisplayMode.BIOME) {
-            obliqueControls.closePopover();
             if (obliqueTiles != null) {
                 obliqueTiles.clearViewport();
             }
@@ -1632,10 +1656,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             ConfluxMapClient.get().reloadPredictionTiles();
             return true;
         }
-        if (keyCode == Keys.ESCAPE && obliqueControls.isPopoverOpen()) {
-            obliqueControls.closePopover();
-            return true;
-        }
         if (keyCode == Keys.ESCAPE && selectors.dropdownOpen()) {
             selectors.closeDropdown();
             return true;
@@ -1868,14 +1888,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             mapPointerPress = false;
             return true;
         }
-        if (button == MouseButtons.LEFT
-            && timeline == null
-            && !mapBrowser.browsing()
-            && !exportControls.selecting()
-            && obliqueControls.handleClick(mouseX, mouseY)) {
-            mapPointerPress = false;
-            return true;
-        }
         if (isOverMapControls(mouseX, mouseY)) {
             mapPointerPress = false;
             return true;
@@ -2105,10 +2117,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final boolean waypointControls = mouseX >= left && mouseX <= width - MARGIN
             && mouseY >= top && mouseY <= waypointControlsBottom;
         if (coordinateJumpButton != null && coordinateJumpButton.isMouseOver(mouseX, mouseY)) return true;
-        if (timeline == null && !mapBrowser.browsing() && !exportControls.selecting()
-            && obliqueControls.contains(mouseX, mouseY)) {
-            return true;
-        }
         return waypointControls
             || annotationToolbarBounds != null && annotationToolbarBounds.contains(mouseX, mouseY)
             || annotationColorMenuBounds != null && annotationColorMenuBounds.contains(mouseX, mouseY);
@@ -2160,10 +2168,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             regionSelection = null;
         }
         if (selectors.wheelScrolled(mouseX, mouseY, amount)) {
-            return true;
-        }
-        if (timeline == null && !mapBrowser.browsing() && !exportControls.selecting()
-            && obliqueControls.contains(mouseX, mouseY)) {
             return true;
         }
         if (locationMenu.isOpen()) {
@@ -2342,13 +2346,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         infoLabels.drawPredictionLabel(draw);
         infoLabels.drawServerSyncLabel(draw);
         if (loadStateOverlay.showLevels(frame, config, chunkLoadStates)) {
-            final int bottomReserve = frame.embeddedSplitPass() || mapBrowser.browsing()
-                || exportControls.selecting()
-                ? 0
-                : obliqueControls.dockReservedHeight();
-            loadStateOverlay.drawChunkLoadStateLegend(
-                draw, frame, config, chunkLoadStates, font(), bottomReserve
-            );
+            loadStateOverlay.drawChunkLoadStateLegend(draw, frame, config, chunkLoadStates, font());
         } else if (timingOverlay.enabled()) {
             timingOverlay.drawBanner(draw, frame);
         }
@@ -2356,10 +2354,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         infoLabels.drawCursorCoords(draw, mouseX, mouseY, frame);
         infoLabels.drawUpdateBadge(draw, frame);
         if (!frame.embeddedSplitPass() && !mapBrowser.browsing() && !exportControls.selecting()) {
-            obliqueControls.draw(
-                draw, font(), frame.viewportWidth(), frame.displayMode(),
-                timingOverlay.enabled() || frame.loadStateMode(), mouseX, mouseY
-            );
+            infoLabels.drawObliqueTickLockNotice(draw, frame, timingOverlay.enabled() || frame.loadStateMode());
+        }
+        if (!frame.embeddedSplitPass() && !exportControls.selecting() && compassFrame != null) {
+            MapCompass.draw(compassFrame, this.client, draw, font());
         }
         locationMenu.drawLocationMenu(draw);
     }
@@ -2588,9 +2586,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         final Text annotationTooltip = annotations.hoveredAnnotationTooltip();
         final Text locationActionTooltip = locationMenu.hoveredLocationActionTooltip();
-        final Text obliqueTooltip = !exportControls.selecting()
-            ? obliqueControls.hoverTooltip(mouseX, mouseY)
-            : null;
         final Text tooltip;
         if (displayModeButton != null && Widgets.isHoveredOrFocused(displayModeButton)) {
             tooltip = displayModeTooltip();
@@ -2626,8 +2621,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             );
         } else if (annotationTooltip != null) {
             tooltip = annotationTooltip;
-        } else if (obliqueTooltip != null) {
-            tooltip = obliqueTooltip;
         } else if (hoveredStructure != null) {
             final Text baseTip = Texts.translatable(
                 hoveredStructure.state() == StructureIndex.State.VERIFIED
@@ -2921,6 +2914,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         return camera;
     }
 
+    CpuObliqueBackend.FrameStats obliqueFrameStats() {
+        return obliqueBackend.lastStats();
+    }
+
     double centerX() {
         return camera.centerX();
     }
@@ -3093,7 +3090,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (obliqueTiles != null) {
             obliqueTiles.clearViewport();
         }
-        obliqueControls.closePopover();
         ConfluxMapClient.get().mapSyncClient().clearViewport();
         timeline = new MapTimeline(this);
         rebuildWaypointControls();
@@ -4069,8 +4065,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final float right,
         final float bottom
     ) {
-        if (timeline == null && !mapBrowser.browsing() && !exportControls.selecting()
-            && obliqueControls.intersects(left, top, right, bottom)) {
+        if (!exportControls.selecting() && compassFrame != null
+            && intersects(left, top, right, bottom,
+                compassFrame.left(), compassFrame.top(), compassFrame.right(), compassFrame.bottom())) {
             return true;
         }
         final var dropdown = selectors.targetDropdown();

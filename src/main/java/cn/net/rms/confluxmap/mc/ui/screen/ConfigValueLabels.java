@@ -4,6 +4,7 @@ import cn.net.rms.confluxmap.compat.Keys;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.nativepredict.GpuBackend;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
@@ -162,6 +163,10 @@ final class ConfigValueLabels {
         return style == MapColorStyle.XAERO
             ? "confluxmap.value.map_color_style.xaero"
             : "confluxmap.value.map_color_style.conflux";
+    }
+
+    static String map25dQualityKey(final ChunkShell.QualityTier tier) {
+        return "confluxmap.value.map_25d_quality." + tier.name().toLowerCase(java.util.Locale.ROOT);
     }
 
     static String mapQualityKey(final ConfluxConfig.MapQuality quality) {

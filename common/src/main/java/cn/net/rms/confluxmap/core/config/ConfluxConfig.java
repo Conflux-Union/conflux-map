@@ -526,7 +526,11 @@ public final class ConfluxConfig {
     public boolean obliqueAutoDaylight = true;
     /** 2.5D Lite Mode manual daylight hour (0..22 even step) when {@link #obliqueAutoDaylight} is off. */
     public int obliqueManualHour = 14;
-    /** 2.5D Lite Mode terrain modification diff overlay comparing explored surface vs raw cubiomes baseline. */
+    /**
+     * 2.5D Lite Mode terrain modification diff overlay comparing explored surface vs raw cubiomes baseline.
+     * Development aid with no settings row; inert while {@link #obliqueShowPrediction} is off, which
+     * supplies its baseline.
+     */
     public boolean obliqueTerrainDiff;
 
     public ConfluxConfig copy() {
