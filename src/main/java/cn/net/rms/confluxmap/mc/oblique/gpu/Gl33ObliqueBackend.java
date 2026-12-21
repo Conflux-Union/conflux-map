@@ -87,6 +87,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private int program;
     private int shadowLoc = -1;
     private int frameUbo;
+    private int shadowFrameUbo;
     private int drawUbo;
     private int shadowFbo;
     private int shadowDepthTex;
@@ -114,6 +115,9 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     );
     private final GlStateSnapshot glState = new GlStateSnapshot();
     private final ByteBuffer frameBytes = BufferUtils
+        .createByteBuffer(ObliqueUniforms.FRAME_UBO_BYTES)
+        .order(ByteOrder.LITTLE_ENDIAN);
+    private final ByteBuffer shadowFrameBytes = BufferUtils
         .createByteBuffer(ObliqueUniforms.FRAME_UBO_BYTES)
         .order(ByteOrder.LITTLE_ENDIAN);
     private final ByteBuffer drawBytes = BufferUtils
@@ -147,7 +151,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     @Override
     public boolean isOperational() {
         return !closed && !pendingClose
-            && program != 0 && frameUbo != 0 && drawUbo != 0
+            && program != 0 && frameUbo != 0 && shadowFrameUbo != 0 && drawUbo != 0
             && shadowFbo != 0 && shadowDepthTex != 0 && dummyDepthTex != 0
             && sceneFbo != 0;
     }
@@ -319,6 +323,25 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             false,
             shadowSize,
             shadowsEnabled
+        );
+        // Shadow pass: the vertex shader always projects with uViewProj, so feed the light
+        // matrix there and disable shadow sampling for this pass.
+        ObliqueUniforms.packFrame(
+            shadowFrameBytes,
+            lightViewProj,
+            lightViewProj,
+            sun,
+            SHADOW_BIAS,
+            FOG_DENSITY,
+            fogStart,
+            fogEnd,
+            (float) camera.centerX(),
+            (float) camera.centerY(),
+            (float) camera.centerZ(),
+            (float) Math.toRadians(camera.pitchDeg()),
+            false,
+            shadowSize,
+            false
         );
 
         // Create/recreate the vanilla target outside the raw bracket so GlStateManager-managed
@@ -498,6 +521,14 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             throw new IllegalStateException("glGenBuffers failed for frame UBO");
         }
         GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, frameUbo);
+        GL15.glBufferData(
+            GL31.GL_UNIFORM_BUFFER, ObliqueUniforms.FRAME_UBO_BYTES, GL15.GL_DYNAMIC_DRAW
+        );
+        shadowFrameUbo = GL15.glGenBuffers();
+        if (shadowFrameUbo == 0) {
+            throw new IllegalStateException("glGenBuffers failed for shadow frame UBO");
+        }
+        GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, shadowFrameUbo);
         GL15.glBufferData(
             GL31.GL_UNIFORM_BUFFER, ObliqueUniforms.FRAME_UBO_BYTES, GL15.GL_DYNAMIC_DRAW
         );
@@ -810,9 +841,6 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         final boolean shadowPassActive,
         final int backgroundColorArgb
     ) {
-        GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, frameUbo);
-        GL15.glBufferSubData(GL31.GL_UNIFORM_BUFFER, 0L, frameBytes);
-        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, frameUbo);
         GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 1, drawUbo);
         GL20.glUseProgram(program);
         if (shadowLoc >= 0) {
@@ -820,8 +848,14 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         }
 
         if (shadowPassActive) {
+            GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, shadowFrameUbo);
+            GL15.glBufferSubData(GL31.GL_UNIFORM_BUFFER, 0L, shadowFrameBytes);
+            GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, shadowFrameUbo);
             drawShadowPass(drawList);
         }
+        GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, frameUbo);
+        GL15.glBufferSubData(GL31.GL_UNIFORM_BUFFER, 0L, frameBytes);
+        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, frameUbo);
         drawScenePass(drawList, shadowPassActive, backgroundColorArgb);
     }
 
@@ -1204,6 +1238,10 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             if (frameUbo != 0) {
                 GL15.glDeleteBuffers(frameUbo);
                 frameUbo = 0;
+            }
+            if (shadowFrameUbo != 0) {
+                GL15.glDeleteBuffers(shadowFrameUbo);
+                shadowFrameUbo = 0;
             }
             if (drawUbo != 0) {
                 GL15.glDeleteBuffers(drawUbo);
