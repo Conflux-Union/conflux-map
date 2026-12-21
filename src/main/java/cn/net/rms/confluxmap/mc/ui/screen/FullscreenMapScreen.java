@@ -365,7 +365,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private final ObliqueTileService obliqueTiles;
     private final ObliqueShadowTexturePool obliqueShadowPool;
     private final ObliqueBackends obliqueBackend = new ObliqueBackends(new CpuObliqueBackend());
-    private final ChunkMeshCache obliqueMeshCache = new ChunkMeshCache();
+    private final ChunkMeshCache obliqueMeshCache = new ChunkMeshCache(192L * 1024L * 1024L);
     private ObliqueM2MeshFeed obliqueMeshFeed;
     private WorldIdentity obliqueMeshWorld;
     private DimensionId obliqueMeshDimension;
@@ -656,7 +656,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return null;
         }
         obliqueMeshFeed = new ObliqueM2MeshFeed(
-            view, obliqueMeshCache, ObliqueM2MeshFeed.DEFAULT_MAX_BUILDS_PER_FRAME
+            view, obliqueMeshCache, 32
         );
         obliqueMeshWorld = session.world();
         obliqueMeshDimension = session.dimension();

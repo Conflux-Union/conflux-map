@@ -5,6 +5,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Thread-safe bounded LRU cache of {@link ChunkMeshData} buffers keyed by {@link ChunkMeshKey}.
@@ -59,6 +60,19 @@ public final class ChunkMeshCache {
      * @return the previous mesh stored under {@code key}, or {@code null}
      */
     public synchronized ChunkMeshData put(final ChunkMeshKey key, final ChunkMeshData mesh) {
+        return putRetaining(key, mesh, null);
+    }
+
+    /**
+     * Like {@link #put(ChunkMeshKey, ChunkMeshData)}, but skips evicting any key present in
+     * {@code pinned} so currently visible chunks in the same frame cannot thrash each other out
+     * of the LRU and cause periodic flicker.
+     */
+    public synchronized ChunkMeshData putRetaining(
+        final ChunkMeshKey key,
+        final ChunkMeshData mesh,
+        final Set<ChunkMeshKey> pinned
+    ) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(mesh, "mesh");
         final ChunkMeshData previous = entries.remove(key);
@@ -72,13 +86,20 @@ public final class ChunkMeshCache {
         } else if (previous != null) {
             evictions++;
         }
-        while (residentBytes > maxBytes && !entries.isEmpty()) {
+        if (residentBytes > maxBytes && !entries.isEmpty()) {
             final Iterator<Map.Entry<ChunkMeshKey, ChunkMeshData>> it =
                 entries.entrySet().iterator();
-            final Map.Entry<ChunkMeshKey, ChunkMeshData> eldest = it.next();
-            it.remove();
-            residentBytes -= eldest.getValue().estimatedHeapBytes();
-            evictions++;
+            while (residentBytes > maxBytes && it.hasNext()) {
+                final Map.Entry<ChunkMeshKey, ChunkMeshData> candidate = it.next();
+                final ChunkMeshKey candidateKey = candidate.getKey();
+                if (candidateKey.equals(key)
+                    || (pinned != null && pinned.contains(candidateKey))) {
+                    continue;
+                }
+                it.remove();
+                residentBytes -= candidate.getValue().estimatedHeapBytes();
+                evictions++;
+            }
         }
         return previous;
     }

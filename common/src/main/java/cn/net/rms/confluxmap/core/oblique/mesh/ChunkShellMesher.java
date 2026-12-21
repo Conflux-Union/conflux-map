@@ -32,6 +32,8 @@ public final class ChunkShellMesher {
     private static final int K1_BORDER = 1;
     private static final int K1_GRID = 16 + K1_BORDER * 2; // 18 (chunk plus +/-1 block border)
     private static final float K1_SKIRT_DEPTH = 8.0f;
+    private static final int PREDICTED_TRUNK_TOP_ARGB = 0xFF7A5D3A;
+    private static final int PREDICTED_TRUNK_SIDE_ARGB = 0xFF6B5132;
     private static final float EPS = 1e-4f;
 
     private static final ThreadLocal<Scratch> THREAD_SCRATCH =
@@ -199,6 +201,8 @@ public final class ChunkShellMesher {
                         lx, lz, wx, wz, col.surfaceY(), col.floorY(),
                         col.topArgb(), col.sideArgb(), col.blockLight()
                     );
+                } else if (col.floorY() < col.surfaceY() && col.surfaceY() - col.floorY() >= 2) {
+                    s.emitK1PredictedTreeColumn(lx, lz, wx, wz, col);
                 } else {
                     s.emitK1SolidColumn(
                         lx, lz, wx, wz, col.surfaceY(),
@@ -903,6 +907,111 @@ public final class ChunkShellMesher {
         }
 
         // ---- K=1 fallback emission -----------------------------------------------------
+
+        void emitK1PredictedTreeColumn(
+            final int lx,
+            final int lz,
+            final int wx,
+            final int wz,
+            final CompositeColumnView.K1Column col
+        ) {
+            final int groundY = col.floorY();
+            final int canopyTopY = col.surfaceY();
+            final int treeHeight = canopyTopY - groundY;
+            final int groundArgb = col.floorArgb();
+            // 1. Underlying terrain ground column so air/trunks are visible under canopies.
+            emitK1SolidColumn(
+                lx, lz, wx, wz, groundY,
+                groundArgb, CompositeColumnView.darkenSide(groundArgb), 0
+            );
+
+            // 2. Floating leafy canopy crown (top 2-3 blocks of the stylized tree).
+            final int canopyThickness = treeHeight >= 5 ? 3 : 2;
+            final int canopyBottomY = Math.max(groundY + 2, canopyTopY - canopyThickness + 1);
+            final float x0 = wx;
+            final float x1 = wx + 1.0f;
+            final float z0 = wz;
+            final float z1 = wz + 1.0f;
+            final float y0 = Math.min(canopyBottomY, canopyTopY);
+            final float y1 = canopyTopY + 1.0f;
+            final int topArgb = col.topArgb();
+            final int sideArgb = col.sideArgb();
+            final int light = col.blockLight();
+            emitFace(MeshVertexFormat.FACE_POS_Y, x0, y0, z0, x1, y1, z1, topArgb, sideArgb, light, 0);
+            emitFace(MeshVertexFormat.FACE_NEG_Y, x0, y0, z0, x1, y1, z1, sideArgb, sideArgb, light, 0);
+            for (int d = 0; d < 4; d++) {
+                final int dx;
+                final int dz;
+                final int faceDir;
+                switch (d) {
+                    case 0: dx = 1; dz = 0; faceDir = MeshVertexFormat.FACE_POS_X; break;
+                    case 1: dx = -1; dz = 0; faceDir = MeshVertexFormat.FACE_NEG_X; break;
+                    case 2: dx = 0; dz = 1; faceDir = MeshVertexFormat.FACE_POS_Z; break;
+                    default: dx = 0; dz = -1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
+                }
+                final CompositeColumnView.K1Column nb = k1GridCell(lx + dx, lz + dz);
+                if (nb != null && nb.valid() && !nb.voidColumn() && !nb.water()
+                    && nb.floorY() < nb.surfaceY() && nb.surfaceY() - nb.floorY() >= 2) {
+                    final int nbHeight = nb.surfaceY() - nb.floorY();
+                    final int nbThickness = nbHeight >= 5 ? 3 : 2;
+                    final float nbY0 = Math.min(
+                        Math.max(nb.floorY() + 2, nb.surfaceY() - nbThickness + 1), nb.surfaceY()
+                    );
+                    final float nbY1 = nb.surfaceY() + 1.0f;
+                    if (nbY0 <= y0 && nbY1 >= y1) {
+                        continue;
+                    }
+                }
+                emitFace(faceDir, x0, y0, z0, x1, y1, z1, topArgb, sideArgb, light, 0);
+            }
+
+            // 3. Visible 1x1 wooden trunk beneath canopy centers / sparse grid anchors.
+            if (y0 > groundY + 1.0f && isPredictedTrunkColumn(lx, lz, wx, wz, canopyTopY)) {
+                final float trunkY0 = groundY + 1.0f;
+                final float trunkY1 = y0;
+                emitFace(MeshVertexFormat.FACE_POS_X, x0, trunkY0, z0, x1, trunkY1, z1,
+                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0);
+                emitFace(MeshVertexFormat.FACE_NEG_X, x0, trunkY0, z0, x1, trunkY1, z1,
+                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0);
+                emitFace(MeshVertexFormat.FACE_POS_Z, x0, trunkY0, z0, x1, trunkY1, z1,
+                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0);
+                emitFace(MeshVertexFormat.FACE_NEG_Z, x0, trunkY0, z0, x1, trunkY1, z1,
+                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0);
+            }
+        }
+
+        private boolean isPredictedTrunkColumn(
+            final int lx,
+            final int lz,
+            final int wx,
+            final int wz,
+            final int canopyTopY
+        ) {
+            boolean allNeighborsFoliage = true;
+            boolean strictPeak = true;
+            for (int d = 0; d < 4; d++) {
+                final int dx = d == 0 ? 1 : (d == 1 ? -1 : 0);
+                final int dz = d == 2 ? 1 : (d == 3 ? -1 : 0);
+                final CompositeColumnView.K1Column nb = k1GridCell(lx + dx, lz + dz);
+                if (nb == null || !nb.valid() || nb.voidColumn() || nb.water()
+                    || nb.floorY() >= nb.surfaceY() || nb.surfaceY() - nb.floorY() < 2) {
+                    allNeighborsFoliage = false;
+                    continue;
+                }
+                if (nb.surfaceY() > canopyTopY) {
+                    return false;
+                }
+                if (nb.surfaceY() == canopyTopY) {
+                    strictPeak = false;
+                }
+            }
+            if (strictPeak) {
+                return true;
+            }
+            return allNeighborsFoliage
+                && Math.floorMod(wx, 3) == 1
+                && Math.floorMod(wz, 3) == 1;
+        }
 
         void emitK1SolidColumn(
             final int lx,

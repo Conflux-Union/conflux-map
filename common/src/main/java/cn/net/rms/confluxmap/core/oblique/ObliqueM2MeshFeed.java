@@ -70,6 +70,10 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     private final Map<ChunkMeshKey, Long> meshRevisions = new HashMap<>();
     /** Bounded access-order LRU of keys whose built mesh was empty (not put in the cache). */
     private final LinkedHashMap<ChunkMeshKey, Boolean> knownEmpty;
+    /** Keys meshed at LOD 0 via K=1 fallback before lazy shell hydration completed. */
+    private final Set<ChunkMeshKey> k1FallbackKeys = new HashSet<>();
+    /** Keys emitted during the current {@link #collectVisible} call, pinned against mid-frame eviction. */
+    private final Set<ChunkMeshKey> emittedThisFrame = new HashSet<>();
     /** Reusable scratch array for {@link ObliqueColumnSource#chunkYBounds}. */
     private final int[] chunkBoundsScratch = new int[2];
     /** Reusable per-frame deduplicated set of visited region coordinates. */
@@ -195,6 +199,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
 
         buildsThisFrame = 0;
         visitedRegions.clear();
+        emittedThisFrame.clear();
 
         final FreeOrbitProjection.VisibleBounds bounds = projection.visibleWorldBounds(minY, maxY);
         int minChunkX = Math.floorDiv(bounds.minBlockX(), 16);
@@ -205,6 +210,11 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             return;
         }
 
+        final double camX = projection.camera().centerX();
+        final double camZ = projection.camera().centerZ();
+        final int rawCenterChunkX = Math.floorDiv(clampToInt(camX), 16);
+        final int rawCenterChunkZ = Math.floorDiv(clampToInt(camZ), 16);
+
         // Safety cap: keep the enumerated chunk window centered on the camera and bounded in
         // cell count so extreme zoom-out never loops over millions of chunk cells.
         final long width = (long) maxChunkX - minChunkX + 1L;
@@ -213,82 +223,222 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             final double scale = Math.sqrt(MAX_VISIBLE_CHUNKS / ((double) width * (double) height));
             final int capW = Math.max(1, (int) Math.floor(width * scale));
             final int capH = Math.max(1, (int) Math.floor(height * scale));
-            final double camX = projection.camera().centerX();
-            final double camZ = projection.camera().centerZ();
-            final int centerChunkX = Math.floorDiv(clampToInt(camX), 16);
-            final int centerChunkZ = Math.floorDiv(clampToInt(camZ), 16);
-            final int[] xRange = centeredWindow(minChunkX, maxChunkX, centerChunkX, capW);
-            final int[] zRange = centeredWindow(minChunkZ, maxChunkZ, centerChunkZ, capH);
+            final int[] xRange = centeredWindow(minChunkX, maxChunkX, rawCenterChunkX, capW);
+            final int[] zRange = centeredWindow(minChunkZ, maxChunkZ, rawCenterChunkZ, capH);
             minChunkX = xRange[0];
             maxChunkX = xRange[1];
             minChunkZ = zRange[0];
             maxChunkZ = zRange[1];
         }
 
+        // Visit visible chunks in center-out Chebyshev rings so chunks under the camera center
+        // always build and appear first rather than spending the per-frame budget on far corners.
+        final int centerChunkX = Math.max(minChunkX, Math.min(maxChunkX, rawCenterChunkX));
+        final int centerChunkZ = Math.max(minChunkZ, Math.min(maxChunkZ, rawCenterChunkZ));
+        final int maxRadius = Math.max(
+            Math.max(centerChunkX - minChunkX, maxChunkX - centerChunkX),
+            Math.max(centerChunkZ - minChunkZ, maxChunkZ - centerChunkZ)
+        );
         final boolean detailLod = effectiveLod <= 1;
-        for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; chunkZ++) {
-            for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
-                final int regionX = Math.floorDiv(chunkX, 16);
-                final int regionZ = Math.floorDiv(chunkZ, 16);
-                if (visitedRegions.add(packRegion(regionX, regionZ))) {
-                    if (detailLod) {
-                        view.onRegionVisitedForDetail(regionX, regionZ);
-                    } else {
-                        view.onRegionVisitedForCoarse(regionX, regionZ);
-                    }
-                }
 
-                final ChunkMeshKey key = new ChunkMeshKey(
-                    dimension, layerType, effectiveLod, chunkX, chunkZ, contentEpoch
-                );
-
-                // Cache hit: emit immediately regardless of the per-frame build budget.
-                final ChunkMeshData cached = cache.get(key);
-                if (cached != null) {
-                    totalCacheHits++;
-                    if (!cached.isEmpty()) {
-                        sink.accept(new MeshEntry(
-                            key, cached,
-                            cached.originX(), cached.originY(), cached.originZ(),
-                            revisionFor(key)
-                        ));
-                    }
-                    continue;
+        visitChunk(
+            dimension, layerType, effectiveLod, detailLod,
+            centerChunkX, centerChunkZ, contentEpoch, sink
+        );
+        for (int r = 1; r <= maxRadius; r++) {
+            final int zTop = centerChunkZ - r;
+            final int zBot = centerChunkZ + r;
+            final int xStart = Math.max(minChunkX, centerChunkX - r);
+            final int xEnd = Math.min(maxChunkX, centerChunkX + r);
+            if (zTop >= minChunkZ && zTop <= maxChunkZ) {
+                for (int cx = xStart; cx <= xEnd; cx++) {
+                    visitChunk(dimension, layerType, effectiveLod, detailLod, cx, zTop, contentEpoch, sink);
                 }
-
-                if (knownEmpty.containsKey(key)) {
-                    continue;
+            }
+            if (zBot >= minChunkZ && zBot <= maxChunkZ) {
+                for (int cx = xStart; cx <= xEnd; cx++) {
+                    visitChunk(dimension, layerType, effectiveLod, detailLod, cx, zBot, contentEpoch, sink);
                 }
-                if (buildsThisFrame >= maxBuildsPerFrame) {
-                    continue;
+            }
+            final int xLeft = centerChunkX - r;
+            final int xRight = centerChunkX + r;
+            final int zStart = Math.max(minChunkZ, zTop + 1);
+            final int zEnd = Math.min(maxChunkZ, zBot - 1);
+            if (xLeft >= minChunkX && xLeft <= maxChunkX) {
+                for (int cz = zStart; cz <= zEnd; cz++) {
+                    visitChunk(dimension, layerType, effectiveLod, detailLod, xLeft, cz, contentEpoch, sink);
                 }
-                // Only spend budget on chunks that actually hold explored/predicted data; absent
-                // chunks are skipped for free and remain buildable once data arrives.
-                if (!view.chunkYBounds(chunkX, chunkZ, chunkBoundsScratch)) {
-                    continue;
+            }
+            if (xRight >= minChunkX && xRight <= maxChunkX) {
+                for (int cz = zStart; cz <= zEnd; cz++) {
+                    visitChunk(dimension, layerType, effectiveLod, detailLod, xRight, cz, contentEpoch, sink);
                 }
-
-                buildsThisFrame++;
-                totalBuilds++;
-                final ChunkMeshData built = ChunkShellMesher.meshChunk(
-                    view, chunkX, chunkZ, effectiveLod
-                );
-                if (built == null || built.isEmpty()) {
-                    // Remember the empty result so it is not re-meshed every frame.
-                    knownEmpty.put(key, Boolean.TRUE);
-                    continue;
-                }
-                final long revision = nextMeshRevision.incrementAndGet();
-                cache.put(key, built);
-                populatedKeys.add(key);
-                meshRevisions.put(key, revision);
-                sink.accept(new MeshEntry(
-                    key, built,
-                    built.originX(), built.originY(), built.originZ(),
-                    revision
-                ));
             }
         }
+    }
+
+    private void visitChunk(
+        final DimensionId dimension,
+        final MapLayer.Type layerType,
+        final int effectiveLod,
+        final boolean detailLod,
+        final int chunkX,
+        final int chunkZ,
+        final long contentEpoch,
+        final Consumer<MeshEntry> sink
+    ) {
+        final int regionX = Math.floorDiv(chunkX, 16);
+        final int regionZ = Math.floorDiv(chunkZ, 16);
+        if (visitedRegions.add(packRegion(regionX, regionZ))) {
+            if (detailLod) {
+                view.onRegionVisitedForDetail(regionX, regionZ);
+            } else {
+                view.onRegionVisitedForCoarse(regionX, regionZ);
+            }
+        }
+
+        final ChunkMeshKey key = new ChunkMeshKey(
+            dimension, layerType, effectiveLod, chunkX, chunkZ, contentEpoch
+        );
+
+        // Cache hit: emit immediately regardless of the per-frame build budget, unless an earlier
+        // LOD 0 K=1 fallback can now be upgraded to a newly hydrated ChunkShell.
+        final ChunkMeshData cached = cache.get(key);
+        if (cached != null) {
+            if (effectiveLod == 0
+                && k1FallbackKeys.contains(key)
+                && buildsThisFrame < maxBuildsPerFrame
+                && view.getShell(chunkX, chunkZ) != null) {
+                buildsThisFrame++;
+                totalBuilds++;
+                final ChunkMeshData upgraded = ChunkShellMesher.meshChunk(
+                    view, chunkX, chunkZ, effectiveLod
+                );
+                k1FallbackKeys.remove(key);
+                if (upgraded != null && !upgraded.isEmpty()) {
+                    final long revision = nextMeshRevision.incrementAndGet();
+                    emittedThisFrame.add(key);
+                    cache.putRetaining(key, upgraded, emittedThisFrame);
+                    populatedKeys.add(key);
+                    meshRevisions.put(key, revision);
+                    sink.accept(new MeshEntry(
+                        key, upgraded,
+                        upgraded.originX(), upgraded.originY(), upgraded.originZ(),
+                        revision
+                    ));
+                    return;
+                }
+            }
+            totalCacheHits++;
+            emittedThisFrame.add(key);
+            if (!cached.isEmpty()) {
+                sink.accept(new MeshEntry(
+                    key, cached,
+                    cached.originX(), cached.originY(), cached.originZ(),
+                    revisionFor(key)
+                ));
+            }
+            return;
+        }
+
+        if (knownEmpty.containsKey(key)) {
+            return;
+        }
+        if (buildsThisFrame >= maxBuildsPerFrame) {
+            emitCachedFallbackLod(dimension, layerType, effectiveLod, chunkX, chunkZ, contentEpoch, sink);
+            return;
+        }
+        // Only spend budget on chunks that actually hold explored/predicted data; absent
+        // chunks are skipped for free and remain buildable once data arrives.
+        if (!view.chunkYBounds(chunkX, chunkZ, chunkBoundsScratch)) {
+            return;
+        }
+
+        buildsThisFrame++;
+        totalBuilds++;
+        final boolean hadShellBeforeMesh = effectiveLod == 0 && view.getShell(chunkX, chunkZ) != null;
+        final ChunkMeshData built = ChunkShellMesher.meshChunk(
+            view, chunkX, chunkZ, effectiveLod
+        );
+        if (built == null || built.isEmpty()) {
+            // Remember the empty result so it is not re-meshed every frame.
+            knownEmpty.put(key, Boolean.TRUE);
+            k1FallbackKeys.remove(key);
+            return;
+        }
+        if (effectiveLod == 0 && !hadShellBeforeMesh) {
+            k1FallbackKeys.add(key);
+        } else {
+            k1FallbackKeys.remove(key);
+        }
+        final long revision = nextMeshRevision.incrementAndGet();
+        emittedThisFrame.add(key);
+        cache.putRetaining(key, built, emittedThisFrame);
+        populatedKeys.add(key);
+        meshRevisions.put(key, revision);
+        sink.accept(new MeshEntry(
+            key, built,
+            built.originX(), built.originY(), built.originZ(),
+            revision
+        ));
+    }
+
+    /**
+     * When the target LOD is not yet cached and this frame's build budget is full, emits the
+     * nearest already-cached LOD for the same chunk so zooming across LOD thresholds never blanks
+     * out the map while the target LOD streams in.
+     */
+    private void emitCachedFallbackLod(
+        final DimensionId dimension,
+        final MapLayer.Type layerType,
+        final int targetLod,
+        final int chunkX,
+        final int chunkZ,
+        final long contentEpoch,
+        final Consumer<MeshEntry> sink
+    ) {
+        final int maxDelta = ChunkShellMesher.MAX_LOD - ChunkShellMesher.MIN_LOD;
+        for (int delta = 1; delta <= maxDelta; delta++) {
+            final int coarser = targetLod + delta;
+            if (coarser <= ChunkShellMesher.MAX_LOD) {
+                if (tryEmitCachedLod(dimension, layerType, coarser, chunkX, chunkZ, contentEpoch, sink)) {
+                    return;
+                }
+            }
+            final int finer = targetLod - delta;
+            if (finer >= ChunkShellMesher.MIN_LOD) {
+                if (tryEmitCachedLod(dimension, layerType, finer, chunkX, chunkZ, contentEpoch, sink)) {
+                    return;
+                }
+            }
+        }
+    }
+
+    private boolean tryEmitCachedLod(
+        final DimensionId dimension,
+        final MapLayer.Type layerType,
+        final int lod,
+        final int chunkX,
+        final int chunkZ,
+        final long contentEpoch,
+        final Consumer<MeshEntry> sink
+    ) {
+        final ChunkMeshKey fallbackKey = new ChunkMeshKey(
+            dimension, layerType, lod, chunkX, chunkZ, contentEpoch
+        );
+        final ChunkMeshData fallback = cache.get(fallbackKey);
+        if (fallback == null) {
+            return false;
+        }
+        emittedThisFrame.add(fallbackKey);
+        if (!fallback.isEmpty()) {
+            sink.accept(new MeshEntry(
+                fallbackKey, fallback,
+                fallback.originX(), fallback.originY(), fallback.originZ(),
+                revisionFor(fallbackKey)
+            ));
+        }
+        return true;
     }
 
     /** Revision for a cached mesh, assigning a fresh monotonic value to externally cached keys. */
@@ -346,6 +496,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         knownEmpty.keySet().removeIf(
             k -> matchesRegion(k, dimension, layerType, regionX, regionZ)
         );
+        k1FallbackKeys.removeIf(
+            k -> matchesRegion(k, dimension, layerType, regionX, regionZ)
+        );
     }
 
     @Override
@@ -353,6 +506,8 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         populatedKeys.clear();
         meshRevisions.clear();
         knownEmpty.clear();
+        k1FallbackKeys.clear();
+        emittedThisFrame.clear();
         cache.clear();
         buildsThisFrame = 0;
         totalBuilds = 0L;

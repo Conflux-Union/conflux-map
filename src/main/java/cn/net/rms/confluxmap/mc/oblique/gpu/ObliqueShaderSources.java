@@ -21,13 +21,13 @@ public final class ObliqueShaderSources {
     private ObliqueShaderSources() {
     }
 
-    /** Vertex shader for {@code Gl33ObliqueBackend}. */
+    /** Vertex shader for {@code Gl33ObliqueBackend} (GLSL 1.50 core for OpenGL 3.2+ compatibility). */
     public static final String GL_VERTEX = lines(
-        "#version 330 core",
+        "#version 150 core",
         "",
-        "layout(location = 0) in vec3 Position;",
-        "layout(location = 1) in uint Packed;",
-        "layout(location = 2) in vec4 Color;",
+        "in vec3 Position;",
+        "in uint Packed;",
+        "in vec4 Color;",
         "",
         "layout(std140) uniform ObliqueFrame {",
         "    mat4 uViewProj;",
@@ -105,9 +105,9 @@ public final class ObliqueShaderSources {
         "}"
     );
 
-    /** Fragment shader for {@code Gl33ObliqueBackend}. */
+    /** Fragment shader for {@code Gl33ObliqueBackend} (GLSL 1.50 core for OpenGL 3.2+ compatibility). */
     public static final String GL_FRAGMENT = lines(
-        "#version 330 core",
+        "#version 150 core",
         "",
         "layout(std140) uniform ObliqueFrame {",
         "    mat4 uViewProj;",
@@ -136,7 +136,7 @@ public final class ObliqueShaderSources {
         "in float vAo;",
         "in float vBlockLight;",
         "",
-        "layout(location = 0) out vec4 fragColor;",
+        "out vec4 fragColor;",
         "",
         "float sampleShadowPCF(vec3 coord, float bias) {",
         "    float texel = max(uClipParams.y, 1e-6);",

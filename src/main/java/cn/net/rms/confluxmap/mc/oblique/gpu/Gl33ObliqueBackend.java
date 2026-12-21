@@ -76,7 +76,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private static final int SHADOW_SIZE = 2048;
     private static final int FALLBACK_SHADOW_SIZE = 1024;
     private static final int MIN_TEXTURE_SIZE = 1024;
-    private static final long DEFAULT_GPU_MESH_BUDGET_BYTES = 64L * 1024L * 1024L;
+    private static final long DEFAULT_GPU_MESH_BUDGET_BYTES = 192L * 1024L * 1024L;
     private static final int MIN_TERRAIN_Y = -64;
     private static final int MAX_TERRAIN_Y = 320;
     private static final float SHADOW_BIAS = 0.002f;
@@ -233,15 +233,9 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             : activePreset.shadowSlot();
         final boolean shadowsEnabled = config == null || config.obliqueShowShadows;
         final boolean shadowPassActive = shadowsEnabled && sun.shadowStrength() > 0.001f;
-        final int lod = Math.max(
-            ChunkShellMesher.MIN_LOD,
-            Math.min(
-                ChunkShellMesher.MAX_LOD,
-                CpuObliqueBackend.selectObliqueLod(
-                    freeOrbit.camera().blocksPerPixel(),
-                    config != null ? config.mapQuality : null
-                )
-            )
+        final int lod = selectGpuObliqueLod(
+            freeOrbit.camera().blocksPerPixel(),
+            config != null ? config.mapQuality : null
         );
 
         // Collect the visible chunk meshes on the CPU before opening the raw GL bracket.
@@ -404,8 +398,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             throw new IllegalStateException("Gl33ObliqueBackend must be initialized on the render thread");
         }
         final String version = GL11.glGetString(GL11.GL_VERSION);
-        if (!supportsGl33(version)) {
-            throw new IllegalStateException("OpenGL 3.3+ required, found: " + version);
+        if (!supportsGl32(version)) {
+            throw new IllegalStateException("OpenGL 3.2+ required, found: " + version);
         }
         final int maxTex = GL11.glGetInteger(GL11.GL_MAX_TEXTURE_SIZE);
         if (maxTex < MIN_TEXTURE_SIZE) {
@@ -429,7 +423,24 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         }
     }
 
-    private static boolean supportsGl33(final String version) {
+    /**
+     * Selects mesh LOD {@code 0..4} for GPU Full-3D rendering. Keeps LOD 0 (real ChunkShells and
+     * predicted 3D tree trunks) active across normal interactive map zoom up to ~0.90 blocks/px.
+     */
+    private static int selectGpuObliqueLod(
+        final double blocksPerPixel,
+        final ConfluxConfig.MapQuality quality
+    ) {
+        final double slope = quality == null ? 1.0 : quality.slope();
+        final double scaled = blocksPerPixel * slope;
+        if (scaled <= 0.90) return 0;
+        if (scaled <= 1.80) return 1;
+        if (scaled <= 3.60) return 2;
+        if (scaled <= 7.20) return 3;
+        return ChunkShellMesher.MAX_LOD;
+    }
+
+    private static boolean supportsGl32(final String version) {
         if (version == null) {
             return false;
         }
@@ -440,7 +451,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         try {
             final int major = Integer.parseInt(parts[0]);
             final int minor = Integer.parseInt(parts[1]);
-            return major > 3 || (major == 3 && minor >= 3);
+            return major > 3 || (major == 3 && minor >= 2);
         } catch (final NumberFormatException ignored) {
             return false;
         }
@@ -465,6 +476,12 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             }
             GL20.glAttachShader(linked, vertex);
             GL20.glAttachShader(linked, fragment);
+            // Bind attribute and fragment-output locations explicitly so GLSL 150 core works on
+            // strict OpenGL 3.2 Core contexts (Intel Windows, macOS, Mesa) without GL 3.3 layout().
+            GL20.glBindAttribLocation(linked, 0, "Position");
+            GL20.glBindAttribLocation(linked, 1, "Packed");
+            GL20.glBindAttribLocation(linked, 2, "Color");
+            GL30.glBindFragDataLocation(linked, 0, "fragColor");
             GL20.glLinkProgram(linked);
             final int[] status = new int[1];
             GL20.glGetProgramiv(linked, GL20.GL_LINK_STATUS, status);

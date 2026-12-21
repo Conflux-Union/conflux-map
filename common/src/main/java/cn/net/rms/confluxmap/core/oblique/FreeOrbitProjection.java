@@ -229,54 +229,56 @@ public final class FreeOrbitProjection {
 
         final BoundsAccumulator acc = new BoundsAccumulator();
 
-        // Family A: screen-rect corners at both depth extremes.
-        // Family B: screen-rect vertical edges at depth extremes clipped to y = loY / hiY.
-        // Family C: screen-rect corners at y = loY / hiY (depth solved and clamped to the depth
-        //           window so grazing pitch never projects ground intersections to infinity).
-        // The union covers every vertex of the visible (screen x depth x height) prism.
+        // Intersect the orthographic frustum [-hw, hw] x [-hh, hh] x [-depthExtent, depthExtent]
+        // with the horizontal terrain slab y in [loY, hiY]. Because right.y == 0, y depends only
+        // on (vy, d): y(vy, d) = cy + up.y * vy + forward.y * d. We collect only the vertices of
+        // the 2D convex polygon in (vy, d) that actually lie inside both the frustum and the slab,
+        // avoiding false inclusion of near/far depth planes miles above or below the terrain.
+        final double eps = 1e-6;
         final double[] signs = { -1.0, 1.0 };
-        for (final double sx : signs) {
-            for (final double sy : signs) {
-                for (final double sd : signs) {
-                    final double d = sd * depthExtent;
-                    // A: corner at a depth extreme.
-                    acc.add(
-                        cx + right.x() * (sx * hw) + up.x() * (sy * hh) + forward.x() * d,
-                        cz + right.z() * (sx * hw) + up.z() * (sy * hh) + forward.z() * d
-                    );
-                    // C: corner at y = hiY / loY (depth solved, clamped to the depth window).
-                    final double dHigh = clampDepth(
-                        (hiY - cy - up.y() * (sy * hh)) / forward.y(), depthExtent
-                    );
-                    acc.add(
-                        cx + right.x() * (sx * hw) + up.x() * (sy * hh) + forward.x() * dHigh,
-                        cz + right.z() * (sx * hw) + up.z() * (sy * hh) + forward.z() * dHigh
-                    );
-                    final double dLow = clampDepth(
-                        (loY - cy - up.y() * (sy * hh)) / forward.y(), depthExtent
-                    );
-                    acc.add(
-                        cx + right.x() * (sx * hw) + up.x() * (sy * hh) + forward.x() * dLow,
-                        cz + right.z() * (sx * hw) + up.z() * (sy * hh) + forward.z() * dLow
-                    );
+        final double[] targetYs = { loY, hiY };
+
+        // 1. Frustum (vy, d) corners that fall inside the terrain slab [loY, hiY].
+        for (final double sy : signs) {
+            final double vy = sy * hh;
+            for (final double sd : signs) {
+                final double d = sd * depthExtent;
+                final double y = cy + up.y() * vy + forward.y() * d;
+                if (y >= loY - eps && y <= hiY + eps) {
+                    addScreenSliceXZ(acc, cx, cz, right, up, forward, hw, vy, d);
                 }
-                // B: vertical screen edge at depth extremes clipped to y = loY / hiY.
-                for (final double sd : signs) {
-                    final double d = sd * depthExtent;
-                    final double vyHigh = clampScreenVertical(
-                        (hiY - cy - forward.y() * d) / up.y(), hh
-                    );
-                    acc.add(
-                        cx + right.x() * (sx * hw) + up.x() * vyHigh + forward.x() * d,
-                        cz + right.z() * (sx * hw) + up.z() * vyHigh + forward.z() * d
-                    );
-                    final double vyLow = clampScreenVertical(
-                        (loY - cy - forward.y() * d) / up.y(), hh
-                    );
-                    acc.add(
-                        cx + right.x() * (sx * hw) + up.x() * vyLow + forward.x() * d,
-                        cz + right.z() * (sx * hw) + up.z() * vyLow + forward.z() * d
-                    );
+            }
+        }
+
+        // 2. Intersections of screen top/bottom edges (vy = +/-hh) with y = loY / hiY inside depth.
+        for (final double sy : signs) {
+            final double vy = sy * hh;
+            for (final double ty : targetYs) {
+                final double d = (ty - cy - up.y() * vy) / forward.y();
+                if (d >= -depthExtent - eps && d <= depthExtent + eps) {
+                    addScreenSliceXZ(acc, cx, cz, right, up, forward, hw, vy, clampDepth(d, depthExtent));
+                }
+            }
+        }
+
+        // 3. Intersections of near/far depth planes (d = +/-depthExtent) with y = loY / hiY inside vy.
+        for (final double sd : signs) {
+            final double d = sd * depthExtent;
+            for (final double ty : targetYs) {
+                final double vy = (ty - cy - forward.y() * d) / up.y();
+                if (vy >= -hh - eps && vy <= hh + eps) {
+                    addScreenSliceXZ(acc, cx, cz, right, up, forward, hw, clampScreenVertical(vy, hh), d);
+                }
+            }
+        }
+
+        // Fallback if the terrain slab lies completely outside the frustum depth window.
+        if (acc.minX > acc.maxX || acc.minZ > acc.maxZ) {
+            for (final double sy : signs) {
+                final double vy = sy * hh;
+                for (final double ty : targetYs) {
+                    final double d = clampDepth((ty - cy - up.y() * vy) / forward.y(), depthExtent);
+                    addScreenSliceXZ(acc, cx, cz, right, up, forward, hw, vy, d);
                 }
             }
         }
@@ -314,6 +316,23 @@ public final class FreeOrbitProjection {
             return depthExtent;
         }
         return depth;
+    }
+
+    private static void addScreenSliceXZ(
+        final BoundsAccumulator acc,
+        final double cx,
+        final double cz,
+        final FreeOrbitCamera.Vec3 right,
+        final FreeOrbitCamera.Vec3 up,
+        final FreeOrbitCamera.Vec3 forward,
+        final double hw,
+        final double vy,
+        final double d
+    ) {
+        final double baseX = cx + up.x() * vy + forward.x() * d;
+        final double baseZ = cz + up.z() * vy + forward.z() * d;
+        acc.add(baseX - right.x() * hw, baseZ - right.z() * hw);
+        acc.add(baseX + right.x() * hw, baseZ + right.z() * hw);
     }
 
     private static double clampScreenVertical(final double vy, final double halfHeightBlocks) {

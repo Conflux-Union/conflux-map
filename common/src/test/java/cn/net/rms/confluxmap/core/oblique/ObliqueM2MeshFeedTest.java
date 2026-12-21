@@ -513,9 +513,9 @@ class ObliqueM2MeshFeedTest {
         delegate.putChunkShell(0, 0, patchShell(62));   // region (0, 0)
         final TrackingView view = new TrackingView(delegate);
         final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, new ChunkMeshCache(), 0);
-        // High pitch + wide-enough viewport crosses regions (-1,-1) and (0,0) with few chunks.
+        // High pitch + wide-enough viewport genuinely straddles regions (-1,-1) and (0,0).
         final FreeOrbitProjection projection = new FreeOrbitProjection(
-            FreeOrbitCamera.of(-24.0, 64.0, -40.0, 0.0, 89.0, 64.0, 64.0, 1.0)
+            FreeOrbitCamera.of(-24.0, 64.0, -24.0, 0.0, 89.0, 64.0, 64.0, 1.0)
         );
 
         for (final int detailLod : new int[] { 0, 1 }) {

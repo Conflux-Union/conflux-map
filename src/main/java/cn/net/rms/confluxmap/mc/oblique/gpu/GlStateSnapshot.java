@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.mc.oblique.gpu;
 
 //#if MC<260200
+import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL14;
@@ -9,6 +10,7 @@ import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL33;
+import org.lwjgl.opengl.GLCapabilities;
 
 /**
  * Complete raw OpenGL state snapshot and {@link #restore()} for try/finally isolation from
@@ -48,6 +50,7 @@ public final class GlStateSnapshot {
     private int activeUnitTextureBinding;
     private int unit0SamplerBinding;
     private int activeUnitSamplerBinding;
+    private boolean samplerObjectsSupported;
     private boolean depthTest;
     private boolean blend;
     private boolean cullFace;
@@ -88,21 +91,26 @@ public final class GlStateSnapshot {
         uniformBindingPoint1 = GL30.glGetIntegeri(GL31.GL_UNIFORM_BUFFER_BINDING, 1);
         renderbufferBinding = GL11.glGetInteger(GL30.GL_RENDERBUFFER_BINDING);
 
+        final GLCapabilities caps = GL.getCapabilities();
+        samplerObjectsSupported = caps != null && (caps.OpenGL33 || caps.GL_ARB_sampler_objects);
         activeTexture = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
         unit0TextureBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        unit0SamplerBinding = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
+        unit0SamplerBinding = samplerObjectsSupported ? GL11.glGetInteger(GL33.GL_SAMPLER_BINDING) : 0;
         if (activeTexture != GL13.GL_TEXTURE0) {
             GL13.glActiveTexture(activeTexture);
             activeUnitTextureBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-            activeUnitSamplerBinding = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
+            activeUnitSamplerBinding =
+                samplerObjectsSupported ? GL11.glGetInteger(GL33.GL_SAMPLER_BINDING) : 0;
         } else {
             activeUnitTextureBinding = unit0TextureBinding;
             activeUnitSamplerBinding = unit0SamplerBinding;
         }
         // Sampler objects override texture filter/wrap parameters; unit 0 must sample the shadow
         // depth texture with the parameters set on the texture itself.
-        GL33.glBindSampler(0, 0);
+        if (samplerObjectsSupported) {
+            GL33.glBindSampler(0, 0);
+        }
 
         depthTest = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
         blend = GL11.glIsEnabled(GL11.GL_BLEND);
@@ -139,15 +147,21 @@ public final class GlStateSnapshot {
         if (activeTexture != GL13.GL_TEXTURE0) {
             GL13.glActiveTexture(activeTexture);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, activeUnitTextureBinding);
-            GL33.glBindSampler(activeTexture - GL13.GL_TEXTURE0, activeUnitSamplerBinding);
+            if (samplerObjectsSupported) {
+                GL33.glBindSampler(activeTexture - GL13.GL_TEXTURE0, activeUnitSamplerBinding);
+            }
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, unit0TextureBinding);
-            GL33.glBindSampler(0, unit0SamplerBinding);
+            if (samplerObjectsSupported) {
+                GL33.glBindSampler(0, unit0SamplerBinding);
+            }
             GL13.glActiveTexture(activeTexture);
         } else {
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, unit0TextureBinding);
-            GL33.glBindSampler(0, unit0SamplerBinding);
+            if (samplerObjectsSupported) {
+                GL33.glBindSampler(0, unit0SamplerBinding);
+            }
         }
 
         GL30.glBindVertexArray(vertexArrayBinding);

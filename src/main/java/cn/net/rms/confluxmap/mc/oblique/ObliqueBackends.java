@@ -62,10 +62,10 @@ public final class ObliqueBackends implements ObliqueRenderBackend {
             try {
                 gpu = gpuFactory.get();
                 if (gpu == null || !gpu.isOperational()) {
-                    disableGpu("probe returned unavailable");
+                    disableGpu("probe returned unavailable", null);
                 }
             } catch (final Throwable error) {
-                disableGpu(describe(error));
+                disableGpu(describe(error), error);
             }
         }
         if (!gpuDisabled && gpu != null) {
@@ -75,14 +75,14 @@ public final class ObliqueBackends implements ObliqueRenderBackend {
                 return;
             } catch (final Throwable error) {
                 // Never crash the game on a GPU/GL/pipeline failure: release and permanently use CPU this session.
-                disableGpu(describe(error));
+                disableGpu(describe(error), error);
             }
         }
         cpu.render(request.forCpuFallback());
         lastStats = cpu.lastStats();
     }
 
-    private void disableGpu(final String reason) {
+    private void disableGpu(final String reason, final Throwable error) {
         gpuDisabled = true;
         disabledReason = reason;
         if (gpu != null) {
@@ -93,17 +93,42 @@ public final class ObliqueBackends implements ObliqueRenderBackend {
             gpu = null;
         }
         try {
-            ConfluxMapMod.LOGGER.warn(
-                "ConfluxMap Full-3D GPU backend disabled ({}); using CPU 2.5D fallback", reason
-            );
+            if (error != null) {
+                ConfluxMapMod.LOGGER.warn(
+                    "ConfluxMap Full-3D GPU backend disabled ({}); using CPU 2.5D fallback",
+                    reason,
+                    error
+                );
+            } else {
+                ConfluxMapMod.LOGGER.warn(
+                    "ConfluxMap Full-3D GPU backend disabled ({}); using CPU 2.5D fallback", reason
+                );
+            }
         } catch (final Throwable ignored) {
         }
     }
 
     private static String describe(final Throwable t) {
-        final String message = t.getMessage();
-        return t.getClass().getSimpleName()
-            + (message == null || message.isEmpty() ? "" : ": " + message);
+        final StringBuilder out = new StringBuilder();
+        Throwable cur = t;
+        int depth = 0;
+        while (cur != null && depth < 6) {
+            if (depth > 0) {
+                out.append(" <- ");
+            }
+            final String message = cur.getMessage();
+            out.append(cur.getClass().getSimpleName());
+            if (message != null && !message.isEmpty()) {
+                out.append(": ").append(message);
+            }
+            final Throwable next = cur.getCause();
+            if (next == cur) {
+                break;
+            }
+            cur = next;
+            depth++;
+        }
+        return out.toString();
     }
 
     /** True once the GPU backend failed probing or rendering and the session is pinned to CPU. */
@@ -138,7 +163,7 @@ public final class ObliqueBackends implements ObliqueRenderBackend {
             try {
                 gpu.resetPlanners();
             } catch (final Throwable error) {
-                disableGpu(describe(error));
+                disableGpu(describe(error), error);
             }
         }
     }

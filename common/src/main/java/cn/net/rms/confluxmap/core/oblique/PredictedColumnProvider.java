@@ -283,6 +283,26 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
             }
         }
         final int detailedTop = palette.applyMaterialDetail(kind, biomeId, topArgb, wx, wz);
+        if (kind == SurfaceKind.FOLIAGE) {
+            final int baseGroundY = tile.baseline.baseSurfaceY[idx];
+            if (baseGroundY != BaselineGrid.NO_SURFACE && surfaceY - baseGroundY >= 2) {
+                final int groundBase = palette.groundColor(biomeId);
+                final int groundArgb = palette.applyMaterialDetail(
+                    SurfaceKind.LAND, biomeId, groundBase, wx, wz
+                );
+                return new CompositeColumnView.K1Column(
+                    true, false,
+                    (short) surfaceY,
+                    detailedTop,
+                    sideArgb,
+                    false,
+                    surfaceY - baseGroundY,
+                    baseGroundY,
+                    groundArgb,
+                    0
+                );
+            }
+        }
         return new CompositeColumnView.K1Column(
             true, false,
             (short) surfaceY,
