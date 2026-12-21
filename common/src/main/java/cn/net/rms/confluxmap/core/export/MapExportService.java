@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -102,7 +103,14 @@ public final class MapExportService implements AutoCloseable {
         consecutiveSlowTicks = 0;
         lastTickNanos = 0L;
         status = new MapExportStatus(MapExportStatus.State.RASTERIZING, 0L, 0L, null, null);
-        executor.execute(() -> runExport(request));
+        try {
+            executor.execute(() -> runExport(request));
+        } catch (final RejectedExecutionException rejected) {
+            status = new MapExportStatus(
+                MapExportStatus.State.FAILED, 0L, 0L, null,
+                "Map export could not start: " + failureMessage(rejected)
+            );
+        }
     }
 
     public MapExportStatus status() {
@@ -135,7 +143,7 @@ public final class MapExportService implements AutoCloseable {
     private void runExport(final MapExportRequest request) {
         Path spool = null;
         Path part = null;
-        MapExportStatus terminal;
+        MapExportStatus terminal = null;
         try {
             Files.createDirectories(exportDir);
             preflightDisk(request);
@@ -190,13 +198,19 @@ public final class MapExportService implements AutoCloseable {
                 : failedStatus(reason == null ? failureMessage(e) : reason.error());
         } catch (final Exception | OutOfMemoryError e) {
             terminal = failedStatus(e);
+        } catch (final Error e) {
+            terminal = failedStatus(e);
+            throw e;
         } finally {
             deleteQuietly(spool);
             deleteQuietly(part);
             activeSpool = null;
             activePart = null;
+            if (terminal == null) {
+                terminal = failedStatus("Map export failed before reporting a result");
+            }
+            status = terminal;
         }
-        status = terminal;
     }
 
     private boolean unhealthy(final MapExportRequest request) {
@@ -347,7 +361,7 @@ public final class MapExportService implements AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         closed = true;
         requestStop(SERVICE_CLOSED);
         executor.shutdownNow();

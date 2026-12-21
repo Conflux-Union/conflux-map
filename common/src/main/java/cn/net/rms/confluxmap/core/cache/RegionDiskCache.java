@@ -154,13 +154,15 @@ public final class RegionDiskCache implements RegionLoadAccess {
         private final MapLayer.Type layer;
         private final int regionX;
         private final int regionZ;
+        private final boolean retryable;
 
         RegionReadException(
             final Path path,
             final MapLayer.Type layer,
             final int regionX,
             final int regionZ,
-            final Throwable cause
+            final Throwable cause,
+            final boolean retryable
         ) {
             super(
                 "Failed to read region cache file " + path + " (" + layer.id()
@@ -171,6 +173,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
             this.layer = layer;
             this.regionX = regionX;
             this.regionZ = regionZ;
+            this.retryable = retryable;
         }
 
         public Path path() {
@@ -187,6 +190,11 @@ public final class RegionDiskCache implements RegionLoadAccess {
 
         public int regionZ() {
             return regionZ;
+        }
+
+        /** False for permanent corruption (already quarantined); only transient IO errors retry. */
+        public boolean retryable() {
+            return retryable;
         }
     }
 
@@ -806,32 +814,15 @@ public final class RegionDiskCache implements RegionLoadAccess {
 
     /**
      * Strict single-region load wait for callers that must not merge on top of an unverified disk
-     * state (such as live-dimension terrain import). Completes exceptionally with
-     * {@link RegionReadException} if the awaited load generation failed with an IO error, bound
-     * directly to that completion handle so concurrent sweeps cannot erase the failure signal.
+     * state (such as live-dimension terrain import). Delegates to {@link #awaitRegionsLoaded} with
+     * a 1-region square so it shares the bounded retry and failed-slot cleanup and completes
+     * exceptionally with {@link RegionReadException} when a read fails permanently or exhausts
+     * its retry budget.
      */
     public CompletableFuture<Void> awaitRegionLoadedStrict(
         final MapLayer.Type layerType, final int regionX, final int regionZ
     ) {
-        final CompletableFuture<Void> step = awaitRegionLoaded(layerType, regionX, regionZ);
-        if (step.isDone()) {
-            final Throwable error = failureOf(step);
-            if (error != null) {
-                return CompletableFuture.failedFuture(error);
-            }
-            final RegionReadException readFailure = readFailureOf(step);
-            if (readFailure != null) {
-                return CompletableFuture.failedFuture(readFailure);
-            }
-            return CompletableFuture.completedFuture(null);
-        }
-        return step.thenCompose(ignored -> {
-            final RegionReadException readFailure = readFailureOf(step);
-            if (readFailure != null) {
-                return CompletableFuture.failedFuture(readFailure);
-            }
-            return CompletableFuture.completedFuture(null);
-        });
+        return awaitRegionsLoaded(layerType, regionX, regionZ, 1);
     }
 
     /**
@@ -897,7 +888,8 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
                     final RegionReadException readFailure = readFailureOf(step);
                     if (readFailure != null) {
-                        if (attemptAtAwait + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
+                        if (readFailure.retryable()
+                            && attemptAtAwait + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
                             && discardRecordedReadFailure(slot, step, readFailure)) {
                             awaitNextRegion(
                                 layerType, baseRegionX, baseRegionZ, regionsPerSide,
@@ -922,7 +914,8 @@ public final class RegionDiskCache implements RegionLoadAccess {
             final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
             final RegionReadException readFailure = readFailureOf(step);
             if (readFailure != null) {
-                if (attempt + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
+                if (readFailure.retryable()
+                    && attempt + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
                     && discardRecordedReadFailure(slot, step, readFailure)) {
                     attempt++;
                     continue;
@@ -1001,7 +994,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
             } catch (final NoSuchFileException e) {
                 return false;
             } catch (final IOException e) {
-                recordReadFailure(layerType, regionX, regionZ, file, e, completion);
+                recordReadFailure(layerType, regionX, regionZ, file, e, completion, true);
                 return false;
             }
             try (InputStream raw = openRegionInput.open(file);
@@ -1018,12 +1011,15 @@ public final class RegionDiskCache implements RegionLoadAccess {
                 } else {
                     logger.warn("cache: region file {} unreadable ({}), treating as empty", file, e.toString());
                 }
+                // Corruption is permanent for strict waits even though interactive paths degrade
+                // to an empty region after the file has been quarantined.
+                recordReadFailure(layerType, regionX, regionZ, file, e, completion, false);
                 return false;
             } catch (final IOException e) {
                 // The file exists (or an IO error occurred while opening it) and the read failed.
                 // Leave the file in place for retry; interactive paths keep degrading to empty,
                 // while strict snapshot/export waits surface this failure and never panic-blank.
-                recordReadFailure(layerType, regionX, regionZ, file, e, completion);
+                recordReadFailure(layerType, regionX, regionZ, file, e, completion, true);
                 return false;
             }
         }
@@ -1095,20 +1091,21 @@ public final class RegionDiskCache implements RegionLoadAccess {
         final int regionX,
         final int regionZ,
         final Path file,
-        final IOException cause,
-        final LoadCompletion completion
+        final Throwable cause,
+        final LoadCompletion completion,
+        final boolean retryable
     ) {
         final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
         final RegionReadException failure =
-            new RegionReadException(file, layerType, regionX, regionZ, cause);
+            new RegionReadException(file, layerType, regionX, regionZ, cause, retryable);
         if (completion != null) {
             completion.readFailure = failure;
         }
         regionLoadFailures.add(slot);
         regionReadFailures.put(slot, failure);
         logger.warn(
-            "cache: region file {} could not be read ({}), leaving it in place for retry",
-            file, cause.toString()
+            "cache: region file {} could not be read ({}), recording {} read failure for strict waits",
+            file, cause.toString(), retryable ? "retryable" : "permanent"
         );
     }
 
@@ -1382,29 +1379,73 @@ public final class RegionDiskCache implements RegionLoadAccess {
     /**
      * Queues a flush of one region that may hold unwritten changes onto the IO
      * thread; worker-thread callers (backfill scans, terrain import) must not
-     * race the sweep and session-end flush on the target file.
+     * race the sweep and session-end flush on the target file. The returned future
+     * completes exceptionally with a {@link RegionFlushException} if the IO executor
+     * rejects the work or the region cannot be persisted; fire-and-forget callers may
+     * ignore it.
      */
-    public void flushRegionIfDirty(final MapLayer.Type layerType, final int regionX, final int regionZ) {
+    public CompletableFuture<Void> flushRegionIfDirty(
+        final MapLayer.Type layerType, final int regionX, final int regionZ
+    ) {
         if (readOnly) {
-            return;
+            return CompletableFuture.completedFuture(null);
         }
+        final CompletableFuture<Void> done = new CompletableFuture<>();
         try {
-            io.execute(() -> {
-                final MapWorld world = mapWorlds.ifCurrent(token);
-                if (world == null) {
-                    return;
-                }
-                final RegionColumns region =
-                    world.store(new MapLayer(layerType, 0)).region(regionX, regionZ);
-                if (region == null) {
-                    return;
-                }
-                flushIfDirty(region, layerType);
-            });
-        } catch (final RejectedExecutionException e) {
-            // Executors are shutting down (mod unload); an earlier sweep or session-end
-            // flush already persisted everything this session accepted.
+            io.execute(() -> runRegionFlush(layerType, regionX, regionZ, done));
+        } catch (final RejectedExecutionException rejected) {
+            done.completeExceptionally(regionFlushFailure(
+                layerType, regionX, regionZ, regionFile(layerType, regionX, regionZ), rejected
+            ));
         }
+        return done;
+    }
+
+    private void runRegionFlush(
+        final MapLayer.Type layerType,
+        final int regionX,
+        final int regionZ,
+        final CompletableFuture<Void> done
+    ) {
+        try {
+            final MapWorld world = mapWorlds.ifCurrent(token);
+            if (world == null) {
+                done.complete(null);
+                return;
+            }
+            final RegionColumns region =
+                world.store(new MapLayer(layerType, 0)).region(regionX, regionZ);
+            if (region == null) {
+                done.complete(null);
+                return;
+            }
+            final FlushResult result = flushIfDirty(region, layerType);
+            if (result.diskVersion() < 0) {
+                final String reason = result.failure() == null ? "unknown write failure" : result.failure();
+                done.completeExceptionally(regionFlushFailure(
+                    layerType, regionX, regionZ, regionFile(layerType, regionX, regionZ),
+                    new IOException(reason)
+                ));
+                return;
+            }
+            done.complete(null);
+        } catch (final Throwable failure) {
+            done.completeExceptionally(failure);
+        }
+    }
+
+    private static RegionFlushException regionFlushFailure(
+        final MapLayer.Type layerType,
+        final int regionX,
+        final int regionZ,
+        final Path file,
+        final Throwable cause
+    ) {
+        final FlushFailure failure =
+            new FlushFailure(layerType, regionX, regionZ, file, cause);
+        return new RegionFlushException(
+            "Region cache flush failed for " + failure.describe(), List.of(failure), cause
+        );
     }
 
     /**

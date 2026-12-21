@@ -223,6 +223,65 @@ class RegionCacheSessionFlushTest {
         }
     }
 
+    @Test
+    void rapidSessionSwitchKeepsEarlierFailedFlushVisibleToNamespaceAdoption() throws Exception {
+        final WorldIdentity oldWorld = new WorldIdentity("play.example.net", "old-rapid");
+        final WorldIdentity midWorld = new WorldIdentity("play.example.net", "mid-rapid");
+        final WorldIdentity newWorld = new WorldIdentity("play.example.net", "new-rapid");
+        final SessionGuard.Session oldSession =
+            new SessionGuard.Session(21L, oldWorld, DimensionId.OVERWORLD);
+        final SessionGuard.Session midSession =
+            new SessionGuard.Session(22L, midWorld, DimensionId.OVERWORLD);
+        final SessionGuard.Session newSession =
+            new SessionGuard.Session(23L, newWorld, DimensionId.OVERWORLD);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final RegionCacheService cache = new RegionCacheService(
+                tempDir, mapWorlds, executors, null, null, LOGGER
+            );
+            cache.onSessionChanged(oldSession);
+            putChunk(mapWorlds, oldSession.token(), 0, 0, (short) 64);
+
+            final Path oldDir = tempDir.resolve(oldWorld.serverId()).resolve(oldWorld.worldId());
+            Files.createDirectories(oldDir.resolve(DimensionId.OVERWORLD.fileName()));
+            Files.writeString(oldDir.resolve("marker"), "legacy");
+            Files.writeString(
+                oldDir.resolve(DimensionId.OVERWORLD.fileName()).resolve(MapLayer.SURFACE.cacheId()),
+                "not a directory"
+            );
+
+            // Session A's flush fails, then session B switches quickly before adoption so its
+            // own flush succeeds and would overwrite the last-flush slot without cumulative chaining.
+            cache.onSessionChanged(midSession);
+            cache.onSessionChanged(newSession);
+
+            final CompletableFuture<Void> adoption = cache.adoptNamespace(
+                newWorld, oldWorld.worldId(),
+                List.of(new NamespaceAdoption.Store(tempDir, "")), LOGGER
+            );
+
+            final ExecutionException error = assertThrows(
+                ExecutionException.class, () -> adoption.get(5, TimeUnit.SECONDS)
+            );
+            final RegionDiskCache.RegionFlushException flushError =
+                findCause(error, RegionDiskCache.RegionFlushException.class);
+            assertNotNull(flushError, () -> "expected earlier flush failure in " + error);
+            assertTrue(flushError.getMessage().contains("r.0.0.cfr"), flushError.getMessage());
+
+            assertTrue(Files.isRegularFile(oldDir.resolve("marker")),
+                "a failed ending flush must still block namespace adoption after rapid switching");
+            assertFalse(Files.exists(tempDir.resolve(newWorld.serverId()).resolve(newWorld.worldId())
+                .resolve("marker")));
+            final CompletionException sessionFlushError = assertThrows(
+                CompletionException.class, () -> cache.lastSessionEndFlush().join()
+            );
+            assertNotNull(findCause(sessionFlushError, RegionDiskCache.RegionFlushException.class));
+        } finally {
+            executors.shutdown(2_000L);
+        }
+    }
+
     private static SessionGuard.Session session(final long token, final String worldId) {
         return new SessionGuard.Session(
             token, new WorldIdentity("local", worldId), DimensionId.OVERWORLD

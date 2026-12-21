@@ -333,13 +333,14 @@ public final class XaeroImportService {
         if (prefetch != null && !awaitLivePrefetch(prefetch, plan, boundSession)) {
             return true;
         }
+        final List<CompletableFuture<Void>> liveFlushes = new ArrayList<>();
         for (final RegionBuilder bucket : buckets) {
             if (bucket == null) {
                 continue;
             }
             final int keptChunks;
             if (liveDimension) {
-                keptChunks = storeLive(bucket, plan, boundSession);
+                keptChunks = storeLive(bucket, plan, boundSession, liveFlushes);
             } else {
                 keptChunks = storeToDisk(bucket, plan, boundWorldDir, boundSession);
             }
@@ -347,6 +348,9 @@ public final class XaeroImportService {
                 return true;
             }
             counters.kept += keptChunks;
+            if (!awaitLiveFlushes(liveFlushes, plan, boundSession)) {
+                return true;
+            }
         }
         return false;
     }
@@ -427,7 +431,12 @@ public final class XaeroImportService {
     }
 
     /** Live-session path: priority-gated puts, then immediate flush + tile invalidation. Returns -1 if aborted. */
-    private int storeLive(final RegionBuilder bucket, final DimensionPlan plan, final SessionGuard.Session boundSession) {
+    private int storeLive(
+        final RegionBuilder bucket,
+        final DimensionPlan plan,
+        final SessionGuard.Session boundSession,
+        final List<CompletableFuture<Void>> pendingFlushes
+    ) {
         final MapWorld world = cancelRequested ? null : mapWorlds.ifCurrent(boundSession.token());
         if (world == null) {
             return -1;
@@ -451,10 +460,49 @@ public final class XaeroImportService {
             );
             final RegionDiskCache disk = regionCaches.ifCurrent(boundSession.token());
             if (disk != null) {
-                disk.flushRegionIfDirty(plan.layer().type(), bucket.regionX(), bucket.regionZ());
+                pendingFlushes.add(
+                    disk.flushRegionIfDirty(plan.layer().type(), bucket.regionX(), bucket.regionZ())
+                );
             }
         }
         return accepted;
+    }
+
+    /**
+     * Waits for queued live-dimension region flushes to finish before the import may report DONE.
+     * Polls cancellation/session changes instead of blocking forever; a persistence failure fails
+     * the import with the offending region named in the error.
+     */
+    private boolean awaitLiveFlushes(
+        final List<CompletableFuture<Void>> pendingFlushes,
+        final DimensionPlan plan,
+        final SessionGuard.Session boundSession
+    ) throws IOException {
+        for (final CompletableFuture<Void> flush : pendingFlushes) {
+            while (true) {
+                if (cancelRequested || !isSessionCurrent(boundSession)) {
+                    return false;
+                }
+                try {
+                    flush.get(PREFETCH_POLL_MILLIS, TimeUnit.MILLISECONDS);
+                    break;
+                } catch (final TimeoutException ignored) {
+                    // Keep polling so cancellation and session switches stop the wait promptly.
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                } catch (final CancellationException | ExecutionException e) {
+                    final Throwable cause = e instanceof ExecutionException && e.getCause() != null
+                        ? e.getCause() : e;
+                    throw new IOException(
+                        "could not persist live cache region for " + plan.dimension() + ": " + cause,
+                        cause
+                    );
+                }
+            }
+        }
+        pendingFlushes.clear();
+        return true;
     }
 
     /** Off-session path: merge into the existing region file, imported chunks fill only unexplored slots. Returns -1 if aborted. */
