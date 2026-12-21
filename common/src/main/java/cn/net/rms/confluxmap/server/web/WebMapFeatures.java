@@ -116,14 +116,14 @@ public final class WebMapFeatures implements AutoCloseable {
                     if (images.size() >= MAX_IMAGES) break;
                     try {
                         if (Files.size(p) > 4096) continue;
-                        Image im = JSON.fromJson(Files.readString(p), Image.class);
+                        Image im = decodeImage(Files.readString(p));
                         if (im != null
                                 && im.id() != null
                                 && im.waypoint() != null
                                 && im.author() != null
                                 && p.getFileName().toString().equals(im.id() + ".json")
                                 && Files.isRegularFile(file(im.id()))) images.put(im.id(), im);
-                    } catch (IOException | JsonSyntaxException ignored) {
+                    } catch (IOException | RuntimeException ignored) {
                     }
                 }
             }
@@ -244,14 +244,15 @@ public final class WebMapFeatures implements AutoCloseable {
         JsonObject o = new JsonObject();
         o.addProperty("type", "chat-history");
         o.addProperty("revision", chatRevision);
-        o.add(
-                "messages",
-                JSON.toJsonTree(
-                        cfg.enableChat
-                                ? history.stream()
-                                        .filter(c -> cfg.showGameChat || !c.source.equals("game"))
-                                        .toList()
-                                : List.of()));
+        JsonArray messages = new JsonArray();
+        if (cfg.enableChat) {
+            for (Chat c : history) {
+                if (cfg.showGameChat || !c.source.equals("game")) {
+                    messages.add(encodeChat(c));
+                }
+            }
+        }
+        o.add("messages", messages);
         cachedChatKey = key;
         cachedChatJson = JSON.toJson(o);
         chatRenderRevision++;
@@ -695,7 +696,55 @@ public final class WebMapFeatures implements AutoCloseable {
     }
 
     private void persist(Image im) throws IOException {
-        atomic(dir.resolve(im.id + ".json"), JSON.toJson(im).getBytes(StandardCharsets.UTF_8));
+        atomic(dir.resolve(im.id + ".json"), JSON.toJson(encodeImage(im)).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static JsonObject encodeChat(final Chat chat) {
+        final JsonObject o = new JsonObject();
+        o.addProperty("id", chat.id());
+        if (chat.source() != null) o.addProperty("source", chat.source());
+        if (chat.senderId() != null) o.addProperty("senderId", chat.senderId());
+        if (chat.senderName() != null) o.addProperty("senderName", chat.senderName());
+        if (chat.text() != null) o.addProperty("text", chat.text());
+        o.addProperty("timestamp", chat.timestamp());
+        return o;
+    }
+
+    private static JsonObject encodeImage(final Image im) {
+        final JsonObject o = new JsonObject();
+        if (im.id() != null) o.addProperty("id", im.id().toString());
+        if (im.waypoint() != null) o.addProperty("waypoint", im.waypoint().toString());
+        if (im.author() != null) o.addProperty("author", im.author().toString());
+        if (im.authorName() != null) o.addProperty("authorName", im.authorName());
+        o.addProperty("approved", im.approved());
+        return o;
+    }
+
+    @SuppressWarnings("deprecation") // Gson 2.8.0 (MC 1.17.1) lacks JsonParser.parseString and record adapters.
+    private static Image decodeImage(final String raw) {
+        final JsonElement parsed = new JsonParser().parse(raw);
+        if (parsed == null || !parsed.isJsonObject()) {
+            return null;
+        }
+        final JsonObject o = parsed.getAsJsonObject();
+        final UUID id = parseUuidField(o, "id");
+        final UUID waypoint = parseUuidField(o, "waypoint");
+        final UUID author = parseUuidField(o, "author");
+        final String authorName = stringField(o, "authorName");
+        final JsonElement approvedEl = o.get("approved");
+        final boolean approved =
+                approvedEl != null && approvedEl.isJsonPrimitive() && approvedEl.getAsBoolean();
+        return new Image(id, waypoint, author, authorName, approved);
+    }
+
+    private static UUID parseUuidField(final JsonObject o, final String field) {
+        final String value = stringField(o, field);
+        return value == null ? null : UUID.fromString(value);
+    }
+
+    private static String stringField(final JsonObject o, final String field) {
+        final JsonElement el = o.get(field);
+        return el != null && el.isJsonPrimitive() ? el.getAsString() : null;
     }
 
     private static void atomic(Path target, byte[] data) throws IOException {
