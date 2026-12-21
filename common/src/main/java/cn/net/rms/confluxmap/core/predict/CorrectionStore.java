@@ -104,6 +104,42 @@ public final class CorrectionStore {
         return residentOrPersisted(new Key(dimension.toString(), lod, tileX, tileZ));
     }
 
+    /**
+     * What the strictly in-memory {@link #lookupResident} could say about one key. A
+     * {@code KNOWN_MISSING} answer is a still-live negative record from an earlier full
+     * lookup; {@code UNKNOWN} means the key has not been resolved or that record expired, so
+     * only the disk-probing {@link #residentOrPersisted} path can answer it.
+     */
+    public enum MemoryState { RESIDENT, KNOWN_MISSING, UNKNOWN }
+
+    /** One {@link #lookupResident} answer: the resident tile, or the memory state without one. */
+    public record MemoryLookup(MemoryState state, CorrectionTile tile) {
+        public boolean known() {
+            return state != MemoryState.UNKNOWN;
+        }
+    }
+
+    /**
+     * Render-thread-safe correction lookup: reads only this store's in-memory tables, never
+     * probes or reads a tile file, and never allocates a tile. A caller that gets
+     * {@link MemoryState#UNKNOWN} must fall back to the worker-thread path instead of
+     * discarding the tile's possible persisted committed state.
+     */
+    public synchronized MemoryLookup lookupResident(
+        final DimensionId dimension, final int lod, final int tileX, final int tileZ
+    ) {
+        final Key key = new Key(dimension.toString(), lod, tileX, tileZ);
+        final CorrectionTile resident = tiles.get(key);
+        if (resident != null) {
+            return new MemoryLookup(MemoryState.RESIDENT, resident);
+        }
+        final Long retryAt = missingTiles.get(key);
+        if (retryAt != null && nanoClock.getAsLong() - retryAt < 0L) {
+            return new MemoryLookup(MemoryState.KNOWN_MISSING, null);
+        }
+        return new MemoryLookup(MemoryState.UNKNOWN, null);
+    }
+
     private CorrectionTile residentOrPersisted(final Key key) {
         final CorrectionTile resident = tiles.get(key);
         if (resident != null) {
