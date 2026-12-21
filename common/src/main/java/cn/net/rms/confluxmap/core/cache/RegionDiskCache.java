@@ -761,6 +761,15 @@ public final class RegionDiskCache implements RegionLoadAccess {
     }
 
     /**
+     * Whether the latest read attempt for this region failed with an ordinary IO error (as opposed
+     * to the file simply being absent). Callers that must not merge on top of an unverified disk
+     * state, such as the live-dimension terrain import, use this after awaiting a region load.
+     */
+    public boolean regionLoadFailed(final MapLayer.Type layerType, final int regionX, final int regionZ) {
+        return regionLoadFailures.contains(new RegionSlot(layerType, regionX, regionZ));
+    }
+
+    /**
      * Loads a square of regions one at a time. Cancelling the returned future stops scheduling
      * after the currently active region read, which keeps large non-viewport consumers bounded.
      * Missing region files are legitimate empty regions; an existing file that fails to read is

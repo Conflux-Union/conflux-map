@@ -24,8 +24,13 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.logging.log4j.Logger;
 
@@ -66,9 +71,26 @@ public final class XaeroImportService {
         public static Progress idle() {
             return new Progress(State.IDLE, null, 0, 0, 0, 0, null);
         }
+
+        /**
+         * Chunks scanned from the external dataset that were not merged into the local cache
+         * (already present, protected by captured data, or left unwritten by a failure/cancel).
+         * Derived from the two authoritative counters so {@code keptChunks + skippedChunks() ==
+         * importedChunks}.
+         */
+        public int skippedChunks() {
+            return Math.max(0, importedChunks - keptChunks);
+        }
+    }
+
+    /** Region-file write primitive; overridable in tests to inject deterministic IO failures. */
+    @FunctionalInterface
+    interface RegionWriteOp {
+        boolean write(Path file, RegionFileCodec.RegionData data, int layerOrdinal, Logger logger);
     }
 
     private static final int MAX_REGIONS_PER_IMPORT = 100_000;
+    private static final long PREFETCH_POLL_MILLIS = 25L;
 
     private final MapWorldService mapWorlds;
     private final RegionCacheService regionCaches;
@@ -76,6 +98,7 @@ public final class XaeroImportService {
     private final Path cacheRoot;
     private final XaeroColumnBaker baker;
     private final Logger logger;
+    private final RegionWriteOp regionWriter;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(runnable -> {
         final Thread thread = new Thread(runnable, "ConfluxMap-XaeroImport");
         thread.setDaemon(true);
@@ -92,12 +115,25 @@ public final class XaeroImportService {
         final XaeroColumnBaker baker,
         final Logger logger
     ) {
+        this(mapWorlds, regionCaches, mutations, cacheRoot, baker, logger, RegionFileWriter::writeAtomic);
+    }
+
+    XaeroImportService(
+        final MapWorldService mapWorlds,
+        final RegionCacheService regionCaches,
+        final WorldMutationBus mutations,
+        final Path cacheRoot,
+        final XaeroColumnBaker baker,
+        final Logger logger,
+        final RegionWriteOp regionWriter
+    ) {
         this.mapWorlds = mapWorlds;
         this.regionCaches = regionCaches;
         this.mutations = mutations == null ? new WorldMutationBus() : mutations;
         this.cacheRoot = cacheRoot;
         this.baker = baker;
         this.logger = logger;
+        this.regionWriter = regionWriter;
     }
 
     /**
@@ -191,8 +227,7 @@ public final class XaeroImportService {
     }
 
     private void run(final DimensionPlan plan, final SessionGuard.Session boundSession) {
-        int imported = 0;
-        int kept = 0;
+        final RunCounters counters = new RunCounters();
         int processed = 0;
         boolean aborted = false;
         String failure = null;
@@ -210,19 +245,17 @@ public final class XaeroImportService {
                 if (processed >= MAX_REGIONS_PER_IMPORT) {
                     break;
                 }
-                final RegionOutcome outcome = importRegion(
-                    region, plan, boundSession, liveDimension, boundWorldDir
+                final boolean regionAborted = importRegion(
+                    region, plan, boundSession, liveDimension, boundWorldDir, counters
                 );
-                if (outcome.aborted()) {
+                if (regionAborted) {
                     aborted = true;
                     break;
                 }
                 processed++;
-                imported += outcome.imported();
-                kept += outcome.kept();
                 progress.set(new Progress(
                     State.RUNNING, plan.dimension(), Math.min(regions.size(), MAX_REGIONS_PER_IMPORT),
-                    processed, imported, kept, null
+                    processed, counters.imported, counters.kept, null
                 ));
             }
         } catch (final Throwable e) {
@@ -234,27 +267,43 @@ public final class XaeroImportService {
         } finally {
             final State end = failure != null ? State.FAILED
                 : (cancelRequested || aborted) ? State.CANCELLED : State.DONE;
-            progress.set(new Progress(end, plan.dimension(), progress.get().totalRegions(), processed, imported, kept, failure));
+            progress.set(new Progress(
+                end, plan.dimension(), progress.get().totalRegions(),
+                processed, counters.imported, counters.kept, failure
+            ));
         }
     }
 
-    private record RegionOutcome(int imported, int kept, boolean aborted) {}
+    /**
+     * Running totals shared with {@link #importRegion}. A region's kept count is committed per
+     * written cache-region bucket, so a later write failure or cancellation still reports the
+     * regions that were already written before stopping.
+     */
+    private static final class RunCounters {
+        int imported;
+        int kept;
+    }
 
-    private RegionOutcome importRegion(
+    private record PrefetchedRegion(int regionX, int regionZ, CompletableFuture<Void> load) {}
+
+    private record LivePrefetch(RegionDiskCache disk, List<PrefetchedRegion> regions) {}
+
+    /** Returns true when the run should stop as cancelled/session-changed rather than completed. */
+    private boolean importRegion(
         final XaeroRegionFile region,
         final DimensionPlan plan,
         final SessionGuard.Session boundSession,
         final boolean liveDimension,
-        final Path boundWorldDir
+        final Path boundWorldDir,
+        final RunCounters counters
     ) throws IOException {
         // One Xaero region covers four cache regions (512x512 vs 256x256 columns); route
         // tiles into per-cache-region buckets and then take the live or disk path.
         final RegionBuilder[] buckets = new RegionBuilder[4];
         final int[] importedByBucket = new int[4];
-        final List<java.util.concurrent.CompletableFuture<Void>> prefetches = liveDimension
+        final LivePrefetch prefetch = liveDimension
             ? prefetchLiveRegions(plan, region, boundSession)
-            : List.of();
-        final int importedTotal;
+            : null;
         try (InputStream stream = region.open()) {
             final XaeroRegionReader.Result result = XaeroRegionReader.read(
                 stream, region.regionX(), region.regionZ(), (chunkX, chunkZ, tile) -> {
@@ -273,42 +322,32 @@ public final class XaeroImportService {
             );
             if (result instanceof XaeroRegionReader.Result.Skipped skip) {
                 logger.info("xaero-import: skipped {} ({})", region.path().getFileName(), skip.reason());
-                return new RegionOutcome(0, 0, false);
+                return false;
             }
         }
+        counters.imported += sum(importedByBucket);
         if (cancelRequested || !isSessionCurrent(boundSession)) {
-            return new RegionOutcome(0, 0, true);
+            return true;
         }
-        if (!prefetches.isEmpty()) {
-            for (final java.util.concurrent.CompletableFuture<Void> load : prefetches) {
-                if (cancelRequested || !isSessionCurrent(boundSession)) {
-                    return new RegionOutcome(0, 0, true);
-                }
-                try {
-                    load.join();
-                } catch (final RuntimeException ignored) {
-                    // Disk load failure is logged by RegionDiskCache; continue with in-memory merge.
-                }
-            }
+        if (prefetch != null && !awaitLivePrefetch(prefetch, plan, boundSession)) {
+            return true;
         }
-        importedTotal = sum(importedByBucket);
-        int keptTotal = 0;
-        for (int i = 0; i < buckets.length; i++) {
-            if (buckets[i] == null) {
+        for (final RegionBuilder bucket : buckets) {
+            if (bucket == null) {
                 continue;
             }
             final int keptChunks;
             if (liveDimension) {
-                keptChunks = storeLive(buckets[i], plan, boundSession);
+                keptChunks = storeLive(bucket, plan, boundSession);
             } else {
-                keptChunks = storeToDisk(buckets[i], plan, boundWorldDir, boundSession);
+                keptChunks = storeToDisk(bucket, plan, boundWorldDir, boundSession);
             }
             if (keptChunks < 0) {
-                return new RegionOutcome(importedTotal, keptTotal, true);
+                return true;
             }
-            keptTotal += keptChunks;
+            counters.kept += keptChunks;
         }
-        return new RegionOutcome(importedTotal, keptTotal, false);
+        return false;
     }
 
     private static int sum(final int[] values) {
@@ -325,24 +364,71 @@ public final class XaeroImportService {
     }
 
     /** Loads the disk copies of the cache regions this Xaero region feeds, before any import write. */
-    private List<java.util.concurrent.CompletableFuture<Void>> prefetchLiveRegions(
+    private LivePrefetch prefetchLiveRegions(
         final DimensionPlan plan,
         final XaeroRegionFile region,
         final SessionGuard.Session boundSession
     ) {
         final RegionDiskCache disk = regionCaches.ifCurrent(boundSession.token());
         if (disk == null) {
-            return List.of();
+            return null;
         }
-        final List<java.util.concurrent.CompletableFuture<Void>> loads = new ArrayList<>(4);
+        final List<PrefetchedRegion> loads = new ArrayList<>(4);
         final int baseX = region.regionX() * 2;
         final int baseZ = region.regionZ() * 2;
         for (int dx = 0; dx < 2; dx++) {
             for (int dz = 0; dz < 2; dz++) {
-                loads.add(disk.awaitRegionLoaded(plan.layer().type(), baseX + dx, baseZ + dz));
+                final CompletableFuture<Void> load =
+                    disk.awaitRegionLoaded(plan.layer().type(), baseX + dx, baseZ + dz);
+                loads.add(new PrefetchedRegion(baseX + dx, baseZ + dz, load));
             }
         }
-        return loads;
+        return new LivePrefetch(disk, loads);
+    }
+
+    /**
+     * Read-before-merge barrier for the live dimension, run only on the import worker thread (never
+     * the game thread and never the IO executor that performs the loads). Waits for every cache
+     * region fed by this Xaero region to merge its disk copy into the live MapWorld before any
+     * IMPORTED write is applied, so preloaded and delayed-IO timings converge on the same final
+     * state. Polls cancellation/session changes while waiting and fails the import on a disk read
+     * error instead of merging on top of an unverified baseline.
+     */
+    private boolean awaitLivePrefetch(
+        final LivePrefetch prefetch,
+        final DimensionPlan plan,
+        final SessionGuard.Session boundSession
+    ) throws IOException {
+        for (final PrefetchedRegion region : prefetch.regions()) {
+            while (true) {
+                if (cancelRequested || !isSessionCurrent(boundSession)) {
+                    return false;
+                }
+                try {
+                    region.load().get(PREFETCH_POLL_MILLIS, TimeUnit.MILLISECONDS);
+                    break;
+                } catch (final TimeoutException ignored) {
+                    // Keep polling so cancellation and session switches stop the wait promptly.
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                } catch (final CancellationException | ExecutionException e) {
+                    final Throwable cause = e instanceof ExecutionException && e.getCause() != null
+                        ? e.getCause() : e;
+                    throw new IOException(
+                        "could not pre-read cache region r." + region.regionX() + "." + region.regionZ()
+                            + " before importing " + plan.dimension(), cause
+                    );
+                }
+            }
+            if (prefetch.disk().regionLoadFailed(plan.layer().type(), region.regionX(), region.regionZ())) {
+                throw new IOException(
+                    "could not pre-read cache region r." + region.regionX() + "." + region.regionZ()
+                        + " before importing " + plan.dimension()
+                );
+            }
+        }
+        return true;
     }
 
     /** Live-session path: priority-gated puts, then immediate flush + tile invalidation. Returns -1 if aborted. */
@@ -355,6 +441,10 @@ public final class XaeroImportService {
         final List<ChunkDelta> deltas = new ArrayList<>(snapshots.size());
         int accepted = 0;
         for (final ChunkSnapshot snapshot : snapshots) {
+            // Same-priority IMPORTED vs IMPORTED is settled deterministically by the writer: the
+            // freshly imported snapshot replaces the preloaded disk copy (or is a no-op when the
+            // content is byte-identical, keeping repeat imports at zero merged). Captured sources
+            // (REAL_SCAN/REAL_CACHED/REAL_LIVE) outrank IMPORTED and are never displaced.
             if (world.put(plan.layer(), snapshot, SampleSource.IMPORTED)) {
                 accepted++;
                 deltas.add(ChunkDelta.fullColumn(snapshot.chunkX, snapshot.chunkZ));
@@ -417,8 +507,15 @@ public final class XaeroImportService {
             if (cancelRequested || !isSessionCurrent(boundSession)) {
                 return -1;
             }
-            return RegionFileWriter.writeAtomic(file, toWrite, plan.layer().type().ordinal(), logger)
-                ? chunksToReport : 0;
+            if (!regionWriter.write(file, toWrite, plan.layer().type().ordinal(), logger)) {
+                // Both the new-file and merge branches must surface a failed write instead of
+                // reporting 0 merged chunks and finishing as DONE.
+                throw new IOException(
+                    "failed to write cache region r." + bucket.regionX() + "." + bucket.regionZ()
+                        + " (" + file + ")"
+                );
+            }
+            return chunksToReport;
         }
     }
 
