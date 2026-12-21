@@ -1,6 +1,11 @@
 package cn.net.rms.confluxmap.mc.oblique;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
+//#if MC<260200
+import cn.net.rms.confluxmap.mc.oblique.gpu.Gl33ObliqueBackend;
+//#else
+//$$ import cn.net.rms.confluxmap.mc.oblique.gpu.NativeGpuObliqueBackend;
+//#endif
 import java.util.Objects;
 import java.util.function.Supplier;
 
@@ -38,9 +43,11 @@ public final class ObliqueBackends implements ObliqueRenderBackend {
     }
 
     private static ObliqueRenderBackend createGpuBackend() {
-        // TODO(full3d/Wave B): wire Gl33ObliqueBackend.create() (MC<260200) and
-        // NativeGpuObliqueBackend.create() (MC>=260200) once those backends land.
-        return null;
+        //#if MC<260200
+        return Gl33ObliqueBackend.create();
+        //#else
+        //$$ return NativeGpuObliqueBackend.create();
+        //#endif
     }
 
     @Override

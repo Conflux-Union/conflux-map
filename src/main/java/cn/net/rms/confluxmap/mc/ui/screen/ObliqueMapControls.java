@@ -7,7 +7,8 @@ import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
 import cn.net.rms.confluxmap.core.oblique.DaylightAtmosphere;
 import cn.net.rms.confluxmap.core.oblique.ObliqueTileService;
-import cn.net.rms.confluxmap.mc.oblique.CpuObliqueBackend;
+import cn.net.rms.confluxmap.mc.oblique.ObliqueBackends;
+import cn.net.rms.confluxmap.mc.oblique.ObliqueRenderBackend;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.world.MapAppearanceController;
@@ -50,6 +51,12 @@ final class ObliqueMapControls {
         int viewportHeight();
 
         int margin();
+
+        boolean isFull3dMode();
+
+        void setFull3dMode(boolean enabled);
+
+        double orbitPitchDeg();
     }
 
     private static final int BAR_HEIGHT = 20;
@@ -96,7 +103,8 @@ final class ObliqueMapControls {
         TIER_STANDARD,
         TIER_DEEP,
         TOGGLE_PREDICTION,
-        TOGGLE_TERRAIN_DIFF
+        TOGGLE_TERRAIN_DIFF,
+        TOGGLE_FULL3D
     }
 
     private record HitZone(Rect rect, Action action, String tooltipKey) {
@@ -105,7 +113,7 @@ final class ObliqueMapControls {
     private final ConfluxConfig config;
     private final MapAppearanceController appearance;
     private final ObliqueTileService obliqueTiles;
-    private final CpuObliqueBackend backend;
+    private final ObliqueRenderBackend backend;
     private final ObliqueControlsHost host;
     private final List<HitZone> hitZones = new ArrayList<>();
     private Rect dockBounds;
@@ -117,7 +125,7 @@ final class ObliqueMapControls {
         final ConfluxConfig config,
         final MapAppearanceController appearance,
         final ObliqueTileService obliqueTiles,
-        final CpuObliqueBackend backend,
+        final ObliqueRenderBackend backend,
         final ObliqueControlsHost host
     ) {
         this.config = Objects.requireNonNull(config, "config");
@@ -200,7 +208,7 @@ final class ObliqueMapControls {
         hitZones.clear();
         bannerBounds = null;
         popoverBounds = null;
-        final CpuObliqueBackend.FrameStats stats = backend.lastStats();
+        final ObliqueRenderBackend.FrameStats stats = backend.lastStats();
 
         final boolean oblique = host.isObliqueMode();
         if (!oblique) {
@@ -228,6 +236,42 @@ final class ObliqueMapControls {
         if (!oblique) {
             dockBounds = new Rect(startX, y, x - startX, BAR_HEIGHT);
             return;
+        }
+
+        // 1b. Compact Lite 2.5D / Full 3D mode toggle
+        x += CAPSULE_GAP;
+        final boolean full3d = host.isFull3dMode();
+        final String full3dText = Texts.translatable(
+            full3d ? "confluxmap.oblique.mode.full3d" : "confluxmap.oblique.mode.lite"
+        ).getString();
+        final int full3dW = Math.max(42, font.getWidth(full3dText) + 14);
+        final Rect rFull3d = new Rect(x, y, full3dW, BAR_HEIGHT);
+        final boolean full3dHover = rFull3d.contains(mouseX, mouseY);
+        drawPanel(
+            matrices, rFull3d.x, rFull3d.y, rFull3d.w, rFull3d.h,
+            full3d ? BG_SELECTED : (full3dHover ? BG_HOVER : BG_NORMAL),
+            (full3d || full3dHover) ? BORDER_ACTIVE : BORDER_NORMAL
+        );
+        drawCenteredText(draw, font, rFull3d, full3dText, full3d ? TEXT_SELECTED : TEXT_NORMAL);
+        hitZones.add(new HitZone(
+            rFull3d, Action.TOGGLE_FULL3D,
+            full3d ? "confluxmap.oblique.mode.lite" : "confluxmap.oblique.mode.full3d"
+        ));
+        x += full3dW;
+
+        // 1c. Current free-orbit pitch while Full 3D is active
+        if (full3d) {
+            x += CAPSULE_GAP;
+            final String pitchText = Texts.translatable(
+                "confluxmap.oblique.pitch_label",
+                String.format(java.util.Locale.ROOT, "%.0f", host.orbitPitchDeg())
+            ).getString();
+            final int pitchW = Math.max(38, font.getWidth(pitchText) + 12);
+            final Rect rPitch = new Rect(x, y, pitchW, BAR_HEIGHT);
+            drawPanel(matrices, rPitch.x, rPitch.y, rPitch.w, rPitch.h, BG_NORMAL, BORDER_SUBTLE);
+            drawCenteredText(draw, font, rPitch, pitchText, TEXT_MUTED);
+            hitZones.add(new HitZone(rPitch, null, "confluxmap.oblique.orbit_hint"));
+            x += pitchW;
         }
 
         // 2. Cardinal Compass & Rotation Capsule [ < | N | > ]
@@ -291,6 +335,23 @@ final class ObliqueMapControls {
         drawCenteredText(draw, font, rShadow, shadowText, shadowsOn ? TEXT_SELECTED : TEXT_NORMAL);
         hitZones.add(new HitZone(rShadow, Action.TOGGLE_SHADOWS, "confluxmap.map.oblique.shadows.tooltip"));
         x += shadowW;
+
+        // 4b. Subtle CPU fallback badge when the GPU backend failed or is unavailable
+        if (backend instanceof ObliqueBackends router && router.isGpuDisabled()) {
+            x += CAPSULE_GAP;
+            final String fallbackText = "CPU";
+            final int fallbackW = font.getWidth(fallbackText) + 10;
+            final Rect rFallback = new Rect(x, y, fallbackW, BAR_HEIGHT);
+            drawPanel(
+                matrices, rFallback.x, rFallback.y, rFallback.w, rFallback.h,
+                ACCENT_WARN_BG, ACCENT_WARN_BORDER
+            );
+            drawCenteredText(draw, font, rFallback, fallbackText, ACCENT_WARN_TEXT);
+            hitZones.add(new HitZone(
+                rFallback, null, "confluxmap.oblique.mode.fallback_cpu"
+            ));
+            x += fallbackW;
+        }
 
         // 5. Compact Options Popover Trigger [ ⋯ ]
         x += CAPSULE_GAP;
@@ -549,6 +610,9 @@ final class ObliqueMapControls {
     }
 
     private void dispatch(final Action action) {
+        if (action == null) {
+            return;
+        }
         switch (action) {
             case MODE_2D -> {
                 host.setObliqueMode(false);
@@ -586,6 +650,7 @@ final class ObliqueMapControls {
             case TOGGLE_TERRAIN_DIFF -> appearance.setObliqueTerrainDiff(
                 !config.obliqueTerrainDiff, true
             );
+            case TOGGLE_FULL3D -> host.setFull3dMode(!host.isFull3dMode());
             default -> {
             }
         }
@@ -593,7 +658,7 @@ final class ObliqueMapControls {
 
     private int displayedHour() {
         if (config.obliqueAutoDaylight) {
-            final CpuObliqueBackend.FrameStats stats = backend.lastStats();
+            final ObliqueRenderBackend.FrameStats stats = backend.lastStats();
             if (stats != null && stats.activePreset() != null) {
                 return stats.activePreset().hour24();
             }

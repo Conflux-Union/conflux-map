@@ -21,13 +21,20 @@ import cn.net.rms.confluxmap.core.export.MapExportRequest;
 import cn.net.rms.confluxmap.core.export.MapExportResolution;
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
+import cn.net.rms.confluxmap.core.oblique.FreeOrbitProjection;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
+import cn.net.rms.confluxmap.core.oblique.ObliqueColumnSource;
+import cn.net.rms.confluxmap.core.oblique.ObliqueM2MeshFeed;
+import cn.net.rms.confluxmap.core.oblique.ObliqueMeshFeed;
 import cn.net.rms.confluxmap.core.oblique.ObliqueProjection;
+import cn.net.rms.confluxmap.core.oblique.ObliqueTileKey;
 import cn.net.rms.confluxmap.core.oblique.ObliqueTileService;
 import cn.net.rms.confluxmap.core.oblique.StructureDepthEstimator;
+import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshCache;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfile;
 import cn.net.rms.confluxmap.core.net.shared.SharedWaypointAvailability;
 import cn.net.rms.confluxmap.core.portal.PortalMarker;
@@ -73,6 +80,8 @@ import cn.net.rms.confluxmap.mc.net.ChunkLoadStateClient;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import cn.net.rms.confluxmap.mc.net.shared.SharedWaypointClient;
 import cn.net.rms.confluxmap.mc.oblique.CpuObliqueBackend;
+import cn.net.rms.confluxmap.mc.oblique.ObliqueBackends;
+import cn.net.rms.confluxmap.mc.oblique.ObliqueRenderRequest;
 import cn.net.rms.confluxmap.mc.predict.StructureMarkerService;
 import cn.net.rms.confluxmap.mc.radar.EntityIconManager;
 import cn.net.rms.confluxmap.mc.radar.EntityRadarScanner;
@@ -328,6 +337,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      */
     private boolean regionSelectPress;
     private boolean regionSelectDragging;
+    private boolean orbitDragActive;
     private double regionSelectPressX;
     private double regionSelectPressY;
     private int regionSelectAnchorX;
@@ -347,7 +357,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private final MapInfoLabels infoLabels;
     private final ObliqueTileService obliqueTiles;
     private final ObliqueShadowTexturePool obliqueShadowPool;
-    private final CpuObliqueBackend obliqueBackend = new CpuObliqueBackend();
+    private final ObliqueBackends obliqueBackend = new ObliqueBackends(new CpuObliqueBackend());
+    private final ChunkMeshCache obliqueMeshCache = new ChunkMeshCache();
+    private ObliqueM2MeshFeed obliqueMeshFeed;
+    private WorldIdentity obliqueMeshWorld;
+    private DimensionId obliqueMeshDimension;
+    private MapLayer obliqueMeshLayer;
     private final ObliqueMapControls obliqueControls;
     private MapTimeline timeline;
     private boolean openingChildScreen;
@@ -455,6 +470,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         camera.setScale(config.clampFullscreenMapScale(initialView.scale()));
         camera.setObliqueMode(viewState.obliqueMode());
         camera.setObliqueYaw(viewState.obliqueYaw());
+        camera.setFull3dMode(config.obliqueFull3dMode);
         camera.setObliqueCenterY(
             player.isPresent() ? player.get().y() : MapCameraState.DEFAULT_OBLIQUE_CENTER_Y
         );
@@ -496,6 +512,21 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         public int margin() {
             return MARGIN;
         }
+
+        @Override
+        public boolean isFull3dMode() {
+            return FullscreenMapScreen.this.isFull3dActive();
+        }
+
+        @Override
+        public void setFull3dMode(final boolean enabled) {
+            FullscreenMapScreen.this.setFull3dMode(enabled);
+        }
+
+        @Override
+        public double orbitPitchDeg() {
+            return camera.orbitPitchDeg();
+        }
     }
 
     /** True when the fullscreen map is currently rendering and interacting in 2.5D. */
@@ -507,6 +538,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             && !biomeMode();
     }
 
+    /** True when the live fullscreen pass is in 2.5D with Full 3D free-orbit enabled. */
+    boolean isFull3dActive() {
+        return isObliqueMode() && camera.full3dMode();
+    }
+
     void setObliqueMode(final boolean enabled) {
         if (enabled && biomeMode()) {
             setDisplayMode(FullscreenDisplayMode.TERRAIN);
@@ -514,16 +550,105 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         camera.setObliqueMode(enabled);
         viewState.rememberObliqueMode(enabled);
         if (enabled) {
+            camera.setFull3dMode(config.obliqueFull3dMode);
             camera.setObliqueCenterY(sampleCenterGroundY());
             tiles.clearViewport();
             predictionTiles.clearViewport();
             ConfluxMapClient.get().mapSyncClient().clearViewport();
             obliqueBackend.resetPlanners();
         } else {
+            orbitDragActive = false;
+            regionSelectDragging = false;
+            regionSelectPress = false;
             obliqueControls.closePopover();
             if (obliqueTiles != null) {
                 obliqueTiles.clearViewport();
             }
+        }
+    }
+
+    /** Toggles Lite 2.5D versus Full 3D free-orbit, persists the choice, and resets orbit input. */
+    void setFull3dMode(final boolean enabled) {
+        if (camera.full3dMode() == enabled && config.obliqueFull3dMode == enabled) {
+            return;
+        }
+        config.obliqueFull3dMode = enabled;
+        camera.setFull3dMode(enabled);
+        if (!enabled) {
+            viewState.rememberObliqueYaw(camera.obliqueYaw());
+        }
+        orbitDragActive = false;
+        regionSelectDragging = false;
+        regionSelectPress = false;
+        obliqueBackend.resetPlanners();
+        ConfluxMapClient.get().configIo().save(config);
+    }
+
+    /**
+     * Session-scoped mesh feed for the live 3D viewport; recreated when the viewed world,
+     * dimension, or layer changes and cleared with the screen session.
+     */
+    private ObliqueMeshFeed obliqueMeshFeedFor(final MapFrameContext frame) {
+        if (frame.freeOrbit() == null || obliqueTiles == null) {
+            return null;
+        }
+        final SessionGuard.Session session = frame.viewSession();
+        final MapLayer layer = frame.viewLayer();
+        if (obliqueMeshFeed != null
+            && session.world().equals(obliqueMeshWorld)
+            && session.dimension().equals(obliqueMeshDimension)
+            && layer.equals(obliqueMeshLayer)) {
+            return obliqueMeshFeed;
+        }
+        resetObliqueMeshFeed();
+        final ObliqueColumnSource view;
+        try {
+            view = obliqueTiles.createColumnView(new ObliqueTileKey(
+                session.world(), session.dimension(), layer,
+                camera.obliqueYaw(), 0, 0, 0
+            ));
+        } catch (final Throwable error) {
+            return null;
+        }
+        if (view == null) {
+            return null;
+        }
+        obliqueMeshFeed = new ObliqueM2MeshFeed(
+            view, obliqueMeshCache, ObliqueM2MeshFeed.DEFAULT_MAX_BUILDS_PER_FRAME
+        );
+        obliqueMeshWorld = session.world();
+        obliqueMeshDimension = session.dimension();
+        obliqueMeshLayer = layer;
+        return obliqueMeshFeed;
+    }
+
+    /** Drops cached chunk meshes and the per-view feed snapshot; safe to call repeatedly. */
+    private void resetObliqueMeshFeed() {
+        if (obliqueMeshFeed != null) {
+            try {
+                obliqueMeshFeed.clear();
+            } catch (final Throwable ignored) {
+            }
+        }
+        obliqueMeshFeed = null;
+        obliqueMeshWorld = null;
+        obliqueMeshDimension = null;
+        obliqueMeshLayer = null;
+        try {
+            obliqueMeshCache.clear();
+        } catch (final Throwable ignored) {
+        }
+    }
+
+    /** Releases the GPU-capable router and CPU fallback state on final screen teardown. */
+    private void closeObliqueRuntime() {
+        try {
+            obliqueBackend.close();
+        } catch (final Throwable ignored) {
+        }
+        try {
+            resetObliqueMeshFeed();
+        } catch (final Throwable ignored) {
         }
     }
 
@@ -646,6 +771,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     @Override
     protected void init() {
         mapViewReleased = false;
+        orbitDragActive = false;
         camera.setScale(config.clampFullscreenMapScale(camera.scale()));
         if (applyServerRestriction()) {
             return;
@@ -1470,6 +1596,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (obliqueTiles != null) {
             obliqueTiles.clearViewport();
         }
+        closeObliqueRuntime();
         ConfluxMapClient.get().mcaBackfillService().clearViewport();
         structureMarkers.flush();
         mapBrowser.clear();
@@ -1495,6 +1622,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final boolean confirmingDelete = timeline != null && timeline.isConfirmingDelete();
         if (!childTransition && coordinateJump == null && !confirmingDelete) {
             releaseMapView();
+            try {
+                obliqueBackend.close();
+            } catch (final Throwable ignored) {
+            }
+            try {
+                resetObliqueMeshFeed();
+            } catch (final Throwable ignored) {
+            }
         }
         if (coordinateJump == null && !confirmingDelete) {
             detachMapScreen();
@@ -1550,7 +1685,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     private boolean isPointerInteracting() {
-        return regionSelectDragging || regionSelectPress || annotations.isPointerDown() || mapPointerPress;
+        return regionSelectDragging || regionSelectPress || orbitDragActive
+            || annotations.isPointerDown() || mapPointerPress;
     }
 
     @Override
@@ -1906,8 +2042,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         if (button == MouseButtons.RIGHT) {
             // Press only arms; release without dragging opens the menu, dragging selects a
-            // region (see mouseDragged/mouseReleased).
+            // region (Lite) or orbits the free camera (Full 3D, see mouseDragged/mouseReleased).
             regionSelectPress = true;
+            orbitDragActive = false;
             regionSelectPressX = mouseX;
             regionSelectPressY = mouseY;
             return true;
@@ -2014,6 +2151,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         if (button == MouseButtons.RIGHT && regionSelectPress) {
             regionSelectPress = false;
+            if (orbitDragActive) {
+                orbitDragActive = false;
+                regionSelectDragging = false;
+                return true;
+            }
             if (regionSelectDragging) {
                 regionSelectDragging = false;
                 final MapProjection.WorldPoint cursor =
@@ -2076,6 +2218,18 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return true;
         }
         if (button == MouseButtons.RIGHT && regionSelectPress) {
+            if (isFull3dActive()) {
+                if (!orbitDragActive
+                    && Math.hypot(mouseX - regionSelectPressX, mouseY - regionSelectPressY)
+                        >= CLICK_DRAG_TOLERANCE_PX) {
+                    orbitDragActive = true;
+                    regionSelectDragging = false;
+                }
+                if (orbitDragActive) {
+                    camera.rotateOrbitByScreenDelta(deltaX, deltaY);
+                }
+                return true;
+            }
             if (!regionSelectDragging
                 && Math.hypot(mouseX - regionSelectPressX, mouseY - regionSelectPressY) >= CLICK_DRAG_TOLERANCE_PX) {
                 regionSelectDragging = true;
@@ -2975,6 +3129,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             && !mapBrowser.browsing()
             && timeline == null
             && mode != FullscreenDisplayMode.BIOME;
+        final FreeOrbitProjection freeOrbit = obliqueActive && camera.full3dMode()
+            ? camera.buildFreeOrbitProjection(viewportWidth, viewportHeight)
+            : null;
         return new MapFrameContext(
             camera.projection(obliqueActive, frameCenterX, frameCenterZ, viewportWidth, viewportHeight),
             viewportWidth,
@@ -2992,7 +3149,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             this::groundYOrRef,
             this::cursorPickHit,
             targetAccess,
-            splitLayout
+            splitLayout,
+            freeOrbit
         );
     }
 
@@ -3064,6 +3222,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (obliqueTiles != null) {
             obliqueTiles.clearViewport();
         }
+        resetObliqueMeshFeed();
         obliqueBackend.resetPlanners();
         camera.invalidatePickCache();
         ConfluxMapClient.get().mapSyncClient().clearViewport();
@@ -3108,6 +3267,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private void cancelRegionSelection() {
         regionSelectPress = false;
         regionSelectDragging = false;
+        orbitDragActive = false;
         regionSelection = null;
     }
 
@@ -3178,7 +3338,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final boolean updateViewport,
         final MapFrameContext frame
     ) {
-        if (frame.projection().isOblique() && obliqueTiles != null) {
+        if ((frame.projection().isOblique() || frame.freeOrbit() != null) && obliqueTiles != null) {
             if (updateViewport) {
                 tiles.clearViewport();
                 predictionTiles.clearViewport();
@@ -3198,17 +3358,25 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     ConfluxMapClient.get().mcaBackfillService().clearViewport();
                 }
             }
-            obliqueBackend.render(
+            final FreeOrbitProjection freeOrbit = frame.freeOrbit();
+            final ObliqueMeshFeed meshFeed = freeOrbit != null ? obliqueMeshFeedFor(frame) : null;
+            obliqueBackend.render(new ObliqueRenderRequest(
                 matrices,
                 frame.projection(),
+                freeOrbit,
+                camera.buildCpuFallbackProjection(frame.viewportWidth(), frame.viewportHeight()),
                 frame.viewSession(),
                 frame.viewLayer(),
                 config,
                 obliqueTiles,
                 viewTextures(),
                 obliqueShadowPool,
-                updateViewport
-            );
+                meshFeed,
+                updateViewport,
+                frame.viewportWidth(),
+                frame.viewportHeight(),
+                BACKGROUND_COLOR
+            ));
             return;
         }
         final int lod = frame.lod();
