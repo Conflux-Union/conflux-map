@@ -4,6 +4,7 @@ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.oblique.FreeOrbitProjection;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
+import cn.net.rms.confluxmap.core.oblique.ObliqueMeshFeed;
 import cn.net.rms.confluxmap.core.oblique.ObliqueTileService;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.mc.render.ObliqueShadowTexturePool;
@@ -29,8 +30,7 @@ public record ObliqueRenderRequest(
     ObliqueTileService obliqueService,
     TileTextureManager textures,
     ObliqueShadowTexturePool shadowPool,
-    // TODO(full3d/W1): tighten to ObliqueMeshFeed once the M1/M2 mesh feed merges; null means GPU unavailable.
-    Object meshFeed,
+    ObliqueMeshFeed meshFeed,
     boolean updateViewport,
     int viewportWidth,
     int viewportHeight,

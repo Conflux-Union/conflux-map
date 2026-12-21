@@ -177,7 +177,7 @@ final class MapCameraStateFreeOrbitTest {
         // 120 degrees rounds to EAST; pitch 70 is not preserved by Lite 2.5D.
         camera.rotateOrbitByScreenDelta(120.0 / SENSITIVITY, 25.0 / SENSITIVITY);
         assertEquals(120.0, camera.orbitYawDeg(), 1e-9);
-        assertEquals(45.0 + 25.0 * SENSITIVITY, camera.orbitPitchDeg(), 1e-9);
+        assertEquals(70.0, camera.orbitPitchDeg(), 1e-9);
 
         final MapProjection fallback =
             camera.buildCpuFallbackProjection(VIEWPORT_WIDTH, VIEWPORT_HEIGHT);

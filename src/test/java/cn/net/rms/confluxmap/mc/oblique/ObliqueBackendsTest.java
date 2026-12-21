@@ -6,19 +6,25 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cn.net.rms.confluxmap.core.model.DimensionId;
+import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
 import cn.net.rms.confluxmap.core.oblique.DaylightAtmosphere;
 import cn.net.rms.confluxmap.core.oblique.FreeOrbitCamera;
 import cn.net.rms.confluxmap.core.oblique.FreeOrbitProjection;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
+import cn.net.rms.confluxmap.core.oblique.ObliqueMeshFeed;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
-import org.apache.logging.log4j.core.appender.ListAppender;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -134,7 +140,15 @@ final class ObliqueBackendsTest {
         });
         final org.apache.logging.log4j.core.Logger logger =
             (org.apache.logging.log4j.core.Logger) LogManager.getLogger("ConfluxMap");
-        final ListAppender<LogEvent> appender = new ListAppender<>();
+        final List<LogEvent> recordedEvents = new CopyOnWriteArrayList<>();
+        final AbstractAppender appender = new AbstractAppender(
+            "ObliqueBackendsTestCapture", null, null, true, Property.EMPTY_ARRAY
+        ) {
+            @Override
+            public void append(final LogEvent event) {
+                recordedEvents.add(event.toImmutable());
+            }
+        };
         appender.start();
         logger.addAppender(appender);
         try {
@@ -158,7 +172,7 @@ final class ObliqueBackendsTest {
             assertEquals(1, gpu.closeCalls);
             assertEquals(2, cpu.requests.size());
 
-            final long warnings = appender.list.stream()
+            final long warnings = recordedEvents.stream()
                 .filter(event -> event.getLevel() == Level.WARN)
                 .filter(event -> event.getMessage().getFormattedMessage()
                     .contains("Full-3D GPU backend disabled"))
@@ -299,13 +313,35 @@ final class ObliqueBackendsTest {
             null,
             null,
             null,
-            full3d ? new Object() : null,
+            full3d ? EMPTY_MESH_FEED : null,
             false,
             320,
             200,
             0xFF101010
         );
     }
+
+    private static final ObliqueMeshFeed EMPTY_MESH_FEED = new ObliqueMeshFeed() {
+        @Override
+        public void collectVisible(
+            final DimensionId dimension,
+            final MapLayer.Type layerType,
+            final FreeOrbitProjection projection,
+            final int lod,
+            final int minY,
+            final int maxY,
+            final long contentEpoch,
+            final Consumer<MeshEntry> sink
+        ) {}
+
+        @Override
+        public void invalidateRegion(
+            final DimensionId dimension, final MapLayer.Type layerType, final int regionX, final int regionZ
+        ) {}
+
+        @Override
+        public void clear() {}
+    };
 
     private static class RecordingBackend implements ObliqueRenderBackend {
         private final String id;
