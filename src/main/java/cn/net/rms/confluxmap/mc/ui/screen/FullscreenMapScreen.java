@@ -11,6 +11,7 @@ import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.core.api.ConfluxMapApiImpl;
 import cn.net.rms.confluxmap.core.api.CustomMarkerService;
+import cn.net.rms.confluxmap.core.annotation.AnnotationProjection;
 import cn.net.rms.confluxmap.core.annotation.AnnotationService;
 import cn.net.rms.confluxmap.core.annotation.AnnotationStore;
 import cn.net.rms.confluxmap.core.annotation.AnnotationTool;
@@ -21,6 +22,7 @@ import cn.net.rms.confluxmap.core.export.MapExportRequest;
 import cn.net.rms.confluxmap.core.export.MapExportResolution;
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
+import cn.net.rms.confluxmap.core.oblique.CompositeColumnView;
 import cn.net.rms.confluxmap.core.oblique.FreeOrbitProjection;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.oblique.ObliqueColumnSource;
@@ -31,6 +33,7 @@ import cn.net.rms.confluxmap.core.oblique.ObliqueTileKey;
 import cn.net.rms.confluxmap.core.oblique.ObliqueTileService;
 import cn.net.rms.confluxmap.core.oblique.StructureDepthEstimator;
 import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshCache;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.TileKey;
@@ -56,6 +59,7 @@ import cn.net.rms.confluxmap.core.selection.ChunkSelectionMath;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.ColumnStore;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.BiomeTileKeys;
 import cn.net.rms.confluxmap.core.tile.TileService;
@@ -96,6 +100,7 @@ import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.ui.UiIcon;
 import cn.net.rms.confluxmap.mc.ui.UiResourceTheme;
 import cn.net.rms.confluxmap.mc.ui.UiTextureRegion;
+import cn.net.rms.confluxmap.mc.ui.AnnotationRenderer;
 import cn.net.rms.confluxmap.mc.ui.DisplayModeIconCatalog;
 import cn.net.rms.confluxmap.mc.ui.PlayerMarkerRenderer;
 import cn.net.rms.confluxmap.mc.ui.PlayerTrailRenderer;
@@ -173,6 +178,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private static final double DEFAULT_SCALE = 2.0;
     private static final double ZOOM_STEP = 1.26;
     private static final int DEFAULT_CANDIDATE_WAYPOINT_Y = 64;
+    private static final int FULL3D_TERRAIN_MIN_Y = -64;
+    private static final int FULL3D_TERRAIN_MAX_Y = 320;
 
     static final int MARGIN = 6;
     static final int CONTROL_SIZE = 22;
@@ -363,6 +370,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private WorldIdentity obliqueMeshWorld;
     private DimensionId obliqueMeshDimension;
     private MapLayer obliqueMeshLayer;
+    private boolean obliqueMeshTerrainDiff;
+    private boolean obliqueMeshShowPrediction;
+    private ChunkShell.QualityTier obliqueMeshQualityTier;
+    private ConfluxConfig.MapQuality obliqueMeshMapQuality;
     private final ObliqueMapControls obliqueControls;
     private MapTimeline timeline;
     private boolean openingChildScreen;
@@ -423,6 +434,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         this.annotationService = app.annotationService();
         this.waypointRenderCatalog = app.waypointRenderCatalog();
         this.config = app.config();
+        this.obliqueMeshTerrainDiff = config.obliqueTerrainDiff;
+        this.obliqueMeshShowPrediction = config.obliqueShowPrediction;
+        this.obliqueMeshQualityTier = config.obliqueQualityTier;
+        this.obliqueMeshMapQuality = config.mapQuality;
         this.sharedWaypoints = app.sharedWaypoints();
         this.companion = app.companionSession();
         this.chunkLoadStates = app.chunkLoadStateClient();
@@ -524,6 +539,21 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
 
         @Override
+        public double orbitYawDeg() {
+            return camera.orbitYawDeg();
+        }
+
+        @Override
+        public void rotateOrbitYaw(final boolean clockwise) {
+            FullscreenMapScreen.this.rotateOrbitYaw(clockwise);
+        }
+
+        @Override
+        public void resetOrbitYawNorth() {
+            FullscreenMapScreen.this.resetOrbitYawNorth();
+        }
+
+        @Override
         public double orbitPitchDeg() {
             return camera.orbitPitchDeg();
         }
@@ -594,13 +624,25 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         final SessionGuard.Session session = frame.viewSession();
         final MapLayer layer = frame.viewLayer();
+        final boolean optionsChanged = obliqueMeshTerrainDiff != config.obliqueTerrainDiff
+            || obliqueMeshShowPrediction != config.obliqueShowPrediction
+            || obliqueMeshQualityTier != config.obliqueQualityTier
+            || obliqueMeshMapQuality != config.mapQuality;
         if (obliqueMeshFeed != null
+            && !optionsChanged
             && session.world().equals(obliqueMeshWorld)
             && session.dimension().equals(obliqueMeshDimension)
             && layer.equals(obliqueMeshLayer)) {
             return obliqueMeshFeed;
         }
         resetObliqueMeshFeed();
+        obliqueMeshTerrainDiff = config.obliqueTerrainDiff;
+        obliqueMeshShowPrediction = config.obliqueShowPrediction;
+        obliqueMeshQualityTier = config.obliqueQualityTier;
+        obliqueMeshMapQuality = config.mapQuality;
+        if (optionsChanged) {
+            obliqueBackend.resetPlanners();
+        }
         final ObliqueColumnSource view;
         try {
             view = obliqueTiles.createColumnView(new ObliqueTileKey(
@@ -669,10 +711,49 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
     }
 
+    void rotateOrbitYaw(final boolean clockwise) {
+        camera.rotateOrbitYawByDegrees(clockwise ? 90.0 : -90.0);
+        obliqueBackend.resetPlanners();
+    }
+
+    void resetOrbitYawNorth() {
+        camera.resetOrbitYawNorth();
+        obliqueBackend.resetPlanners();
+    }
+
     MapProjection projection() {
         return camera.projection(
             isObliqueMode(), camera.centerX(), camera.centerZ(), width, height
         );
+    }
+
+    /** True for Lite 2.5D and Full 3D free-orbit projections whose overlays drape terrain height. */
+    static boolean isDrapedProjection(final MapProjection projection) {
+        return projection.isOblique() || projection.isFreeOrbit3d();
+    }
+
+    /**
+     * Conservative screen-space bounding box of a world rectangle projected at {@code y},
+     * projecting all four corners so rotated free-orbit views stay enclosed.
+     */
+    static float[] projectWorldRectBoundsAtY(
+        final MapProjection projection,
+        final double minX,
+        final double minZ,
+        final double maxX,
+        final double maxZ,
+        final double y
+    ) {
+        final MapProjection.ScreenPoint a = projection.project(minX, y, minZ);
+        final MapProjection.ScreenPoint b = projection.project(maxX, y, minZ);
+        final MapProjection.ScreenPoint c = projection.project(maxX, y, maxZ);
+        final MapProjection.ScreenPoint d = projection.project(minX, y, maxZ);
+        return new float[] {
+            Math.min(Math.min(a.x(), b.x()), Math.min(c.x(), d.x())),
+            Math.min(Math.min(a.y(), b.y()), Math.min(c.y(), d.y())),
+            Math.max(Math.max(a.x(), b.x()), Math.max(c.x(), d.x())),
+            Math.max(Math.max(a.y(), b.y()), Math.max(c.y(), d.y()))
+        };
     }
 
     /** Terrain surface + 1 for overlay draping, or the oblique reference height when unknown. */
@@ -698,6 +779,17 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     ObliqueProjection.PickHit cursorPickHit(final int mouseX, final int mouseY) {
+        final FreeOrbitProjection fullOrbit = isFull3dActive()
+            ? camera.buildFreeOrbitProjection(width, height)
+            : null;
+        return cursorPickHit(mouseX, mouseY, fullOrbit);
+    }
+
+    private ObliqueProjection.PickHit cursorPickHit(
+        final int mouseX,
+        final int mouseY,
+        final FreeOrbitProjection fullOrbit
+    ) {
         if (!isObliqueMode()) {
             return null;
         }
@@ -707,14 +799,151 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (obliqueTiles == null) {
             return null;
         }
-        final MapProjection proj = projection();
-        final float u = (float) proj.screenToObliqueU(mouseX);
-        final float v = (float) proj.screenToObliqueV(mouseY);
-        final ObliqueProjection.PickHit hit = obliqueTiles.pickBlock(
-            viewLayer(), camera.obliqueYaw(), u, v
-        );
+        final ObliqueProjection.PickHit hit;
+        if (fullOrbit != null) {
+            final ObliqueColumnSource columnSource = fullOrbitColumnSource();
+            if (columnSource == null) {
+                return null;
+            }
+            final FreeOrbitProjection.PickHit orbitHit = fullOrbit.pickBlock(
+                mouseX, mouseY,
+                fullOrbitPickView(columnSource, fullOrbit, mouseX, mouseY),
+                FULL3D_TERRAIN_MIN_Y, FULL3D_TERRAIN_MAX_Y
+            );
+            hit = orbitHit == null ? null : new ObliqueProjection.PickHit(
+                orbitHit.blockX(), orbitHit.blockY(), orbitHit.blockZ(),
+                orbitHit.nodeIndex(), orbitHit.shape(),
+                orbitHit.hitX(), orbitHit.hitY(), orbitHit.hitZ(), orbitHit.hitQuad()
+            );
+        } else {
+            final MapProjection proj = projection();
+            final float u = (float) proj.screenToObliqueU(mouseX);
+            final float v = (float) proj.screenToObliqueV(mouseY);
+            hit = obliqueTiles.pickBlock(viewLayer(), camera.obliqueYaw(), u, v);
+        }
         camera.rememberPick(mouseX, mouseY, hit);
         return hit;
+    }
+
+    /** Live column view for the current session/layer, shared by Full 3D picking helpers. */
+    private ObliqueColumnSource fullOrbitColumnSource() {
+        if (obliqueTiles == null) {
+            return null;
+        }
+        final SessionGuard.Session session = viewSession();
+        try {
+            return obliqueTiles.createColumnView(new ObliqueTileKey(
+                session.world(), session.dimension(), viewLayer(),
+                camera.obliqueYaw(), 0, 0, 0
+            ));
+        } catch (final Throwable error) {
+            return null;
+        }
+    }
+
+    /**
+     * Builds a lightweight {@link CompositeColumnView} adaptor for the public
+     * {@link FreeOrbitProjection#pickBlock} entry point: shell-bearing chunks along the pick ray
+     * are copied verbatim, while K=1/predicted columns are sampled lazily from the live
+     * {@link ObliqueColumnSource}. Keeps one shared ray-cast implementation for 3D picking
+     * without duplicating the DDA.
+     */
+    private static CompositeColumnView fullOrbitPickView(
+        final ObliqueColumnSource source,
+        final FreeOrbitProjection projection,
+        final double mouseX,
+        final double mouseY
+    ) {
+        final CompositeColumnView view = new CompositeColumnView();
+        view.setDefaultYEnvelope(FULL3D_TERRAIN_MIN_Y, FULL3D_TERRAIN_MAX_Y);
+        view.setPredictedSource(new CompositeColumnView.PredictedSource() {
+            @Override
+            public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
+                return source.sampleK1(wx, wz);
+            }
+
+            @Override
+            public int defaultMinY() {
+                return FULL3D_TERRAIN_MIN_Y;
+            }
+
+            @Override
+            public int defaultMaxY() {
+                return FULL3D_TERRAIN_MAX_Y;
+            }
+        });
+        final FreeOrbitProjection.Ray ray = projection.screenToRay(mouseX, mouseY);
+        if (ray.dirY() >= -1e-9) {
+            return view;
+        }
+        final double topLimit = FULL3D_TERRAIN_MAX_Y + 1.0 + 1e-3;
+        final double tStart = ray.originY() > topLimit
+            ? (topLimit - ray.originY()) / ray.dirY()
+            : 0.0;
+        final double tEnd = (FULL3D_TERRAIN_MIN_Y - ray.originY()) / ray.dirY();
+        if (tEnd <= tStart) {
+            return view;
+        }
+        final double ox = ray.originX();
+        final double oz = ray.originZ();
+        final double dx = ray.dirX();
+        final double dz = ray.dirZ();
+        final double startX = ox + dx * tStart;
+        final double startZ = oz + dz * tStart;
+        int cx = Math.floorDiv((int) Math.floor(startX), 16);
+        int cz = Math.floorDiv((int) Math.floor(startZ), 16);
+        final int stepX = dx > 0.0 ? 1 : (dx < 0.0 ? -1 : 0);
+        final int stepZ = dz > 0.0 ? 1 : (dz < 0.0 ? -1 : 0);
+        final double tDeltaX = stepX == 0 ? Double.POSITIVE_INFINITY : 16.0 / Math.abs(dx);
+        final double tDeltaZ = stepZ == 0 ? Double.POSITIVE_INFINITY : 16.0 / Math.abs(dz);
+        double tMaxX;
+        if (stepX > 0) {
+            tMaxX = ((cx + 1) * 16.0 - ox) / dx;
+        } else if (stepX < 0) {
+            tMaxX = (cx * 16.0 - ox) / dx;
+        } else {
+            tMaxX = Double.POSITIVE_INFINITY;
+        }
+        double tMaxZ;
+        if (stepZ > 0) {
+            tMaxZ = ((cz + 1) * 16.0 - oz) / dz;
+        } else if (stepZ < 0) {
+            tMaxZ = (cz * 16.0 - oz) / dz;
+        } else {
+            tMaxZ = Double.POSITIVE_INFINITY;
+        }
+        double t = tStart;
+        int guard = 0;
+        while (t <= tEnd && guard++ < 8192) {
+            final ChunkShell shell = source.getShell(cx, cz);
+            if (shell != null) {
+                view.putChunkShell(cx, cz, shell);
+            }
+            final double next;
+            if (tMaxX < tMaxZ) {
+                next = tMaxX;
+                tMaxX += tDeltaX;
+                cx += stepX;
+            } else if (tMaxZ < tMaxX) {
+                next = tMaxZ;
+                tMaxZ += tDeltaZ;
+                cz += stepZ;
+            } else {
+                if (!Double.isFinite(tMaxX)) {
+                    break;
+                }
+                next = tMaxX;
+                tMaxX += tDeltaX;
+                tMaxZ += tDeltaZ;
+                cx += stepX;
+                cz += stepZ;
+            }
+            if (!Double.isFinite(next) || next > tEnd) {
+                break;
+            }
+            t = next;
+        }
+        return view;
     }
 
     MapProjection.WorldPoint screenToWorld(final double screenX, final double screenY) {
@@ -1832,15 +2061,27 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
             if (isObliqueMode()) {
                 if (keyCode == Keys.Q) {
-                    rotateObliqueYaw(false);
+                    if (isFull3dActive()) {
+                        rotateOrbitYaw(false);
+                    } else {
+                        rotateObliqueYaw(false);
+                    }
                     return true;
                 }
                 if (keyCode == Keys.E) {
-                    rotateObliqueYaw(true);
+                    if (isFull3dActive()) {
+                        rotateOrbitYaw(true);
+                    } else {
+                        rotateObliqueYaw(true);
+                    }
                     return true;
                 }
                 if (keyCode == Keys.R) {
-                    setObliqueYaw(CardinalYaw.NORTH);
+                    if (isFull3dActive()) {
+                        resetOrbitYawNorth();
+                    } else {
+                        setObliqueYaw(CardinalYaw.NORTH);
+                    }
                     return true;
                 }
             }
@@ -2545,7 +2786,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         final MapProjection projection = frame.projection();
-        final float[] rect = projection.projectWorldRectAtY(
+        final float[] rect = projectWorldRectBoundsAtY(
+            projection,
             bounds.minX(), bounds.minZ(),
             (long) bounds.maxX() + 1L, (long) bounds.maxZ() + 1L,
             projection.centerY()
@@ -2628,7 +2870,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (!config.playerTrailEnabled || !viewingLiveSession()) {
             return;
         }
-        if (frame.projection().isOblique()) {
+        if (isDrapedProjection(frame.projection())) {
             final MapProjection proj = frame.projection();
             final long nowNanos = System.nanoTime();
             final long retentionNanos = java.util.concurrent.TimeUnit.SECONDS.toNanos(
@@ -3132,8 +3374,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final FreeOrbitProjection freeOrbit = obliqueActive && camera.full3dMode()
             ? camera.buildFreeOrbitProjection(viewportWidth, viewportHeight)
             : null;
+        final MapProjection frameProjection = freeOrbit != null
+            ? MapProjection.freeOrbit3d(freeOrbit.camera())
+            : camera.projection(
+                obliqueActive, frameCenterX, frameCenterZ, viewportWidth, viewportHeight
+            );
         return new MapFrameContext(
-            camera.projection(obliqueActive, frameCenterX, frameCenterZ, viewportWidth, viewportHeight),
+            frameProjection,
             viewportWidth,
             viewportHeight,
             frameCenterX,
@@ -3147,10 +3394,46 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             viewLayer(),
             mode,
             this::groundYOrRef,
-            this::cursorPickHit,
+            (mouseX, mouseY) -> cursorPickHit(mouseX, mouseY, freeOrbit),
             targetAccess,
             splitLayout,
             freeOrbit
+        );
+    }
+
+    /**
+     * Publishes the Full 3D viewport's conservative world-region bounds as the shared oblique
+     * eviction pin. The GPU full-3D path consumes live column views directly rather than Lite
+     * oblique tiles, so an empty tile-demand rect is used (its padded ring also contains no
+     * tiles) while the region pin keeps visible regions resident in {@code RegionDiskCache}.
+     */
+    private void publishFullOrbitViewport(
+        final MapFrameContext frame,
+        final FreeOrbitProjection freeOrbit
+    ) {
+        final MapProjection projection = frame.projection();
+        final MapProjection.WorldBlockBounds visible = projection.visibleWorldBlockBounds(
+            FULL3D_TERRAIN_MIN_Y, FULL3D_TERRAIN_MAX_Y
+        );
+        final ViewportPinRegistry.RegionBounds regionBounds = new ViewportPinRegistry.RegionBounds(
+            frame.viewLayer().type(),
+            Math.floorDiv(visible.minX(), 256) - 1,
+            Math.floorDiv(visible.maxX(), 256) + 1,
+            Math.floorDiv(visible.minZ(), 256) - 1,
+            Math.floorDiv(visible.maxZ(), 256) + 1
+        );
+        final int lod = CpuObliqueBackend.selectObliqueLod(
+            projection.blocksPerPixel(), config.mapQuality
+        );
+        obliqueTiles.setViewport(
+            frame.viewLayer(),
+            projection.yaw(),
+            lod,
+            1, -2, 1, -2,
+            (float) freeOrbit.camera().centerX(),
+            (float) freeOrbit.camera().centerZ(),
+            List.of(),
+            regionBounds
         );
     }
 
@@ -3359,12 +3642,18 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 }
             }
             final FreeOrbitProjection freeOrbit = frame.freeOrbit();
+            if (updateViewport && freeOrbit != null) {
+                publishFullOrbitViewport(frame, freeOrbit);
+            }
             final ObliqueMeshFeed meshFeed = freeOrbit != null ? obliqueMeshFeedFor(frame) : null;
+            final MapProjection cpuFallbackProjection = camera.buildCpuFallbackProjection(
+                frame.viewportWidth(), frame.viewportHeight()
+            );
             obliqueBackend.render(new ObliqueRenderRequest(
                 matrices,
-                frame.projection(),
+                freeOrbit != null ? cpuFallbackProjection : frame.projection(),
                 freeOrbit,
-                camera.buildCpuFallbackProjection(frame.viewportWidth(), frame.viewportHeight()),
+                cpuFallbackProjection,
                 frame.viewSession(),
                 frame.viewLayer(),
                 config,
@@ -3680,7 +3969,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         final MapProjection proj = frame.projection();
-        final boolean oblique = proj.isOblique();
+        final boolean oblique = isDrapedProjection(proj);
         final MapProjection.WorldBlockBounds wb = proj.visibleWorldBlockBounds(-64, 320);
         final int minX = wb.minX();
         final int maxX = wb.maxX();
@@ -3812,14 +4101,15 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         final MapProjection proj = frame.projection();
-        final boolean oblique = proj.isOblique();
+        final boolean oblique = isDrapedProjection(proj);
         if (config.portalChunkHighlightEnabled) {
             final java.util.HashSet<Long> filledChunks = new java.util.HashSet<>();
             for (final PortalMarker marker : markers) {
                 if (!filledChunks.add(((long) marker.chunkX() << 32) ^ marker.chunkZ() & 0xFFFFFFFFL)) {
                     continue;
                 }
-                final float[] r = proj.projectWorldRectAtY(
+                final float[] r = projectWorldRectBoundsAtY(
+                    proj,
                     marker.chunkX() * 16.0, marker.chunkZ() * 16.0,
                     (marker.chunkX() + 1) * 16.0, (marker.chunkZ() + 1) * 16.0,
                     proj.centerY()
@@ -3972,6 +4262,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
             return;
         }
+        if (frame.projection().isFreeOrbit3d()) {
+            drawFullOrbitChunkGrid(matrices, frame, chunkGridColor, stride);
+            if (chunkSpacingPx >= MIN_CHUNK_GRID_SPACING_PX) {
+                drawHoveredChunkHighlight(matrices, mouseX, mouseY, pxPerBlock, frame);
+            }
+            return;
+        }
 
         // Floor/ceil-then-blockToChunk (arithmetic shift) keeps lines exact on chunk borders
         // for negative world coordinates too.
@@ -4001,6 +4298,78 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
     }
 
+    /** Projects the reference-plane chunk lattice as clipped screen-space line segments. */
+    private static void drawFullOrbitChunkGrid(
+        final MatrixStack matrices,
+        final MapFrameContext frame,
+        final int color,
+        final int stride
+    ) {
+        final MapProjection proj = frame.projection();
+        final double refY = proj.centerY();
+        final MapProjection.WorldBlockBounds wb = proj.visibleWorldBlockBounds(-64, 320);
+        final int firstChunkX = TileMath.blockToChunk(wb.minX());
+        final int lastChunkX = TileMath.blockToChunk(wb.maxX());
+        final int firstChunkZ = TileMath.blockToChunk(wb.minZ());
+        final int lastChunkZ = TileMath.blockToChunk(wb.maxZ());
+        final double minX = wb.minX() - 1.0;
+        final double maxX = wb.maxX() + 1.0;
+        final double minZ = wb.minZ() - 1.0;
+        final double maxZ = wb.maxZ() + 1.0;
+        for (int cx = Math.floorDiv(firstChunkX, stride) * stride;
+             cx <= lastChunkX + 1; cx += stride) {
+            final double lineX = cx * 16.0;
+            drawProjectedGridSegment(
+                matrices, frame, proj, lineX, refY, minZ, lineX, refY, maxZ, color
+            );
+        }
+        for (int cz = Math.floorDiv(firstChunkZ, stride) * stride;
+             cz <= lastChunkZ + 1; cz += stride) {
+            final double lineZ = cz * 16.0;
+            drawProjectedGridSegment(
+                matrices, frame, proj, minX, refY, lineZ, maxX, refY, lineZ, color
+            );
+        }
+    }
+
+    private static void drawProjectedGridSegment(
+        final MatrixStack matrices,
+        final MapFrameContext frame,
+        final MapProjection proj,
+        final double x0, final double y0, final double z0,
+        final double x1, final double y1, final double z1,
+        final int color
+    ) {
+        final MapProjection.ScreenPoint a = proj.project(x0, y0, z0);
+        final MapProjection.ScreenPoint b = proj.project(x1, y1, z1);
+        final double[] clipped = MapNavigationOverlay.clipSegment(
+            a.x(), a.y(), b.x(), b.y(),
+            -1.0, -1.0, frame.viewportWidth() + 1.0, frame.viewportHeight() + 1.0
+        );
+        if (clipped == null) {
+            return;
+        }
+        AnnotationRenderer.stroke(
+            matrices,
+            new AnnotationProjection.ScreenPoint(clipped[0], clipped[1]),
+            new AnnotationProjection.ScreenPoint(clipped[2], clipped[3]),
+            1f, color
+        );
+    }
+
+    private static void strokeScreenEdge(
+        final MatrixStack matrices,
+        final MapProjection.ScreenPoint a,
+        final MapProjection.ScreenPoint b
+    ) {
+        AnnotationRenderer.stroke(
+            matrices,
+            new AnnotationProjection.ScreenPoint(a.x(), a.y()),
+            new AnnotationProjection.ScreenPoint(b.x(), b.y()),
+            1f, CHUNK_HIGHLIGHT_BORDER
+        );
+    }
+
     /** Fills the 16x16-block chunk under the cursor and outlines it, layered on top of the grid lines drawn just above. */
     private void drawHoveredChunkHighlight(
         final MatrixStack matrices,
@@ -4009,25 +4378,34 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final double pxPerBlock,
         final MapFrameContext frame
     ) {
-        if (frame.projection().isOblique()) {
+        if (isDrapedProjection(frame.projection())) {
             // Chunk grid and chunk-snapped selections live on the reference plane y = centerY;
             // unproject onto that same plane so the hovered cell stays locked to the grid and cursor.
             final MapProjection proj = frame.projection();
             final MapProjection.WorldPoint wp = proj.screenToWorldAtReferenceY(mouseX, mouseY);
             final int chunkX = TileMath.blockToChunk((int) Math.floor(wp.x()));
             final int chunkZ = TileMath.blockToChunk((int) Math.floor(wp.z()));
-            final float[] r = proj.projectWorldRectAtY(
-                chunkX * 16.0, chunkZ * 16.0,
-                (chunkX + 1) * 16.0, (chunkZ + 1) * 16.0,
-                proj.centerY()
+            final double x0 = chunkX * 16.0;
+            final double z0 = chunkZ * 16.0;
+            final double x1 = x0 + 16.0;
+            final double z1 = z0 + 16.0;
+            final double refY = proj.centerY();
+            final MapProjection.ScreenPoint p00 = proj.project(x0, refY, z0);
+            final MapProjection.ScreenPoint p10 = proj.project(x1, refY, z0);
+            final MapProjection.ScreenPoint p11 = proj.project(x1, refY, z1);
+            final MapProjection.ScreenPoint p01 = proj.project(x0, refY, z1);
+            GuiShapes.fillTriangle(
+                matrices, p00.x(), p00.y(), p10.x(), p10.y(), p11.x(), p11.y(),
+                CHUNK_HIGHLIGHT_FILL
             );
-            final float w = r[2] - r[0];
-            final float h = r[3] - r[1];
-            GuiShapes.fillRect(matrices, r[0], r[1], w, h, CHUNK_HIGHLIGHT_FILL);
-            GuiShapes.fillRect(matrices, r[0], r[1], w, 1f, CHUNK_HIGHLIGHT_BORDER);
-            GuiShapes.fillRect(matrices, r[0], r[3] - 1f, w, 1f, CHUNK_HIGHLIGHT_BORDER);
-            GuiShapes.fillRect(matrices, r[0], r[1], 1f, h, CHUNK_HIGHLIGHT_BORDER);
-            GuiShapes.fillRect(matrices, r[2] - 1f, r[1], 1f, h, CHUNK_HIGHLIGHT_BORDER);
+            GuiShapes.fillTriangle(
+                matrices, p00.x(), p00.y(), p11.x(), p11.y(), p01.x(), p01.y(),
+                CHUNK_HIGHLIGHT_FILL
+            );
+            strokeScreenEdge(matrices, p00, p10);
+            strokeScreenEdge(matrices, p10, p11);
+            strokeScreenEdge(matrices, p11, p01);
+            strokeScreenEdge(matrices, p01, p00);
             return;
         }
         final MapProjection.WorldPoint hover = frame.cursorWorld(mouseX, mouseY);

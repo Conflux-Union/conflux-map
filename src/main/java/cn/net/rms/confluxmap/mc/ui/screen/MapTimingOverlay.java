@@ -4,7 +4,6 @@ import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.loadstate.ChunkScreenRect;
 import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
-import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.mc.net.ChunkTimingClient;
@@ -24,7 +23,7 @@ final class MapTimingOverlay {
     private double centerX, centerZ, scale;
     private int width, height;
     private boolean oblique;
-    private CardinalYaw obliqueYaw;
+    private double obliqueYawDeg;
 
     private record Label(String text, float x, float y) {
     }
@@ -72,8 +71,9 @@ final class MapTimingOverlay {
             if (displayed != snapshot || centerX != frame.centerX() || centerZ != frame.centerZ()
                 || scale != frame.scale() || width != frame.viewportWidth()
                 || height != frame.viewportHeight()
-                || oblique != proj.isOblique()
-                || (proj.isOblique() && obliqueYaw != proj.yaw())) {
+                || oblique != FullscreenMapScreen.isDrapedProjection(proj)
+                || (FullscreenMapScreen.isDrapedProjection(proj)
+                    && obliqueYawDeg != proj.yawOffsetDegrees())) {
                 layout(snapshot, frame);
             }
             GuiShapes.fillRects(draw.matrices(), cells);
@@ -105,8 +105,8 @@ final class MapTimingOverlay {
         width = frame.viewportWidth();
         height = frame.viewportHeight();
         final MapProjection proj = frame.projection();
-        oblique = proj.isOblique();
-        obliqueYaw = proj.yaw();
+        oblique = FullscreenMapScreen.isDrapedProjection(proj);
+        obliqueYawDeg = proj.yawOffsetDegrees();
         cells.clear();
         labels.clear();
         final double refY = proj.centerY();
@@ -116,7 +116,8 @@ final class MapTimingOverlay {
             final float w;
             final float h;
             if (oblique) {
-                final float[] r = proj.projectWorldRectAtY(
+                final float[] r = FullscreenMapScreen.projectWorldRectBoundsAtY(
+                    proj,
                     entry.chunkX() * 16.0, entry.chunkZ() * 16.0,
                     (entry.chunkX() + 1) * 16.0, (entry.chunkZ() + 1) * 16.0,
                     refY

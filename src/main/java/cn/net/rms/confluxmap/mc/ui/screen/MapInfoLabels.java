@@ -209,7 +209,7 @@ final class MapInfoLabels {
             text = screen.loadStateOverlay.chunkLoadStateCursorText(
                 mouseX, mouseY, frame, screen.config, screen.chunkLoadStates
             );
-        } else if (frame.projection().isOblique()) {
+        } else if (FullscreenMapScreen.isDrapedProjection(frame.projection())) {
             final ObliqueProjection.PickHit hit = screen.cursorPickHit(mouseX, mouseY);
             if (hit != null) {
                 final String biomeName = cursorBiomeName(hit.blockX(), hit.blockZ(), frame.lod());

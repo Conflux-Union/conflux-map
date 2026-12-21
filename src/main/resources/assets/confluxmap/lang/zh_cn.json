@@ -1007,5 +1007,5 @@
   "confluxmap.oblique.mode.full3d": "完整 3D 模式",
   "confluxmap.oblique.mode.fallback_cpu": "完整 3D 正在使用 CPU 回退渲染",
   "confluxmap.oblique.pitch_label": "俯仰角：%s°",
-  "confluxmap.oblique.orbit_hint": "拖动旋转视角 · 滚轮缩放 · 右键拖动平移"
+  "confluxmap.oblique.orbit_hint": "左键拖动平移 · 右键拖动旋转视角 · 滚轮缩放"
 }

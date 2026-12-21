@@ -227,8 +227,8 @@ final class MapExportSelectionController {
         final int maxX = preview.maxX();
         final int maxZ = preview.maxZ();
         final MapProjection projection = frame.projection();
-        final float[] rect = projection.projectWorldRectAtY(
-            minX, minZ, (long) maxX + 1L, (long) maxZ + 1L, projection.centerY()
+        final float[] rect = FullscreenMapScreen.projectWorldRectBoundsAtY(
+            projection, minX, minZ, (long) maxX + 1L, (long) maxZ + 1L, projection.centerY()
         );
         final float left = rect[0];
         final float top = rect[1];

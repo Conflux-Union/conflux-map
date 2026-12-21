@@ -8,6 +8,8 @@ import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.core.util.TileViewport;
+import cn.net.rms.confluxmap.core.annotation.AnnotationProjection;
+import cn.net.rms.confluxmap.mc.ui.AnnotationRenderer;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.render.GuiShapes.ColoredRect;
 import net.minecraft.client.util.math.MatrixStack;
@@ -41,7 +43,7 @@ final class MapLoadedRangeOverlay {
     }
 
     private static ChunkLoadCoverage.Window window(final MapFrameContext frame) {
-        if (frame.projection().isOblique()) {
+        if (FullscreenMapScreen.isDrapedProjection(frame.projection())) {
             int stride = 1;
             while (stride * 16 < frame.scale()) {
                 stride *= 2;
@@ -128,7 +130,7 @@ final class MapLoadedRangeOverlay {
             refresh(window, frame, predictionTiles);
         }
         final MapProjection projection = frame.projection();
-        if (projection.isOblique()) {
+        if (FullscreenMapScreen.isDrapedProjection(projection)) {
             drawOblique(matrices, frame, window, config);
             return;
         }
@@ -183,7 +185,9 @@ final class MapLoadedRangeOverlay {
                     }
                     final double wx0 = (window.x() + runStart) * (double) cellBlocks;
                     final double wx1 = (window.x() + col) * (double) cellBlocks;
-                    final float[] r = proj.projectWorldRectAtY(wx0, wz0, wx1, wz1, refY);
+                    final float[] r = FullscreenMapScreen.projectWorldRectBoundsAtY(
+                        proj, wx0, wz0, wx1, wz1, refY
+                    );
                     final float left = Math.max(0f, r[0]);
                     final float top = Math.max(0f, r[1]);
                     final float right = Math.min(width, r[2]);
@@ -194,6 +198,7 @@ final class MapLoadedRangeOverlay {
                 }
             }
         }
+        GuiShapes.fillRects(matrices, rects);
         if (config.fullscreenLoadedRangeStyle == LoadedRangeStyle.DASHED) {
             if (edges == null) {
                 edges = coverage.outline();
@@ -216,21 +221,19 @@ final class MapLoadedRangeOverlay {
                 }
                 final MapProjection.ScreenPoint a = proj.project(wx0, refY, wz0);
                 final MapProjection.ScreenPoint b = proj.project(wx1, refY, wz1);
-                final float minX = Math.max(0f, Math.min(a.x(), b.x()));
-                final float minY = Math.max(0f, Math.min(a.y(), b.y()));
-                final float maxX = Math.min(width, Math.max(a.x(), b.x()));
-                final float maxY = Math.min(height, Math.max(a.y(), b.y()));
-                if (maxX >= minX && maxY >= minY) {
-                    rects.add(new ColoredRect(
-                        minX, minY,
-                        Math.max(1f, maxX - minX),
-                        Math.max(1f, maxY - minY),
-                        WHITE
-                    ));
+                final double[] clipped = MapNavigationOverlay.clipSegment(
+                    a.x(), a.y(), b.x(), b.y(), 0.0, 0.0, width, height
+                );
+                if (clipped != null) {
+                    AnnotationRenderer.stroke(
+                        matrices,
+                        new AnnotationProjection.ScreenPoint(clipped[0], clipped[1]),
+                        new AnnotationProjection.ScreenPoint(clipped[2], clipped[3]),
+                        1f, WHITE
+                    );
                 }
             }
         }
-        GuiShapes.fillRects(matrices, rects);
     }
 
     private void appendDimmed(final List<ColoredRect> rects, final Projection view, final int color) {

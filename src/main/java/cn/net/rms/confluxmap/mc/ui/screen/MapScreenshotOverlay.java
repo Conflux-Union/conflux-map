@@ -55,7 +55,7 @@ final class MapScreenshotOverlay {
             var point = shot.location();
             final float x;
             final float y;
-            if (proj.isOblique()) {
+            if (FullscreenMapScreen.isDrapedProjection(proj)) {
                 final MapProjection.ScreenPoint sp = proj.project(
                     point.x(), frame.groundYOrRef(point.x(), point.z()), point.z()
                 );

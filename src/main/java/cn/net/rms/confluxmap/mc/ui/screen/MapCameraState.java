@@ -151,6 +151,24 @@ final class MapCameraState {
         invalidatePickCache();
     }
 
+    /** Rotates the free-orbit yaw by a fixed clockwise-on-screen degree delta. */
+    void rotateOrbitYawByDegrees(final double deltaDegrees) {
+        if (!Double.isFinite(deltaDegrees)) {
+            throw new IllegalArgumentException("orbit yaw delta must be finite");
+        }
+        orbitYawDeg = FreeOrbitCamera.normalizeYawDeg(orbitYawDeg + deltaDegrees);
+        invalidatePickCache();
+    }
+
+    /** Snaps the free-orbit camera back to North-up (0 degrees). */
+    void resetOrbitYawNorth() {
+        if (orbitYawDeg == 0.0) {
+            return;
+        }
+        orbitYawDeg = 0.0;
+        invalidatePickCache();
+    }
+
     /**
      * Full Mode free-orbit projection for this camera, or {@code null} unless both 2.5D and
      * Full 3D mode are enabled and the viewport is usable.
@@ -175,8 +193,17 @@ final class MapCameraState {
     }
 
     private FreeOrbitCamera buildFreeOrbitCamera(final int viewportWidth, final int viewportHeight) {
+        return buildFreeOrbitCamera(centerX, centerZ, viewportWidth, viewportHeight);
+    }
+
+    private FreeOrbitCamera buildFreeOrbitCamera(
+        final double renderCenterX,
+        final double renderCenterZ,
+        final int viewportWidth,
+        final int viewportHeight
+    ) {
         return FreeOrbitCamera.of(
-            centerX, obliqueCenterY, centerZ,
+            renderCenterX, obliqueCenterY, renderCenterZ,
             orbitYawDeg, orbitPitchDeg,
             viewportWidth, viewportHeight, scale
         );
@@ -240,6 +267,11 @@ final class MapCameraState {
         final int viewportHeight
     ) {
         if (obliqueActive && obliqueMode) {
+            if (full3dMode && viewportWidth > 0 && viewportHeight > 0) {
+                return MapProjection.freeOrbit3d(
+                    buildFreeOrbitCamera(renderCenterX, renderCenterZ, viewportWidth, viewportHeight)
+                );
+            }
             return MapProjection.oblique25d(
                 renderCenterX, obliqueCenterY, renderCenterZ, obliqueYaw,
                 viewportWidth, viewportHeight, scale

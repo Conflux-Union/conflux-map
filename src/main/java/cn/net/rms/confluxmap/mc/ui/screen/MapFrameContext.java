@@ -105,11 +105,13 @@ record MapFrameContext(
     }
 
     /**
-     * Terrain surface Y for overlay draping in 2.5D, or the projection's reference height in
-     * 2D where the projection ignores Y.
+     * Terrain surface Y for overlay draping in 2.5D / Full 3D, or the projection's reference
+     * height in 2D where the projection ignores Y.
      */
     double groundYOrRef(final double worldX, final double worldZ) {
-        return projection.isOblique() ? groundSampler.sampleY(worldX, worldZ) : projection.centerY();
+        return projection.isOblique() || projection.isFreeOrbit3d()
+            ? groundSampler.sampleY(worldX, worldZ)
+            : projection.centerY();
     }
 
     /** Projects a world column at its terrain surface (2.5D) or reference plane (2D). */
@@ -117,9 +119,9 @@ record MapFrameContext(
         return projection.project(worldX, groundYOrRef(worldX, worldZ), worldZ);
     }
 
-    /** World point under a screen cursor in this frame, or the picked 2.5D surface point. */
+    /** World point under a screen cursor in this frame, or the picked 2.5D/3D surface point. */
     MapProjection.WorldPoint cursorWorld(final double mouseX, final double mouseY) {
-        if (projection.isOblique()) {
+        if (projection.isOblique() || projection.isFreeOrbit3d()) {
             final ObliqueProjection.PickHit hit = obliquePicker.pick(
                 (int) Math.floor(mouseX), (int) Math.floor(mouseY)
             );

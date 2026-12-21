@@ -6,6 +6,7 @@ import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
 import cn.net.rms.confluxmap.core.oblique.DaylightAtmosphere;
+import cn.net.rms.confluxmap.core.oblique.FreeOrbitCamera;
 import cn.net.rms.confluxmap.core.oblique.ObliqueTileService;
 import cn.net.rms.confluxmap.mc.oblique.ObliqueBackends;
 import cn.net.rms.confluxmap.mc.oblique.ObliqueRenderBackend;
@@ -55,6 +56,12 @@ final class ObliqueMapControls {
         boolean isFull3dMode();
 
         void setFull3dMode(boolean enabled);
+
+        double orbitYawDeg();
+
+        void rotateOrbitYaw(boolean clockwise);
+
+        void resetOrbitYawNorth();
 
         double orbitPitchDeg();
     }
@@ -277,7 +284,17 @@ final class ObliqueMapControls {
         // 2. Cardinal Compass & Rotation Capsule [ < | N | > ]
         x += CAPSULE_GAP;
         final int btnSq = 18;
-        final int compassMidW = 28;
+        final double compassYawDeg;
+        final String compassLabel;
+        if (full3d) {
+            compassYawDeg = FreeOrbitCamera.normalizeYawDeg(host.orbitYawDeg());
+            compassLabel = nearestCardinalLabel(compassYawDeg)
+                + " " + (Math.round(compassYawDeg) % 360) + "°";
+        } else {
+            compassYawDeg = host.obliqueYaw().screenRotationDegrees();
+            compassLabel = host.obliqueYaw().shortLabel();
+        }
+        final int compassMidW = Math.max(28, 16 + font.getWidth(compassLabel) + 2);
         final int compassW = btnSq + compassMidW + btnSq;
         drawPanel(matrices, x, y, compassW, BAR_HEIGHT, BG_NORMAL, BORDER_NORMAL);
 
@@ -285,7 +302,9 @@ final class ObliqueMapControls {
         final Rect rMid = new Rect(x + btnSq, y + 1, compassMidW, BAR_HEIGHT - 2);
         final Rect rCw = new Rect(x + btnSq + compassMidW, y + 1, btnSq - 1, BAR_HEIGHT - 2);
         drawMiniButton(draw, font, rCcw, "⟲", false, rCcw.contains(mouseX, mouseY), TEXT_NORMAL);
-        drawCompassCenter(draw, font, rMid, host.obliqueYaw(), rMid.contains(mouseX, mouseY));
+        drawCompassCenter(
+            draw, font, rMid, compassYawDeg, compassLabel, rMid.contains(mouseX, mouseY)
+        );
         drawMiniButton(draw, font, rCw, "⟳", false, rCw.contains(mouseX, mouseY), TEXT_NORMAL);
         hitZones.add(new HitZone(rCcw, Action.ROTATE_CCW, "confluxmap.map.oblique.rotate_ccw.tooltip"));
         hitZones.add(new HitZone(rMid, Action.RESET_NORTH, "confluxmap.map.oblique.compass.tooltip"));
@@ -486,14 +505,19 @@ final class ObliqueMapControls {
         draw.drawText(font, stateText, pillX + 4, r.y + (r.h - font.fontHeight) / 2 + 1, on ? TEXT_SELECTED : TEXT_MUTED);
     }
 
-    private static final float[] CARDINAL_SIN = {0.0f, 1.0f, 0.0f, -1.0f};
-    private static final float[] CARDINAL_COS = {1.0f, 0.0f, -1.0f, 0.0f};
+    /** Nearest cardinal direction label for a continuous clockwise yaw in degrees. */
+    private static String nearestCardinalLabel(final double yawDeg) {
+        final double normalized = FreeOrbitCamera.normalizeYawDeg(yawDeg);
+        final int index = (int) Math.floor((normalized + 45.0) / 90.0) & 3;
+        return CardinalYaw.values()[index].shortLabel();
+    }
 
     private void drawCompassCenter(
         final GuiDraw draw,
         final TextRenderer font,
         final Rect r,
-        final CardinalYaw yaw,
+        final double yawDeg,
+        final String label,
         final boolean hover
     ) {
         final MatrixStack matrices = draw.matrices();
@@ -504,12 +528,12 @@ final class ObliqueMapControls {
         GuiShapes.fillRect(matrices, r.x, r.y + 3, 1, r.h - 6, BORDER_SUBTLE);
         GuiShapes.fillRect(matrices, r.x + r.w - 1, r.y + 3, 1, r.h - 6, BORDER_SUBTLE);
 
-        // Mini vector North pointer triangle rotated by yaw.screenRotationDegrees()
+        // Mini vector North pointer triangle rotated by the continuous yaw offset
         final float cx = r.x + 8.5f;
         final float cy = r.y + r.h * 0.5f;
-        final int yawIdx = yaw.index() & 3;
-        final float sin = CARDINAL_SIN[yawIdx];
-        final float cos = CARDINAL_COS[yawIdx];
+        final double rad = Math.toRadians(yawDeg);
+        final float sin = (float) Math.sin(rad);
+        final float cos = (float) Math.cos(rad);
         // Up vector rotated clockwise by rad: (sin, -cos)
         final float tipX = cx + sin * 4.5f;
         final float tipY = cy - cos * 4.5f;
@@ -519,7 +543,6 @@ final class ObliqueMapControls {
         final float baseRightY = cy + sin * 2.6f + cos * 2.5f;
         GuiShapes.fillTriangle(matrices, tipX, tipY, baseLeftX, baseLeftY, baseRightX, baseRightY, ACCENT_NORTH);
 
-        final String label = yaw.shortLabel();
         final int ty = r.y + (r.h - font.fontHeight) / 2 + 1;
         draw.drawTextWithShadow(font, label, r.x + 16, ty, TEXT_NORMAL);
     }
@@ -619,9 +642,27 @@ final class ObliqueMapControls {
                 popoverOpen = false;
             }
             case MODE_25D -> host.setObliqueMode(true);
-            case ROTATE_CCW -> host.rotateObliqueYaw(false);
-            case RESET_NORTH -> host.setObliqueYaw(CardinalYaw.NORTH);
-            case ROTATE_CW -> host.rotateObliqueYaw(true);
+            case ROTATE_CCW -> {
+                if (host.isFull3dMode()) {
+                    host.rotateOrbitYaw(false);
+                } else {
+                    host.rotateObliqueYaw(false);
+                }
+            }
+            case RESET_NORTH -> {
+                if (host.isFull3dMode()) {
+                    host.resetOrbitYawNorth();
+                } else {
+                    host.setObliqueYaw(CardinalYaw.NORTH);
+                }
+            }
+            case ROTATE_CW -> {
+                if (host.isFull3dMode()) {
+                    host.rotateOrbitYaw(true);
+                } else {
+                    host.rotateObliqueYaw(true);
+                }
+            }
             case HOUR_PREV -> appearance.setObliqueDaylight(
                 false, Math.floorMod(displayedHour() - 2, 24) & ~1, true
             );
