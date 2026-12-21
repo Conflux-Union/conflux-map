@@ -30,8 +30,8 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$ import java.util.Map;
 //$$ import java.util.Optional;
 //$$ import java.util.OptionalDouble;
-//$$ import net.minecraft.client.MinecraftClient;
-//$$ import net.minecraft.client.world.ClientWorld;
+//$$ import net.minecraft.client.Minecraft;
+//$$ import net.minecraft.client.multiplayer.ClientLevel;
 //$$ import org.joml.Vector4f;
 //#if MC>=260300
 //$$ import com.mojang.renderpearl.api.GpuFormat;
@@ -427,7 +427,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         final FreeOrbitCamera camera = freeOrbit.camera();
 //$$         final ConfluxConfig config = request.config();
 //$$         final ObliqueTileService obliqueService = request.obliqueService();
-//$$         final MinecraftClient client = MinecraftClient.getInstance();
+//$$         final Minecraft client = Minecraft.getInstance();
 //$$
 //$$         final int pixelWidth = targetPixelSize(request.viewportWidth(), client);
 //$$         final int pixelHeight = targetPixelSize(request.viewportHeight(), client);
@@ -448,7 +448,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             camera.blocksPerPixel(), config.mapQuality
 //$$         );
 //$$
-//$$         final ClientWorld mcWorld = client != null ? client.world : null;
+//$$         final ClientLevel mcWorld = client != null ? client.level : null;
 //$$         final long nowMs = System.nanoTime() / 1_000_000L;
 //$$         final long dayTime = mcWorld != null
 //$$             ? McChunkShellExtractor.currentDayTime(mcWorld) : 8000L;
@@ -642,9 +642,9 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         );
 //$$     }
 //$$
-//$$     private static int targetPixelSize(final int viewportSize, final MinecraftClient client) {
+//$$     private static int targetPixelSize(final int viewportSize, final Minecraft client) {
 //$$         final double guiScale = client != null && client.getWindow() != null
-//$$             ? client.getWindow().getScaleFactor() : 1.0;
+//$$             ? client.getWindow().getGuiScale() : 1.0;
 //$$         final int scale = Math.max(1, (int) Math.round(guiScale));
 //$$         return Math.max(1, (int) Math.round(viewportSize * (double) scale));
 //$$     }
