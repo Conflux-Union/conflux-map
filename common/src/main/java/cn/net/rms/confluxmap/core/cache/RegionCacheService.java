@@ -35,6 +35,11 @@ public final class RegionCacheService {
     private SessionGuard.Session currentSession;
     /** Serializes snapshot operations and namespace moves; always completed normally. */
     private CompletableFuture<Void> snapshotTail = CompletableFuture.completedFuture(null);
+    /**
+     * Completion of the most recent session-end region cache flush. Namespace migration chains on
+     * it so a failed flush is never treated as success; exposed for observers/tests.
+     */
+    private volatile CompletableFuture<Void> lastSessionEndFlush = CompletableFuture.completedFuture(null);
 
     public RegionCacheService(
         final Path root,
@@ -76,6 +81,18 @@ public final class RegionCacheService {
         final CompletableFuture<Void> endingFlush = !readOnly && endingCache != null && endingWorld != null
             ? endingCache.flushAllOnSessionEnd(endingWorld)
             : CompletableFuture.completedFuture(null);
+        lastSessionEndFlush = endingFlush;
+        endingFlush.whenComplete((ignored, error) -> {
+            if (error != null) {
+                logger.error(
+                    "Session-end region cache flush failed for {} {}: {}",
+                    endingSession == null ? "no-session" : endingSession.world(),
+                    endingSession == null ? "?" : endingSession.dimension(),
+                    rootCauseMessage(error),
+                    error
+                );
+            }
+        });
         final boolean waitForEndingFlush = !readOnly
             && migrationMustFollowEndingFlush(session, endingSession);
         final RegionDiskCache next = session.active()
@@ -87,6 +104,7 @@ public final class RegionCacheService {
         if (waitForEndingFlush) {
             // Wait for the previous session's flush before moving namespaces, and keep new
             // session IO work behind the move so it cannot recreate the old namespace first.
+            // A failed flush fails this chain, so migration never runs as if it succeeded.
             final CompletableFuture<Void> migration = enqueueSnapshot(() ->
                 endingFlush.thenCompose(ignored -> runOn(executors.snapshots(), () -> {
                     WorldStorageMigration.directory(root, session.world(), logger);
@@ -99,12 +117,15 @@ public final class RegionCacheService {
                 executors.io().execute(() -> {
                     try {
                         migration.join();
-                    } catch (final RuntimeException ignored) {
-                        // A failed namespace move is already logged by the migration helper.
+                    } catch (final RuntimeException error) {
+                        logger.error(
+                            "Namespace migration skipped because session-end region cache flush failed",
+                            error
+                        );
                     }
                 });
-            } catch (final RejectedExecutionException ignored) {
-                // Executors are shutting down.
+            } catch (final RejectedExecutionException rejected) {
+                logger.error("Namespace migration task was rejected by the IO executor", rejected);
             }
         } else if (!readOnly && session.active()) {
             enqueueSnapshot(() -> runOn(executors.snapshots(), () ->
@@ -115,6 +136,21 @@ public final class RegionCacheService {
         }
         current = next;
         currentSession = session;
+    }
+
+    /** Completion of the most recent session-end region cache flush; fails with concrete errors. */
+    public CompletableFuture<Void> lastSessionEndFlush() {
+        return lastSessionEndFlush;
+    }
+
+    private static String rootCauseMessage(final Throwable error) {
+        Throwable current = error;
+        while ((current instanceof CompletionException || current instanceof java.util.concurrent.ExecutionException)
+            && current.getCause() != null) {
+            current = current.getCause();
+        }
+        final String message = current.getMessage();
+        return message == null ? current.getClass().getSimpleName() : message;
     }
 
     /** The archive browser owns its own session and tile cache, even for the live dimension. */
@@ -186,11 +222,16 @@ public final class RegionCacheService {
         // Barrier queued on the FIFO IO executor: covers the ending session flush and every
         // queued store save that used the old namespace. Run adoption on snapshots() so no
         // snapshotTail task ever submits back to io(), keeping the executor graph acyclic.
+        // Chain the last session-end flush explicitly so a failed flush fails adoption instead
+        // of letting the namespace move proceed as if all old data had been persisted.
+        final CompletableFuture<Void> pendingFlush = lastSessionEndFlush;
         final CompletableFuture<Void> ioBarrier = runOn(executors.io(), () -> { });
         final CompletableFuture<Void> adoption = enqueueSnapshot(() ->
-            ioBarrier.thenCompose(ignored -> runOn(executors.snapshots(), () ->
-                NamespaceAdoption.adopt(stores, identity, legacyWorldId, adoptionLogger)
-            ))
+            pendingFlush.thenCompose(ignored -> ioBarrier).thenCompose(ignored ->
+                runOn(executors.snapshots(), () ->
+                    NamespaceAdoption.adopt(stores, identity, legacyWorldId, adoptionLogger)
+                )
+            )
         );
         try {
             executors.io().execute(() -> {

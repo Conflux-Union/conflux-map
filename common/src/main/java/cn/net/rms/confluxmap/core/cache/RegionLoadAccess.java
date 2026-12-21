@@ -20,6 +20,11 @@ public interface RegionLoadAccess {
         return CompletableFuture.completedFuture(null);
     }
 
+    /**
+     * Strict snapshot/export wait: missing cache files are empty regions, but a file that exists
+     * and fails to read must complete the returned future exceptionally with actionable context
+     * instead of degrading to blank terrain.
+     */
     CompletableFuture<Void> awaitRegionsLoaded(
         MapLayer.Type layerType, int baseRegionX, int baseRegionZ, int regionsPerSide
     );

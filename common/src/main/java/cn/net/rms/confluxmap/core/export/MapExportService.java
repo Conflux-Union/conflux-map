@@ -2,11 +2,14 @@ package cn.net.rms.confluxmap.core.export;
 
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -22,6 +25,17 @@ public final class MapExportService implements AutoCloseable {
     private static final long MIN_HEAP_HEADROOM_BYTES = 128L * 1024L * 1024L;
     private static final long SLOW_TICK_NANOS = 500_000_000L;
     private static final int MAX_CONSECUTIVE_SLOW_TICKS = 5;
+    /** Longest single filename segment supported by Windows and common POSIX filesystems. */
+    static final int MAX_FILENAME_SEGMENT_LENGTH = 255;
+    /** Room for collision suffixes such as "-2147483647". */
+    private static final int COLLISION_SUFFIX_HEADROOM = 16;
+    /** Longest suffix appended after the base: ".png.argb.tmp" (longer than ".png.part"/".png"). */
+    static final String LONGEST_EXPORT_SUFFIX = ".png.argb.tmp";
+    /** Cap on the base so both final ".png" and temp ".png.argb.tmp" names stay legal. */
+    static final int MAX_EXPORT_BASE_LENGTH =
+        MAX_FILENAME_SEGMENT_LENGTH - LONGEST_EXPORT_SUFFIX.length() - COLLISION_SUFFIX_HEADROOM;
+    private static final int NAME_HASH_LENGTH = 8;
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
     private static final StopReason USER_CANCELLED = new StopReason(true, null);
     private static final StopReason SLOW_CLIENT_TICKS = new StopReason(
         false,
@@ -223,18 +237,53 @@ public final class MapExportService implements AutoCloseable {
     }
 
     private Path uniqueOutput(final MapExportRequest request) {
-        final String base = sanitize(request.session().world().serverId()) + "-"
+        return uniqueOutput(request, System.currentTimeMillis());
+    }
+
+    /** Test seam: fixed timestamp lets collision naming be verified deterministically. */
+    Path uniqueOutput(final MapExportRequest request, final long timestampMs) {
+        final String fullBase = sanitize(request.session().world().serverId()) + "-"
             + sanitize(request.session().world().worldId()) + "-"
             + sanitize(request.session().dimension().fileName()) + "-"
             + request.bounds().minX() + "_" + request.bounds().minZ() + "-"
             + request.bounds().maxX() + "_" + request.bounds().maxZ() + "-"
-            + System.currentTimeMillis();
+            + timestampMs;
+        final String base = boundedBase(fullBase);
         Path candidate = exportDir.resolve(base + ".png");
         int suffix = 2;
         while (Files.exists(candidate)) {
             candidate = exportDir.resolve(base + "-" + suffix++ + ".png");
         }
         return candidate;
+    }
+
+    /**
+     * Caps the filename base so the final ".png" and temp names (".png.argb.tmp", ".png.part")
+     * plus a collision suffix stay within a single filesystem segment. Truncated names keep a
+     * deterministic short hash of the full identity so distinct long identities never collapse.
+     */
+    static String boundedBase(final String fullBase) {
+        if (fullBase.length() <= MAX_EXPORT_BASE_LENGTH) {
+            return fullBase;
+        }
+        final String hash = shortHash(fullBase);
+        final int prefixLength = MAX_EXPORT_BASE_LENGTH - 1 - hash.length();
+        return fullBase.substring(0, prefixLength) + "-" + hash;
+    }
+
+    private static String shortHash(final String value) {
+        final byte[] digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256")
+                .digest(value.getBytes(StandardCharsets.UTF_8));
+        } catch (final NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required by the Java runtime", e);
+        }
+        final StringBuilder hex = new StringBuilder(NAME_HASH_LENGTH);
+        for (int i = 0; i < NAME_HASH_LENGTH / 2; i++) {
+            hex.append(HEX[(digest[i] >> 4) & 0xF]).append(HEX[digest[i] & 0xF]);
+        }
+        return hex.toString();
     }
 
     private static String sanitize(final String value) {

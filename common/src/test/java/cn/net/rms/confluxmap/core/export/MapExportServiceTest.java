@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -260,6 +261,162 @@ final class MapExportServiceTest {
 
         assertEquals(MapExportStatus.State.FAILED, service.status().state());
         assertEquals("Map export service closed", service.status().error());
+    }
+
+    @Test
+    void longServerAndDimensionNamesProduceBoundedReadablePngWithoutTempLeftovers() throws Exception {
+        final SessionGuard guard = new SessionGuard();
+        final String longServer = "a".repeat(186) + ".example.net:25565";
+        final DimensionId longDimension = DimensionId.of("custom", "deep_".repeat(60));
+        final SessionGuard.Session session = guard.begin(
+            new WorldIdentity(longServer, "world"), longDimension
+        );
+        try (MapExportService service = new MapExportService(
+            temp, guard, request -> key -> CompletableFuture.completedFuture(solidTile())
+        )) {
+            service.start(request(session));
+            final MapExportStatus status = waitForTerminal(service);
+
+            assertEquals(MapExportStatus.State.COMPLETED, status.state(), status.error());
+            final String fileName = status.output().getFileName().toString();
+            assertTrue(
+                fileName.length() + MapExportService.LONGEST_EXPORT_SUFFIX.length()
+                    <= MapExportService.MAX_FILENAME_SEGMENT_LENGTH,
+                "final and temp filename segments must fit within 255 chars: " + fileName.length()
+            );
+            assertTrue(fileName.endsWith(".png"), fileName);
+            assertTrue(
+                fileName.matches(".*-[0-9a-f]{8}\\.png"),
+                "truncated name must carry a deterministic identity hash: " + fileName
+            );
+            final BufferedImage image = ImageIO.read(status.output().toFile());
+            assertNotNull(image);
+            assertEquals(0xFF123456, image.getRGB(0, 0));
+            try (var paths = Files.list(temp)) {
+                final var files = paths.toList();
+                assertEquals(1, files.size(), "no .tmp/.part leftovers are allowed: " + files);
+                assertEquals(status.output(), files.get(0));
+            }
+        }
+    }
+
+    @Test
+    void truncatedLongNamesAreDeterministicAndDistinguishable() {
+        final String sharedPrefix = "s".repeat(MapExportService.MAX_EXPORT_BASE_LENGTH + 40);
+        final WorldIdentity firstWorld = new WorldIdentity(sharedPrefix + "-one", "world");
+        final WorldIdentity secondWorld = new WorldIdentity(sharedPrefix + "-two", "world");
+        final SessionGuard.Session first = new SessionGuard.Session(
+            1L, firstWorld, DimensionId.OVERWORLD
+        );
+        final SessionGuard.Session second = new SessionGuard.Session(
+            2L, secondWorld, DimensionId.OVERWORLD
+        );
+        try (MapExportService service = new MapExportService(
+            temp, new SessionGuard(), request -> key -> CompletableFuture.completedFuture(solidTile())
+        )) {
+            final Path firstPath = service.uniqueOutput(request(first), 1_700_000_000_000L);
+            final Path repeated = service.uniqueOutput(request(first), 1_700_000_000_000L);
+            final Path secondPath = service.uniqueOutput(request(second), 1_700_000_000_000L);
+
+            assertEquals(firstPath, repeated, "truncation hash must be deterministic");
+            assertFalse(firstPath.equals(secondPath),
+                "different long identities sharing a prefix must remain distinguishable");
+            for (final Path path : List.of(firstPath, secondPath)) {
+                final String name = path.getFileName().toString();
+                assertTrue(
+                    name.length() + MapExportService.LONGEST_EXPORT_SUFFIX.length()
+                        <= MapExportService.MAX_FILENAME_SEGMENT_LENGTH,
+                    name
+                );
+                assertTrue(name.matches(".*-[0-9a-f]{8}\\.png"), name);
+            }
+        }
+    }
+
+    @Test
+    void collisionNumberingNeverOverwritesExistingFiles() throws Exception {
+        final SessionGuard.Session session = new SessionGuard.Session(
+            3L, new WorldIdentity("short-server", "short-world"), DimensionId.OVERWORLD
+        );
+        final MapExportRequest request = request(session);
+        try (MapExportService service = new MapExportService(
+            temp, new SessionGuard(), ignored -> key -> CompletableFuture.completedFuture(solidTile())
+        )) {
+            Files.createDirectories(temp);
+            final Path first = service.uniqueOutput(request, 1_700_000_000_000L);
+            Files.writeString(first, "first");
+            final Path second = service.uniqueOutput(request, 1_700_000_000_000L);
+            Files.writeString(second, "second");
+            final Path third = service.uniqueOutput(request, 1_700_000_000_000L);
+
+            assertTrue(first.getFileName().toString().endsWith(".png"));
+            assertTrue(second.getFileName().toString().endsWith("-2.png"), second.toString());
+            assertTrue(third.getFileName().toString().endsWith("-3.png"), third.toString());
+            assertEquals("first", Files.readString(first), "existing export must not be overwritten");
+            assertEquals("second", Files.readString(second), "existing export must not be overwritten");
+            for (final Path path : List.of(first, second, third)) {
+                final String name = path.getFileName().toString();
+                assertTrue(
+                    name.length() + MapExportService.LONGEST_EXPORT_SUFFIX.length()
+                        <= MapExportService.MAX_FILENAME_SEGMENT_LENGTH,
+                    name
+                );
+            }
+        }
+    }
+
+    @Test
+    void shortNameWithNegativeCoordinatesExportsReadablePng() throws Exception {
+        final SessionGuard guard = new SessionGuard();
+        final SessionGuard.Session session = guard.begin(
+            new WorldIdentity("srv", "w"), DimensionId.OVERWORLD
+        );
+        final MapExportBounds negativeBounds = MapExportBounds.between(-2, -2, 0, 0);
+        try (MapExportService service = new MapExportService(
+            temp, guard, ignored -> key -> CompletableFuture.completedFuture(solidTile())
+        )) {
+            service.start(request(session, negativeBounds));
+            final MapExportStatus status = waitForTerminal(service);
+
+            assertEquals(MapExportStatus.State.COMPLETED, status.state(), status.error());
+            final String fileName = status.output().getFileName().toString();
+            assertTrue(
+                fileName.startsWith("srv-w-minecraft_overworld--2_-2-0_0-"),
+                fileName
+            );
+            assertTrue(
+                fileName.length() + MapExportService.LONGEST_EXPORT_SUFFIX.length()
+                    <= MapExportService.MAX_FILENAME_SEGMENT_LENGTH,
+                fileName
+            );
+            final BufferedImage image = ImageIO.read(status.output().toFile());
+            assertNotNull(image);
+            assertEquals(3, image.getWidth());
+            assertEquals(3, image.getHeight());
+            assertEquals(0xFF123456, image.getRGB(2, 2));
+            try (var paths = Files.list(temp)) {
+                assertEquals(1L, paths.count());
+            }
+        }
+    }
+
+    @Test
+    void longNameFailureAlsoCleansUpTempAndFinalFiles() throws Exception {
+        final SessionGuard guard = new SessionGuard();
+        final SessionGuard.Session session = guard.begin(
+            new WorldIdentity("z".repeat(186), "world"), DimensionId.OVERWORLD
+        );
+        try (MapExportService service = new MapExportService(temp, guard, request -> key ->
+            CompletableFuture.failedFuture(new IllegalStateException("broken tile"))
+        )) {
+            service.start(request(session));
+            final MapExportStatus status = waitForTerminal(service);
+
+            assertEquals(MapExportStatus.State.FAILED, status.state());
+            try (var paths = Files.list(temp)) {
+                assertEquals(0L, paths.count(), "a failed long-name export must leave no temp files");
+            }
+        }
     }
 
     private static MapExportRequest request(final SessionGuard.Session session) {

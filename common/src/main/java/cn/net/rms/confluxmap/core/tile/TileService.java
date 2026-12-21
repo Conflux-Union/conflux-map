@@ -409,7 +409,11 @@ public final class TileService implements WorldMutationListener, TilePlane {
             if (error == null) {
                 result.complete(pixels);
             } else {
-                result.completeExceptionally(error);
+                // Surface the region-read failure itself rather than a wrapper so export errors
+                // name the unreadable region/path.
+                final Throwable failure = error instanceof java.util.concurrent.CompletionException
+                    && error.getCause() != null ? error.getCause() : error;
+                result.completeExceptionally(failure);
             }
         });
         result.whenComplete((ignored, error) -> {
