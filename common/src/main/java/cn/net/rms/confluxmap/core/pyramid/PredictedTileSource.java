@@ -283,17 +283,21 @@ public final class PredictedTileSource implements TileSource<TileKey> {
     }
 
     /**
-     * A mip/baseline hit needs only shade and mask. The decision runs the same
-     * cache-plane lookup the compose itself will run, under the same live snapshot the compose
-     * would read, so a hit admitted through the cheap channel is the same hit the composition
-     * would land. None of the lookup's materialisation runs here: the probe only reads the
-     * caches. Consulted by the scheduler's cheap channel on every request, on the calling thread.
+     * A mip/baseline hit needs only shade and mask. The decision runs a strictly in-memory
+     * view of the same cache-plane lookup the compose itself will run, under the same live
+     * snapshot the compose would read, so a hit admitted through the cheap channel is the same
+     * hit the composition would land. Corrections participate only through their resident
+     * and confirmed-miss memory state: an unresolved correction key could still carry a
+     * persisted committed snapshot, so the probe conservatively declines instead of touching
+     * the filesystem on the calling thread. None of the lookup's materialisation runs here:
+     * the probe only reads memory. Consulted by the scheduler's cheap channel on every
+     * request, on the calling thread.
      */
     @Override
     public boolean cheapFor(final TileNode<TileKey> node) {
         final long token = sessionGuard.current().token();
         final PrecheckLookup lookup = precheckLookup(
-            node.key, token, effectiveViewMode(), netherBiomeY
+            node.key, token, effectiveViewMode(), netherBiomeY, true
         );
         return lookup != null && lookup.cacheServed();
     }
@@ -881,7 +885,8 @@ public final class PredictedTileSource implements TileSource<TileKey> {
         final PredictionViewMode requestedMode,
         final int currentNetherY
     ) {
-        final PrecheckLookup lookup = precheckLookup(key, token, requestedMode, currentNetherY);
+        final PrecheckLookup lookup =
+            precheckLookup(key, token, requestedMode, currentNetherY, false);
         if (lookup == null) {
             return null;
         }
@@ -971,14 +976,18 @@ public final class PredictedTileSource implements TileSource<TileKey> {
      * ({@link #cheapFor}) and by every composition: the session/layer gates, the reusable
      * derived-tile decision over both mip planes, and the sampled-baseline lookup. It only reads
      * the caches - no grid reconstruction, shading, masking, or pixel allocation - so the probe's
-     * answer costs two cache reads instead of a composition. Returns null when the tile must not
-     * compose at all.
+     * answer costs two cache reads instead of a composition. {@code memoryOnlyCorrections} is
+     * the cheap channel's render-thread mode: corrections come from the store's memory tables
+     * only, and an unresolved key returns null (conservatively not cheap) so disk probing and
+     * loading stay on the worker. Returns null when the tile must not compose at all, or when
+     * the memory-only probe cannot confirm the correction state.
      */
     private PrecheckLookup precheckLookup(
         final TileKey key,
         final long token,
         final PredictionViewMode requestedMode,
-        final int currentNetherY
+        final int currentNetherY,
+        final boolean memoryOnlyCorrections
     ) {
         final SessionGuard.Session session = sessionGuard.current();
         if (!sessionGuard.isCurrent(token) || !session.active()
@@ -1024,9 +1033,22 @@ public final class PredictedTileSource implements TileSource<TileKey> {
             ? null : mipCache.lowerTile(key);
         final CorrectionStore store = lowerNetherBiome || state.manualSeed()
             ? null : correctionStore;
-        final CorrectionTile storedCorrections = store == null
-            ? null
-            : store.residentOrPersisted(key.dimension(), lod, key.tileX(), key.tileZ());
+        final CorrectionTile storedCorrections;
+        if (store == null) {
+            storedCorrections = null;
+        } else if (memoryOnlyCorrections) {
+            final CorrectionStore.MemoryLookup memory =
+                store.lookupResident(key.dimension(), lod, key.tileX(), key.tileZ());
+            if (!memory.known()) {
+                // An unresolved key may have a persisted correction on disk whose committed
+                // state outranks a cached plane; the render thread must not probe for it.
+                return null;
+            }
+            storedCorrections = memory.tile();
+        } else {
+            storedCorrections =
+                store.residentOrPersisted(key.dimension(), lod, key.tileX(), key.tileZ());
+        }
         final CorrectionTile directCorrections = supportsCorrectionBaseline(
             storedCorrections, PredictorVersion.full()
         ) ? storedCorrections : null;
