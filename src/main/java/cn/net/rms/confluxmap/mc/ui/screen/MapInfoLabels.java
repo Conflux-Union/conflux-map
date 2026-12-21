@@ -184,6 +184,10 @@ final class MapInfoLabels {
      * (see {@link #cursorBiomeName}) is appended if it can be resolved.
      */
     void drawCursorCoords(final GuiDraw draw, final int mouseX, final int mouseY) {
+        // Vanilla reports a minimized window's pointer at Integer.MAX_VALUE on every axis.
+        if (!cursorOnScreen(mouseX, mouseY, screen.width, screen.height)) {
+            return;
+        }
         final String text;
         if (screen.hoveredWaypoint != null) {
             text = (int) Math.floor(screen.hoveredWaypoint.x()) + ", "
@@ -209,6 +213,11 @@ final class MapInfoLabels {
         final int textWidth = screen.font().getWidth(text);
         draw.drawTextWithShadow(screen.font(), text, screen.width / 2f - textWidth / 2f, screen.height - MARGIN - 10, TEXT_COLOR);
     }
+
+    static boolean cursorOnScreen(final int mouseX, final int mouseY, final int width, final int height) {
+        return mouseX >= 0 && mouseX <= width && mouseY >= 0 && mouseY <= height;
+    }
+
     /**
      * Best-effort biome name at the given column, for the footer readout. Loaded real chunks win;
      * unexplored columns fall back to the same predicted biome sample and LOD as the rendered
