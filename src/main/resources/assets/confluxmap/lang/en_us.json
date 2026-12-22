@@ -1000,10 +1000,5 @@
   "confluxmap.map.oblique.view.on": "2.5D View: On",
   "confluxmap.map.oblique.view.off": "2.5D View: Off",
   "confluxmap.map.oblique.tick_accel_locked": "Tick acceleration detected — map shadows locked at 14:00",
-  "confluxmap.map.oblique.depth_estimated": "Estimated depth %s",
-  "confluxmap.oblique.mode.lite": "Lite 2.5D Mode",
-  "confluxmap.oblique.mode.full3d": "Full 3D Mode",
-  "confluxmap.oblique.mode.fallback_cpu": "Full 3D is using the CPU fallback renderer",
-  "confluxmap.oblique.pitch_label": "Pitch: %s°",
-  "confluxmap.oblique.orbit_hint": "Left-drag to pan · Right-drag to orbit · Scroll to zoom"
+  "confluxmap.map.oblique.depth_estimated": "Estimated depth %s"
 }
