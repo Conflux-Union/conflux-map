@@ -88,7 +88,7 @@ public final class MapCacheMigration {
                     if (!Files.exists(targetFile)) {
                         // Validate and count before copying so a corrupt source never lands in target.
                         final int realChunks = countRealChunks(
-                            sourceFile, regionX, regionZ, layer.type().ordinal()
+                            sourceFile, regionX, regionZ, layer.type().ordinal(), logger
                         );
                         RegionFileWriter.copyAtomicOrThrow(sourceFile, targetFile);
                         copiedRegions++;
@@ -97,9 +97,9 @@ public final class MapCacheMigration {
                     }
 
                     final RegionFileCodec.RegionData sourceData =
-                        read(sourceFile, regionX, regionZ, layer.type().ordinal());
+                        read(sourceFile, regionX, regionZ, layer.type().ordinal(), logger);
                     final RegionFileCodec.RegionData targetData =
-                        read(targetFile, regionX, regionZ, layer.type().ordinal());
+                        read(targetFile, regionX, regionZ, layer.type().ordinal(), logger);
                     final MergeResult merged = mergeRegion(targetData, sourceData);
                     if (merged.migratedChunks() > 0) {
                         RegionFileWriter.writeAtomicOrThrow(
@@ -125,11 +125,20 @@ public final class MapCacheMigration {
         final Path file,
         final int regionX,
         final int regionZ,
-        final int layerOrdinal
+        final int layerOrdinal,
+        final Logger logger
     ) throws IOException {
         try (InputStream input = new BufferedInputStream(Files.newInputStream(file), 16 * 1024)) {
             try {
-                return RegionFileCodec.decode(input, regionX, regionZ, layerOrdinal);
+                final RegionFileCodec.IsolatedDecodeResult res =
+                    RegionFileCodec.decodeWithFrame2Isolation(input, regionX, regionZ, layerOrdinal);
+                if (res.frame2Corrupt()) {
+                    logger.warn(
+                        "map-cache-migration: Frame 2 shell data in {} corrupt ({}), preserving Frame 1 columns only",
+                        file, res.frame2Error()
+                    );
+                }
+                return res.data();
             } catch (final RegionFileCodec.RegionFileException e) {
                 throw new IOException("invalid map cache region " + file, e);
             }
@@ -140,9 +149,10 @@ public final class MapCacheMigration {
         final Path file,
         final int regionX,
         final int regionZ,
-        final int layerOrdinal
+        final int layerOrdinal,
+        final Logger logger
     ) throws IOException {
-        final RegionFileCodec.RegionData data = read(file, regionX, regionZ, layerOrdinal);
+        final RegionFileCodec.RegionData data = read(file, regionX, regionZ, layerOrdinal, logger);
         int count = 0;
         for (final byte source : data.chunkSourceOrdinal()) {
             if (SampleSource.byOrdinal(source).priority() >= SampleSource.REAL_CACHED.priority()) {
@@ -176,9 +186,20 @@ public final class MapCacheMigration {
                     ? base.withChunkShells(new ChunkShell[RegionFileCodec.CHUNK_TABLE_ENTRIES])
                     : base;
             }
+            final ChunkShell existingShell =
+                merged.chunkShells() != null ? merged.chunkShells()[chunkIndex] : null;
+            final ChunkShell incomingShell =
+                source.chunkShells() != null ? source.chunkShells()[chunkIndex] : null;
             RegionFileCodec.copyChunkColumns(
                 source, merged, chunkIndex % RegionColumns.CHUNKS, chunkIndex / RegionColumns.CHUNKS
             );
+            if (existingShell != null
+                && (incomingShell == null
+                    || !RegionColumns.shouldShellReplace(
+                        existingShell, incomingShell.shellSource(), incomingShell.shellRevision()
+                    ))) {
+                merged.chunkShells()[chunkIndex] = existingShell;
+            }
             migratedChunks++;
         }
         if (migratedChunks == 0) {

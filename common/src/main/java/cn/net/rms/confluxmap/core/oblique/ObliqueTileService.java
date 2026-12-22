@@ -35,9 +35,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import cn.net.rms.confluxmap.core.pyramid.TileNode;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
  * Facade owning the 2.5D Lite Mode oblique tile pyramid, 5-slot 1-bit RAM shadow cache,
@@ -50,11 +54,17 @@ import java.util.function.Supplier;
  * lives in the shared {@link ViewportPinRegistry}. No reference to the 2D plane exists here.
  */
 public final class ObliqueTileService implements TilePlane, WorldMutationListener {
-    /** Per-tile RAM shadow entry held ONLY for resident {@code LOD 0–1} tiles (~10.32 KiB slots + hit buffer). */
+    private static final Logger LOGGER = LogManager.getLogger(ObliqueTileService.class);
+
+    /**
+     * Per-tile RAM shadow entry held for resident {@code LOD 0–MAX_SHADOW_LOD} tiles
+     * (10,565 B 5-slot bitset + 229,376 B {@code 128x128} hit buffer ≈ 234.3 KiB).
+     */
     public static final class ShadowTileState {
         final ObliqueTileRasterizer.SurfaceHitBuffer hitBuffer;
         final ObliqueShadowCache.TileShadowSlots slots = new ObliqueShadowCache.TileShadowSlots();
         final AtomicLong revision = new AtomicLong(1L);
+        final AtomicInteger failedMask = new AtomicInteger();
 
         ShadowTileState(final ObliqueTileRasterizer.SurfaceHitBuffer hitBuffer, final long initialRevision) {
             this.hitBuffer = hitBuffer;
@@ -65,6 +75,19 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             return slots.isSlotComputed(slot);
         }
 
+        boolean isSlotFailed(final int slot) {
+            return (failedMask.get() & (1 << slot)) != 0;
+        }
+
+        boolean markSlotFailed(final int slot) {
+            final int bit = 1 << slot;
+            return (failedMask.getAndUpdate(mask -> mask | bit) & bit) == 0;
+        }
+
+        void clearFailedSlots() {
+            failedMask.set(0);
+        }
+
         public int computedMask() {
             return slots.computedMask();
         }
@@ -72,6 +95,13 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         public long revision() {
             return revision.get();
         }
+    }
+
+    private record StagedShadowHit(
+        ObliqueTileRasterizer.SurfaceHitBuffer hitBuffer,
+        long sessionEpoch,
+        long shadowEpoch
+    ) {
     }
 
     /** Factory hook allowing tests to inject synthetic {@link BaselineSampler}s without native libs. */
@@ -102,9 +132,11 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     private final TilePyramid<ObliqueTileKey> pyramid;
 
     private final Map<ObliqueTileKey, ShadowTileState> shadowStates = new ConcurrentHashMap<>();
+    private final Map<TileNode<ObliqueTileKey>, StagedShadowHit> stagedShadowHits = new ConcurrentHashMap<>();
     private final TickAccelerationLock tickAccelerationLock = new TickAccelerationLock();
     private final AtomicBoolean shadowWorkerScheduled = new AtomicBoolean(false);
     private final AtomicLong sessionEpoch = new AtomicLong(1L);
+    private final AtomicLong shadowEpoch = new AtomicLong(1L);
     private final AtomicLong nextShadowRevision = new AtomicLong(1L);
 
     private volatile CompositeColumnView.PredictedSource overridePredictedSource;
@@ -161,7 +193,36 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         this.pyramid = new TilePyramid<>(scheduler, epochs);
         this.pyramid.bindUploads(this.uploads);
         this.pyramid.attachSource(new ObliqueTileSource(
-            admission, this::createColumnView, this::onBaseTileHits, sessionEpoch::get
+            admission,
+            this::createColumnView,
+            new ObliqueTileSource.HitBufferLifecycle() {
+                @Override
+                public void stage(
+                    final TileNode<ObliqueTileKey> node,
+                    final ObliqueTileRasterizer.SurfaceHitBuffer hitBuffer,
+                    final long startSessionEpoch,
+                    final long startShadowEpoch
+                ) {
+                    stageShadowHit(node, hitBuffer, startSessionEpoch, startShadowEpoch);
+                }
+
+                @Override
+                public void onCommitAccepted(final TileNode<ObliqueTileKey> node) {
+                    onBaseTileCommitted(node);
+                }
+
+                @Override
+                public void onCommitDropped(final TileNode<ObliqueTileKey> node) {
+                    stagedShadowHits.remove(node);
+                }
+
+                @Override
+                public void afterCommitAccepted(final TileNode<ObliqueTileKey> node) {
+                    afterBaseTileCommitted(node);
+                }
+            },
+            sessionEpoch::get,
+            shadowEpoch::get
         ));
         this.uploadBus.registerPlane(this);
     }
@@ -199,6 +260,8 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         if (!owns(key)) {
             return;
         }
+        final ObliqueTileKey obliqueKey = (ObliqueTileKey) key;
+        shadowStates.remove(obliqueKey);
         final MapWorld world = mapWorlds.current();
         if (world == null
             || !key.world().equals(world.session().world())
@@ -208,7 +271,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         }
         // Force-rework: the demanded stale-eligible node recomposes; an undemanded key parks
         // until its demand returns (the pyramid's I3 re-check).
-        pyramid.requestTile((ObliqueTileKey) key);
+        pyramid.requestTile(obliqueKey);
     }
 
     @Override
@@ -228,7 +291,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final MapLayer layer,
         final List<ChunkDelta> chunks
     ) {
-        if (chunks == null || chunks.isEmpty()) {
+        if (isStaleSession(sessionToken) || chunks == null || chunks.isEmpty()) {
             return;
         }
         invalidateChunkBatch(dimension, layer.type(), chunks, false);
@@ -241,7 +304,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final MapLayer layer,
         final List<ChunkDelta> chunks
     ) {
-        if (chunks == null || chunks.isEmpty()) {
+        if (isStaleSession(sessionToken) || chunks == null || chunks.isEmpty()) {
             return;
         }
         invalidateChunkBatch(dimension, layer.type(), chunks, true);
@@ -258,13 +321,18 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final MapLayer layer,
         final List<RegionCoord> regions
     ) {
-        if (regions == null || regions.isEmpty()) {
+        if (isStaleSession(sessionToken) || regions == null || regions.isEmpty()) {
             return;
         }
         invalidateRegionBatch(dimension, layer.type(), regions, false);
     }
 
     private volatile long activeSessionToken = -1L;
+
+    private boolean isStaleSession(final long sessionToken) {
+        final long current = activeSessionToken;
+        return current != -1L && sessionToken != current;
+    }
 
     @Override
     public void onRegionShellsHydrated(
@@ -274,16 +342,15 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final int regionX,
         final int regionZ
     ) {
-        final long current = activeSessionToken;
-        if (current != -1L && sessionToken != current) {
+        if (isStaleSession(sessionToken)) {
             return;
         }
-        final float minWx = regionX << 8;
-        final float minWz = regionZ << 8;
+        final double minWx = regionX << 8;
+        final double minWz = regionZ << 8;
         invalidateWorldBoxByLayerType(
             dimension, layerType,
             minWx, CompositeColumnView.DEFAULT_MIN_Y, minWz,
-            minWx + 256.0f, 384.0f, minWz + 256.0f,
+            minWx + 256.0, 384.0, minWz + 256.0,
             true
         );
     }
@@ -316,6 +383,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     public void onSessionChanged(final SessionGuard.Session session) {
         activeSessionToken = session != null ? session.token() : -1L;
         sessionEpoch.incrementAndGet();
+        shadowEpoch.incrementAndGet();
         pyramid.clearDemand(DemandRegistry.OBLIQUE_FULLSCREEN);
         scheduler.abandonRunning();
         for (final InputEpochs.Input input : InputEpochs.Input.values()) {
@@ -327,17 +395,22 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         pyramid.discardQueuedUploads(uploadBus, this::owns);
         pyramid.clearAll();
         shadowStates.clear();
+        stagedShadowHits.clear();
         visibleDetailKeys = List.of();
-        cachedPredictedKey = null;
-        cachedPredictedProvider = null;
+        synchronized (this) {
+            cachedPredictedKey = null;
+            cachedPredictedProvider = null;
+        }
         tickAccelerationLock.reset();
         viewportPins.unpin(DemandRegistry.OBLIQUE_FULLSCREEN);
     }
 
     /** Marks all resident/demanded oblique base tiles stale (e.g. map color style or diff mode changed). */
     public void invalidateAllBaseTiles() {
+        shadowEpoch.incrementAndGet();
         epochs.bump(InputEpochs.Input.MAP_COLOR_STYLE);
         shadowStates.clear();
+        stagedShadowHits.clear();
     }
 
     /**
@@ -384,6 +457,18 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             return;
         }
         pyramid.requestTile(key);
+    }
+
+    /**
+     * Requests a 2.5D base tile only when missing, evicted, stale, or non-current, without
+     * disrupting an already-queued upload ({@code uploadQueued && !stale}), in-flight compose,
+     * or healthy resident texture.
+     */
+    public void requestTileIfNeeded(final ObliqueTileKey key) {
+        if (key == null) {
+            return;
+        }
+        pyramid.requestTileIfNeeded(key);
     }
 
     /** Demands a batch of tiles (e.g., visible viewport or 1-tile ring). */
@@ -604,7 +689,11 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         );
     }
 
-    /** Total RAM bytes currently consumed by resident 5-slot 1-bit shadow buffers. */
+    /**
+     * Total RAM bytes currently consumed by the 5-slot 1-bit shadow arrays only (10,565 B/tile).
+     * Each resident {@link ShadowTileState} also retains a {@code 128x128}
+     * {@link ObliqueTileRasterizer.SurfaceHitBuffer} (229,376 B raw arrays; ~234.3 KiB/tile combined).
+     */
     public long shadowSlotRamBytes() {
         return (long) shadowStates.size() * ObliqueShadowCache.TOTAL_RAM_BYTES_PER_TILE;
     }
@@ -617,32 +706,54 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         return pyramid.isIdleForTest() && !shadowWorkerScheduled.get();
     }
 
-    private void onBaseTileHits(
-        final ObliqueTileKey key,
-        final ObliqueTileRasterizer.SurfaceHitBuffer hitBuffer
+    private void stageShadowHit(
+        final TileNode<ObliqueTileKey> node,
+        final ObliqueTileRasterizer.SurfaceHitBuffer hitBuffer,
+        final long startSessionEpoch,
+        final long startShadowEpoch
     ) {
-        final long epochBefore = sessionEpoch.get();
+        if (startSessionEpoch != sessionEpoch.get() || startShadowEpoch != shadowEpoch.get()) {
+            return;
+        }
+        final StagedShadowHit staged = new StagedShadowHit(hitBuffer, startSessionEpoch, startShadowEpoch);
+        stagedShadowHits.put(node, staged);
+        if (startSessionEpoch != sessionEpoch.get() || startShadowEpoch != shadowEpoch.get()) {
+            stagedShadowHits.remove(node, staged);
+        }
+    }
+
+    private void onBaseTileCommitted(final TileNode<ObliqueTileKey> node) {
+        final StagedShadowHit staged = stagedShadowHits.remove(node);
+        if (staged == null) {
+            return;
+        }
+        if (staged.sessionEpoch() != sessionEpoch.get() || staged.shadowEpoch() != shadowEpoch.get()) {
+            return;
+        }
         final MapWorld world = mapWorlds.current();
+        final ObliqueTileKey key = node.key;
         if (world == null
             || !key.world().equals(world.session().world())
             || !key.dimension().equals(world.session().dimension())) {
             return;
         }
-        final ShadowTileState state = new ShadowTileState(hitBuffer, nextShadowRevision.getAndIncrement());
+        final ShadowTileState state = new ShadowTileState(staged.hitBuffer(), nextShadowRevision.getAndIncrement());
         shadowStates.put(key, state);
-        if (sessionEpoch.get() != epochBefore) {
+        if (staged.sessionEpoch() != sessionEpoch.get() || staged.shadowEpoch() != shadowEpoch.get()) {
             shadowStates.remove(key, state);
-            return;
         }
-        if (shadowsEnabled) {
+    }
+
+    private void afterBaseTileCommitted(final TileNode<ObliqueTileKey> node) {
+        if (shadowsEnabled && node.key.lod() <= ObliqueShadowCache.MAX_SHADOW_LOD) {
             scheduleShadowWorker();
         }
     }
 
     private void invalidateWorldBox(
         final MapLayer layer,
-        final float minWx, final float minY, final float minWz,
-        final float maxWx, final float maxY, final float maxWz,
+        final double minWx, final double minY, final double minWz,
+        final double maxWx, final double maxY, final double maxWz,
         final boolean detailOnly
     ) {
         invalidateWorldBoxByLayerType(null, layer.type(), minWx, minY, minWz, maxWx, maxY, maxWz, detailOnly);
@@ -650,8 +761,8 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
 
     private void invalidateWorldBoxByLayerType(
         final MapLayer.Type layerType,
-        final float minWx, final float minY, final float minWz,
-        final float maxWx, final float maxY, final float maxWz,
+        final double minWx, final double minY, final double minWz,
+        final double maxWx, final double maxY, final double maxWz,
         final boolean detailOnly
     ) {
         invalidateWorldBoxByLayerType(null, layerType, minWx, minY, minWz, maxWx, maxY, maxWz, detailOnly);
@@ -660,11 +771,11 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     private void invalidateWorldBoxByLayerType(
         final DimensionId dimension,
         final MapLayer.Type layerType,
-        final float minWx, final float minY, final float minWz,
-        final float maxWx, final float maxY, final float maxWz,
+        final double minWx, final double minY, final double minWz,
+        final double maxWx, final double maxY, final double maxWz,
         final boolean detailOnly
     ) {
-        final float vScale = ObliqueProjection.STEP3_SCALE;
+        final double vScale = ObliqueProjection.STEP3_SCALE;
 
         pyramid.markStaleMatching(key -> {
             if (key.baseLayer().type() != layerType) {
@@ -676,7 +787,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             if (detailOnly && key.lod() > 1) {
                 return false;
             }
-            return tileIntersectsWorldBox(key, minWx, minY, minWz, maxWx, maxY, maxWz, vScale, 0.0f);
+            return tileIntersectsWorldBox(key, minWx, minY, minWz, maxWx, maxY, maxWz, vScale, 0.0);
         });
 
         // Clear 5-bit computedMask across the LOD-scaled shadow-expanded footprint so no ghost shadow survives!
@@ -689,10 +800,11 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             if (dimension != null && !dimension.equals(key.dimension())) {
                 continue;
             }
-            final float stepScale = key.lod() <= 1 ? 1.0f : (float) (1 << (key.lod() - 1));
-            final float shadowPad = ObliqueShadowCache.MAX_SHADOW_STEPS * stepScale + 4.0f;
+            final double stepScale = key.lod() <= 1 ? 1.0 : (double) (1 << (key.lod() - 1));
+            final double shadowPad = ObliqueShadowCache.MAX_SHADOW_STEPS * stepScale + 4.0;
             if (tileIntersectsWorldBox(key, minWx, minY, minWz, maxWx, maxY, maxWz, vScale, shadowPad)) {
                 entry.getValue().slots.invalidateAll();
+                entry.getValue().clearFailedSlots();
                 entry.getValue().revision.set(nextShadowRevision.getAndIncrement());
                 anyCleared = true;
             }
@@ -700,6 +812,14 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         if (anyCleared && shadowsEnabled) {
             scheduleShadowWorker();
         }
+    }
+
+    private static double chunkMinY(final ChunkDelta chunk) {
+        return chunk.hasVerticalBounds() ? chunk.minY() : CompositeColumnView.DEFAULT_MIN_Y;
+    }
+
+    private static double chunkMaxYExclusive(final ChunkDelta chunk) {
+        return (double) (chunk.hasVerticalBounds() ? chunk.maxY() : CompositeColumnView.DEFAULT_MAX_Y) + 1.0;
     }
 
     /** Single-pass batch invalidation for chunk deltas using a union AABB pre-reject. */
@@ -711,42 +831,47 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     ) {
         if (chunks.size() == 1) {
             final ChunkDelta c = chunks.get(0);
-            final float minWx = c.chunkX() << 4;
-            final float minWz = c.chunkZ() << 4;
+            final double minWx = c.chunkX() << 4;
+            final double minWz = c.chunkZ() << 4;
             invalidateWorldBoxByLayerType(
-                dimension, layerType, minWx, c.minY(), minWz, minWx + 16.0f, c.maxY() + 1.0f, minWz + 16.0f, detailOnly
+                dimension, layerType,
+                minWx, chunkMinY(c), minWz,
+                minWx + 16.0, chunkMaxYExclusive(c), minWz + 16.0,
+                detailOnly
             );
             return;
         }
-        float uMinWx = Float.POSITIVE_INFINITY, uMaxWx = Float.NEGATIVE_INFINITY;
-        float uMinY = Float.POSITIVE_INFINITY, uMaxY = Float.NEGATIVE_INFINITY;
-        float uMinWz = Float.POSITIVE_INFINITY, uMaxWz = Float.NEGATIVE_INFINITY;
+        double uMinWx = Double.POSITIVE_INFINITY, uMaxWx = Double.NEGATIVE_INFINITY;
+        double uMinY = Double.POSITIVE_INFINITY, uMaxY = Double.NEGATIVE_INFINITY;
+        double uMinWz = Double.POSITIVE_INFINITY, uMaxWz = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < chunks.size(); i++) {
             final ChunkDelta c = chunks.get(i);
-            final float wx = c.chunkX() << 4;
-            final float wz = c.chunkZ() << 4;
+            final double wx = c.chunkX() << 4;
+            final double wz = c.chunkZ() << 4;
+            final double loY = chunkMinY(c);
+            final double hiY = chunkMaxYExclusive(c);
             if (wx < uMinWx) uMinWx = wx;
-            if (wx + 16.0f > uMaxWx) uMaxWx = wx + 16.0f;
-            if (c.minY() < uMinY) uMinY = c.minY();
-            if (c.maxY() + 1.0f > uMaxY) uMaxY = c.maxY() + 1.0f;
+            if (wx + 16.0 > uMaxWx) uMaxWx = wx + 16.0;
+            if (loY < uMinY) uMinY = loY;
+            if (hiY > uMaxY) uMaxY = hiY;
             if (wz < uMinWz) uMinWz = wz;
-            if (wz + 16.0f > uMaxWz) uMaxWz = wz + 16.0f;
+            if (wz + 16.0 > uMaxWz) uMaxWz = wz + 16.0;
         }
-        final float fMinWx = uMinWx, fMaxWx = uMaxWx, fMinY = uMinY, fMaxY = uMaxY, fMinWz = uMinWz, fMaxWz = uMaxWz;
-        final float vScale = ObliqueProjection.STEP3_SCALE;
+        final double fMinWx = uMinWx, fMaxWx = uMaxWx, fMinY = uMinY, fMaxY = uMaxY, fMinWz = uMinWz, fMaxWz = uMaxWz;
+        final double vScale = ObliqueProjection.STEP3_SCALE;
 
         pyramid.markStaleMatching(key -> {
             if (key.baseLayer().type() != layerType) return false;
             if (dimension != null && !dimension.equals(key.dimension())) return false;
             if (detailOnly && key.lod() > 1) return false;
-            if (!tileIntersectsWorldBox(key, fMinWx, fMinY, fMinWz, fMaxWx, fMaxY, fMaxWz, vScale, 0.0f)) {
+            if (!tileIntersectsWorldBox(key, fMinWx, fMinY, fMinWz, fMaxWx, fMaxY, fMaxWz, vScale, 0.0)) {
                 return false;
             }
             for (int i = 0; i < chunks.size(); i++) {
                 final ChunkDelta c = chunks.get(i);
-                final float wx = c.chunkX() << 4;
-                final float wz = c.chunkZ() << 4;
-                if (tileIntersectsWorldBox(key, wx, c.minY(), wz, wx + 16.0f, c.maxY() + 1.0f, wz + 16.0f, vScale, 0.0f)) {
+                final double wx = c.chunkX() << 4;
+                final double wz = c.chunkZ() << 4;
+                if (tileIntersectsWorldBox(key, wx, chunkMinY(c), wz, wx + 16.0, chunkMaxYExclusive(c), wz + 16.0, vScale, 0.0)) {
                     return true;
                 }
             }
@@ -758,17 +883,18 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             final ObliqueTileKey key = entry.getKey();
             if (key.baseLayer().type() != layerType) continue;
             if (dimension != null && !dimension.equals(key.dimension())) continue;
-            final float stepScale = key.lod() <= 1 ? 1.0f : (float) (1 << (key.lod() - 1));
-            final float shadowPad = ObliqueShadowCache.MAX_SHADOW_STEPS * stepScale + 4.0f;
+            final double stepScale = key.lod() <= 1 ? 1.0 : (double) (1 << (key.lod() - 1));
+            final double shadowPad = ObliqueShadowCache.MAX_SHADOW_STEPS * stepScale + 4.0;
             if (!tileIntersectsWorldBox(key, fMinWx, fMinY, fMinWz, fMaxWx, fMaxY, fMaxWz, vScale, shadowPad)) {
                 continue;
             }
             for (int i = 0; i < chunks.size(); i++) {
                 final ChunkDelta c = chunks.get(i);
-                final float wx = c.chunkX() << 4;
-                final float wz = c.chunkZ() << 4;
-                if (tileIntersectsWorldBox(key, wx, c.minY(), wz, wx + 16.0f, c.maxY() + 1.0f, wz + 16.0f, vScale, shadowPad)) {
+                final double wx = c.chunkX() << 4;
+                final double wz = c.chunkZ() << 4;
+                if (tileIntersectsWorldBox(key, wx, chunkMinY(c), wz, wx + 16.0, chunkMaxYExclusive(c), wz + 16.0, vScale, shadowPad)) {
                     entry.getValue().slots.invalidateAll();
+                    entry.getValue().clearFailedSlots();
                     entry.getValue().revision.set(nextShadowRevision.getAndIncrement());
                     anyCleared = true;
                     break;
@@ -789,42 +915,42 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     ) {
         if (regions.size() == 1) {
             final RegionCoord r = regions.get(0);
-            final float minWx = r.regionX() << 8;
-            final float minWz = r.regionZ() << 8;
+            final double minWx = r.regionX() << 8;
+            final double minWz = r.regionZ() << 8;
             invalidateWorldBoxByLayerType(
                 dimension, layerType, minWx, CompositeColumnView.DEFAULT_MIN_Y, minWz,
-                minWx + 256.0f, 384.0f, minWz + 256.0f, detailOnly
+                minWx + 256.0, 384.0, minWz + 256.0, detailOnly
             );
             return;
         }
-        float uMinWx = Float.POSITIVE_INFINITY, uMaxWx = Float.NEGATIVE_INFINITY;
-        float uMinWz = Float.POSITIVE_INFINITY, uMaxWz = Float.NEGATIVE_INFINITY;
+        double uMinWx = Double.POSITIVE_INFINITY, uMaxWx = Double.NEGATIVE_INFINITY;
+        double uMinWz = Double.POSITIVE_INFINITY, uMaxWz = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < regions.size(); i++) {
             final RegionCoord r = regions.get(i);
-            final float wx = r.regionX() << 8;
-            final float wz = r.regionZ() << 8;
+            final double wx = r.regionX() << 8;
+            final double wz = r.regionZ() << 8;
             if (wx < uMinWx) uMinWx = wx;
-            if (wx + 256.0f > uMaxWx) uMaxWx = wx + 256.0f;
+            if (wx + 256.0 > uMaxWx) uMaxWx = wx + 256.0;
             if (wz < uMinWz) uMinWz = wz;
-            if (wz + 256.0f > uMaxWz) uMaxWz = wz + 256.0f;
+            if (wz + 256.0 > uMaxWz) uMaxWz = wz + 256.0;
         }
-        final float fMinWx = uMinWx, fMaxWx = uMaxWx, fMinWz = uMinWz, fMaxWz = uMaxWz;
-        final float minY = CompositeColumnView.DEFAULT_MIN_Y;
-        final float maxY = 384.0f;
-        final float vScale = ObliqueProjection.STEP3_SCALE;
+        final double fMinWx = uMinWx, fMaxWx = uMaxWx, fMinWz = uMinWz, fMaxWz = uMaxWz;
+        final double minY = CompositeColumnView.DEFAULT_MIN_Y;
+        final double maxY = 384.0;
+        final double vScale = ObliqueProjection.STEP3_SCALE;
 
         pyramid.markStaleMatching(key -> {
             if (key.baseLayer().type() != layerType) return false;
             if (dimension != null && !dimension.equals(key.dimension())) return false;
             if (detailOnly && key.lod() > 1) return false;
-            if (!tileIntersectsWorldBox(key, fMinWx, minY, fMinWz, fMaxWx, maxY, fMaxWz, vScale, 0.0f)) {
+            if (!tileIntersectsWorldBox(key, fMinWx, minY, fMinWz, fMaxWx, maxY, fMaxWz, vScale, 0.0)) {
                 return false;
             }
             for (int i = 0; i < regions.size(); i++) {
                 final RegionCoord r = regions.get(i);
-                final float wx = r.regionX() << 8;
-                final float wz = r.regionZ() << 8;
-                if (tileIntersectsWorldBox(key, wx, minY, wz, wx + 256.0f, maxY, wz + 256.0f, vScale, 0.0f)) {
+                final double wx = r.regionX() << 8;
+                final double wz = r.regionZ() << 8;
+                if (tileIntersectsWorldBox(key, wx, minY, wz, wx + 256.0, maxY, wz + 256.0, vScale, 0.0)) {
                     return true;
                 }
             }
@@ -836,17 +962,18 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             final ObliqueTileKey key = entry.getKey();
             if (key.baseLayer().type() != layerType) continue;
             if (dimension != null && !dimension.equals(key.dimension())) continue;
-            final float stepScale = key.lod() <= 1 ? 1.0f : (float) (1 << (key.lod() - 1));
-            final float shadowPad = ObliqueShadowCache.MAX_SHADOW_STEPS * stepScale + 4.0f;
+            final double stepScale = key.lod() <= 1 ? 1.0 : (double) (1 << (key.lod() - 1));
+            final double shadowPad = ObliqueShadowCache.MAX_SHADOW_STEPS * stepScale + 4.0;
             if (!tileIntersectsWorldBox(key, fMinWx, minY, fMinWz, fMaxWx, maxY, fMaxWz, vScale, shadowPad)) {
                 continue;
             }
             for (int i = 0; i < regions.size(); i++) {
                 final RegionCoord r = regions.get(i);
-                final float wx = r.regionX() << 8;
-                final float wz = r.regionZ() << 8;
-                if (tileIntersectsWorldBox(key, wx, minY, wz, wx + 256.0f, maxY, wz + 256.0f, vScale, shadowPad)) {
+                final double wx = r.regionX() << 8;
+                final double wz = r.regionZ() << 8;
+                if (tileIntersectsWorldBox(key, wx, minY, wz, wx + 256.0, maxY, wz + 256.0, vScale, shadowPad)) {
                     entry.getValue().slots.invalidateAll();
+                    entry.getValue().clearFailedSlots();
                     entry.getValue().revision.set(nextShadowRevision.getAndIncrement());
                     anyCleared = true;
                     break;
@@ -860,30 +987,29 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
 
     private static boolean tileIntersectsWorldBox(
         final ObliqueTileKey key,
-        final float minWx, final float minY, final float minWz,
-        final float maxWx, final float maxY, final float maxWz,
-        final float vScale,
-        final float padUnits
+        final double minWx, final double minY, final double minWz,
+        final double maxWx, final double maxY, final double maxWz,
+        final double vScale,
+        final double padUnits
     ) {
         final CardinalYaw yaw = key.yaw();
-        final float rxA = yaw.worldToRx(minWx, minWz);
-        final float rxB = yaw.worldToRx(maxWx, maxWz);
-        final float uLo = Math.min(rxA, rxB) - padUnits;
-        final float uHi = Math.max(rxA, rxB) + padUnits;
-        final float tileU0 = key.originU();
-        final float tileU1 = tileU0 + key.spanUnits();
-        if (uHi <= tileU0 || uLo >= tileU1) {
+        final double rxA = yaw.worldToRx(minWx, minWz);
+        final double rxB = yaw.worldToRx(maxWx, maxWz);
+        final double tileU0 = key.originU();
+        final double uLo = Math.min(rxA, rxB) - padUnits - tileU0;
+        final double uHi = Math.max(rxA, rxB) + padUnits - tileU0;
+        final double span = key.spanUnits();
+        if (uHi <= 0.0 || uLo >= span) {
             return false;
         }
-        final float rzA = yaw.worldToRz(minWx, minWz);
-        final float rzB = yaw.worldToRz(maxWx, maxWz);
-        final float rzLo = Math.min(rzA, rzB) - padUnits;
-        final float rzHi = Math.max(rzA, rzB) + padUnits;
-        final float vLo = (rzLo - maxY) * vScale - padUnits * vScale;
-        final float vHi = (rzHi - minY) * vScale + padUnits * vScale;
-        final float tileV0 = key.originV();
-        final float tileV1 = tileV0 + key.spanUnits();
-        return vHi > tileV0 && vLo < tileV1;
+        final double rzA = yaw.worldToRz(minWx, minWz);
+        final double rzB = yaw.worldToRz(maxWx, maxWz);
+        final double rzLo = Math.min(rzA, rzB) - padUnits;
+        final double rzHi = Math.max(rzA, rzB) + padUnits;
+        final double tileV0 = key.originV();
+        final double vLo = (rzLo - maxY) * vScale - padUnits * vScale - tileV0;
+        final double vHi = (rzHi - minY) * vScale + padUnits * vScale - tileV0;
+        return vHi > 0.0 && vLo < span;
     }
 
     private void scheduleShadowWorker() {
@@ -901,17 +1027,20 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     /**
      * 2-tier shadow backfill worker (Section 5.2):
      * <ul>
-     *   <li>Tier 1: visible {@code LOD 0–1} tiles missing {@code targetShadowSlot}.</li>
-     *   <li>Tier 2: visible {@code LOD 0–1} tiles missing the next clockwise shadow slot
+     *   <li>Tier 1: visible {@code LOD 0–MAX_SHADOW_LOD} tiles missing {@code targetShadowSlot}.</li>
+     *   <li>Tier 2: visible {@code LOD 0–MAX_SHADOW_LOD} tiles missing the next clockwise shadow slot
      *       {@code (targetShadowSlot + 1) % 5}.</li>
      *   <li>Off-screen ring tiles are NEVER pre-computed.</li>
      * </ul>
      */
     private void runShadowBackfillLoop(final long epoch) {
         boolean abortedOnNullView = false;
+        boolean failed = false;
+        ShadowJob next = null;
+        int nextSlotGen = 0;
         try {
             while (epoch == sessionEpoch.get() && shadowsEnabled) {
-                final ShadowJob next = pickNextShadowJob();
+                next = pickNextShadowJob();
                 if (next == null) {
                     return;
                 }
@@ -920,6 +1049,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                     abortedOnNullView = true;
                     return;
                 }
+                nextSlotGen = next.state.slots.generation();
                 if (!next.state.isSlotComputed(next.slot)) {
                     final boolean committed = ObliqueShadowCache.computeSlot(
                         next.state.slots,
@@ -933,11 +1063,25 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                         next.state.revision.set(nextShadowRevision.getAndIncrement());
                     }
                 }
+                next = null;
+            }
+        } catch (final Throwable t) {
+            failed = true;
+            if (next != null) {
+                if (next.state.slots.generation() == nextSlotGen && next.state.markSlotFailed(next.slot)) {
+                    LOGGER.error("Failed to compute oblique shadow slot {} for {}", next.slot, next.key, t);
+                }
+            } else {
+                LOGGER.error("Oblique shadow backfill loop aborted", t);
+            }
+            if (t instanceof VirtualMachineError vmError) {
+                throw vmError;
             }
         } finally {
             shadowWorkerScheduled.set(false);
-            // Re-check once after releasing flag to close any wake-up race, unless aborted on null view
-            if (!abortedOnNullView && epoch == sessionEpoch.get() && shadowsEnabled && pickNextShadowJob() != null) {
+            // Re-check once after releasing flag to close any wake-up race, unless aborted on null view or failure
+            if (!abortedOnNullView && !failed && epoch == sessionEpoch.get() && shadowsEnabled
+                && pickNextShadowJob() != null) {
                 scheduleShadowWorker();
             }
         }
@@ -960,7 +1104,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                 continue;
             }
             final ShadowTileState st = shadowStates.get(key);
-            if (st != null && !st.isSlotComputed(tier1Slot)) {
+            if (st != null && !st.isSlotComputed(tier1Slot) && !st.isSlotFailed(tier1Slot)) {
                 return new ShadowJob(key, st, tier1Slot);
             }
         }
@@ -970,7 +1114,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                 continue;
             }
             final ShadowTileState st = shadowStates.get(key);
-            if (st != null && !st.isSlotComputed(tier2Slot)) {
+            if (st != null && !st.isSlotComputed(tier2Slot) && !st.isSlotFailed(tier2Slot)) {
                 return new ShadowJob(key, st, tier2Slot);
             }
         }
@@ -996,6 +1140,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         if (!predictionState.cubiomesBacked(dimension)) {
             return null;
         }
+        final long startEpoch = sessionEpoch.get();
         final boolean isEnd = PredictionDimensions.isEnd(dimension);
         final int nativeDim = PredictionDimensions.nativeDim(dimension);
         final int flags = predictionState.cubiomesFlags(dimension);
@@ -1006,8 +1151,10 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             flags,
             predictionState.palette()
         );
-        if (pKey.equals(cachedPredictedKey) && cachedPredictedProvider != null) {
-            return cachedPredictedProvider;
+        final PredictedKey cachedKey = cachedPredictedKey;
+        final PredictedColumnProvider cachedProvider = cachedPredictedProvider;
+        if (pKey.equals(cachedKey) && cachedProvider != null) {
+            return cachedProvider;
         }
         synchronized (this) {
             if (pKey.equals(cachedPredictedKey) && cachedPredictedProvider != null) {
@@ -1019,6 +1166,9 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             final PredictedColumnProvider provider = new PredictedColumnProvider(
                 sampler, pKey.seed(), pKey.palette(), isEnd
             );
+            if (sessionEpoch.get() != startEpoch) {
+                return null;
+            }
             cachedPredictedKey = pKey;
             cachedPredictedProvider = provider;
             return provider;

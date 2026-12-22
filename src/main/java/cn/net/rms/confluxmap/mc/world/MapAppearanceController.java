@@ -284,13 +284,14 @@ public final class MapAppearanceController {
      * oblique base tile is invalidated so the new shell detail is rasterized.
      */
     public void setObliqueQualityTier(final ChunkShell.QualityTier tier, final boolean save) {
-        if (config.obliqueQualityTier == tier) {
+        final ChunkShell.QualityTier target = tier == null ? ChunkShell.QualityTier.STANDARD : tier;
+        if (config.obliqueQualityTier == target) {
             return;
         }
-        config.obliqueQualityTier = tier;
+        config.obliqueQualityTier = target;
         oblique.recaptureShellsInView();
         oblique.invalidateAllBaseTiles();
-        ConfluxMapMod.LOGGER.info("2.5D shell quality tier changed to {}", tier);
+        ConfluxMapMod.LOGGER.info("2.5D shell quality tier changed to {}", target);
         if (save) {
             configSaver.run();
         }

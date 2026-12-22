@@ -135,12 +135,16 @@ public abstract class DecodedChunkColumn implements ChunkColumnSource {
 
     protected static SurfaceKind fluidKind(final String name, final boolean waterlogged) {
         if (waterlogged
-            || name.contains("water") || "minecraft:kelp".equals(name) || "minecraft:kelp_plant".equals(name)
+            || "minecraft:water".equals(name)
+            || "minecraft:flowing_water".equals(name)
+            || "minecraft:kelp".equals(name) || "minecraft:kelp_plant".equals(name)
             || "minecraft:seagrass".equals(name) || "minecraft:tall_seagrass".equals(name)
             || "minecraft:bubble_column".equals(name) || "minecraft:sea_pickle".equals(name)) {
             return SurfaceKind.WATER;
         }
-        return name.contains("lava") ? SurfaceKind.LAVA : SurfaceKind.UNKNOWN;
+        return "minecraft:lava".equals(name) || "minecraft:flowing_lava".equals(name)
+            ? SurfaceKind.LAVA
+            : SurfaceKind.UNKNOWN;
     }
 
     private static int columnIndex(final int x, final int z) {

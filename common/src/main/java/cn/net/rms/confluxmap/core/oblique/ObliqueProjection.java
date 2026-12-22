@@ -26,8 +26,8 @@ public final class ObliqueProjection {
     private final float invVerticalScale;
 
     public ObliqueProjection(final CardinalYaw yaw, final float verticalScale) {
-        if (verticalScale <= 0.0f) {
-            throw new IllegalArgumentException("verticalScale must be > 0");
+        if (!Float.isFinite(verticalScale) || verticalScale <= 0.0f) {
+            throw new IllegalArgumentException("verticalScale must be finite and > 0");
         }
         this.yaw = yaw;
         this.verticalScale = verticalScale;
@@ -136,9 +136,11 @@ public final class ObliqueProjection {
                 prevCx = cx;
                 prevCz = cz;
                 prevChunkValid = view.chunkYBounds(cx, cz, chunkBounds);
-                prevChunkMinY = chunkBounds[0];
-                prevChunkMaxY = chunkBounds[1];
                 prevShell = prevChunkValid ? view.getShell(cx, cz) : null;
+                prevChunkMinY = prevShell != null
+                    ? chunkBounds[0]
+                    : chunkBounds[0] - ObliqueTileRasterizer.MAX_K1_SKIRT_DEPTH;
+                prevChunkMaxY = chunkBounds[1];
             }
             if (!prevChunkValid) continue;
 
@@ -217,7 +219,7 @@ public final class ObliqueProjection {
                 if (!col.valid() || col.voidColumn()) continue;
                 final int sy = col.surfaceY();
                 final float boxTop = sy + (col.water() ? 14.0f / 16.0f : 1.0f);
-                final float boxBot = sy - 16.0f;
+                final float boxBot = sy - 32.0f;
                 if (boxTop < rayYLow - 0.1f || boxBot > rayYHigh + 0.1f) {
                     continue;
                 }

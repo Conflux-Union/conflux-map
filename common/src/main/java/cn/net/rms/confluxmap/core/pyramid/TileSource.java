@@ -31,6 +31,30 @@ public interface TileSource<K extends TileCacheKey> {
         return false;
     }
 
+    /**
+     * Called inside {@link TilePyramid#commit}'s monitor when a compose result is accepted and
+     * enqueued into the upload mailbox. Implementations must be lock-free and fast (for example,
+     * promoting staged per-node state into a {@code ConcurrentHashMap}); never acquire external
+     * locks or re-enter the pyramid.
+     */
+    default void onCommitAccepted(TileNode<K> node) {
+    }
+
+    /**
+     * Called inside {@link TilePyramid#commit}'s monitor (or if {@link #compose} throws) when a
+     * compose result is dropped or abandoned. Implementations must be lock-free and fast; never
+     * acquire external locks or re-enter the pyramid.
+     */
+    default void onCommitDropped(TileNode<K> node) {
+    }
+
+    /**
+     * Called outside {@link TilePyramid#commit}'s monitor after an accepted commit (for example,
+     * to schedule asynchronous follow-up work).
+     */
+    default void afterCommitAccepted(TileNode<K> node) {
+    }
+
     /** The admission order for this plane's work; cached by the scheduler at attach time. */
     AdmissionPolicy<K> admission();
 }

@@ -19,10 +19,28 @@ import java.util.function.LongSupplier;
  * asynchronously from the captured {@link ObliqueTileRasterizer.SurfaceHitBuffer}.
  */
 public final class ObliqueTileSource implements TileSource<ObliqueTileKey> {
+    /** Lock-free staging and commit callbacks for captured {@link ObliqueTileRasterizer.SurfaceHitBuffer}s. */
+    public interface HitBufferLifecycle {
+        void stage(
+            TileNode<ObliqueTileKey> node,
+            ObliqueTileRasterizer.SurfaceHitBuffer hitBuffer,
+            long startSessionEpoch,
+            long startShadowEpoch
+        );
+
+        void onCommitAccepted(TileNode<ObliqueTileKey> node);
+
+        void onCommitDropped(TileNode<ObliqueTileKey> node);
+
+        void afterCommitAccepted(TileNode<ObliqueTileKey> node);
+    }
+
     private final ObliqueAdmission admission;
     private final Function<ObliqueTileKey, ObliqueColumnSource> viewProvider;
     private final BiConsumer<ObliqueTileKey, ObliqueTileRasterizer.SurfaceHitBuffer> hitBufferSink;
+    private final HitBufferLifecycle hitLifecycle;
     private final LongSupplier sessionEpoch;
+    private final LongSupplier shadowEpoch;
     private final ThreadLocal<ObliqueTileRasterizer.Scratch> scratchLocal =
         ThreadLocal.withInitial(ObliqueTileRasterizer.Scratch::new);
 
@@ -43,7 +61,24 @@ public final class ObliqueTileSource implements TileSource<ObliqueTileKey> {
         this.admission = admission;
         this.viewProvider = viewProvider;
         this.hitBufferSink = hitBufferSink;
+        this.hitLifecycle = null;
         this.sessionEpoch = sessionEpoch;
+        this.shadowEpoch = () -> 0L;
+    }
+
+    public ObliqueTileSource(
+        final ObliqueAdmission admission,
+        final Function<ObliqueTileKey, ObliqueColumnSource> viewProvider,
+        final HitBufferLifecycle hitLifecycle,
+        final LongSupplier sessionEpoch,
+        final LongSupplier shadowEpoch
+    ) {
+        this.admission = admission;
+        this.viewProvider = viewProvider;
+        this.hitBufferSink = null;
+        this.hitLifecycle = hitLifecycle;
+        this.sessionEpoch = sessionEpoch;
+        this.shadowEpoch = shadowEpoch;
     }
 
     @Override
@@ -70,18 +105,49 @@ public final class ObliqueTileSource implements TileSource<ObliqueTileKey> {
         }
         final ObliqueProjection projection = ObliqueProjection.liteDefault(key.yaw());
         final boolean captureHits = key.lod() <= ObliqueShadowCache.MAX_SHADOW_LOD;
-        final long startEpoch = sessionEpoch.getAsLong();
+        final long startSessionEpoch = sessionEpoch.getAsLong();
+        final long startShadowEpoch = shadowEpoch.getAsLong();
         final ObliqueTileRasterizer.BaseTileResult result = ObliqueTileRasterizer.rasterizeBaseTile(
             key, projection, view, scratchLocal.get(), captureHits,
-            () -> node.demand == 0 || sessionEpoch.getAsLong() != startEpoch
+            () -> node.demand == 0
+                || sessionEpoch.getAsLong() != startSessionEpoch
+                || shadowEpoch.getAsLong() != startShadowEpoch
         );
-        if (result == null || sessionEpoch.getAsLong() != startEpoch) {
+        if (result == null
+            || sessionEpoch.getAsLong() != startSessionEpoch
+            || shadowEpoch.getAsLong() != startShadowEpoch) {
             return null;
         }
-        if (captureHits && result.hitBuffer() != null && hitBufferSink != null) {
-            hitBufferSink.accept(key, result.hitBuffer());
+        final TileUpdate update = TileUpdate.fullTile(key, result.basePixels256());
+        if (captureHits && result.hitBuffer() != null) {
+            if (hitLifecycle != null) {
+                hitLifecycle.stage(node, result.hitBuffer(), startSessionEpoch, startShadowEpoch);
+            } else if (hitBufferSink != null) {
+                hitBufferSink.accept(key, result.hitBuffer());
+            }
         }
-        return TileUpdate.fullTile(key, result.basePixels256());
+        return update;
+    }
+
+    @Override
+    public void onCommitAccepted(final TileNode<ObliqueTileKey> node) {
+        if (hitLifecycle != null) {
+            hitLifecycle.onCommitAccepted(node);
+        }
+    }
+
+    @Override
+    public void onCommitDropped(final TileNode<ObliqueTileKey> node) {
+        if (hitLifecycle != null) {
+            hitLifecycle.onCommitDropped(node);
+        }
+    }
+
+    @Override
+    public void afterCommitAccepted(final TileNode<ObliqueTileKey> node) {
+        if (hitLifecycle != null) {
+            hitLifecycle.afterCommitAccepted(node);
+        }
     }
 
     @Override

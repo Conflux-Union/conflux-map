@@ -14,6 +14,7 @@ import cn.net.rms.confluxmap.mc.color.SpriteColorSampler;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -39,12 +40,16 @@ import net.minecraft.util.math.BlockPos;
 public final class McaSnapshotBaker implements McaColumnBaker {
     private static final int UNKNOWN_BASE = 0xFF8C8C8C;
     private static final int NEUTRAL_TINT = 0xFFFFFFFF;
+    private static final long SHUTDOWN_POLL_MS = 50L;
 
     private final MinecraftClient client;
     private final SpriteColorSampler sampler;
     private final BiomeTintResolver tints;
+    private final Object cacheLock = new Object();
     private final Map<String, StateMaterial> materials = new ConcurrentHashMap<>();
     private final Map<Integer, BiomeTable.Entry> biomeEntries = new ConcurrentHashMap<>();
+    private volatile long cachedGeneration;
+    private volatile boolean shuttingDown;
 
     private record StateMaterial(
         int baseArgb,
@@ -62,10 +67,26 @@ public final class McaSnapshotBaker implements McaColumnBaker {
         int luminance
     ) {}
 
-    public McaSnapshotBaker(final MinecraftClient client) {
+    private record ResolvedMaterial(StateMaterial material, boolean cacheable, long generation) {}
+
+    public McaSnapshotBaker(final MinecraftClient client, final SpriteColorSampler sampler) {
         this.client = client;
-        this.sampler = new SpriteColorSampler(client);
+        this.sampler = sampler;
         this.tints = new BiomeTintResolver(client);
+        this.cachedGeneration = sampler.resourcePackGeneration();
+    }
+
+    /** Signals any waiting scan worker to stop awaiting main-thread resolution during shutdown. */
+    public void beginShutdown() {
+        shuttingDown = true;
+    }
+
+    /** Clears cached material samples after a resource-pack reload. */
+    public void clearCache() {
+        synchronized (cacheLock) {
+            materials.clear();
+            cachedGeneration = sampler.resourcePackGeneration();
+        }
     }
 
     @Override
@@ -154,43 +175,88 @@ public final class McaSnapshotBaker implements McaColumnBaker {
         );
     }
 
+    private void syncCacheGeneration() {
+        final long observed = sampler.resourcePackGeneration();
+        if (observed != cachedGeneration) {
+            synchronized (cacheLock) {
+                final long currentGen = sampler.resourcePackGeneration();
+                if (currentGen != cachedGeneration) {
+                    materials.clear();
+                    cachedGeneration = currentGen;
+                }
+            }
+        }
+    }
+
     private StateMaterial material(final String materialId) {
+        syncCacheGeneration();
         final StateMaterial cached = materials.get(materialId);
         if (cached != null) {
             return cached;
         }
-        final StateMaterial resolved = resolveOnMainThread(materialId);
-        materials.put(materialId, resolved);
-        return resolved;
+        final ResolvedMaterial resolved = resolveOnMainThread(materialId);
+        if (resolved.cacheable() && !shuttingDown) {
+            synchronized (cacheLock) {
+                final long currentGen = sampler.resourcePackGeneration();
+                if (resolved.generation() == currentGen) {
+                    if (cachedGeneration != currentGen) {
+                        materials.clear();
+                        cachedGeneration = currentGen;
+                    }
+                    materials.put(materialId, resolved.material());
+                }
+            }
+        }
+        return resolved.material();
     }
 
     /** Sprite sampling touches baked models; hop to the render thread for each uncached id. */
-    private StateMaterial resolveOnMainThread(final String materialId) {
+    private ResolvedMaterial resolveOnMainThread(final String materialId) {
+        if (shuttingDown) {
+            return transientUnknown();
+        }
         if (client.isOnThread()) {
             return resolve(materialId);
         }
         final CountDownLatch done = new CountDownLatch(1);
-        final StateMaterial[] out = new StateMaterial[1];
+        final ResolvedMaterial[] out = new ResolvedMaterial[1];
         client.execute(() -> {
             try {
-                out[0] = resolve(materialId);
+                if (!shuttingDown) {
+                    out[0] = resolve(materialId);
+                }
             } finally {
                 done.countDown();
             }
         });
-        try {
-            done.await();
-        } catch (final InterruptedException e) {
-            Thread.currentThread().interrupt();
+        while (true) {
+            if (shuttingDown || Thread.currentThread().isInterrupted()) {
+                return transientUnknown();
+            }
+            try {
+                if (done.await(SHUTDOWN_POLL_MS, TimeUnit.MILLISECONDS)) {
+                    break;
+                }
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return transientUnknown();
+            }
         }
-        return out[0] != null ? out[0] : unknown();
+        return out[0] != null ? out[0] : transientUnknown();
     }
 
-    private StateMaterial resolve(final String materialId) {
+    private ResolvedMaterial resolve(final String materialId) {
+        if (shuttingDown) {
+            return transientUnknown();
+        }
+        final long genBefore = sampler.resourcePackGeneration();
         final BlockState state = resolveState(materialId);
+        if (state == null) {
+            return new ResolvedMaterial(UNKNOWN_MATERIAL, true, sampler.resourcePackGeneration());
+        }
         final ClientWorld world = client.world;
-        if (state == null || world == null) {
-            return unknown();
+        if (world == null) {
+            return transientUnknown();
         }
         final BlockPos reference = client.player == null ? BlockPos.ORIGIN : client.player.getBlockPos();
         final boolean air = state.isAir();
@@ -200,7 +266,7 @@ public final class McaSnapshotBaker implements McaColumnBaker {
         final SpriteColorSampler.TopSideSample topSide = air
             ? UNKNOWN_TOP_SIDE
             : sampler.resolveTopSideSample(state, world, reference);
-        return new StateMaterial(
+        final StateMaterial resolved = new StateMaterial(
             sampler.baseColorFor(state, world, reference),
             sampler.xaeroColorFor(state, world, reference),
             // Summary columns carry no per-column bedrock count, so scanned bedrock stays
@@ -219,10 +285,18 @@ public final class McaSnapshotBaker implements McaColumnBaker {
             classified == null ? 0 : classified.flags(),
             air ? 0 : McChunkShellExtractor.blockLuminance(state)
         );
+        final long genAfter = sampler.resourcePackGeneration();
+        return new ResolvedMaterial(resolved, genBefore == genAfter && !shuttingDown, genAfter);
     }
 
     private static final SpriteColorSampler.TopSideSample UNKNOWN_TOP_SIDE =
         new SpriteColorSampler.TopSideSample(UNKNOWN_BASE, false, UNKNOWN_BASE, false, UNKNOWN_BASE, true);
+
+    private static final StateMaterial UNKNOWN_MATERIAL = unknown();
+
+    private static ResolvedMaterial transientUnknown() {
+        return new ResolvedMaterial(UNKNOWN_MATERIAL, false, -1L);
+    }
 
     private static StateMaterial unknown() {
         return new StateMaterial(

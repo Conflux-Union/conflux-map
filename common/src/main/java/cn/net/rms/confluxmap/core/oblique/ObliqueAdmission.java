@@ -9,12 +9,13 @@ import cn.net.rms.confluxmap.core.pyramid.TileNode;
  * preload-ring tiles, and ties break outward from the oblique viewport center {@code (centerU, centerV)}.
  */
 public final class ObliqueAdmission implements AdmissionPolicy<ObliqueTileKey> {
-    private volatile float centerU;
-    private volatile float centerV;
+    private record Center(float u, float v) {
+    }
+
+    private volatile Center center = new Center(0.0f, 0.0f);
 
     public void setViewportCenter(final float centerU, final float centerV) {
-        this.centerU = centerU;
-        this.centerV = centerV;
+        this.center = new Center(centerU, centerV);
     }
 
     @Override
@@ -34,15 +35,14 @@ public final class ObliqueAdmission implements AdmissionPolicy<ObliqueTileKey> {
         if (c != 0) {
             return c;
         }
-        // Prefer coarser LODs slightly during rapid zoom-out so coarse stand-ins land fast
-        final float cu = centerU;
-        final float cv = centerV;
-        final float da = distSq(a.key, cu, cv);
-        final float db = distSq(b.key, cu, cv);
+        final Center current = center;
+        final float da = distSq(a.key, current.u(), current.v());
+        final float db = distSq(b.key, current.u(), current.v());
         c = Float.compare(da, db);
         if (c != 0) {
             return c;
         }
+        // Prefer finer LODs on distance ties so higher-detail tiles settle first.
         c = Integer.compare(a.key.lod(), b.key.lod());
         if (c != 0) {
             return c;

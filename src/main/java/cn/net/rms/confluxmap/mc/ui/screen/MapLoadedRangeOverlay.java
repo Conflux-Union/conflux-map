@@ -4,6 +4,7 @@ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig.LoadedRangeStyle;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.util.TileMath;
@@ -78,12 +79,29 @@ final class MapLoadedRangeOverlay {
         }
         if (target.predictionActive(layer, session, false)) {
             final int lod = frame.lod();
-            final TileViewport tiles = TileViewport.covering(
-                frame.centerX(), frame.centerZ(), frame.viewportWidth(), frame.viewportHeight(),
-                frame.scale(), lod
-            );
-            for (int z = tiles.minTileZ(); z <= tiles.maxTileZ(); z++) {
-                for (int x = tiles.minTileX(); x <= tiles.maxTileX(); x++) {
+            final int minTileX;
+            final int maxTileX;
+            final int minTileZ;
+            final int maxTileZ;
+            if (frame.projection().isOblique()) {
+                final MapProjection.WorldBlockBounds wb =
+                    frame.projection().visibleWorldBlockBounds(-64, 320);
+                minTileX = TileMath.blockToTile(wb.minX(), lod);
+                maxTileX = TileMath.blockToTile(wb.maxX(), lod);
+                minTileZ = TileMath.blockToTile(wb.minZ(), lod);
+                maxTileZ = TileMath.blockToTile(wb.maxZ(), lod);
+            } else {
+                final TileViewport tiles = TileViewport.covering(
+                    frame.centerX(), frame.centerZ(), frame.viewportWidth(), frame.viewportHeight(),
+                    frame.scale(), lod
+                );
+                minTileX = tiles.minTileX();
+                maxTileX = tiles.maxTileX();
+                minTileZ = tiles.minTileZ();
+                maxTileZ = tiles.maxTileZ();
+            }
+            for (int z = minTileZ; z <= maxTileZ; z++) {
+                for (int x = minTileX; x <= maxTileX; x++) {
                     final var key = new TileKey(session.world(), session.dimension(), layer.cacheId(), lod, x, z);
                     final byte[] received = predictionTiles.synchronizedCoverage(key);
                     if (received != null) addSynchronized(next, key, BitSet.valueOf(received));
@@ -198,6 +216,8 @@ final class MapLoadedRangeOverlay {
             if (edges == null) {
                 edges = coverage.outline();
             }
+            final Projection view = new Projection(0, 0, 1, width, height);
+            final boolean swapped = proj.yaw() == CardinalYaw.EAST || proj.yaw() == CardinalYaw.WEST;
             for (final var edge : edges) {
                 final double wx0;
                 final double wz0;
@@ -216,18 +236,16 @@ final class MapLoadedRangeOverlay {
                 }
                 final MapProjection.ScreenPoint a = proj.project(wx0, refY, wz0);
                 final MapProjection.ScreenPoint b = proj.project(wx1, refY, wz1);
-                final float minX = Math.max(0f, Math.min(a.x(), b.x()));
-                final float minY = Math.max(0f, Math.min(a.y(), b.y()));
-                final float maxX = Math.min(width, Math.max(a.x(), b.x()));
-                final float maxY = Math.min(height, Math.max(a.y(), b.y()));
-                if (maxX >= minX && maxY >= minY) {
-                    rects.add(new ColoredRect(
-                        minX, minY,
-                        Math.max(1f, maxX - minX),
-                        Math.max(1f, maxY - minY),
-                        WHITE
-                    ));
-                }
+                final boolean screenHorizontal = edge.horizontal() != swapped;
+                final double inDx = edge.horizontal() ? 0.0 : edge.inward();
+                final double inDz = edge.horizontal() ? edge.inward() : 0.0;
+                final double screenInward = screenHorizontal
+                    ? (proj.yaw().worldToRz(inDx, inDz) >= 0.0 ? 1.0 : -1.0)
+                    : (proj.yaw().worldToRx(inDx, inDz) >= 0.0 ? 1.0 : -1.0);
+                final double axis = screenHorizontal ? a.y() : a.x();
+                final double rawStart = screenHorizontal ? Math.min(a.x(), b.x()) : Math.min(a.y(), b.y());
+                final double rawEnd = screenHorizontal ? Math.max(a.x(), b.x()) : Math.max(a.y(), b.y());
+                appendEdge(rects, view, screenHorizontal, axis, rawStart, rawEnd, screenInward);
             }
         }
         GuiShapes.fillRects(matrices, rects);
@@ -267,18 +285,27 @@ final class MapLoadedRangeOverlay {
         for (final var edge : edges) {
             final boolean horizontal = edge.horizontal();
             final double axis = horizontal ? view.z(window.z() + edge.axis()) : view.x(window.x() + edge.axis());
-            final double sideLimit = horizontal ? view.height() : view.width();
-            if (axis < -1 || axis > sideLimit + 1) continue;
             final double start = horizontal ? view.x(window.x() + edge.start()) : view.z(window.z() + edge.start());
             final double end = horizontal ? view.x(window.x() + edge.end()) : view.z(window.z() + edge.end());
-            final double upper = Math.min(end, horizontal ? view.width() : view.height());
-            final double inner = axis + edge.inward();
-            final double outer = axis - edge.inward();
-            appendStroke(rects, view, horizontal, Math.max(0, start), upper, axis, inner);
-            final double first = start + Math.floor((Math.max(0, start) - start) / DASH_PERIOD) * DASH_PERIOD;
-            for (double dash = first; dash < upper; dash += DASH_PERIOD) {
-                appendStroke(rects, view, horizontal, dash, Math.min(upper, dash + DASH_LENGTH), axis, outer);
-            }
+            appendEdge(rects, view, horizontal, axis, start, end, edge.inward());
+        }
+    }
+
+    private static void appendEdge(
+        final List<ColoredRect> rects, final Projection view, final boolean horizontal,
+        final double axis, final double rawStart, final double rawEnd, final double inward
+    ) {
+        final double sideLimit = horizontal ? view.height() : view.width();
+        if (axis < -1 || axis > sideLimit + 1) return;
+        final double upper = Math.min(rawEnd, horizontal ? view.width() : view.height());
+        final double start = Math.max(0, rawStart);
+        if (start >= upper) return;
+        final double inner = axis + inward;
+        final double outer = axis - inward;
+        appendStroke(rects, view, horizontal, start, upper, axis, inner);
+        final double first = rawStart + Math.floor((start - rawStart) / DASH_PERIOD) * DASH_PERIOD;
+        for (double dash = first; dash < upper; dash += DASH_PERIOD) {
+            appendStroke(rects, view, horizontal, dash, Math.min(upper, dash + DASH_LENGTH), axis, outer);
         }
     }
 

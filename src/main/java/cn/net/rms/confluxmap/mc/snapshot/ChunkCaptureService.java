@@ -384,6 +384,10 @@ public final class ChunkCaptureService {
     }
 
     private void markShellChunkDirty(final int chunkX, final int chunkZ) {
+        final LayerSelector.Decision current = lastDecision;
+        if (client.world == null || !isShellLayer(current != null ? current.layer() : null)) {
+            return;
+        }
         if (hasShellInCurrentWorld(chunkX, chunkZ)) {
             dirtyShellChunks.mark(chunkX, chunkZ);
         } else {
@@ -436,10 +440,11 @@ public final class ChunkCaptureService {
             // A real layer change needs background coverage for its new store. A player-relative
             // pivot change is handled by visibleRefresh; reseeding the entire server distance on
             // every two-block Y movement wastes thousands of off-screen snapshots.
-            if (shouldReseedBackground(lastDecision, decision)) {
+            final LayerSelector.Decision previousDecision = lastDecision;
+            lastDecision = decision;
+            if (shouldReseedBackground(previousDecision, decision)) {
                 reseedViewport(viewpointChunkX, viewpointChunkZ);
             }
-            lastDecision = decision;
         }
         final MapLayer previousWorkerLayer = workerLayer;
         if (isWorkerFloorLayer(decision.layer())) {

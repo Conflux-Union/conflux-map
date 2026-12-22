@@ -242,13 +242,13 @@ class RegionFileCodecTest {
     }
 
     @Test
-    void decodeSurfacesTruncatedColumnBodyAsIoException() throws IOException {
+    void decodeSurfacesTruncatedColumnBodyAsRegionFileException() throws IOException {
         final ByteArrayOutputStream out = new ByteArrayOutputStream();
         RegionFileCodec.encode(out, 0, sampleData(4, -8));
         final int bodyStart = RegionFileCodec.HEADER_SIZE + RegionFileCodec.CHUNK_TABLE_SIZE;
         final byte[] truncated = java.util.Arrays.copyOf(out.toByteArray(), bodyStart + 60);
 
-        assertThrows(IOException.class, () ->
+        assertThrows(RegionFileCodec.RegionFileException.class, () ->
             RegionFileCodec.decode(new ByteArrayInputStream(truncated), 4, -8, 0)
         );
     }

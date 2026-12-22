@@ -1076,8 +1076,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             oblique ? "confluxmap.map.oblique.view.on" : "confluxmap.map.oblique.view.off",
             () -> setObliqueMode(!oblique)
         );
-        // A browsed world is always drawn flat, so the toggle could not take effect there.
-        obliqueViewButton.active = !mapBrowser.browsing();
+        // Browsed worlds and the timeline are always drawn flat, so the toggle could not take effect there.
+        obliqueViewButton.active = !mapBrowser.browsing() && timeline == null;
 
         final boolean loadedRangeVisible = config.fullscreenLoadedRangeVisible;
         addViewToggle(x, top, MAP_LOADED_RANGE_ICON, "confluxmap.map.loaded_range", loadedRangeVisible,
@@ -1702,25 +1702,27 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
             return true;
         }
-        if (canNavigateMap(false) && !shiftActive && !controlDown && !altDown
-            && timeline == null && !mapBrowser.browsing()) {
-            if (keyCode == Keys.V) {
-                setObliqueMode(!isObliqueMode());
-                return true;
+        if (canNavigateMap(false) && timeline == null && !mapBrowser.browsing()) {
+            if (!shiftActive && !controlDown && !altDown) {
+                if (keyCode == Keys.V) {
+                    setObliqueMode(!isObliqueMode());
+                    return true;
+                }
+                if (isObliqueMode()) {
+                    if (keyCode == Keys.Q) {
+                        rotateObliqueYaw(false);
+                        return true;
+                    }
+                    if (keyCode == Keys.E) {
+                        rotateObliqueYaw(true);
+                        return true;
+                    }
+                }
             }
-            if (isObliqueMode()) {
-                if (keyCode == Keys.Q) {
-                    rotateObliqueYaw(false);
-                    return true;
-                }
-                if (keyCode == Keys.E) {
-                    rotateObliqueYaw(true);
-                    return true;
-                }
-                if (keyCode == Keys.R) {
-                    setObliqueYaw(CardinalYaw.NORTH);
-                    return true;
-                }
+            if (isObliqueMode() && controlDown && !shiftActive && !altDown && keyCode == Keys.R) {
+                keyboard.cancelShift(shiftActive);
+                setObliqueYaw(CardinalYaw.NORTH);
+                return true;
             }
         }
         if (controlDown || altDown) {
@@ -2284,10 +2286,22 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             : Optional.empty();
         if (radarObserver.isPresent()) {
             final PlayerView observer = radarObserver.get();
-            radarViewRange.setForAxisAlignedViewport(
-                observer.x(), observer.z(), frame.centerX(), frame.centerZ(),
-                frame.viewportWidth(), frame.viewportHeight(), frame.scale()
-            );
+            if (frame.projection().isOblique()) {
+                final MapProjection.WorldBlockBounds wb =
+                    frame.projection().visibleWorldBlockBounds(-64, 320);
+                final double farthestX = Math.max(
+                    Math.abs(wb.minX() - observer.x()), Math.abs(wb.maxX() - observer.x())
+                );
+                final double farthestZ = Math.max(
+                    Math.abs(wb.minZ() - observer.z()), Math.abs(wb.maxZ() - observer.z())
+                );
+                radarViewRange.set(Math.hypot(farthestX, farthestZ));
+            } else {
+                radarViewRange.setForAxisAlignedViewport(
+                    observer.x(), observer.z(), frame.centerX(), frame.centerZ(),
+                    frame.viewportWidth(), frame.viewportHeight(), frame.scale()
+                );
+            }
         } else {
             radarViewRange.set(0);
         }
@@ -2347,7 +2361,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         infoLabels.drawScaleLabel(draw, frame);
         infoLabels.drawCursorCoords(draw, mouseX, mouseY, frame);
         infoLabels.drawUpdateBadge(draw, frame);
-        if (!frame.embeddedSplitPass() && !mapBrowser.browsing() && !exportControls.selecting()) {
+        if (!frame.embeddedSplitPass() && !mapBrowser.browsing() && !exportControls.selecting()
+            && frame.projection().isOblique()) {
             infoLabels.drawObliqueTickLockNotice(draw, frame, timingOverlay.enabled() || frame.loadStateMode());
         }
         if (!frame.embeddedSplitPass() && !exportControls.selecting() && compassFrame != null) {
@@ -3049,6 +3064,16 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 selected.dimension(), camera.centerX(), camera.centerZ(), DEFAULT_SCALE
             ).scale()
         ));
+        if (targetChanged) {
+            final boolean isLiveTarget = selected.world().equals(live.world())
+                && selected.dimension().equals(live.dimension());
+            final Optional<PlayerView> player = isLiveTarget
+                ? gameBridge.viewpoint()
+                : Optional.empty();
+            camera.setObliqueCenterY(
+                player.isPresent() ? player.get().y() : MapCameraState.DEFAULT_OBLIQUE_CENTER_Y
+            );
+        }
         tiles.clearViewport();
         mapBrowser.tiles().clearViewport();
         predictionTiles.clearViewport();
@@ -3175,14 +3200,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 ConfluxMapClient.get().mapSyncClient().clearViewport();
                 if (!mapBrowser.browsing()) {
                     final int backfillLod = frame.lod();
-                    final TileViewport backfillVp = TileViewport.covering(
-                        frame.centerX(), frame.centerZ(), frame.viewportWidth(), frame.viewportHeight(),
-                        frame.scale(), backfillLod
-                    );
+                    final MapProjection.WorldBlockBounds wb =
+                        frame.projection().visibleWorldBlockBounds(-64, 320);
                     ConfluxMapClient.get().mcaBackfillService().reportViewport(
                         frame.viewSession().dimension(), backfillLod,
-                        backfillVp.minTileX(), backfillVp.maxTileX(),
-                        backfillVp.minTileZ(), backfillVp.maxTileZ()
+                        TileMath.blockToTile(wb.minX(), backfillLod),
+                        TileMath.blockToTile(wb.maxX(), backfillLod),
+                        TileMath.blockToTile(wb.minZ(), backfillLod),
+                        TileMath.blockToTile(wb.maxZ(), backfillLod)
                     );
                 } else {
                     ConfluxMapClient.get().mcaBackfillService().clearViewport();

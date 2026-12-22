@@ -82,6 +82,13 @@ public final class ObliqueShadowCache {
         synchronized byte[] copySlot(final int slot) {
             return slots[slot].clone();
         }
+
+        synchronized byte[] copySlotIfComputed(final int slot) {
+            if (slot < 0 || slot >= slots.length || (computedMask & (1 << slot)) == 0) {
+                return null;
+            }
+            return slots[slot].clone();
+        }
     }
 
     private ObliqueShadowCache() {
@@ -105,53 +112,53 @@ public final class ObliqueShadowCache {
         final byte[] localBits = new byte[BYTES_PER_SLOT];
         final DaylightAtmosphere.SunDirection sun = DaylightAtmosphere.sunDirection(slot);
         final float stepScale = key.lod() <= 1 ? 1.0f : (float) (1 << (key.lod() - 1));
-        final float stepX = sun.dx() * STEP_SIZE * stepScale;
+        final double stepX = sun.dx() * (double) STEP_SIZE * stepScale;
         final float stepY = sun.dy() * STEP_SIZE * stepScale;
-        final float stepZ = sun.dz() * STEP_SIZE * stepScale;
+        final double stepZ = sun.dz() * (double) STEP_SIZE * stepScale;
 
-        final float originU = key.originU();
-        final float originV = key.originV();
-        final float shadowUpp = key.spanUnits() / (float) SHADOW_SIZE;
+        final double originU = key.originU();
+        final double originV = key.originV();
 
         // Pre-index local chunk grid + predicted region tables (zero HashMap lookups in inner loop!)
-        final LocalChunkGrid probe = new LocalChunkGrid(view, key, projection);
+        final LocalChunkGrid probe = new LocalChunkGrid(view, key, projection, stepScale);
         final float maxWorldY = probe.maxLocalY + 1.0f;
-        final float upp = key.spanUnits() / (float) ObliqueTileRasterizer.BASE_SIZE;
-        final float[] apronHit = new float[3];
+        final double upp = key.spanUnits() / (double) ObliqueTileRasterizer.BASE_SIZE;
+        final double[] apronHit = new double[3];
 
         for (int ay = 0; ay < APRON_SIZE; ay++) {
             final int sy = ay - 1; // [-1 .. 128]
             final boolean interiorY = sy >= 0 && sy < SHADOW_SIZE;
             // Align apron sample center with base pixel (sy*2) so interior & apron agree identically
-            final float vCenter = originV + (sy * 2 + 0.5f) * upp;
+            final double vCenter = originV + (sy * 2 + 0.5) * upp;
             for (int ax = 0; ax < APRON_SIZE; ax++) {
                 final int sx = ax - 1; // [-1 .. 128]
                 final boolean interior = interiorY && sx >= 0 && sx < SHADOW_SIZE;
 
-                float wx, wy, wz;
+                double wx, wz;
+                float wy;
                 if (interior && interiorHits != null) {
                     final int idx = sy * SHADOW_SIZE + sx;
                     if ((interiorHits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID) == 0) {
                         continue;
                     }
-                    wx = interiorHits.hitWx[idx];
+                    wx = interiorHits.hitWorldX(idx);
                     wy = interiorHits.hitWy[idx];
-                    wz = interiorHits.hitWz[idx];
+                    wz = interiorHits.hitWorldZ(idx);
                 } else {
-                    final float uCenter = originU + (sx * 2 + 0.5f) * upp;
+                    final double uCenter = originU + (sx * 2 + 0.5) * upp;
                     if (!probe.pickApronSurface(uCenter, vCenter, projection, apronHit)) {
                         continue;
                     }
                     wx = apronHit[0];
-                    wy = apronHit[1];
+                    wy = (float) apronHit[1];
                     wz = apronHit[2];
                 }
 
                 // Small normal/sun bias to avoid self-intersection on flat surfaces
                 final boolean shadowed = marchShadowRay(
-                    wx + sun.dx() * (0.45f * stepScale),
+                    wx + sun.dx() * (0.45 * stepScale),
                     wy + (0.22f * stepScale) + sun.dy() * (0.45f * stepScale),
-                    wz + sun.dz() * (0.45f * stepScale),
+                    wz + sun.dz() * (0.45 * stepScale),
                     stepX, stepY, stepZ, maxWorldY, probe
                 );
                 if (shadowed) {
@@ -164,8 +171,8 @@ public final class ObliqueShadowCache {
     }
 
     private static boolean marchShadowRay(
-        float rx, float ry, float rz,
-        final float stepX, final float stepY, final float stepZ,
+        double rx, float ry, double rz,
+        final double stepX, final float stepY, final double stepZ,
         final float maxWorldY,
         final LocalChunkGrid probe
     ) {
@@ -187,7 +194,7 @@ public final class ObliqueShadowCache {
      * Unpacks the {@code 130x130} 1-bit RAM shadow slot for {@code preset} into a GPU-ready
      * {@code 128x128} {@code RGBA8} overlay texture (Section 5.2):
      * <ol>
-     *   <li>3x3 Gaussian PCF soft edge using the self-contained {@code 130x130} apron (0 seam).</li>
+     *   <li>5-tap cross PCF soft edge using the self-contained {@code 130x130} apron (0 seam).</li>
      *   <li>{@link ChunkShell} corner, cliff-base, overhang, and under-canopy AO.</li>
      *   <li>Smooth {@code blockLight (0..15)} shadow deduction.</li>
      *   <li>Dusk/night warm torch/lantern/lava glow (with soft radial bloom) in the same
@@ -203,8 +210,17 @@ public final class ObliqueShadowCache {
         final ObliqueColumnSource view
     ) {
         final int slot = preset.shadowSlot();
-        // Snapshot the 2,113-byte slot once under the monitor instead of 81,920 synchronized getBit() calls.
-        final byte[] slotBits = (entry != null && entry.isSlotComputed(slot)) ? entry.copySlot(slot) : null;
+        // Snapshot the 2,113-byte slot atomically under the monitor instead of 81,920 synchronized getBit() calls.
+        // Return null if entry was invalidated concurrently so callers keep their previous valid texture.
+        final byte[] slotBits;
+        if (entry != null) {
+            slotBits = entry.copySlotIfComputed(slot);
+            if (slotBits == null) {
+                return null;
+            }
+        } else {
+            slotBits = null;
+        }
         final int[] rgba = new int[SHADOW_SIZE * SHADOW_SIZE];
 
         // Precompute soft radial blockLight bloom field for warm night lights (skip 64 KiB alloc in daytime)
@@ -288,9 +304,9 @@ public final class ObliqueShadowCache {
                     bl = hits.blockLight[idx] & 0xF;
                     final boolean isWater = (hits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER) != 0;
                     if (!isWater && aoProbe != null) {
-                        final int bwx = (int) Math.floor(hits.hitWx[idx]);
+                        final int bwx = (int) Math.floor(hits.hitWorldX(idx));
                         final int bwy = (int) Math.floor(hits.hitWy[idx] - 0.05f);
-                        final int bwz = (int) Math.floor(hits.hitWz[idx]);
+                        final int bwz = (int) Math.floor(hits.hitWorldZ(idx));
                         ao = aoProbe.computeShellAo(bwx, bwy, bwz);
                     }
                 }
@@ -391,12 +407,13 @@ public final class ObliqueShadowCache {
 
     /**
      * Flat local chunk-shell + predicted-region lookup table covering the tile's projected
-     * footprint + {@code MAX_SHADOW_STEPS + 2} margin, eliminating every HashMap and ThreadLocal
-     * lookup inside both the 130x130 shadow ray-marching inner loop and the 516 apron ray picks.
+     * footprint + {@code MAX_SHADOW_STEPS * stepScale + 4} margin, eliminating every HashMap and
+     * ThreadLocal lookup inside both the 130x130 shadow ray-marching inner loop and the 516 apron ray picks.
      */
     private static final class LocalChunkGrid {
         private final ObliqueColumnSource view;
         private final CompositeColumnView.PredictedSource pred;
+        private final int predSampleLod;
         private final int minCx, minCz, widthC, heightC;
         private final ChunkShell[] shells;
         private final boolean[] explored;
@@ -406,17 +423,26 @@ public final class ObliqueShadowCache {
         final int minLocalY;
         final int maxLocalY;
 
-        LocalChunkGrid(final ObliqueColumnSource view, final ObliqueTileKey key, final ObliqueProjection proj) {
+        LocalChunkGrid(
+            final ObliqueColumnSource view,
+            final ObliqueTileKey key,
+            final ObliqueProjection proj,
+            final float stepScale
+        ) {
             this.view = view;
             this.pred = view.predictedSource();
+            this.predSampleLod = key.lod() >= 2 ? Math.min(4, key.lod() - 1) : 0;
             final int span = key.spanUnits();
-            final float margin = MAX_SHADOW_STEPS + 4.0f;
+            final double margin = MAX_SHADOW_STEPS * (double) stepScale + 4.0;
             final int viewMinY = Math.max(-64, view.globalMinY());
             final int viewMaxY = Math.min(384, Math.max(viewMinY + 1, view.globalMaxY()));
-            final float rzMin = key.originV() * proj.invVerticalScale() + viewMinY - margin;
-            final float rzMax = (key.originV() + span) * proj.invVerticalScale() + viewMaxY + margin;
+            final double originU = key.originU();
+            final double originV = key.originV();
+            final double invVScale = 1.0 / proj.verticalScale();
+            final double rzMin = originV * invVScale + viewMinY - margin;
+            final double rzMax = (originV + span) * invVScale + viewMaxY + margin;
             final int[] wb = new int[4];
-            proj.viewBoxToWorldBounds(key.originU() - margin, key.originU() + span + margin, rzMin, rzMax, wb);
+            ObliqueTileRasterizer.viewBoxToWorldBounds(proj.yaw(), originU - margin, originU + span + margin, rzMin, rzMax, wb);
             this.minCx = wb[0] >> 4;
             final int maxCx = wb[1] >> 4;
             this.minCz = wb[2] >> 4;
@@ -456,6 +482,7 @@ public final class ObliqueShadowCache {
             if (total <= 4096) {
                 this.shells = new ChunkShell[total];
                 this.explored = new boolean[total];
+                final int[] chunkBounds = new int[2];
                 int minY = pred != null ? pred.defaultMinY() : Integer.MAX_VALUE;
                 int maxY = predMaxY;
                 for (int dz = 0; dz < heightC; dz++) {
@@ -464,11 +491,17 @@ public final class ObliqueShadowCache {
                     for (int dx = 0; dx < widthC; dx++) {
                         final int cx = minCx + dx;
                         final ChunkShell s = view.getShell(cx, cz);
-                        this.shells[row + dx] = s;
-                        this.explored[row + dx] = s != null || view.isChunkExplored(cx, cz);
+                        final int idx = row + dx;
+                        this.shells[idx] = s;
+                        final boolean isExplored = s != null || view.isChunkExplored(cx, cz);
+                        this.explored[idx] = isExplored;
                         if (s != null && !s.isEmpty()) {
                             if (s.minY() < minY) minY = s.minY();
                             if (s.maxY() > maxY) maxY = s.maxY();
+                        } else if (s == null && isExplored && view.chunkYBounds(cx, cz, chunkBounds)) {
+                            final int k1MinY = chunkBounds[0] - ObliqueTileRasterizer.MAX_K1_SKIRT_DEPTH;
+                            if (k1MinY < minY) minY = k1MinY;
+                            if (chunkBounds[1] > maxY) maxY = chunkBounds[1];
                         }
                     }
                 }
@@ -482,12 +515,12 @@ public final class ObliqueShadowCache {
             }
         }
 
-        private static int fastFloor(final float v) {
+        private static int fastFloor(final double v) {
             final int i = (int) v;
             return v < i ? i - 1 : i;
         }
 
-        boolean isOccluder(final float fx, final float fy, final float fz) {
+        boolean isOccluder(final double fx, final float fy, final double fz) {
             final int wx = fastFloor(fx);
             final int wz = fastFloor(fz);
             if (shells != null) {
@@ -507,10 +540,7 @@ public final class ObliqueShadowCache {
                             final int top = s.nodeYTop(i);
                             if (fy > top + 1.0f) return false;
                             final int bot = s.nodeYBottom(i);
-                            if (fy >= bot) {
-                                final byte sId = s.nodeShapeId(i);
-                                if (sId == 9 || sId == 7 || sId == 10 || sId == 8) continue;
-                                if ((s.nodeFlags(i) & ChunkShell.FLAG_FLUID) != 0) continue;
+                            if (fy >= bot && CompositeColumnView.isShellNodeShadowOccluder(s, i, fy)) {
                                 return true;
                             }
                         }
@@ -529,7 +559,7 @@ public final class ObliqueShadowCache {
                             }
                         }
                         if (pred == null) return false;
-                        final int top = pred.sampleSolidTopY(wx, wz);
+                        final int top = pred.sampleSolidTopY(wx, wz, predSampleLod);
                         return top != Integer.MIN_VALUE && fy <= top + 1.0f;
                     }
                 }
@@ -543,27 +573,29 @@ public final class ObliqueShadowCache {
          * bounds while preserving exact geometric parity with {@link ObliqueProjection#pickBlock}.
          */
         boolean pickApronSurface(
-            final float u,
-            final float v,
+            final double u,
+            final double v,
             final ObliqueProjection proj,
-            final float[] outXyz
+            final double[] outXyz
         ) {
             final CardinalYaw yaw = proj.yaw();
-            final float vOverS = v * proj.invVerticalScale();
+            final double invVScale = 1.0 / proj.verticalScale();
+            final double vOverS = v * invVScale;
             final int yMin = minLocalY - 1;
             final int yMax = maxLocalY + 1;
-            final float rayStartY = yMax + 32.0f;
-            final float rayStartRz = vOverS + rayStartY;
-            final float ox = yaw.viewToWorldX(u, rayStartRz);
-            final float oy = rayStartY;
-            final float oz = yaw.viewToWorldZ(u, rayStartRz);
-            final float dx = yaw.viewToWorldX(0.0f, -1.0f);
-            final float dy = -1.0f;
-            final float dz = yaw.viewToWorldZ(0.0f, -1.0f);
+            final double rayStartY = yMax + 32.0;
+            final double rayStartRz = vOverS + rayStartY;
+            final double ox = yaw.viewToWorldX(u, rayStartRz);
+            final double oy = rayStartY;
+            final double oz = yaw.viewToWorldZ(u, rayStartRz);
+            final double dx = yaw.viewToWorldX(0.0, -1.0);
+            final double dy = -1.0;
+            final double dz = yaw.viewToWorldZ(0.0, -1.0);
 
             final int minRzBlock = fastFloor(vOverS + yMin);
             final int maxRzBlock = fastFloor(vOverS + yMax);
-            float bestT = Float.POSITIVE_INFINITY;
+            double bestT = Double.POSITIVE_INFINITY;
+            final double skirtDepth = ObliqueTileRasterizer.MAX_K1_SKIRT_DEPTH;
             final int[] chunkBounds = new int[2];
 
             int prevCx = Integer.MIN_VALUE;
@@ -575,8 +607,8 @@ public final class ObliqueShadowCache {
             int curMaxY = 0;
 
             for (int rz = maxRzBlock; rz >= minRzBlock; rz--) {
-                final int wx = fastFloor(yaw.viewToWorldX(u, rz + 0.5f));
-                final int wz = fastFloor(yaw.viewToWorldZ(u, rz + 0.5f));
+                final int wx = fastFloor(yaw.viewToWorldX(u, rz + 0.5));
+                final int wz = fastFloor(yaw.viewToWorldZ(u, rz + 0.5));
                 final int cx = wx >> 4;
                 final int cz = wz >> 4;
                 if (cx != prevCx || cz != prevCz) {
@@ -600,7 +632,7 @@ public final class ObliqueShadowCache {
                                 }
                             } else if (curExplored) {
                                 curValid = view.chunkYBounds(cx, cz, chunkBounds);
-                                curMinY = chunkBounds[0];
+                                curMinY = chunkBounds[0] - ObliqueTileRasterizer.MAX_K1_SKIRT_DEPTH;
                                 curMaxY = chunkBounds[1];
                             } else if (pred != null) {
                                 curValid = true;
@@ -609,35 +641,37 @@ public final class ObliqueShadowCache {
                             }
                         } else {
                             curValid = view.chunkYBounds(cx, cz, chunkBounds);
-                            curMinY = chunkBounds[0];
-                            curMaxY = chunkBounds[1];
                             if (curValid) {
                                 curShell = view.getShell(cx, cz);
                                 curExplored = curShell != null || view.isChunkExplored(cx, cz);
+                                curMinY = curShell != null ? chunkBounds[0] : chunkBounds[0] - ObliqueTileRasterizer.MAX_K1_SKIRT_DEPTH;
+                                curMaxY = chunkBounds[1];
                             }
                         }
                     } else {
                         curValid = view.chunkYBounds(cx, cz, chunkBounds);
-                        curMinY = chunkBounds[0];
-                        curMaxY = chunkBounds[1];
                         if (curValid) {
                             curShell = view.getShell(cx, cz);
                             curExplored = curShell != null || view.isChunkExplored(cx, cz);
+                            curMinY = curShell != null ? chunkBounds[0] : chunkBounds[0] - ObliqueTileRasterizer.MAX_K1_SKIRT_DEPTH;
+                            curMaxY = chunkBounds[1];
                         }
                     }
                 }
                 if (!curValid) continue;
 
-                final float rayYLow = rz - vOverS;
-                final float rayYHigh = (rz + 1.0f) - vOverS;
-                if (rayYHigh < curMinY || rayYLow > curMaxY + 1.0f) {
+                final double rayYLow = rz - vOverS;
+                final double rayYHigh = (rz + 1.0) - vOverS;
+                if (rayYHigh < curMinY || rayYLow > curMaxY + 1.0) {
                     continue;
                 }
-                final float earliestT = rayStartY - Math.min(rayYHigh, curMaxY + 1.0f);
+                final double earliestT = rayStartY - Math.min(rayYHigh, curMaxY + 1.0);
                 if (earliestT > bestT) {
                     break;
                 }
 
+                final double lox = ox - wx;
+                final double loz = oz - wz;
                 if (curShell != null) {
                     final int colIdx = ((wz & 15) << 4) | (wx & 15);
                     final int start = curShell.columnStart(colIdx);
@@ -645,28 +679,35 @@ public final class ObliqueShadowCache {
                     for (int i = start; i < end; i++) {
                         final int nTop = curShell.nodeYTop(i);
                         final int nBot = curShell.nodeYBottom(i);
-                        if (nTop + 1.0f < rayYLow - 0.1f || nBot > rayYHigh + 0.1f) continue;
+                        if (nTop + 1.0 < rayYLow - 0.1 || nBot > rayYHigh + 0.1) continue;
                         final byte sId = curShell.nodeShapeId(i);
                         final byte flags = curShell.nodeFlags(i);
-                        if (sId == 0 && (flags & ChunkShell.FLAG_WATERLOGGED) == 0) {
-                            final float t = rayAabb(ox, oy, oz, dx, dy, dz, wx, nBot, wz, wx + 1f, nTop + 1f, wz + 1f);
+                        if (sId == ShellShape.FULL_CUBE.id() && (flags & ChunkShell.FLAG_WATERLOGGED) == 0) {
+                            final double t = rayAabb(lox, oy, loz, dx, dy, dz, 0.0, nBot, 0.0, 1.0, nTop + 1.0, 1.0);
                             if (t < bestT) bestT = t;
-                        } else if (sId == 9) {
-                            final float h = ((curShell.nodeMeta(i) & 0xF) + 1) / 16.0f;
-                            final float t = rayAabb(ox, oy, oz, dx, dy, dz, wx, nBot, wz, wx + 1f, nTop + h, wz + 1f);
+                        } else if (sId == ShellShape.FLUID_SURFACE.id()) {
+                            final double h = ((curShell.nodeMeta(i) & 0xF) + 1) / 16.0;
+                            final double t = rayAabb(lox, oy, loz, dx, dy, dz, 0.0, nBot, 0.0, 1.0, nTop + h, 1.0);
                             if (t < bestT) bestT = t;
                         } else {
                             final ShellShape shape = ShellShape.byId(sId & 0xFF);
+                            // Expand at local (0, 0) so sub-boxes keep precision far from origin
                             final ShellShapeGeometry.ShapeGeometry geom = ShellShapeGeometry.expand(
-                                shape, curShell.nodeMeta(i), wx, nBot, nTop, wz,
+                                shape, curShell.nodeMeta(i), 0, nBot, nTop, 0,
                                 curShell.nodeTopArgb(i), curShell.nodeSideArgb(i), flags, curShell.chunkWaterArgb()
                             );
+                            final float flox = (float) lox;
+                            final float floy = (float) oy;
+                            final float floz = (float) loz;
+                            final float fldx = (float) dx;
+                            final float fldy = (float) dy;
+                            final float fldz = (float) dz;
                             for (final ShellShapeGeometry.SubBox box : geom.boxes()) {
-                                final float t = box.rayIntersect(ox, oy, oz, dx, dy, dz);
+                                final float t = box.rayIntersect(flox, floy, floz, fldx, fldy, fldz);
                                 if (t < bestT) bestT = t;
                             }
                             for (final ShellShapeGeometry.Quad quad : geom.quads()) {
-                                final float t = quad.rayIntersect(ox, oy, oz, dx, dy, dz);
+                                final float t = quad.rayIntersect(flox, floy, floz, fldx, fldy, fldz);
                                 if (t < bestT) bestT = t;
                             }
                         }
@@ -681,15 +722,15 @@ public final class ObliqueShadowCache {
                         if (surfArr != null) {
                             final int pIdx = ((wz & 255) << 8) | (wx & 255);
                             final short sy = surfArr[pIdx];
-                            if (sy == Short.MIN_VALUE || sy + 1.0f < rayYLow || sy - 16.0f > rayYHigh) {
+                            if (sy == Short.MIN_VALUE || sy + 1.0 < rayYLow || sy - skirtDepth > rayYHigh) {
                                 continue;
                             }
                             final short[] solidArr = predSolidRegions[rIdx];
                             final boolean isWater = solidArr != null && solidArr[pIdx] < sy;
-                            final float t = rayAabb(
-                                ox, oy, oz, dx, dy, dz,
-                                wx, sy - 16.0f, wz,
-                                wx + 1.0f, sy + (isWater ? 14.0f / 16.0f : 1.0f), wz + 1.0f
+                            final double t = rayAabb(
+                                lox, oy, loz, dx, dy, dz,
+                                0.0, sy - skirtDepth, 0.0,
+                                1.0, sy + (isWater ? 14.0 / 16.0 : 1.0), 1.0
                             );
                             if (t < bestT) bestT = t;
                             continue;
@@ -698,10 +739,10 @@ public final class ObliqueShadowCache {
                     final CompositeColumnView.K1Column col = view.sampleK1(wx, wz);
                     if (col.valid() && !col.voidColumn()) {
                         final int sy = col.surfaceY();
-                        final float t = rayAabb(
-                            ox, oy, oz, dx, dy, dz,
-                            wx, sy - 16.0f, wz,
-                            wx + 1.0f, sy + (col.water() ? 14.0f / 16.0f : 1.0f), wz + 1.0f
+                        final double t = rayAabb(
+                            lox, oy, loz, dx, dy, dz,
+                            0.0, sy - skirtDepth, 0.0,
+                            1.0, sy + (col.water() ? 14.0 / 16.0 : 1.0), 1.0
                         );
                         if (t < bestT) bestT = t;
                     }
@@ -709,16 +750,16 @@ public final class ObliqueShadowCache {
                     final CompositeColumnView.K1Column col = view.sampleK1(wx, wz);
                     if (col.valid() && !col.voidColumn()) {
                         final int sy = col.surfaceY();
-                        final float t = rayAabb(
-                            ox, oy, oz, dx, dy, dz,
-                            wx, sy - 16.0f, wz,
-                            wx + 1.0f, sy + (col.water() ? 14.0f / 16.0f : 1.0f), wz + 1.0f
+                        final double t = rayAabb(
+                            lox, oy, loz, dx, dy, dz,
+                            0.0, sy - skirtDepth, 0.0,
+                            1.0, sy + (col.water() ? 14.0 / 16.0 : 1.0), 1.0
                         );
                         if (t < bestT) bestT = t;
                     }
                 }
             }
-            if (bestT == Float.POSITIVE_INFINITY) {
+            if (bestT == Double.POSITIVE_INFINITY) {
                 return false;
             }
             outXyz[0] = ox + bestT * dx;
@@ -727,45 +768,45 @@ public final class ObliqueShadowCache {
             return true;
         }
 
-        private static float rayAabb(
-            final float ox, final float oy, final float oz,
-            final float dx, final float dy, final float dz,
-            final float x0, final float y0, final float z0,
-            final float x1, final float y1, final float z1
+        private static double rayAabb(
+            final double ox, final double oy, final double oz,
+            final double dx, final double dy, final double dz,
+            final double x0, final double y0, final double z0,
+            final double x1, final double y1, final double z1
         ) {
-            float tMin = 0.0f;
-            float tMax = Float.POSITIVE_INFINITY;
-            if (dx == 0.0f) {
-                if (ox < x0 || ox > x1) return Float.POSITIVE_INFINITY;
+            double tMin = 0.0;
+            double tMax = Double.POSITIVE_INFINITY;
+            if (dx == 0.0) {
+                if (ox < x0 || ox > x1) return Double.POSITIVE_INFINITY;
             } else {
-                final float inv = 1.0f / dx;
-                float a = (x0 - ox) * inv;
-                float b = (x1 - ox) * inv;
-                if (a > b) { final float tmp = a; a = b; b = tmp; }
+                final double inv = 1.0 / dx;
+                double a = (x0 - ox) * inv;
+                double b = (x1 - ox) * inv;
+                if (a > b) { final double tmp = a; a = b; b = tmp; }
                 if (a > tMin) tMin = a;
                 if (b < tMax) tMax = b;
-                if (tMin > tMax) return Float.POSITIVE_INFINITY;
+                if (tMin > tMax) return Double.POSITIVE_INFINITY;
             }
             {
-                // dy is always -1.0f
-                float a = oy - y1;
-                float b = oy - y0;
+                // dy is always -1.0
+                double a = oy - y1;
+                double b = oy - y0;
                 if (a > tMin) tMin = a;
                 if (b < tMax) tMax = b;
-                if (tMin > tMax) return Float.POSITIVE_INFINITY;
+                if (tMin > tMax) return Double.POSITIVE_INFINITY;
             }
-            if (dz == 0.0f) {
-                if (oz < z0 || oz > z1) return Float.POSITIVE_INFINITY;
+            if (dz == 0.0) {
+                if (oz < z0 || oz > z1) return Double.POSITIVE_INFINITY;
             } else {
-                final float inv = 1.0f / dz;
-                float a = (z0 - oz) * inv;
-                float b = (z1 - oz) * inv;
-                if (a > b) { final float tmp = a; a = b; b = tmp; }
+                final double inv = 1.0 / dz;
+                double a = (z0 - oz) * inv;
+                double b = (z1 - oz) * inv;
+                if (a > b) { final double tmp = a; a = b; b = tmp; }
                 if (a > tMin) tMin = a;
                 if (b < tMax) tMax = b;
-                if (tMin > tMax) return Float.POSITIVE_INFINITY;
+                if (tMin > tMax) return Double.POSITIVE_INFINITY;
             }
-            return tMax >= 0.0f ? tMin : Float.POSITIVE_INFINITY;
+            return tMax >= 0.0 ? tMin : Double.POSITIVE_INFINITY;
         }
     }
 
@@ -803,10 +844,7 @@ public final class ObliqueShadowCache {
                     final int top = lastShell.nodeYTop(i);
                     if (fy > top + 1.0f) return false;
                     final int bot = lastShell.nodeYBottom(i);
-                    if (fy >= bot) {
-                        final byte sId = lastShell.nodeShapeId(i);
-                        if (sId == 9 || sId == 7 || sId == 10 || sId == 8) continue;
-                        if ((lastShell.nodeFlags(i) & ChunkShell.FLAG_FLUID) != 0) continue;
+                    if (fy >= bot && CompositeColumnView.isShellNodeShadowOccluder(lastShell, i, fy)) {
                         return true;
                     }
                 }
@@ -849,8 +887,7 @@ public final class ObliqueShadowCache {
                 final int start = lastShell.columnStart(colIdx);
                 final int end = lastShell.columnEnd(colIdx);
                 for (int i = start; i < end; i++) {
-                    final byte sId = lastShell.nodeShapeId(i);
-                    if (sId == 7 || sId == 8 || sId == 10 || sId == 9) continue;
+                    if (CompositeColumnView.isNonOccludingAoShape(lastShell.nodeShape(i))) continue;
                     final int y = lastShell.nodeYTop(i);
                     if (y <= refY + 6) return y;
                 }
@@ -881,8 +918,7 @@ public final class ObliqueShadowCache {
             for (int i = start; i < end; i++) {
                 final int bot = lastShell.nodeYBottom(i);
                 if (bot > wy) {
-                    final byte sId = lastShell.nodeShapeId(i);
-                    if (sId == 9 || sId == 7 || sId == 8 || sId == 10) continue;
+                    if (CompositeColumnView.isNonOccludingAoShape(lastShell.nodeShape(i))) continue;
                     final int gap = bot - wy;
                     if (gap < bestGap) bestGap = gap;
                 }

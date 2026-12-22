@@ -266,8 +266,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
                     final int start = shell.columnStart(colIdx);
                     final int end = shell.columnEnd(colIdx);
                     for (int i = start; i < end; i++) {
-                        final byte sId = shell.nodeShapeId(i);
-                        if (sId == 7 || sId == 8 || sId == 9 || sId == 10) {
+                        if (CompositeColumnView.isNonOccludingAoShape(shell.nodeShape(i))) {
                             continue;
                         }
                         final int y = shell.nodeYTop(i);
@@ -306,8 +305,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
         for (int i = start; i < end; i++) {
             final int bot = shell.nodeYBottom(i);
             if (bot > wy) {
-                final byte sId = shell.nodeShapeId(i);
-                if (sId == 7 || sId == 8 || sId == 9 || sId == 10) {
+                if (CompositeColumnView.isNonOccludingAoShape(shell.nodeShape(i))) {
                     continue;
                 }
                 final int gap = bot - wy;
@@ -476,14 +474,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
             if (wy > top + 1.0f) {
                 return false;
             }
-            if (wy >= bot) {
-                final byte sId = shell.nodeShapeId(i);
-                if (sId == 7 || sId == 8 || sId == 9 || sId == 10) {
-                    continue;
-                }
-                if ((shell.nodeFlags(i) & ChunkShell.FLAG_FLUID) != 0) {
-                    continue;
-                }
+            if (wy >= bot && CompositeColumnView.isShellNodeShadowOccluder(shell, i, wy)) {
                 return true;
             }
         }

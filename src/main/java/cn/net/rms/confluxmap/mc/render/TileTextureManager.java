@@ -277,7 +277,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
             return;
         }
         final TileUpdate.Relight relight = oblique ? null : update.relight();
-        if (fresh && !oblique && !coversFullTile(update.changed())) {
+        if (fresh && !coversFullTile(update.changed())) {
             // A NativeImage's content is undefined until written; with partial coverage the
             // unclaimed area must start transparent, not as whatever the allocation held.
             for (int y = 0; y < TILE_SIZE; y++) {

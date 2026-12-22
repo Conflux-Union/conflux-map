@@ -192,6 +192,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
     private MapAppearanceController appearance;
     private MapExportService mapExportService;
     private XaeroImportService xaeroImportService;
+    private McaSnapshotBaker mcaSnapshotBaker;
     private McaBackfillService mcaBackfillService;
     private PredictionBootstrap predictionBootstrap;
     private ManualSeedService manualSeedService;
@@ -502,9 +503,10 @@ public final class ConfluxMapClient implements ClientModInitializer {
         xaeroImportService = new XaeroImportService(
             mapWorlds, regionCache, mutations, cacheRoot, new XaeroSnapshotBaker(client), ConfluxMapMod.LOGGER
         );
+        mcaSnapshotBaker = new McaSnapshotBaker(client, spriteColorSampler);
         mcaBackfillService = new McaBackfillService(
             mapWorlds, regionCache, mutations, executors, config,
-            new ClientMcaRegionScanner(client), new McaSnapshotBaker(client),
+            new ClientMcaRegionScanner(client), mcaSnapshotBaker,
             id -> CubiomesBiomeIds.nameForId(id).map(name -> "minecraft:" + name).orElse(null),
             ConfluxMapMod.LOGGER
         );
@@ -696,6 +698,9 @@ public final class ConfluxMapClient implements ClientModInitializer {
         groundTeleportService.register();
         ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(
             new ColorReloadListener(client, spriteColorSampler, () -> {
+                if (mcaSnapshotBaker != null) {
+                    mcaSnapshotBaker.clearCache();
+                }
                 appearance.onClientResourcesReloaded();
                 chunkCapture.recaptureShellsInView();
                 obliqueTileService.invalidateAllBaseTiles();
@@ -786,6 +791,9 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
     private void shutdown() {
         // Quitting mid-world fires no session tick, so close the complete session lifecycle here.
+        if (mcaSnapshotBaker != null) {
+            mcaSnapshotBaker.beginShutdown();
+        }
         sessionTracker.endSession();
         mapExportService.close();
         correctionStore.flush();

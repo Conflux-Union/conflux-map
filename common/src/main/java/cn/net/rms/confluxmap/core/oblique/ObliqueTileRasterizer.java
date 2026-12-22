@@ -28,6 +28,9 @@ public final class ObliqueTileRasterizer {
     public static final int BASE_PIXELS = BASE_SIZE * BASE_SIZE;
     public static final int SHADOW_SIZE = 128;
     public static final int SHADOW_PIXELS = SHADOW_SIZE * SHADOW_SIZE;
+    /** Maximum vertical skirt depth for K=1 cliffs, shared with shadow apron picking. */
+    public static final int MAX_K1_SKIRT_DEPTH = 32;
+    private static final double REL_HIT_THRESHOLD = 16384.0;
 
     private static final float TOP_SHADE = 1.00f;
     private static final float FRONT_SHADE_TOP = 0.81f;
@@ -46,6 +49,10 @@ public final class ObliqueTileRasterizer {
         public final byte[] blockLight = new byte[SHADOW_PIXELS];
         /** Bit 0 = valid surface, Bit 1 = front face (vertical), Bit 2 = water surface, Bit 3 = emissive. */
         public final byte[] surfaceFlags = new byte[SHADOW_PIXELS];
+        private double anchorWx;
+        private double anchorWz;
+        private float[] hitRelWx;
+        private float[] hitRelWz;
 
         public static final byte HIT_VALID = 1 << 0;
         public static final byte HIT_FRONT_FACE = 1 << 1;
@@ -55,6 +62,38 @@ public final class ObliqueTileRasterizer {
         public void clear() {
             Arrays.fill(surfaceFlags, (byte) 0);
             Arrays.fill(blockLight, (byte) 0);
+        }
+
+        void configureAnchor(final double anchorWx, final double anchorWz) {
+            this.anchorWx = anchorWx;
+            this.anchorWz = anchorWz;
+            if (Math.abs(anchorWx) > REL_HIT_THRESHOLD || Math.abs(anchorWz) > REL_HIT_THRESHOLD) {
+                if (hitRelWx == null) {
+                    hitRelWx = new float[SHADOW_PIXELS];
+                    hitRelWz = new float[SHADOW_PIXELS];
+                }
+            } else {
+                hitRelWx = null;
+                hitRelWz = null;
+            }
+        }
+
+        void setHit(final int idx, final double wx, final float wy, final double wz) {
+            hitWx[idx] = (float) wx;
+            hitWy[idx] = wy;
+            hitWz[idx] = (float) wz;
+            if (hitRelWx != null) {
+                hitRelWx[idx] = (float) (wx - anchorWx);
+                hitRelWz[idx] = (float) (wz - anchorWz);
+            }
+        }
+
+        double hitWorldX(final int idx) {
+            return hitRelWx != null ? anchorWx + hitRelWx[idx] : hitWx[idx];
+        }
+
+        double hitWorldZ(final int idx) {
+            return hitRelWz != null ? anchorWz + hitRelWz[idx] : hitWz[idx];
         }
     }
 
@@ -136,22 +175,24 @@ public final class ObliqueTileRasterizer {
 
         scratch.reset();
         final int span = key.spanUnits();
-        final float originU = key.originU();
-        final float originV = key.originV();
+        final double originU = key.originU();
+        final double originV = key.originV();
         final float upp = span / (float) BASE_SIZE;
         final float invUpp = BASE_SIZE / (float) span;
         final float vScale = projection.verticalScale();
-        final float invVScale = projection.invVerticalScale();
+        final double vScaleD = vScale;
+        final double invVScaleD = 1.0 / vScaleD;
+        final float invVScale = (float) invVScaleD;
+        final double anchorRz = Math.floor(originV * invVScaleD);
+        final float vOffset = (float) (anchorRz * vScaleD - originV);
         final CardinalYaw yaw = projection.yaw();
 
         // Conservative global Y bounds to enumerate candidate regions
-        final float vMin = originV;
-        final float vMax = originV + span;
-        final float rzMinGlobal = vMin * invVScale + CompositeColumnView.DEFAULT_MIN_Y - 2.0f;
-        final float rzMaxGlobal = vMax * invVScale + 384.0f + 2.0f;
+        final double rzMinGlobal = originV * invVScaleD + CompositeColumnView.DEFAULT_MIN_Y - 2.0;
+        final double rzMaxGlobal = (originV + span) * invVScaleD + 384.0 + 2.0;
 
         final int[] worldBounds = new int[4];
-        projection.viewBoxToWorldBounds(originU - 1.0f, originU + span + 1.0f, rzMinGlobal, rzMaxGlobal, worldBounds);
+        viewBoxToWorldBounds(yaw, originU - 1.0, originU + span + 1.0, rzMinGlobal, rzMaxGlobal, worldBounds);
         final int minRegionX = Math.floorDiv(Math.floorDiv(worldBounds[0], 16), 16);
         final int maxRegionX = Math.floorDiv(Math.floorDiv(worldBounds[1], 16), 16);
         final int minRegionZ = Math.floorDiv(Math.floorDiv(worldBounds[2], 16), 16);
@@ -171,14 +212,14 @@ public final class ObliqueTileRasterizer {
                     view.onRegionVisitedForDetail(regX, regZ);
                     continue;
                 }
-                final float regMinWx = regX * 256.0f;
-                final float regMaxWx = regMinWx + 256.0f;
-                final float regMinWz = regZ * 256.0f;
-                final float regMaxWz = regMinWz + 256.0f;
+                final int regMinWx = regX * 256;
+                final int regMaxWx = regMinWx + 256;
+                final int regMinWz = regZ * 256;
+                final int regMaxWz = regMinWz + 256;
                 if (!boxIntersectsTile(
-                    regMinWx, regYBounds[0], regMinWz,
-                    regMaxWx, regYBounds[1] + 1.0f, regMaxWz,
-                    yaw, vScale, originU, originU + span, vMin, vMax
+                    regMinWx, regYBounds[0] - MAX_K1_SKIRT_DEPTH, regMinWz,
+                    regMaxWx, regYBounds[1] + 1, regMaxWz,
+                    yaw, vScale, vOffset, originU, anchorRz, span
                 )) {
                     continue;
                 }
@@ -189,23 +230,26 @@ public final class ObliqueTileRasterizer {
                 final int baseCz = regZ * 16;
                 for (int lcz = 0; lcz < 16; lcz++) {
                     final int cz = baseCz + lcz;
-                    final float cMinWz = cz * 16.0f;
-                    final float cMaxWz = cMinWz + 16.0f;
+                    final int cMinWz = cz * 16;
+                    final int cMaxWz = cMinWz + 16;
                     for (int lcx = 0; lcx < 16; lcx++) {
                         final int cx = baseCx + lcx;
-                        final float cMinWx = cx * 16.0f;
-                        final float cMaxWx = cMinWx + 16.0f;
+                        final int cMinWx = cx * 16;
+                        final int cMaxWx = cMinWx + 16;
                         // Fast U-strip rejection before querying chunk envelope
-                        if (!horizontalIntersectsU(cMinWx, cMaxWx, cMinWz, cMaxWz, yaw, originU, originU + span)) {
+                        if (!horizontalIntersectsU(cMinWx, cMaxWx, cMinWz, cMaxWz, yaw, originU, span)) {
                             continue;
                         }
                         if (!view.chunkYBounds(cx, cz, chkYBounds)) {
                             continue;
                         }
+                        final int chkMinY = view.getShell(cx, cz) != null
+                            ? chkYBounds[0]
+                            : chkYBounds[0] - MAX_K1_SKIRT_DEPTH;
                         if (!boxIntersectsTile(
-                            cMinWx, chkYBounds[0], cMinWz,
-                            cMaxWx, chkYBounds[1] + 1.0f, cMaxWz,
-                            yaw, vScale, originU, originU + span, vMin, vMax
+                            cMinWx, chkMinY, cMinWz,
+                            cMaxWx, chkYBounds[1] + 1, cMaxWz,
+                            yaw, vScale, vOffset, originU, anchorRz, span
                         )) {
                             continue;
                         }
@@ -213,76 +257,94 @@ public final class ObliqueTileRasterizer {
                         chunksTouched++;
                         rasterizeChunk(
                             cx, cz, view, yaw, vScale, invVScale,
-                            originU, originV, upp, invUpp, span, scratch
+                            originU, anchorRz, vOffset, upp, invUpp, span, scratch
                         );
                     }
                 }
             }
         }
 
-        // Compose final time-invariant 256x256 base tile: opaque + glass + translucent waterZ
+        // Compose final time-invariant 256x256 base tile: opaque + depth-sorted glass & translucent waterZ
         final int[] out = new int[BASE_PIXELS];
         for (int p = 0; p < BASE_PIXELS; p++) {
             int col = scratch.opaqueColor[p];
             if (col == Argb.TRANSPARENT) {
                 col = VOID_BG_ARGB;
             }
-            // Translucent non-fluid (glass) in front of opaque
-            if (scratch.glassDepth[p] > scratch.opaqueDepth[p] && scratch.glassColor[p] != Argb.TRANSPARENT) {
-                col = Argb.blendOver(col, scratch.glassColor[p]);
-            }
-            // Translucent water in front of opaque seafloor (and behind bridges!)
-            if (scratch.waterDepth[p] > scratch.opaqueDepth[p] && scratch.waterColor[p] != Argb.TRANSPARENT) {
-                final float seaY = scratch.opaqueWorldY[p];
-                final float watY = scratch.waterWorldY[p];
-                final int depthBlocks;
-                if (seaY > Float.NEGATIVE_INFINITY * 0.5f && watY >= seaY) {
-                    depthBlocks = Math.max(1, Math.min(32, (int) Math.ceil(watY - seaY)));
+            final boolean hasGlass = scratch.glassDepth[p] > scratch.opaqueDepth[p]
+                && scratch.glassColor[p] != Argb.TRANSPARENT;
+            final boolean hasWater = scratch.waterDepth[p] > scratch.opaqueDepth[p]
+                && scratch.waterColor[p] != Argb.TRANSPARENT;
+            if (hasGlass && hasWater) {
+                if (scratch.glassDepth[p] > scratch.waterDepth[p]) {
+                    // Glass is closer than water (e.g., glass bridge above water): water first, then glass
+                    col = blendWaterLayer(col, p, scratch);
+                    col = Argb.blendOver(col, scratch.glassColor[p]);
                 } else {
-                    depthBlocks = Math.max(1, scratch.waterDepthHint[p] & 0xFF);
+                    // Water is closer than glass (e.g., submerged glass): glass first, then water
+                    col = Argb.blendOver(col, scratch.glassColor[p]);
+                    col = blendWaterLayer(col, p, scratch);
                 }
-                final float floorBright = (float) ShadingPipeline.seafloorBrightness(depthBlocks);
-                final int darkenedFloor = Argb.scale(col, floorBright);
-                final int wArgb = scratch.waterColor[p];
-                // Depth-dependent opacity: shallow water reveals riverbed/pillars, deep ocean saturates
-                final int baseA = Math.max(96, Argb.alpha(wArgb));
-                final int effA = Math.min(238, baseA + Math.min(95, depthBlocks * 9));
-                final int tintedWater = (effA << 24) | (wArgb & 0x00FFFFFF);
-                col = Argb.blendOver(darkenedFloor, tintedWater);
-                if (depthBlocks <= 1) {
-                    // Subtle shoreline clarity
-                    col = Argb.blendOver(col, 0x18FFFFFF);
-                }
+            } else if (hasGlass) {
+                col = Argb.blendOver(col, scratch.glassColor[p]);
+            } else if (hasWater) {
+                col = blendWaterLayer(col, p, scratch);
             }
             out[p] = col | 0xFF000000;
         }
 
         final SurfaceHitBuffer hitBuffer = captureHits ? new SurfaceHitBuffer() : null;
         if (hitBuffer != null) {
-            extractHalfResHitBuffer(hitBuffer, scratch, yaw, invVScale, originU, originV, upp);
+            extractHalfResHitBuffer(hitBuffer, scratch, yaw, invVScaleD, originU, originV, anchorRz, upp);
         }
 
         return new BaseTileResult(key, out, hitBuffer, chunksTouched);
+    }
+
+    private static int blendWaterLayer(final int baseCol, final int p, final Scratch scratch) {
+        final float seaY = scratch.opaqueWorldY[p];
+        final float watY = scratch.waterWorldY[p];
+        final int depthBlocks;
+        if (seaY > Float.NEGATIVE_INFINITY * 0.5f && watY >= seaY) {
+            depthBlocks = Math.max(1, Math.min(32, (int) Math.ceil(watY - seaY)));
+        } else {
+            depthBlocks = Math.max(1, scratch.waterDepthHint[p] & 0xFF);
+        }
+        final float floorBright = (float) ShadingPipeline.seafloorBrightness(depthBlocks);
+        final int darkenedFloor = Argb.scale(baseCol, floorBright);
+        final int wArgb = scratch.waterColor[p];
+        // Depth-dependent opacity: shallow water reveals riverbed/pillars, deep ocean saturates
+        final int baseA = Math.max(96, Argb.alpha(wArgb));
+        final int effA = Math.min(238, baseA + Math.min(95, depthBlocks * 9));
+        final int tintedWater = (effA << 24) | (wArgb & 0x00FFFFFF);
+        int col = Argb.blendOver(darkenedFloor, tintedWater);
+        if (depthBlocks <= 1) {
+            // Subtle shoreline clarity
+            col = Argb.blendOver(col, 0x18FFFFFF);
+        }
+        return col;
     }
 
     private static void extractHalfResHitBuffer(
         final SurfaceHitBuffer hits,
         final Scratch scratch,
         final CardinalYaw yaw,
-        final float invVScale,
-        final float originU,
-        final float originV,
-        final float upp
+        final double invVScaleD,
+        final double originU,
+        final double originV,
+        final double anchorRz,
+        final double upp
     ) {
         hits.clear();
+        hits.configureAnchor(yaw.viewToWorldX(originU, anchorRz), yaw.viewToWorldZ(originU, anchorRz));
         for (int sy = 0; sy < SHADOW_SIZE; sy++) {
             final int py = sy * 2;
-            final float v = originV + (py + 0.5f) * upp;
-            final float vOverS = v * invVScale;
+            final double v = originV + (py + 0.5) * upp;
+            final double vOverS = v * invVScaleD;
             final int row = py * BASE_SIZE;
             for (int sx = 0; sx < SHADOW_SIZE; sx++) {
                 final int px = sx * 2;
-                final float u = originU + (px + 0.5f) * upp;
+                final double u = originU + (px + 0.5) * upp;
                 final int bestP = row + px;
                 final float bestD = Math.max(scratch.opaqueDepth[bestP], scratch.waterDepth[bestP]);
                 final int sIdx = sy * SHADOW_SIZE + sx;
@@ -292,10 +354,8 @@ public final class ObliqueTileRasterizer {
                 final boolean isWater = scratch.waterDepth[bestP] > scratch.opaqueDepth[bestP];
                 final float hitY = isWater ? scratch.waterWorldY[bestP] : scratch.opaqueWorldY[bestP];
                 // Recover exact world position along ray: rz = v / s + y (matches pickBlock identically)
-                final float rz = vOverS + hitY;
-                hits.hitWx[sIdx] = yaw.viewToWorldX(u, rz);
-                hits.hitWy[sIdx] = hitY;
-                hits.hitWz[sIdx] = yaw.viewToWorldZ(u, rz);
+                final double rz = vOverS + hitY;
+                hits.setHit(sIdx, yaw.viewToWorldX(u, rz), hitY, yaw.viewToWorldZ(u, rz));
                 // Max blockLight across the 2x2 quad so thin torches/lanterns never vanish on odd pixels
                 byte maxBl = scratch.opaqueLight[bestP];
                 byte em = (byte) (scratch.opaqueMeta[bestP] & SurfaceHitBuffer.HIT_EMISSIVE);
@@ -324,7 +384,7 @@ public final class ObliqueTileRasterizer {
         final ObliqueColumnSource view,
         final CardinalYaw yaw,
         final float vScale, final float invVScale,
-        final float originU, final float originV,
+        final double originU, final double anchorRz, final float vOffset,
         final float upp, final float invUpp, final float span,
         final Scratch scratch
     ) {
@@ -344,12 +404,12 @@ public final class ObliqueTileRasterizer {
                     final int end = shell.columnEnd(colIdx);
                     if (start == end) continue;
 
-                    // Quick column U culling
-                    final float rxA = yaw.worldToRx(wx, wz);
-                    final float rxB = yaw.worldToRx(wx + 1f, wz + 1f);
-                    final float colMinU = Math.min(rxA, rxB);
-                    final float colMaxU = Math.max(rxA, rxB);
-                    if (colMaxU <= originU || colMinU >= originU + span) continue;
+                    // Quick column U culling in double to avoid float32 collapse at +-30M
+                    final double rxA = yaw.worldToRx((double) wx, (double) wz) - originU;
+                    final double rxB = yaw.worldToRx((double) (wx + 1), (double) (wz + 1)) - originU;
+                    final double colMinU = Math.min(rxA, rxB);
+                    final double colMaxU = Math.max(rxA, rxB);
+                    if (colMaxU <= 0.0 || colMinU >= span) continue;
 
                     for (int i = start; i < end; i++) {
                         final int nTop = shell.nodeYTop(i);
@@ -363,9 +423,9 @@ public final class ObliqueTileRasterizer {
                         // Zero-allocation fast path for common FULL_CUBE (non-waterlogged)
                         if (sId == 0 && (flags & ChunkShell.FLAG_WATERLOGGED) == 0) {
                             rasterizeBox(
-                                wx, nBot, wz, wx + 1f, nTop + 1f, wz + 1f,
+                                wx, wz, 0f, nBot, 0f, 1f, nTop + 1f, 1f,
                                 topArgb, sideArgb, flags, bLight, 0,
-                                yaw, vScale, invVScale, originU, originV, upp, invUpp, scratch, true
+                                yaw, vScale, invVScale, originU, anchorRz, vOffset, upp, invUpp, scratch, true
                             );
                         } else {
                             final ShellShape shape = ShellShape.byId(sId & 0xFF);
@@ -373,22 +433,24 @@ public final class ObliqueTileRasterizer {
                             final int fluidDepthHint = shape == ShellShape.FLUID_SURFACE
                                 ? Math.max(1, ShellShape.fluidDepthBucket(meta) * 2)
                                 : 1;
+                            // Expand at local (0, 0) so 1/16 sub-boxes never collapse in float32 far from origin
                             final ShellShapeGeometry.ShapeGeometry geom = ShellShapeGeometry.expand(
-                                shape, meta, wx, nBot, nTop, wz, topArgb, sideArgb, flags, chunkWater
+                                shape, meta, 0, nBot, nTop, 0, topArgb, sideArgb, flags, chunkWater
                             );
                             for (final ShellShapeGeometry.SubBox box : geom.boxes()) {
                                 rasterizeBox(
+                                    wx, wz,
                                     box.x0(), box.y0(), box.z0(),
                                     box.x1(), box.y1(), box.z1(),
                                     box.topArgb(), box.sideArgb(), box.flags(), bLight, fluidDepthHint,
-                                    yaw, vScale, invVScale, originU, originV, upp, invUpp, scratch,
+                                    yaw, vScale, invVScale, originU, anchorRz, vOffset, upp, invUpp, scratch,
                                     shape == ShellShape.FULL_CUBE
                                 );
                             }
                             for (final ShellShapeGeometry.Quad quad : geom.quads()) {
                                 rasterizeQuad(
-                                    quad, bLight, yaw, vScale, invVScale,
-                                    originU, originV, upp, invUpp, scratch
+                                    wx, wz, quad, bLight, yaw, vScale, invVScale,
+                                    originU, anchorRz, vOffset, upp, invUpp, scratch
                                 );
                             }
                         }
@@ -405,11 +467,11 @@ public final class ObliqueTileRasterizer {
             final int wz = baseWz + lz;
             for (int lx = 0; lx < 16; lx++) {
                 final int wx = baseWx + lx;
-                final float rxA = yaw.worldToRx(wx, wz);
-                final float rxB = yaw.worldToRx(wx + 1f, wz + 1f);
-                final float colMinU = Math.min(rxA, rxB);
-                final float colMaxU = Math.max(rxA, rxB);
-                if (colMaxU <= originU || colMinU >= originU + span) continue;
+                final double rxA = yaw.worldToRx((double) wx, (double) wz) - originU;
+                final double rxB = yaw.worldToRx((double) (wx + 1), (double) (wz + 1)) - originU;
+                final double colMinU = Math.min(rxA, rxB);
+                final double colMaxU = Math.max(rxA, rxB);
+                if (colMaxU <= 0.0 || colMinU >= span) continue;
 
                 final CompositeColumnView.K1Column col = view.sampleK1(wx, wz);
                 if (!col.valid() || col.voidColumn()) continue;
@@ -419,18 +481,18 @@ public final class ObliqueTileRasterizer {
                     final int floorY = col.floorY();
                     // Water surface box
                     rasterizeBox(
-                        wx, floorY + 1f, wz, wx + 1f, surfY + 14f / 16f, wz + 1f,
+                        wx, wz, 0f, floorY + 1f, 0f, 1f, surfY + 14f / 16f, 1f,
                         col.topArgb(), col.sideArgb(),
                         (byte) (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT),
                         col.blockLight(), Math.max(1, col.fluidDepth()),
-                        yaw, vScale, invVScale, originU, originV, upp, invUpp, scratch, false
+                        yaw, vScale, invVScale, originU, anchorRz, vOffset, upp, invUpp, scratch, false
                     );
                     // Seafloor skirt box
                     rasterizeBox(
-                        wx, floorY - 8f, wz, wx + 1f, floorY + 1f, wz + 1f,
+                        wx, wz, 0f, floorY - 8f, 0f, 1f, floorY + 1f, 1f,
                         col.floorArgb(), CompositeColumnView.darkenSide(col.floorArgb()),
                         (byte) 0, 0, 0,
-                        yaw, vScale, invVScale, originU, originV, upp, invUpp, scratch, true
+                        yaw, vScale, invVScale, originU, anchorRz, vOffset, upp, invUpp, scratch, true
                     );
                 } else {
                     final int sy = col.surfaceY();
@@ -439,12 +501,12 @@ public final class ObliqueTileRasterizer {
                     int skirtBottom = sy - 10;
                     if (frontCol.valid() && !frontCol.voidColumn()) {
                         final int fy = frontCol.water() ? frontCol.floorY() : frontCol.surfaceY();
-                        skirtBottom = Math.min(sy - 2, Math.max(sy - 32, fy - 1));
+                        skirtBottom = Math.min(sy - 2, Math.max(sy - MAX_K1_SKIRT_DEPTH, fy - 1));
                     }
                     rasterizeBox(
-                        wx, skirtBottom, wz, wx + 1f, sy + 1f, wz + 1f,
+                        wx, wz, 0f, skirtBottom, 0f, 1f, sy + 1f, 1f,
                         col.topArgb(), col.sideArgb(), (byte) 0, col.blockLight(), 0,
-                        yaw, vScale, invVScale, originU, originV, upp, invUpp, scratch, true
+                        yaw, vScale, invVScale, originU, anchorRz, vOffset, upp, invUpp, scratch, true
                     );
                 }
             }
@@ -454,15 +516,17 @@ public final class ObliqueTileRasterizer {
     /**
      * Exact axis-aligned projection of one {@link ShellShapeGeometry.SubBox}'s two visible faces
      * (Top {@code +Y} and Front {@code +RZ}) with strict half-open pixel coverage for 0-seam tiling.
+     * Coordinates subtract the double tile anchor {@code (originU, anchorRz)} before narrowing to float.
      */
     private static void rasterizeBox(
-        final float x0, final float y0, final float z0,
-        final float x1, final float y1, final float z1,
+        final int blockX, final int blockZ,
+        final float lx0, final float y0, final float lz0,
+        final float lx1, final float y1, final float lz1,
         final int topArgb, final int sideArgb,
         final byte flags, final int blockLight, final int fluidDepthHint,
         final CardinalYaw yaw,
         final float vScale, final float invVScale,
-        final float originU, final float originV,
+        final double originU, final double anchorRz, final float vOffset,
         final float upp, final float invUpp,
         final Scratch scratch,
         final boolean allowGrassLip
@@ -470,28 +534,44 @@ public final class ObliqueTileRasterizer {
         final float rx0, rx1, rz0, rz1;
         switch (yaw) {
             case NORTH:
-                rx0 = x0; rx1 = x1; rz0 = z0; rz1 = z1; break;
+                rx0 = (float) (blockX - originU) + lx0;
+                rx1 = (float) (blockX - originU) + lx1;
+                rz0 = (float) (blockZ - anchorRz) + lz0;
+                rz1 = (float) (blockZ - anchorRz) + lz1;
+                break;
             case EAST:
-                rx0 = -z1; rx1 = -z0; rz0 = x0; rz1 = x1; break;
+                rx0 = (float) (-blockZ - originU) - lz1;
+                rx1 = (float) (-blockZ - originU) - lz0;
+                rz0 = (float) (blockX - anchorRz) + lx0;
+                rz1 = (float) (blockX - anchorRz) + lx1;
+                break;
             case SOUTH:
-                rx0 = -x1; rx1 = -x0; rz0 = -z1; rz1 = -z0; break;
+                rx0 = (float) (-blockX - originU) - lx1;
+                rx1 = (float) (-blockX - originU) - lx0;
+                rz0 = (float) (-blockZ - anchorRz) - lz1;
+                rz1 = (float) (-blockZ - anchorRz) - lz0;
+                break;
             default: // WEST
-                rx0 = z0; rx1 = z1; rz0 = -x1; rz1 = -x0; break;
+                rx0 = (float) (blockZ - originU) + lz0;
+                rx1 = (float) (blockZ - originU) + lz1;
+                rz0 = (float) (-blockX - anchorRz) - lx1;
+                rz1 = (float) (-blockX - anchorRz) - lx0;
+                break;
         }
 
-        final int pxStart = Math.max(0, (int) Math.ceil((rx0 - originU) * invUpp - 0.5f));
-        final int pxEnd = Math.min(BASE_SIZE - 1, (int) Math.ceil((rx1 - originU) * invUpp - 0.5f) - 1);
+        final int pxStart = Math.max(0, (int) Math.ceil(rx0 * invUpp - 0.5f));
+        final int pxEnd = Math.min(BASE_SIZE - 1, (int) Math.ceil(rx1 * invUpp - 0.5f) - 1);
         if (pxStart > pxEnd) return;
 
         // Compute vertical spans first so off-tile blocks exit before hashing/shading work.
-        final float topV0 = (rz0 - y1) * vScale;
-        final float topV1 = (rz1 - y1) * vScale;
-        final int tPy0 = Math.max(0, (int) Math.ceil((topV0 - originV) * invUpp - 0.5f));
-        final int tPy1 = Math.min(BASE_SIZE - 1, (int) Math.ceil((topV1 - originV) * invUpp - 0.5f) - 1);
+        final float topV0 = (rz0 - y1) * vScale + vOffset;
+        final float topV1 = (rz1 - y1) * vScale + vOffset;
+        final int tPy0 = Math.max(0, (int) Math.ceil(topV0 * invUpp - 0.5f));
+        final int tPy1 = Math.min(BASE_SIZE - 1, (int) Math.ceil(topV1 * invUpp - 0.5f) - 1);
 
-        final float frontV1 = (rz1 - y0) * vScale;
-        final int fPy0 = Math.max(0, (int) Math.ceil((topV1 - originV) * invUpp - 0.5f));
-        final int fPy1 = Math.min(BASE_SIZE - 1, (int) Math.ceil((frontV1 - originV) * invUpp - 0.5f) - 1);
+        final float frontV1 = (rz1 - y0) * vScale + vOffset;
+        final int fPy0 = Math.max(0, (int) Math.ceil(topV1 * invUpp - 0.5f));
+        final int fPy1 = Math.min(BASE_SIZE - 1, (int) Math.ceil(frontV1 * invUpp - 0.5f) - 1);
         if (tPy0 > tPy1 && fPy0 > fPy1) return;
 
         final boolean isFluid = (flags & ChunkShell.FLAG_FLUID) != 0;
@@ -500,10 +580,10 @@ public final class ObliqueTileRasterizer {
         final byte bl = (byte) Math.max(isEmissive ? 14 : 0, blockLight);
 
         // Subtle deterministic per-block variation (keeps flat terrain crisp without noise)
-        final int bHash = ((int) Math.floor(x0) * 73428767) ^ ((int) Math.floor(y1) * 912931) ^ ((int) Math.floor(z0) * 19349663);
+        final int bHash = (blockX * 73428767) ^ ((int) Math.floor(y1) * 912931) ^ (blockZ * 19349663);
         final float microVar = 1.0f + (((bHash & 7) - 3.5f) * 0.008f);
 
-        // ---- 1. Top face (+Y at y = y1): v in [(rz0 - y1)*s, (rz1 - y1)*s) ----
+        // ---- 1. Top face (+Y at y = y1): local v in [topV0, topV1) ----
         if (tPy0 <= tPy1) {
             final int shadedTop = isFluid ? topArgb : Argb.scale(topArgb, TOP_SHADE * microVar);
             if (isFluid) {
@@ -513,8 +593,8 @@ public final class ObliqueTileRasterizer {
                 final float[] wWorldY = scratch.waterWorldY;
                 final byte[] wHint = scratch.waterDepthHint;
                 for (int py = tPy0; py <= tPy1; py++) {
-                    final float vCenter = originV + (py + 0.5f) * upp;
-                    final float d = vCenter * invVScale + 2.0f * y1;
+                    final float vLocal = (py + 0.5f) * upp;
+                    final float d = (vLocal - vOffset) * invVScale + 2.0f * y1;
                     final int row = py * BASE_SIZE;
                     for (int px = pxStart; px <= pxEnd; px++) {
                         final int p = row + px;
@@ -530,8 +610,8 @@ public final class ObliqueTileRasterizer {
                 final float[] gDepth = scratch.glassDepth;
                 final int[] gColor = scratch.glassColor;
                 for (int py = tPy0; py <= tPy1; py++) {
-                    final float vCenter = originV + (py + 0.5f) * upp;
-                    final float d = vCenter * invVScale + 2.0f * y1;
+                    final float vLocal = (py + 0.5f) * upp;
+                    final float d = (vLocal - vOffset) * invVScale + 2.0f * y1;
                     final int row = py * BASE_SIZE;
                     for (int px = pxStart; px <= pxEnd; px++) {
                         final int p = row + px;
@@ -549,8 +629,8 @@ public final class ObliqueTileRasterizer {
                 final byte[] oLight = scratch.opaqueLight;
                 final byte[] oMeta = scratch.opaqueMeta;
                 for (int py = tPy0; py <= tPy1; py++) {
-                    final float vCenter = originV + (py + 0.5f) * upp;
-                    final float d = vCenter * invVScale + 2.0f * y1;
+                    final float vLocal = (py + 0.5f) * upp;
+                    final float d = (vLocal - vOffset) * invVScale + 2.0f * y1;
                     final int row = py * BASE_SIZE;
                     for (int px = pxStart; px <= pxEnd; px++) {
                         final int p = row + px;
@@ -566,7 +646,7 @@ public final class ObliqueTileRasterizer {
             }
         }
 
-        // ---- 2. Front face (+RZ at rz = rz1): v in [(rz1 - y1)*s, (rz1 - y0)*s) ----
+        // ---- 2. Front face (+RZ at local rz = rz1): local v in [topV1, frontV1) ----
         if (fPy0 <= fPy1) {
             if (isFluid) {
                 final int shadedSide = Argb.scale(sideArgb, 0.88f);
@@ -576,8 +656,8 @@ public final class ObliqueTileRasterizer {
                 final float[] wWorldY = scratch.waterWorldY;
                 final byte[] wHint = scratch.waterDepthHint;
                 for (int py = fPy0; py <= fPy1; py++) {
-                    final float vCenter = originV + (py + 0.5f) * upp;
-                    final float yHit = rz1 - vCenter * invVScale;
+                    final float vLocal = (py + 0.5f) * upp;
+                    final float yHit = rz1 - (vLocal - vOffset) * invVScale;
                     final float d = rz1 + yHit - 1e-4f;
                     final int row = py * BASE_SIZE;
                     for (int px = pxStart; px <= pxEnd; px++) {
@@ -595,8 +675,8 @@ public final class ObliqueTileRasterizer {
                 final float[] gDepth = scratch.glassDepth;
                 final int[] gColor = scratch.glassColor;
                 for (int py = fPy0; py <= fPy1; py++) {
-                    final float vCenter = originV + (py + 0.5f) * upp;
-                    final float yHit = rz1 - vCenter * invVScale;
+                    final float vLocal = (py + 0.5f) * upp;
+                    final float yHit = rz1 - (vLocal - vOffset) * invVScale;
                     final float d = rz1 + yHit - 1e-4f;
                     final float fracDown = Math.max(0.0f, Math.min(1.0f, (y1 - yHit) * invSpanY));
                     final float grad = FRONT_SHADE_TOP + (FRONT_SHADE_BOT - FRONT_SHADE_TOP) * fracDown;
@@ -625,8 +705,8 @@ public final class ObliqueTileRasterizer {
                 final byte[] oLight = scratch.opaqueLight;
                 final byte[] oMeta = scratch.opaqueMeta;
                 for (int py = fPy0; py <= fPy1; py++) {
-                    final float vCenter = originV + (py + 0.5f) * upp;
-                    final float yHit = rz1 - vCenter * invVScale;
+                    final float vLocal = (py + 0.5f) * upp;
+                    final float yHit = rz1 - (vLocal - vOffset) * invVScale;
                     // Tiny negative tie-break epsilon ensures that when a pixel center lands exactly on
                     // the shared edge between block[z]'s occluded front face and block[z+1]'s visible
                     // top face (e.g. every odd row at LOD 1 under 0.75 vertical scale), the closer top
@@ -658,18 +738,42 @@ public final class ObliqueTileRasterizer {
 
     /** Rasterizes a vertical double-sided cutout {@link ShellShapeGeometry.Quad} ({@code CROSS_PLANT}). */
     private static void rasterizeQuad(
+        final int blockX, final int blockZ,
         final ShellShapeGeometry.Quad quad,
         final int blockLight,
         final CardinalYaw yaw,
         final float vScale, final float invVScale,
-        final float originU, final float originV,
+        final double originU, final double anchorRz, final float vOffset,
         final float upp, final float invUpp,
         final Scratch scratch
     ) {
-        final float rx0 = yaw.worldToRx(quad.x0(), quad.z0());
-        final float rz0 = yaw.worldToRz(quad.x0(), quad.z0());
-        final float rx1 = yaw.worldToRx(quad.x1(), quad.z1());
-        final float rz1 = yaw.worldToRz(quad.x1(), quad.z1());
+        final float rx0, rz0, rx1, rz1;
+        switch (yaw) {
+            case NORTH:
+                rx0 = (float) (blockX - originU) + quad.x0();
+                rz0 = (float) (blockZ - anchorRz) + quad.z0();
+                rx1 = (float) (blockX - originU) + quad.x1();
+                rz1 = (float) (blockZ - anchorRz) + quad.z1();
+                break;
+            case EAST:
+                rx0 = (float) (-blockZ - originU) - quad.z0();
+                rz0 = (float) (blockX - anchorRz) + quad.x0();
+                rx1 = (float) (-blockZ - originU) - quad.z1();
+                rz1 = (float) (blockX - anchorRz) + quad.x1();
+                break;
+            case SOUTH:
+                rx0 = (float) (-blockX - originU) - quad.x0();
+                rz0 = (float) (-blockZ - anchorRz) - quad.z0();
+                rx1 = (float) (-blockX - originU) - quad.x1();
+                rz1 = (float) (-blockZ - anchorRz) - quad.z1();
+                break;
+            default: // WEST
+                rx0 = (float) (blockZ - originU) + quad.z0();
+                rz0 = (float) (-blockX - anchorRz) - quad.x0();
+                rx1 = (float) (blockZ - originU) + quad.z1();
+                rz1 = (float) (-blockX - anchorRz) - quad.x1();
+                break;
+        }
         final float y0 = quad.y0();
         final float y1 = quad.y2();
         final float invY = 1.0f / Math.max(1e-4f, y1 - y0);
@@ -679,8 +783,8 @@ public final class ObliqueTileRasterizer {
         final float dx = rx1 - rx0;
         if (Math.abs(dx) < 1e-4f) return;
 
-        final int pxStart = Math.max(0, (int) Math.ceil((minRx - originU) * invUpp - 0.5f));
-        final int pxEnd = Math.min(BASE_SIZE - 1, (int) Math.ceil((maxRx - originU) * invUpp - 0.5f) - 1);
+        final int pxStart = Math.max(0, (int) Math.ceil(minRx * invUpp - 0.5f));
+        final int pxEnd = Math.min(BASE_SIZE - 1, (int) Math.ceil(maxRx * invUpp - 0.5f) - 1);
         if (pxStart > pxEnd) return;
 
         final int shaded = Argb.scale(quad.argb(), QUAD_SHADE);
@@ -689,17 +793,17 @@ public final class ObliqueTileRasterizer {
         final byte meta = SurfaceHitBuffer.HIT_VALID;
 
         for (int px = pxStart; px <= pxEnd; px++) {
-            final float uCenter = originU + (px + 0.5f) * upp;
-            final float qU = (uCenter - rx0) / dx;
+            final float uLocal = (px + 0.5f) * upp;
+            final float qU = (uLocal - rx0) / dx;
             if (qU < 0.0f || qU > 1.0f) continue;
             final float rz = rz0 + qU * (rz1 - rz0);
-            final float vMin = (rz - y1) * vScale;
-            final float vMax = (rz - y0) * vScale;
-            final int py0 = Math.max(0, (int) Math.ceil((vMin - originV) * invUpp - 0.5f));
-            final int py1 = Math.min(BASE_SIZE - 1, (int) Math.ceil((vMax - originV) * invUpp - 0.5f) - 1);
+            final float vMin = (rz - y1) * vScale + vOffset;
+            final float vMax = (rz - y0) * vScale + vOffset;
+            final int py0 = Math.max(0, (int) Math.ceil(vMin * invUpp - 0.5f));
+            final int py1 = Math.min(BASE_SIZE - 1, (int) Math.ceil(vMax * invUpp - 0.5f) - 1);
             for (int py = py0; py <= py1; py++) {
-                final float vCenter = originV + (py + 0.5f) * upp;
-                final float yHit = rz - vCenter * invVScale;
+                final float vLocal = (py + 0.5f) * upp;
+                final float yHit = rz - (vLocal - vOffset) * invVScale;
                 final float qV = (yHit - y0) * invY;
                 if (quad.cutout() && !ShellShapeGeometry.Quad.plantCutoutOpaque(qU, qV)) {
                     continue;
@@ -736,26 +840,26 @@ public final class ObliqueTileRasterizer {
 
         final int span = key.spanUnits();
         final int step = Math.max(1, span / BASE_SIZE); // LOD2: 1 block/px, LOD3: 2, LOD4: 4...
-        final float originU = key.originU();
-        final float originV = key.originV();
-        final float upp = span / (float) BASE_SIZE;
-        final float invUpp = BASE_SIZE / (float) span;
-        final float vScale = projection.verticalScale();
-        final float invVScale = projection.invVerticalScale();
+        final double originU = key.originU();
+        final double originV = key.originV();
+        final double upp = span / (double) BASE_SIZE;
+        final double invUpp = BASE_SIZE / (double) span;
+        final double vScaleD = projection.verticalScale();
+        final double invVScaleD = 1.0 / vScaleD;
         final CardinalYaw yaw = projection.yaw();
 
         // Determine tight global Y range from view so we don't overscan empty air
         final int minYGlobal = Math.min(CompositeColumnView.DEFAULT_MIN_Y, view.globalMinY());
         final int maxYGlobal = Math.max(view.globalMaxY(), 256);
 
-        final float rzMin = originV * invVScale + minYGlobal - step * 2.0f;
-        final float rzMax = (originV + span) * invVScale + maxYGlobal + step * 2.0f;
+        final double rzMin = originV * invVScaleD + minYGlobal - step * 2.0;
+        final double rzMax = (originV + span) * invVScaleD + maxYGlobal + step * 2.0;
         final int rzStart = Math.floorDiv((int) Math.floor(rzMin), step) * step;
         final int rzEnd = Math.floorDiv((int) Math.ceil(rzMax), step) * step;
 
         // Notify coarse region visits (Frame 1 v7 load only, NEVER Frame 2 lazy shell loading!)
         final int[] coarseWb = new int[4];
-        projection.viewBoxToWorldBounds(originU, originU + span, rzMin, rzMax, coarseWb);
+        viewBoxToWorldBounds(yaw, originU, originU + span, rzMin, rzMax, coarseWb);
         final int cMinRx = Math.floorDiv(coarseWb[0], 256);
         final int cMaxRx = Math.floorDiv(coarseWb[1], 256);
         final int cMinRz = Math.floorDiv(coarseWb[2], 256);
@@ -771,12 +875,14 @@ public final class ObliqueTileRasterizer {
         final SurfaceHitBuffer hits = captureHits ? new SurfaceHitBuffer() : null;
         if (hits != null) {
             hits.clear();
+            final double anchorRz = Math.floor(originV * invVScaleD);
+            hits.configureAnchor(yaw.viewToWorldX(originU, anchorRz), yaw.viewToWorldZ(originU, anchorRz));
         }
         for (int px = 0; px < BASE_SIZE; px++) {
             if (cancelled.getAsBoolean()) {
                 return null;
             }
-            final float uCenter = originU + (px + 0.5f) * upp;
+            final double uCenter = originU + (px + 0.5) * upp;
             final int fixedCoord = switch (yaw) {
                 case NORTH -> (int) Math.floor(uCenter);
                 case SOUTH -> (int) Math.floor(-uCenter);
@@ -794,7 +900,7 @@ public final class ObliqueTileRasterizer {
                 if (horizonPy <= 0) {
                     break;
                 }
-                final float rzCenter = rzi + step * 0.5f;
+                final double rzCenter = rzi + step * 0.5;
                 final int varyingCoord = (int) Math.floor(rzNegated ? -rzCenter : rzCenter);
                 final int wx = uIsX ? fixedCoord : varyingCoord;
                 final int wz = uIsX ? varyingCoord : fixedCoord;
@@ -806,8 +912,8 @@ public final class ObliqueTileRasterizer {
                 }
 
                 final int topY = col.surfaceY();
-                final float vTop0 = (rzi - (topY + 1.0f)) * vScale;
-                final float vTop1 = (rzi + step - (topY + 1.0f)) * vScale;
+                final double vTop0 = (rzi - (topY + 1.0)) * vScaleD;
+                final double vTop1 = (rzi + step - (topY + 1.0)) * vScaleD;
                 final int pyTop = (int) Math.floor((vTop0 - originV) * invUpp);
                 final int pyFrontStart = (int) Math.floor((vTop1 - originV) * invUpp);
 
@@ -825,7 +931,7 @@ public final class ObliqueTileRasterizer {
                     drawEnd = horizonPy;
                 } else {
                     // Clean bounded skirt at unloaded/void border
-                    final float vSkirt = (rzi + step - (topY - Math.max(6, step * 2))) * vScale;
+                    final double vSkirt = (rzi + step - (topY - Math.max(6, step * 2))) * vScaleD;
                     final int pySkirt = (int) Math.floor((vSkirt - originV) * invUpp);
                     drawEnd = Math.min(horizonPy, Math.max(drawStart + 1, pySkirt));
                 }
@@ -874,18 +980,16 @@ public final class ObliqueTileRasterizer {
                         final byte baseFlags = (byte) (SurfaceHitBuffer.HIT_VALID
                             | (col.water() ? SurfaceHitBuffer.HIT_WATER : 0));
                         final byte bl = (byte) (col.blockLight() & 0xF);
-                        final float topHitY = col.water() ? (topY + 14.0f / 16.0f) : (topY + 1.0f);
+                        final double topHitY = col.water() ? (topY + 14.0 / 16.0) : (topY + 1.0);
                         final int firstEvenPy = (drawStart & 1) == 0 ? drawStart : drawStart + 1;
                         for (int py = firstEvenPy; py < drawEnd; py += 2) {
                             final int sIdx = (py >>> 1) * SHADOW_SIZE + sx;
-                            final float vCenter = originV + (py + 0.5f) * upp;
-                            final float hitY = py < effTopEnd
+                            final double vCenter = originV + (py + 0.5) * upp;
+                            final double hitY = py < effTopEnd
                                 ? topHitY
-                                : Math.min(topHitY, rzCenter - vCenter * invVScale);
-                            final float hitRz = vCenter * invVScale + hitY;
-                            hits.hitWx[sIdx] = yaw.viewToWorldX(uCenter, hitRz);
-                            hits.hitWy[sIdx] = hitY;
-                            hits.hitWz[sIdx] = yaw.viewToWorldZ(uCenter, hitRz);
+                                : Math.min(topHitY, rzCenter - vCenter * invVScaleD);
+                            final double hitRz = vCenter * invVScaleD + hitY;
+                            hits.setHit(sIdx, yaw.viewToWorldX(uCenter, hitRz), (float) hitY, yaw.viewToWorldZ(uCenter, hitRz));
                             hits.blockLight[sIdx] = bl;
                             hits.surfaceFlags[sIdx] = py < effTopEnd
                                 ? baseFlags
@@ -982,36 +1086,63 @@ public final class ObliqueTileRasterizer {
         return out;
     }
 
-    private static boolean horizontalIntersectsU(
-        final float minWx, final float maxWx,
-        final float minWz, final float maxWz,
+    /** Double-precision counterpart of {@link ObliqueProjection#viewBoxToWorldBounds} for +-30M safety. */
+    static void viewBoxToWorldBounds(
         final CardinalYaw yaw,
-        final float uMin, final float uMax
+        final double u0, final double u1,
+        final double rz0, final double rz1,
+        final int[] outMinXMaxXMinZMaxZ
     ) {
-        final float rxA = yaw.worldToRx(minWx, minWz);
-        final float rxB = yaw.worldToRx(maxWx, maxWz);
-        return Math.max(rxA, rxB) > uMin && Math.min(rxA, rxB) < uMax;
+        final double wx0 = yaw.viewToWorldX(u0, rz0);
+        final double wz0 = yaw.viewToWorldZ(u0, rz0);
+        final double wx1 = yaw.viewToWorldX(u1, rz0);
+        final double wz1 = yaw.viewToWorldZ(u1, rz0);
+        final double wx2 = yaw.viewToWorldX(u0, rz1);
+        final double wz2 = yaw.viewToWorldZ(u0, rz1);
+        final double wx3 = yaw.viewToWorldX(u1, rz1);
+        final double wz3 = yaw.viewToWorldZ(u1, rz1);
+
+        final double minX = Math.min(Math.min(wx0, wx1), Math.min(wx2, wx3));
+        final double maxX = Math.max(Math.max(wx0, wx1), Math.max(wx2, wx3));
+        final double minZ = Math.min(Math.min(wz0, wz1), Math.min(wz2, wz3));
+        final double maxZ = Math.max(Math.max(wz0, wz1), Math.max(wz2, wz3));
+
+        outMinXMaxXMinZMaxZ[0] = (int) Math.floor(minX);
+        outMinXMaxXMinZMaxZ[1] = (int) Math.ceil(maxX) - 1;
+        outMinXMaxXMinZMaxZ[2] = (int) Math.floor(minZ);
+        outMinXMaxXMinZMaxZ[3] = (int) Math.ceil(maxZ) - 1;
+    }
+
+    private static boolean horizontalIntersectsU(
+        final int minWx, final int maxWx,
+        final int minWz, final int maxWz,
+        final CardinalYaw yaw,
+        final double originU, final float span
+    ) {
+        final double rxA = yaw.worldToRx((double) minWx, (double) minWz) - originU;
+        final double rxB = yaw.worldToRx((double) maxWx, (double) maxWz) - originU;
+        return Math.max(rxA, rxB) > 0.0 && Math.min(rxA, rxB) < span;
     }
 
     private static boolean boxIntersectsTile(
-        final float minWx, final float minY, final float minWz,
-        final float maxWx, final float maxY, final float maxWz,
-        final CardinalYaw yaw, final float vScale,
-        final float uMin, final float uMax,
-        final float vMin, final float vMax
+        final int minWx, final int minY, final int minWz,
+        final int maxWx, final int maxY, final int maxWz,
+        final CardinalYaw yaw, final float vScale, final float vOffset,
+        final double originU, final double anchorRz,
+        final float span
     ) {
-        final float rxA = yaw.worldToRx(minWx, minWz);
-        final float rxB = yaw.worldToRx(maxWx, maxWz);
-        if (Math.max(rxA, rxB) <= uMin || Math.min(rxA, rxB) >= uMax) {
+        final double rxA = yaw.worldToRx((double) minWx, (double) minWz) - originU;
+        final double rxB = yaw.worldToRx((double) maxWx, (double) maxWz) - originU;
+        if (Math.max(rxA, rxB) <= 0.0 || Math.min(rxA, rxB) >= span) {
             return false;
         }
-        final float rzA = yaw.worldToRz(minWx, minWz);
-        final float rzB = yaw.worldToRz(maxWx, maxWz);
-        final float bRzMin = Math.min(rzA, rzB);
-        final float bRzMax = Math.max(rzA, rzB);
-        final float projVMin = (bRzMin - maxY) * vScale;
-        final float projVMax = (bRzMax - minY) * vScale;
-        return projVMax > vMin && projVMin < vMax;
+        final double rzA = yaw.worldToRz((double) minWx, (double) minWz) - anchorRz;
+        final double rzB = yaw.worldToRz((double) maxWx, (double) maxWz) - anchorRz;
+        final double bRzMin = Math.min(rzA, rzB);
+        final double bRzMax = Math.max(rzA, rzB);
+        final double projVMin = (bRzMin - maxY) * vScale + vOffset;
+        final double projVMax = (bRzMax - minY) * vScale + vOffset;
+        return projVMax > 0.0 && projVMin < span;
     }
 
     private static boolean looksLikeGrassOverDirt(final int topArgb, final int sideArgb) {

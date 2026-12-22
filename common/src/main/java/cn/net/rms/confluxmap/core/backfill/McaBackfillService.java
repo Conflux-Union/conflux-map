@@ -413,7 +413,7 @@ public final class McaBackfillService {
             scannedShells = scanner.scanRegionShells(
                 dimension, regionX, regionZ, mtime, needShellMask, baker
             );
-            if (scannedShells != null && scanner.mtimeMs(dimension, regionX, regionZ) != mtime) {
+            if (scannedShells == null || scanner.mtimeMs(dimension, regionX, regionZ) != mtime) {
                 currentLedger.cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
                 return;
             }

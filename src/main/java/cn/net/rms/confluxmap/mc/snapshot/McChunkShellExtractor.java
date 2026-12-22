@@ -229,6 +229,11 @@ public final class McChunkShellExtractor {
             while (y >= bottomY) {
                 final int secIdx = (y - bottomY) >> 4;
                 if (secIdx < 0 || secIdx >= sections.length) {
+                    if (inFluidRun) {
+                        emitFluid(lx, lz, fluidTopY, fluidHeight16, fluidFalling, fluidDepthCount,
+                            fluidArgb, fluidSky, fluidBlockLight, fluidAirGap);
+                        inFluidRun = false;
+                    }
                     y -= 16;
                     continue;
                 }
@@ -498,8 +503,9 @@ public final class McChunkShellExtractor {
         }
 
         // 6. DECOR_SMALL (torches, lanterns, chests)
-        if (path.contains("torch")) {
-            final boolean wall = path.contains("wall_");
+        if (path.equals("torch") || path.equals("wall_torch")
+            || path.endsWith("_torch") || path.endsWith("_wall_torch")) {
+            final boolean wall = path.equals("wall_torch") || path.endsWith("_wall_torch");
             final int facing = wall && state.contains(Properties.HORIZONTAL_FACING)
                 ? horizontalFacingIndex(state.get(Properties.HORIZONTAL_FACING)) : 0;
             return new ClassifiedShape(ShellShape.DECOR_SMALL,
@@ -545,7 +551,8 @@ public final class McChunkShellExtractor {
             || path.equals("allium") || path.equals("azure_bluet") || path.endsWith("_tulip")
             || path.equals("lily_of_the_valley") || path.equals("sunflower") || path.equals("lilac")
             || path.equals("rose_bush") || path.equals("peony") || path.endsWith("_sapling")
-            || path.equals("dead_bush") || path.equals("sugar_cane") || path.endsWith("_mushroom")) {
+            || path.equals("dead_bush") || path.equals("sugar_cane") || path.endsWith("_mushroom")
+            || path.equals("torchflower") || path.equals("torchflower_crop")) {
             return new ClassifiedShape(ShellShape.CROSS_PLANT,
                 ShellShape.crossPlantMeta(12, false), ChunkShell.FLAG_TRANSLUCENT);
         }

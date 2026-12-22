@@ -168,7 +168,7 @@ public final class CpuObliqueBackend {
         if (updateViewport) {
             for (final ObliqueTileKey key : plan.requests()) {
                 if (!lookup.resident(key) || !obliqueService.isTileCurrent(key)) {
-                    textures.request(key);
+                    obliqueService.requestTileIfNeeded(key);
                 }
             }
             // Also request 1-tile ring at LOD 0-2 if visible slots are mostly satisfied

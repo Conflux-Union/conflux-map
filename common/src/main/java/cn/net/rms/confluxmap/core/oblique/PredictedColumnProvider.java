@@ -333,10 +333,10 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
             }
             mine.complete(created);
             return created;
-        } catch (final RuntimeException e) {
-            mine.complete(null);
-            throw e;
         } finally {
+            if (!mine.isDone()) {
+                mine.complete(null);
+            }
             inFlight.remove(key, mine);
         }
     }
