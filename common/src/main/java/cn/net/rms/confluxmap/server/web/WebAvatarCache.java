@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.server.web;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import java.awt.AlphaComposite;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
@@ -117,8 +118,12 @@ public final class WebAvatarCache {
     private CompletableFuture<URI> findOfficialSkin(final String name) {
         final URI identity = URI.create("https://api.minecraftservices.com/minecraft/profile/lookup/name/" + name);
         return fetchProfile(identity).thenCompose(profile -> {
-            if (profile == null || !profile.has("id")) return CompletableFuture.completedFuture(null);
-            final String id = profile.get("id").getAsString();
+            if (profile == null
+                || !(profile.get("id") instanceof final JsonPrimitive idValue)
+                || !idValue.isString()) {
+                return CompletableFuture.completedFuture(null);
+            }
+            final String id = idValue.getAsString();
             if (!PROFILE_ID.matcher(id).matches()) return CompletableFuture.completedFuture(null);
             final URI session = URI.create("https://sessionserver.mojang.com/session/minecraft/profile/" + id);
             return fetchProfile(session).thenApply(WebAvatarCache::skinFromProfile);
@@ -129,7 +134,8 @@ public final class WebAvatarCache {
         final HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(3)).GET().build();
         return client.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray()).thenApply(response -> {
             if (response.statusCode() != 200 || response.body().length > 65_536) return null;
-            return JsonParser.parseString(new String(response.body(), java.nio.charset.StandardCharsets.UTF_8))
+            // MC 1.17.1 bundles Gson 2.8.0, which predates JsonParser.parseString (added in 2.8.6).
+            return new JsonParser().parse(new String(response.body(), java.nio.charset.StandardCharsets.UTF_8))
                 .getAsJsonObject();
         });
     }
@@ -138,9 +144,10 @@ public final class WebAvatarCache {
         if (profile == null || !(profile.get("properties") instanceof final JsonArray properties)) return null;
         for (final var entry : properties) {
             if (entry instanceof final JsonObject property
-                && property.has("name") && "textures".equals(property.get("name").getAsString())
-                && property.has("value")) {
-                final URI skin = WebSkinTexture.fromProperty(property.get("value").getAsString());
+                && property.get("name") instanceof final JsonPrimitive nameValue && nameValue.isString()
+                && "textures".equals(nameValue.getAsString())
+                && property.get("value") instanceof final JsonPrimitive propValue && propValue.isString()) {
+                final URI skin = WebSkinTexture.fromProperty(propValue.getAsString());
                 if (skin != null) return skin;
             }
         }
@@ -171,7 +178,7 @@ public final class WebAvatarCache {
             if (skin == null || skin.getWidth() < 48 || skin.getHeight() < 16
                 || skin.getWidth() > 1024 || skin.getHeight() > 1024) return null;
             final int scale = skin.getWidth() / 64;
-            if (scale < 1 || skin.getWidth() % 64 != 0) return null;
+            if (scale < 1 || skin.getWidth() % 64 != 0 || skin.getHeight() < 16 * scale) return null;
             final BufferedImage face = new BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB);
             final Graphics2D graphics = face.createGraphics();
             try {

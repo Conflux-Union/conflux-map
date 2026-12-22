@@ -120,7 +120,7 @@ class PredictionInvalidationRulesTest {
     }
 
     private static Set<TileKey> drainedKeys(final TileService uploads) {
-        return uploads.drainUploads(64).stream().map(TileUpdate::key).collect(Collectors.toSet());
+        return uploads.drainUploads(64).stream().map(TileUpdate::world2dKey).collect(Collectors.toSet());
     }
 
     /**
@@ -310,7 +310,7 @@ class PredictionInvalidationRulesTest {
             final long deadline = System.currentTimeMillis() + 20_000L;
             while (reduced == null && System.currentTimeMillis() < deadline) {
                 for (final TileUpdate update : uploads.drainUploads(16)) {
-                    if (update.key().lod() == 4) {
+                    if (update.world2dKey().lod() == 4) {
                         reduced = update;
                     }
                 }

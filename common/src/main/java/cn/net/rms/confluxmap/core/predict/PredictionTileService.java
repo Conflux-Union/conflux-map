@@ -5,6 +5,7 @@ import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.net.ChunkPatchCodec;
 import cn.net.rms.confluxmap.core.net.CorrectionProfile;
@@ -27,8 +28,12 @@ import cn.net.rms.confluxmap.core.pyramid.DemandRegistry;
 import cn.net.rms.confluxmap.core.pyramid.InputEpochs;
 import cn.net.rms.confluxmap.core.pyramid.PredictedAdmission;
 import cn.net.rms.confluxmap.core.pyramid.PredictedTileSource;
+import cn.net.rms.confluxmap.core.pyramid.RealCoverageMask;
+import cn.net.rms.confluxmap.core.pyramid.TilePlane;
 import cn.net.rms.confluxmap.core.pyramid.TilePyramid;
 import cn.net.rms.confluxmap.core.pyramid.TileScheduler;
+import cn.net.rms.confluxmap.core.pyramid.TileUploadBus;
+import cn.net.rms.confluxmap.core.pyramid.UploadMailbox;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -41,6 +46,7 @@ import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import org.apache.logging.log4j.LogManager;
@@ -60,7 +66,7 @@ import org.apache.logging.log4j.Logger;
  * so a missing seed or a native-load failure degrades to a silent no-op rather than an error
  * anywhere in this class.
  */
-public final class PredictionTileService {
+public final class PredictionTileService implements TilePlane {
     private static final Logger LOGGER = LogManager.getLogger("ConfluxMap/PredictionTiles");
 
     public enum LowerCoverageState {
@@ -85,13 +91,16 @@ public final class PredictionTileService {
     private final SessionGuard sessionGuard;
     private final PredictionState state;
     private final MapExecutors executors;
-    private final TileService uploads;
+    /** Shared upload boundary this plane is registered on. */
+    private final TileUploadBus uploadBus;
+    /** The bus-owned bounded upload queue. */
+    private final UploadMailbox mailbox;
     /** The compose machinery the pyramid schedules; see the class javadoc for the split. */
     private final PredictedTileSource source;
     /** The demand-driven node table this facade publishes demand into. */
-    private final TilePyramid pyramid;
+    private final TilePyramid<TileKey> pyramid;
     /** The pyramid's dispatch mechanism; the drain callback releases its back-pressure term. */
-    private final TileScheduler scheduler;
+    private final TileScheduler<TileKey> scheduler;
     /** The admission policy the pyramid's scheduler dispatches through; carries the comparator rect. */
     private final PredictedAdmission admission;
     /** The pyramid's input epochs; reload bumps them as identity. */
@@ -139,29 +148,65 @@ public final class PredictionTileService {
     /** Latest fullscreen viewport; visible predictions are scheduled outward from its center. */
     private ViewportRect viewport;
 
+    /**
+     * Compatibility constructor: hangs this plane on the real plane's bus and piggybacks the
+     * real plane's coverage-mask binding without either plane referencing the other's type.
+     */
     public PredictionTileService(
         final SessionGuard sessionGuard,
         final PredictionState state,
         final MapExecutors executors,
-        final TileService uploads
+        final TileService tiles
     ) {
-        this(sessionGuard, state, executors, uploads, System::currentTimeMillis);
+        this(sessionGuard, state, executors, tiles, System::currentTimeMillis);
+    }
+
+    /** Compatibility constructor preserving the injectable clock used by tests. */
+    public PredictionTileService(
+        final SessionGuard sessionGuard,
+        final PredictionState state,
+        final MapExecutors executors,
+        final TileService tiles,
+        final LongSupplier millisClock
+    ) {
+        this(
+            sessionGuard, state, executors, tiles.uploadBus(), tiles.realCoverageMask(),
+            tiles::bindRealCoverageListener, millisClock
+        );
+    }
+
+    /** Peer-plane constructor: registers on a shared {@link TileUploadBus} with its own mask wiring. */
+    public PredictionTileService(
+        final SessionGuard sessionGuard,
+        final PredictionState state,
+        final MapExecutors executors,
+        final TileUploadBus uploadBus,
+        final RealCoverageMask realCoverageMask,
+        final Consumer<Consumer<TileKey>> realCoverageBinder
+    ) {
+        this(
+            sessionGuard, state, executors, uploadBus, realCoverageMask, realCoverageBinder,
+            System::currentTimeMillis
+        );
     }
 
     public PredictionTileService(
         final SessionGuard sessionGuard,
         final PredictionState state,
         final MapExecutors executors,
-        final TileService uploads,
+        final TileUploadBus uploadBus,
+        final RealCoverageMask realCoverageMask,
+        final Consumer<Consumer<TileKey>> realCoverageBinder,
         final LongSupplier millisClock
     ) {
         this.sessionGuard = sessionGuard;
         this.state = state;
         this.executors = executors;
-        this.uploads = uploads;
+        this.uploadBus = uploadBus == null ? new TileUploadBus() : uploadBus;
+        this.mailbox = this.uploadBus.mailbox();
         this.source = new PredictedTileSource(
             sessionGuard, state, executors, millisClock,
-            uploads.realCoverageMask(),
+            realCoverageMask == null ? new RealCoverageMask(() -> null) : realCoverageMask,
             new PredictedTileSource.Host() {
                 @Override
                 public void markDirty(final TileKey key) {
@@ -198,14 +243,69 @@ public final class PredictionTileService {
         final PredictedAdmission bound = new PredictedAdmission();
         source.bindAdmission(bound);
         this.admission = bound;
-        this.scheduler = new TileScheduler(executors, uploads.uploadQueue());
-        this.pyramid = new TilePyramid(scheduler, epochs);
-        pyramid.bindUploads(uploads.uploadQueue());
+        this.scheduler = new TileScheduler<>(executors, mailbox);
+        this.pyramid = new TilePyramid<>(scheduler, epochs);
+        pyramid.bindUploads(mailbox);
         pyramid.attachSource(source);
-        uploads.bindRealCoverageListener(this::onRealCoverageChanged);
-        uploads.bindPredictedUploadReloader(this::requestTile);
-        uploads.bindPredictedDrainListener(this::onPredictedDrain);
-        uploads.bindPredictedEvictionListener(this::onPredictedEvicted);
+        if (realCoverageBinder != null) {
+            realCoverageBinder.accept(this::onRealCoverageChanged);
+        }
+        this.uploadBus.registerPlane(this);
+    }
+
+    @Override
+    public boolean owns(final TileCacheKey key) {
+        return key instanceof TileKey
+            && PredictedTileKeys.isPredicted((TileKey) key);
+    }
+
+    @Override
+    public void requestTile(final TileCacheKey key) {
+        if (key instanceof TileKey) {
+            requestTile((TileKey) key);
+        }
+    }
+
+    @Override
+    public void onUploadsDrained(final List<TileUpdate> drained) {
+        for (final TileUpdate update : drained) {
+            final TileCacheKey key = update.key();
+            if (owns(key)) {
+                pyramid.uploadLanded((TileKey) key);
+            }
+        }
+        scheduler.onUploadDrained();
+    }
+
+    @Override
+    public void onUploadDisplaced(final TileCacheKey key) {
+        if (owns(key)) {
+            requestTile((TileKey) key);
+        }
+    }
+
+    @Override
+    public void onUploadCapacityFreed() {
+        scheduler.onUploadDrained();
+    }
+
+    @Override
+    public boolean needsUploadTiming() {
+        return debugTimingEnabled();
+    }
+
+    @Override
+    public void onTileUploaded(final TileCacheKey key, final long uploadNanos) {
+        if (owns(key)) {
+            onPredictedUploaded((TileKey) key, uploadNanos);
+        }
+    }
+
+    @Override
+    public void onTileEvicted(final TileCacheKey key) {
+        if (owns(key)) {
+            pyramid.textureEvicted((TileKey) key);
+        }
     }
 
     private void onRealCoverageChanged(final TileKey realKey) {
@@ -590,6 +690,9 @@ public final class PredictionTileService {
         scheduler.abandonRunning();
         bumpAllEpochs();
         CubiomesContexts.bumpEpoch();
+        // Drop dead-session predicted uploads after epochs are bumped and running work abandoned
+        // so no in-flight worker can enqueue a stale tile behind this cleanup.
+        pyramid.discardQueuedUploads(uploadBus, this::owns);
     }
 
     /**
@@ -605,9 +708,11 @@ public final class PredictionTileService {
             queuedAtNanos.clear();
             source.clearCachedState();
         }
-        uploads.discardUploads(PredictedTileKeys::isPredicted);
+        // Bump epochs before discarding so no in-flight compose can commit a pre-reload tile
+        // into the mailbox behind the discard.
         bumpAllEpochs();
         CubiomesContexts.bumpEpoch();
+        pyramid.discardQueuedUploads(uploadBus, this::owns);
     }
 
     /** Bumps every input domain: the identity signal reload and session end both carry. */
@@ -782,7 +887,7 @@ public final class PredictionTileService {
      * targeting the specified layer namespace (or the dimension's default predicted layer when null).
      */
     public void preloadViewportPaddedRing(final String targetLayerId) {
-        if (uploads.pendingUploadCount() >= uploads.uploadQueueCapacity() / 2) {
+        if (mailbox.pending() >= UploadMailbox.CAPACITY / 2) {
             return;
         }
         final SessionGuard.Session session = sessionGuard.current();
@@ -1074,28 +1179,6 @@ public final class PredictionTileService {
                     composition.stageNanos(), composeNanos
                 );
             }
-        }
-    }
-
-    /**
-     * Render thread, from the shared upload queue's drain: the drained updates leave for the
-     * texture pool, so the pyramid learns each predicted key's texture landed, and the
-     * scheduler learns freed upload room exists (the drain is the only frame entry).
-     */
-    private void onPredictedDrain(final List<TileUpdate> drained) {
-        for (final TileUpdate update : drained) {
-            final TileKey key = update.key();
-            if (PredictedTileKeys.isPredicted(key)) {
-                pyramid.uploadLanded(key);
-            }
-        }
-        scheduler.onUploadDrained();
-    }
-
-    /** Render thread: a predicted texture was evicted; the pyramid drops its residency flag. */
-    private void onPredictedEvicted(final TileKey key) {
-        if (PredictedTileKeys.isPredicted(key)) {
-            pyramid.textureEvicted(key);
         }
     }
 

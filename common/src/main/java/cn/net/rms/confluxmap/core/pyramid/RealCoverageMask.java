@@ -12,14 +12,15 @@ import cn.net.rms.confluxmap.core.store.RegionColumns;
 import cn.net.rms.confluxmap.core.tile.BiomeTileKeys;
 import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.core.util.ChunkViewport;
+import java.util.Arrays;
 import java.util.function.Supplier;
 
 /**
  * The predicted-pixel alpha mask: for each chunk footprint of a predicted tile it decides
  * whether a real source - the live captured store, or the synchronized corrections - beats
  * the predicted pixel there, and clears the pixel ({@link Argb#TRANSPARENT}) when one does.
- * It also owns the local-authority viewport, the server send-distance snapshot inside which
- * locally captured chunks keep painting regardless of the sync decision.
+ * It also reads the local-authority viewport published by its owner (the server send-distance
+ * snapshot inside which locally captured chunks keep painting regardless of the sync decision).
  *
  * <p>{@code realKey} is the predicted tile's real twin, its prediction suffix removed; a
  * biome suffix is stripped too, so the biome plane is masked against the same base store
@@ -28,21 +29,20 @@ import java.util.function.Supplier;
 public final class RealCoverageMask {
 
     private final Supplier<MapWorld> currentWorld;
-    private volatile ChunkViewport localAuthorityViewport;
+    private final Supplier<ChunkViewport> localAuthorityViewport;
 
     /** currentWorld supplies the live session's world; the store is looked up per layerId. */
     public RealCoverageMask(final Supplier<MapWorld> currentWorld) {
+        this(currentWorld, () -> null);
+    }
+
+    /** Reads the local-authority viewport from its owner, typically {@code MapWorldService}. */
+    public RealCoverageMask(
+        final Supplier<MapWorld> currentWorld,
+        final Supplier<ChunkViewport> localAuthorityViewport
+    ) {
         this.currentWorld = currentWorld;
-    }
-
-    /** Publishes the server send-distance snapshot used for local source authority. */
-    public void setLocalAuthorityViewport(final ChunkViewport viewport) {
-        localAuthorityViewport = viewport;
-    }
-
-    /** Forgets the snapshot; a new session starts with no local authority anywhere. */
-    public void clearLocalAuthorityViewport() {
-        localAuthorityViewport = null;
+        this.localAuthorityViewport = localAuthorityViewport;
     }
 
     /**
@@ -104,6 +104,7 @@ public final class RealCoverageMask {
         final int pixelsPerChunk = 16 >> realKey.lod();
         final int baseChunkX = realKey.tileX() * chunksPerTile;
         final int baseChunkZ = realKey.tileZ() * chunksPerTile;
+        final ChunkViewport localViewport = localAuthorityViewport.get();
         // Tile boundaries also align to the store's 16x16-chunk regions. A missing region has
         // no local pixels to mask, so high LODs need one map lookup per region rather than one
         // per world chunk (256 rather than 65,536 for an uncaptured LOD4 tile).
@@ -125,7 +126,6 @@ public final class RealCoverageMask {
                         final int chunkDx = regionDx + localX;
                         final int chunkX = baseChunkX + chunkDx;
                         final int chunkZ = baseChunkZ + chunkDz;
-                        final ChunkViewport localViewport = localAuthorityViewport;
                         final boolean locallyAuthoritative = localViewport != null
                             && localViewport.contains(chunkX, chunkZ);
                         final long localRevision = region.chunkSourceRevision(localX, localZ);
@@ -134,19 +134,27 @@ public final class RealCoverageMask {
                             : syncChunkSourceRevisions[chunkDz * chunksPerTile + chunkDx];
                         final int pixelX = chunkDx * pixelsPerChunk;
                         final int pixelZ = chunkDz * pixelsPerChunk;
-                        for (int dz = 0; dz < pixelsPerChunk; dz++) {
-                            final int row = (pixelZ + dz) * RegionColumns.SIZE;
-                            for (int dx = 0; dx < pixelsPerChunk; dx++) {
-                                final int pixel = row + pixelX + dx;
-                                final boolean syncPresent = syncEvaluated != null
-                                    && (syncEvaluated[pixel >>> 3] & (1 << (pixel & 7))) != 0;
-                                final long syncRevision = syncPresent
-                                    ? syncChunkRevision
-                                    : MapSourceSelector.UNKNOWN_REVISION;
-                                if (locallyAuthoritative || !MapSourceSelector.syncWins(
-                                    localPresent, localRevision, syncPresent, syncRevision, profile
-                                )) {
-                                    predictedPixels[pixel] = Argb.TRANSPARENT;
+                        // MapSourceSelector.syncWins returns false whenever syncEvaluated is false,
+                        // so if sync cannot win for this chunk (or local authority overrides it),
+                        // every pixel in the chunk footprint is unconditionally cleared.
+                        final boolean syncCanWin = !locallyAuthoritative
+                            && syncEvaluated != null
+                            && MapSourceSelector.syncWins(
+                                true, localRevision, true, syncChunkRevision, profile
+                            );
+                        if (!syncCanWin) {
+                            for (int dz = 0; dz < pixelsPerChunk; dz++) {
+                                final int start = (pixelZ + dz) * RegionColumns.SIZE + pixelX;
+                                Arrays.fill(predictedPixels, start, start + pixelsPerChunk, Argb.TRANSPARENT);
+                            }
+                        } else {
+                            for (int dz = 0; dz < pixelsPerChunk; dz++) {
+                                final int row = (pixelZ + dz) * RegionColumns.SIZE;
+                                for (int dx = 0; dx < pixelsPerChunk; dx++) {
+                                    final int pixel = row + pixelX + dx;
+                                    if ((syncEvaluated[pixel >>> 3] & (1 << (pixel & 7))) == 0) {
+                                        predictedPixels[pixel] = Argb.TRANSPARENT;
+                                    }
                                 }
                             }
                         }

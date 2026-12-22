@@ -62,9 +62,9 @@ class RealTileSourceTest {
     void isCurrentMirrorsTheSessionIdentityOfTheNodeKey() {
         final Fixture fx = new Fixture();
         try {
-            assertTrue(fx.source.isCurrent(new TileNode(fx.key(MapLayer.SURFACE.cacheId()))));
+            assertTrue(fx.source.isCurrent(new TileNode<TileKey>(fx.key(MapLayer.SURFACE.cacheId()))));
             assertFalse(
-                fx.source.isCurrent(new TileNode(fx.keyOfOtherWorld(MapLayer.SURFACE.cacheId()))),
+                fx.source.isCurrent(new TileNode<TileKey>(fx.keyOfOtherWorld(MapLayer.SURFACE.cacheId()))),
                 "a node whose key belongs to another world is not current"
             );
         } finally {
@@ -130,7 +130,7 @@ class RealTileSourceTest {
         final Fixture fx = new Fixture();
         try {
             fx.world.put(MapLayer.SURFACE, fx.snapshot(0, 0), SampleSource.REAL_LIVE);
-            final TileNode node = new TileNode(fx.key(MapLayer.SURFACE.cacheId()));
+            final TileNode<TileKey> node = new TileNode<TileKey>(fx.key(MapLayer.SURFACE.cacheId()));
             node.gpu = false;
             fx.source.parkIncremental(
                 node.key, DirtyWork.chunk(fx.session.token(), 0, 0, 0, 0)
@@ -161,7 +161,7 @@ class RealTileSourceTest {
         final Fixture fx = new Fixture();
         try {
             fx.world.put(MapLayer.SURFACE, fx.snapshot(0, 0), SampleSource.REAL_LIVE);
-            final TileNode node = new TileNode(fx.key(MapLayer.SURFACE.cacheId()));
+            final TileNode<TileKey> node = new TileNode<TileKey>(fx.key(MapLayer.SURFACE.cacheId()));
             node.gpu = true;
             final DirtyWork parked = DirtyWork.chunk(fx.session.token(), 0, 0, 0, 0);
             fx.source.parkIncremental(node.key, parked);

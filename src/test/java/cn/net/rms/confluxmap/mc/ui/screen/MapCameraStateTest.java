@@ -1,0 +1,66 @@
+package cn.net.rms.confluxmap.mc.ui.screen;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import cn.net.rms.confluxmap.core.util.MapProjection;
+import org.junit.jupiter.api.Test;
+
+final class MapCameraStateTest {
+    @Test
+    void world2dProjectionMatchesTheSharedProjectionFormula() {
+        final MapCameraState camera = new MapCameraState(100.0, -50.0, 2.0);
+        final MapProjection actual = camera.projection(800, 600);
+        final MapProjection expected = MapProjection.world2d(100.0, -50.0, 800, 600, 2.0);
+        assertEquals(expected.project(120.0, -10.0), actual.project(120.0, -10.0));
+        assertEquals(expected.screenToWorld(410.0, 320.0), actual.screenToWorld(410.0, 320.0));
+    }
+
+    @Test
+    void panByScreenDeltaMovesCenterOppositeTheDragAtCurrentScale() {
+        final MapCameraState camera = new MapCameraState(100.0, -50.0, 2.0);
+        camera.panByScreenDelta(15.0, -8.0, 800, 600);
+        assertEquals(100.0 - 15.0 * 2.0, camera.centerX(), 1e-9);
+        assertEquals(-50.0 + 8.0 * 2.0, camera.centerZ(), 1e-9);
+        assertEquals(2.0, camera.scale(), 1e-12);
+    }
+
+    @Test
+    void zoomAtCursorKeepsTheWorldPointUnderTheCursorPinned() {
+        final MapCameraState camera = new MapCameraState(40.0, -25.0, 2.0);
+        final int viewportWidth = 800;
+        final int viewportHeight = 600;
+        final double mouseX = 610.0;
+        final double mouseY = 180.0;
+        final MapProjection.WorldPoint before = camera.projection(viewportWidth, viewportHeight)
+            .screenToWorld(mouseX, mouseY);
+
+        assertTrue(camera.zoomAtCursor(mouseX, mouseY, viewportWidth, viewportHeight, 1.0, 1.26, s -> s));
+        assertEquals(2.0 / 1.26, camera.scale(), 1e-12);
+
+        final MapProjection.ScreenPoint after = camera.projection(viewportWidth, viewportHeight)
+            .project(before.x(), before.z());
+        assertEquals(mouseX, after.x(), 0.01);
+        assertEquals(mouseY, after.y(), 0.01);
+
+        // Wheel down zooms back out, still anchored to the cursor.
+        final MapProjection.WorldPoint underZoomed = camera.projection(viewportWidth, viewportHeight)
+            .screenToWorld(mouseX, mouseY);
+        assertTrue(camera.zoomAtCursor(mouseX, mouseY, viewportWidth, viewportHeight, -1.0, 1.26, s -> s));
+        assertEquals(2.0, camera.scale(), 1e-12);
+        final MapProjection.ScreenPoint restored = camera.projection(viewportWidth, viewportHeight)
+            .project(underZoomed.x(), underZoomed.z());
+        assertEquals(mouseX, restored.x(), 0.01);
+        assertEquals(mouseY, restored.y(), 0.01);
+    }
+
+    @Test
+    void zoomAtCursorHonorsTheClampAndReportsNoChangeWhenPinnedAtLimit() {
+        final MapCameraState camera = new MapCameraState(0.0, 0.0, 1.0);
+        assertFalse(camera.zoomAtCursor(400.0, 300.0, 800, 600, 1.0, 1.26, s -> 1.0));
+        assertEquals(1.0, camera.scale(), 1e-12);
+        assertEquals(0.0, camera.centerX(), 1e-12);
+        assertEquals(0.0, camera.centerZ(), 1e-12);
+    }
+}

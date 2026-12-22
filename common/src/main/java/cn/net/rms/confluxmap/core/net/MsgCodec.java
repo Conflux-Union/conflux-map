@@ -859,6 +859,9 @@ public final class MsgCodec {
             final int tileX = in.readInt();
             final int tileZ = in.readInt();
             final long sinceRevision = in.readLong();
+            if (lod >= 1) {
+                WireIo.validateTileRegionRange(lod, tileX, tileZ);
+            }
             tiles.add(new MapViewReqC2S.TileReq(tileX, tileZ, sinceRevision));
         }
         return new MapViewReqC2S(reqId, dimIndex, lod, tiles);

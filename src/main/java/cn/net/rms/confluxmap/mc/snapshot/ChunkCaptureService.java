@@ -7,19 +7,22 @@ import cn.net.rms.confluxmap.compat.MinecraftAccess;
 import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
+import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.RegionCoord;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.task.CaptureRefreshSweep;
 import cn.net.rms.confluxmap.core.task.CaptureHoldoffGate;
 import cn.net.rms.confluxmap.core.task.CaptureTickBudget;
 import cn.net.rms.confluxmap.core.task.DirtyChunkSet;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.util.ChunkKeys;
 import cn.net.rms.confluxmap.core.util.ChunkViewport;
 import cn.net.rms.confluxmap.mc.color.BiomeTintResolver;
@@ -60,7 +63,7 @@ public final class ChunkCaptureService {
     private final ConfluxConfig config;
     private final MapWorldService worlds;
     private final MapExecutors executors;
-    private final TileService tiles;
+    private final WorldMutationBus mutations;
     private final PredictionTileService predictionTiles;
     private final IntSupplier serverViewDistance;
     private final RegionCacheService regionCache;
@@ -85,7 +88,7 @@ public final class ChunkCaptureService {
         final ConfluxConfig config,
         final MapWorldService worlds,
         final MapExecutors executors,
-        final TileService tiles,
+        final WorldMutationBus mutations,
         final PredictionTileService predictionTiles,
         final IntSupplier serverViewDistance,
         final RegionCacheService regionCache,
@@ -98,7 +101,7 @@ public final class ChunkCaptureService {
         this.config = config;
         this.worlds = worlds;
         this.executors = executors;
-        this.tiles = tiles;
+        this.mutations = mutations == null ? new WorldMutationBus() : mutations;
         this.predictionTiles = predictionTiles;
         this.serverViewDistance = serverViewDistance;
         this.regionCache = regionCache;
@@ -220,13 +223,17 @@ public final class ChunkCaptureService {
      * ring is ready immediately and {@link ChunkTintSampler}'s clamped window keeps its border
      * tint honest without requiring a second capture.
      */
+    private final DirtyChunkSet.ChunkPredicate chunkLoadedPredicate = this::isChunkLoaded;
+    private final DirtyChunkSet.ChunkReadiness readinessProbe = this::captureReadiness;
+    private boolean tickNeedsTintNeighbors;
+
     private DirtyChunkSet.Readiness captureReadiness(final int chunkX, final int chunkZ) {
         return captureReadiness(
             chunkX,
             chunkZ,
             localCaptureViewport,
-            this::isChunkLoaded,
-            needsTintNeighbors(MinecraftAccess.biomeBlendRadius(client))
+            chunkLoadedPredicate,
+            tickNeedsTintNeighbors
         );
     }
 
@@ -326,9 +333,10 @@ public final class ChunkCaptureService {
         final MapWorld world = worlds.current();
         final ClientPlayerEntity player = client.player;
         final PlayerView viewpoint = gameBridge.viewpoint().orElse(null);
-        if (world == null || player == null || viewpoint == null) {
+        if (world == null || player == null || viewpoint == null || client.world == null) {
             return;
         }
+        tickNeedsTintNeighbors = needsTintNeighbors(MinecraftAccess.biomeBlendRadius(client));
         final long token = world.session().token();
         final int playerChunkX = player.getBlockPos().getX() >> 4;
         final int playerChunkZ = player.getBlockPos().getZ() >> 4;
@@ -339,7 +347,7 @@ public final class ChunkCaptureService {
         );
         if (!nextCaptureViewport.equals(localCaptureViewport)) {
             localCaptureViewport = nextCaptureViewport;
-            tiles.setLocalAuthorityViewport(nextCaptureViewport);
+            worlds.setLocalAuthorityViewport(nextCaptureViewport);
             predictionTiles.refreshLiveCoverage();
         }
 
@@ -390,7 +398,7 @@ public final class ChunkCaptureService {
                 tickBudget.maximumCandidates(),
                 viewpointChunkX,
                 viewpointChunkZ,
-                this::captureReadiness
+                readinessProbe
             );
         }
         final List<CapturedSnapshot> captured = new ArrayList<>(Math.max(
@@ -430,14 +438,21 @@ public final class ChunkCaptureService {
                 Math.min(backgroundChunkBudget, remainingBackgroundChunks),
                 viewpointChunkX,
                 viewpointChunkZ,
-                this::captureReadiness
+                readinessProbe
             );
+            List<LayerSelector.Decision> visibleBackgroundPlan = null;
             for (final long[] chunk : background) {
-                final List<LayerSelector.Decision> chunkPlan = backgroundCapturePlan(
-                    decision,
-                    worldTopY,
-                    visible != null && visible.contains((int) chunk[0], (int) chunk[1])
-                );
+                final boolean insideVisible =
+                    visible != null && visible.contains((int) chunk[0], (int) chunk[1]);
+                final List<LayerSelector.Decision> chunkPlan;
+                if (insideVisible) {
+                    if (visibleBackgroundPlan == null) {
+                        visibleBackgroundPlan = backgroundCapturePlan(decision, worldTopY, true);
+                    }
+                    chunkPlan = visibleBackgroundPlan;
+                } else {
+                    chunkPlan = backgroundPlan;
+                }
                 if (!captureChunk(
                     captured,
                     chunk,
@@ -631,7 +646,7 @@ public final class ChunkCaptureService {
     }
 
     private void storeSnapshots(final List<CapturedSnapshot> captured) {
-        final Map<MapLayer, List<TileService.RegionUnit>> stored = new LinkedHashMap<>();
+        final Map<MapLayer, List<ChunkDelta>> stored = new LinkedHashMap<>();
         MapWorld world = null;
         for (final CapturedSnapshot capture : captured) {
             final ChunkSnapshot snapshot = capture.snapshot;
@@ -641,28 +656,29 @@ public final class ChunkCaptureService {
             if (world != null && world.put(capture.layer, snapshot, SampleSource.REAL_LIVE)) {
                 storedSnapshots.incrementAndGet();
                 stored.computeIfAbsent(capture.layer, ignored -> new ArrayList<>())
-                    .add(new TileService.RegionUnit(snapshot.chunkX, snapshot.chunkZ));
+                    .add(ChunkDelta.fullColumn(snapshot.chunkX, snapshot.chunkZ));
             }
         }
         if (world == null) {
             return;
         }
-        for (final Map.Entry<MapLayer, List<TileService.RegionUnit>> entry : stored.entrySet()) {
+        final long token = world.session().token();
+        final DimensionId dimension = world.session().dimension();
+        for (final Map.Entry<MapLayer, List<ChunkDelta>> entry : stored.entrySet()) {
             final MapLayer layer = entry.getKey();
-            tiles.markChunksStored(
-                world.session().token(), world.session().dimension(), layer, entry.getValue()
-            );
+            final List<ChunkDelta> chunks = entry.getValue();
+            mutations.fireChunksChanged(token, dimension, layer, chunks);
             if (layer.type().persistent() && regionCache != null) {
                 final RegionDiskCache cache = regionCache.current();
                 if (cache != null) {
-                    final List<TileService.RegionUnit> regions = new ArrayList<>();
+                    final List<RegionCoord> regions = new ArrayList<>();
                     final LinkedHashSet<Long> seen = new LinkedHashSet<>();
-                    for (final TileService.RegionUnit chunk : entry.getValue()) {
-                        final int regionX = chunk.x() >> 4;
-                        final int regionZ = chunk.z() >> 4;
+                    for (final ChunkDelta chunk : chunks) {
+                        final int regionX = chunk.chunkX() >> 4;
+                        final int regionZ = chunk.chunkZ() >> 4;
                         final long key = ((long) regionX << 32) | (regionZ & 0xFFFFFFFFL);
                         if (seen.add(key)) {
-                            regions.add(new TileService.RegionUnit(regionX, regionZ));
+                            regions.add(new RegionCoord(regionX, regionZ));
                         }
                     }
                     cache.ensureRegionsLoadedAsync(layer.type(), regions);

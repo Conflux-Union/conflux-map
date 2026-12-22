@@ -7,12 +7,15 @@ import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.navigation.RoutePlanner;
 import cn.net.rms.confluxmap.core.navigation.TravelNode;
 import cn.net.rms.confluxmap.core.util.Argb;
+import cn.net.rms.confluxmap.core.util.MapProjection;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
 import cn.net.rms.confluxmap.mc.ui.AnnotationRenderer;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.ui.WaypointMarkerRenderer;
+import java.util.function.Predicate;
+import net.minecraft.client.font.TextRenderer;
 
 /**
  * Fullscreen map renderer for active navigation route legs and recorded travel nodes.
@@ -55,14 +58,25 @@ final class MapNavigationOverlay {
         );
     }
 
-    static void draw(final FullscreenMapScreen screen, final GuiDraw draw, final int mouseX, final int mouseY) {
-        if (!screen.viewingLiveWorld() || !screen.companion.waypointsAllowed()) {
+    static void draw(
+        final GuiDraw draw,
+        final int mouseX,
+        final int mouseY,
+        final MapFrameContext frame,
+        final TextRenderer font,
+        final boolean waypointsAllowed,
+        final Predicate<MapOverlayBounds> uiBlocked
+    ) {
+        if (!frame.targetAccess().viewingLiveWorld() || !waypointsAllowed) {
             return;
         }
         final var nav = ConfluxMapClient.get().navigation();
-        final DimensionId viewed = screen.viewSession().dimension();
-        final MapLayer viewedLayer = screen.viewLayer();
-        final double pxPerBlock = 1.0 / screen.scale;
+        final DimensionId viewed = frame.viewSession().dimension();
+        final MapLayer viewedLayer = frame.viewLayer();
+        final MapProjection projection = frame.projection();
+        final double pxPerUnit = projection.pxPerUnit();
+        final int viewportWidth = frame.viewportWidth();
+        final int viewportHeight = frame.viewportHeight();
 
         final var legs = nav.activeRoute();
         for (int i = 0; i < legs.size(); i++) {
@@ -70,14 +84,14 @@ final class MapNavigationOverlay {
             if (!viewed.equals(leg.dimension())) {
                 continue;
             }
-            final double x0 = screen.width / 2.0 + (leg.fromX() - screen.centerX) * pxPerBlock;
-            final double y0 = screen.height / 2.0 + (leg.fromZ() - screen.centerZ) * pxPerBlock;
-            final double x1 = screen.width / 2.0 + (leg.toX() - screen.centerX) * pxPerBlock;
-            final double y1 = screen.height / 2.0 + (leg.toZ() - screen.centerZ) * pxPerBlock;
+            final double x0 = projection.screenCenterX() + (leg.fromX() - projection.centerX()) * pxPerUnit;
+            final double y0 = projection.screenCenterY() + (leg.fromZ() - projection.centerZ()) * pxPerUnit;
+            final double x1 = projection.screenCenterX() + (leg.toX() - projection.centerX()) * pxPerUnit;
+            final double y1 = projection.screenCenterY() + (leg.toZ() - projection.centerZ()) * pxPerUnit;
             final double[] clipped = clipSegment(
                 x0, y0, x1, y1,
                 -VIEWPORT_MARGIN_PX, -VIEWPORT_MARGIN_PX,
-                screen.width + VIEWPORT_MARGIN_PX, screen.height + VIEWPORT_MARGIN_PX
+                viewportWidth + VIEWPORT_MARGIN_PX, viewportHeight + VIEWPORT_MARGIN_PX
             );
             if (clipped == null) {
                 continue;
@@ -98,14 +112,15 @@ final class MapNavigationOverlay {
             if (!viewed.equals(node.dimension())) {
                 continue;
             }
-            final float sx = (float) (screen.width / 2.0 + (node.x() + 0.5 - screen.centerX) * pxPerBlock);
-            final float sy = (float) (screen.height / 2.0 + (node.z() + 0.5 - screen.centerZ) * pxPerBlock);
-            if (sx < -16f || sx > screen.width + 16f || sy < -16f || sy > screen.height + 16f) {
+            final MapProjection.ScreenPoint at = projection.project(node.x() + 0.5, node.z() + 0.5);
+            final float sx = at.x();
+            final float sy = at.y();
+            if (sx < -16f || sx > viewportWidth + 16f || sy < -16f || sy > viewportHeight + 16f) {
                 continue;
             }
             final boolean isNext = nextStop != null && nextStop.id().equals(node.id());
             final float radius = isNext ? 7f : 6f;
-            if (screen.mapOverlayIntersectsUi(sx - radius, sy - radius, sx + radius, sy + radius)) {
+            if (uiBlocked.test(new MapOverlayBounds(sx - radius, sy - radius, sx + radius, sy + radius))) {
                 continue;
             }
             final boolean hovered = Math.hypot(mouseX - sx, mouseY - sy) <= 9.0;
@@ -113,21 +128,21 @@ final class MapNavigationOverlay {
             final float alpha = (isNext || hovered || sameLayer) ? 1f : OTHER_LAYER_ALPHA;
             final var entry = nodeMarker(node, node.name(), isNext);
             WaypointMarkerRenderer.draw(
-                draw, screen.font(), entry, sx, sy,
+                draw, font, entry, sx, sy,
                 radius, alpha, hovered || isNext, WaypointVerticalRelation.NONE
             );
-            if (hovered || isNext || (sameLayer && screen.scale <= FullscreenMapScreen.NAME_LABEL_MAX_SCALE)) {
+            if (hovered || isNext || (sameLayer && frame.scale() <= FullscreenMapScreen.NAME_LABEL_MAX_SCALE)) {
                 final String label = node.name();
-                final int lw = screen.font().getWidth(label);
+                final int lw = font.getWidth(label);
                 final float labelX = sx - lw / 2f;
                 final float labelY = sy + 8f;
                 final MapOverlayBounds labelBounds = MapOverlayBounds.text(
-                    labelX, labelY, lw, screen.font().fontHeight
+                    labelX, labelY, lw, font.fontHeight
                 );
-                if (!screen.mapOverlayIntersectsUi(labelBounds)) {
+                if (!uiBlocked.test(labelBounds)) {
                     final int labelColor = isNext ? NEXT_COLOR : 0xFFE6E6E6;
                     draw.drawTextWithShadow(
-                        screen.font(), label, (int) labelX, (int) labelY,
+                        font, label, (int) labelX, (int) labelY,
                         alpha < 1f ? Argb.scaleAlpha(labelColor, alpha) : labelColor
                     );
                 }

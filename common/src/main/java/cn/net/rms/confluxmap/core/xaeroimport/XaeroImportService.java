@@ -4,6 +4,7 @@ import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
 import cn.net.rms.confluxmap.core.cache.RegionFileCodec;
 import cn.net.rms.confluxmap.core.cache.RegionFileWriter;
+import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
@@ -12,9 +13,9 @@ import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -71,7 +72,7 @@ public final class XaeroImportService {
 
     private final MapWorldService mapWorlds;
     private final RegionCacheService regionCaches;
-    private final TileService tiles;
+    private final WorldMutationBus mutations;
     private final Path cacheRoot;
     private final XaeroColumnBaker baker;
     private final Logger logger;
@@ -86,14 +87,14 @@ public final class XaeroImportService {
     public XaeroImportService(
         final MapWorldService mapWorlds,
         final RegionCacheService regionCaches,
-        final TileService tiles,
+        final WorldMutationBus mutations,
         final Path cacheRoot,
         final XaeroColumnBaker baker,
         final Logger logger
     ) {
         this.mapWorlds = mapWorlds;
         this.regionCaches = regionCaches;
-        this.tiles = tiles;
+        this.mutations = mutations == null ? new WorldMutationBus() : mutations;
         this.cacheRoot = cacheRoot;
         this.baker = baker;
         this.logger = logger;
@@ -224,13 +225,17 @@ public final class XaeroImportService {
                     processed, imported, kept, null
                 ));
             }
-        } catch (final Exception e) {
+        } catch (final Throwable e) {
             failure = e.toString();
             logger.warn("xaero-import: import of {} failed ({})", plan.dimension(), failure);
+            if (e instanceof Error error) {
+                throw error;
+            }
+        } finally {
+            final State end = failure != null ? State.FAILED
+                : (cancelRequested || aborted) ? State.CANCELLED : State.DONE;
+            progress.set(new Progress(end, plan.dimension(), progress.get().totalRegions(), processed, imported, kept, failure));
         }
-        final State end = failure != null ? State.FAILED
-            : (cancelRequested || aborted) ? State.CANCELLED : State.DONE;
-        progress.set(new Progress(end, plan.dimension(), progress.get().totalRegions(), processed, imported, kept, failure));
     }
 
     private record RegionOutcome(int imported, int kept, boolean aborted) {}
@@ -246,17 +251,20 @@ public final class XaeroImportService {
         // tiles into per-cache-region buckets and then take the live or disk path.
         final RegionBuilder[] buckets = new RegionBuilder[4];
         final int[] importedByBucket = new int[4];
-        if (liveDimension) {
-            prefetchLiveRegions(plan, region);
-        }
+        final List<java.util.concurrent.CompletableFuture<Void>> prefetches = liveDimension
+            ? prefetchLiveRegions(plan, region, boundSession)
+            : List.of();
         final int importedTotal;
         try (InputStream stream = region.open()) {
             final XaeroRegionReader.Result result = XaeroRegionReader.read(
                 stream, region.regionX(), region.regionZ(), (chunkX, chunkZ, tile) -> {
                     final int bucket = bucketIndex(chunkX, chunkZ);
                     if (buckets[bucket] == null) {
-                        buckets[bucket] = new RegionBuilder(region.regionX() * 2 + (chunkX >> 4 & 1),
-                            region.regionZ() * 2 + (chunkZ >> 4 & 1));
+                        buckets[bucket] = new RegionBuilder(
+                            region.regionX() * 2 + (chunkX >> 4 & 1),
+                            region.regionZ() * 2 + (chunkZ >> 4 & 1),
+                            liveDimension
+                        );
                     }
                     importedByBucket[bucket] += buckets[bucket].addTile(
                         tile, chunkX, chunkZ, boundSession.token(), plan.layer(), baker
@@ -270,6 +278,18 @@ public final class XaeroImportService {
         }
         if (cancelRequested || !isSessionCurrent(boundSession)) {
             return new RegionOutcome(0, 0, true);
+        }
+        if (!prefetches.isEmpty()) {
+            for (final java.util.concurrent.CompletableFuture<Void> load : prefetches) {
+                if (cancelRequested || !isSessionCurrent(boundSession)) {
+                    return new RegionOutcome(0, 0, true);
+                }
+                try {
+                    load.join();
+                } catch (final RuntimeException ignored) {
+                    // Disk load failure is logged by RegionDiskCache; continue with in-memory merge.
+                }
+            }
         }
         importedTotal = sum(importedByBucket);
         int keptTotal = 0;
@@ -305,18 +325,24 @@ public final class XaeroImportService {
     }
 
     /** Loads the disk copies of the cache regions this Xaero region feeds, before any import write. */
-    private void prefetchLiveRegions(final DimensionPlan plan, final XaeroRegionFile region) {
-        final RegionDiskCache disk = regionCaches.current();
+    private List<java.util.concurrent.CompletableFuture<Void>> prefetchLiveRegions(
+        final DimensionPlan plan,
+        final XaeroRegionFile region,
+        final SessionGuard.Session boundSession
+    ) {
+        final RegionDiskCache disk = regionCaches.ifCurrent(boundSession.token());
         if (disk == null) {
-            return;
+            return List.of();
         }
+        final List<java.util.concurrent.CompletableFuture<Void>> loads = new ArrayList<>(4);
         final int baseX = region.regionX() * 2;
         final int baseZ = region.regionZ() * 2;
         for (int dx = 0; dx < 2; dx++) {
             for (int dz = 0; dz < 2; dz++) {
-                disk.awaitRegionLoaded(plan.layer().type(), baseX + dx, baseZ + dz);
+                loads.add(disk.awaitRegionLoaded(plan.layer().type(), baseX + dx, baseZ + dz));
             }
         }
+        return loads;
     }
 
     /** Live-session path: priority-gated puts, then immediate flush + tile invalidation. Returns -1 if aborted. */
@@ -325,20 +351,23 @@ public final class XaeroImportService {
         if (world == null) {
             return -1;
         }
+        final List<ChunkSnapshot> snapshots = bucket.snapshots();
+        final List<ChunkDelta> deltas = new ArrayList<>(snapshots.size());
         int accepted = 0;
-        for (final ChunkSnapshot snapshot : bucket.snapshots()) {
+        for (final ChunkSnapshot snapshot : snapshots) {
             if (world.put(plan.layer(), snapshot, SampleSource.IMPORTED)) {
                 accepted++;
+                deltas.add(ChunkDelta.fullColumn(snapshot.chunkX, snapshot.chunkZ));
             }
         }
         if (accepted > 0) {
-            tiles.markChunksStored(
-                boundSession.token(), boundSession.dimension(), plan.layer(), bucket.units()
+            mutations.fireChunksChanged(
+                boundSession.token(), boundSession.dimension(), plan.layer(), deltas
             );
-        }
-        final RegionDiskCache disk = regionCaches.current();
-        if (disk != null) {
-            disk.flushRegionIfDirty(plan.layer().type(), bucket.regionX(), bucket.regionZ());
+            final RegionDiskCache disk = regionCaches.ifCurrent(boundSession.token());
+            if (disk != null) {
+                disk.flushRegionIfDirty(plan.layer().type(), bucket.regionX(), bucket.regionZ());
+            }
         }
         return accepted;
     }
@@ -363,12 +392,16 @@ public final class XaeroImportService {
                 chunksToReport = countImportedChunks(imported);
             } else {
                 int importedChunks = 0;
-                final RegionFileCodec.RegionData merged = existing.copy(System.currentTimeMillis());
-                final byte[] chunkSource = merged.chunkSourceOrdinal();
-                for (int chunkIndex = 0; chunkIndex < chunkSource.length; chunkIndex++) {
-                    if (SampleSource.byOrdinal(chunkSource[chunkIndex]).isExplored()
-                        || SampleSource.byOrdinal(imported.chunkSourceOrdinal()[chunkIndex]) != SampleSource.IMPORTED) {
+                RegionFileCodec.RegionData merged = null;
+                final byte[] existingSource = existing.chunkSourceOrdinal();
+                final byte[] incomingSource = imported.chunkSourceOrdinal();
+                for (int chunkIndex = 0; chunkIndex < existingSource.length; chunkIndex++) {
+                    if (SampleSource.byOrdinal(existingSource[chunkIndex]).isExplored()
+                        || SampleSource.byOrdinal(incomingSource[chunkIndex]) != SampleSource.IMPORTED) {
                         continue;
+                    }
+                    if (merged == null) {
+                        merged = existing.copy(System.currentTimeMillis());
                     }
                     RegionFileCodec.copyChunkColumns(
                         imported, merged, chunkIndex % RegionColumns.CHUNKS, chunkIndex / RegionColumns.CHUNKS
@@ -429,22 +462,52 @@ public final class XaeroImportService {
     private static final class RegionBuilder {
         private final int regionX;
         private final int regionZ;
-        private final short[] surfaceY = filledShort(ChunkSnapshot.NO_SURFACE);
-        private final String[] biomeId = new String[RegionColumns.SIZE * RegionColumns.SIZE];
-        private final byte[] fluidDepth = new byte[RegionColumns.SIZE * RegionColumns.SIZE];
-        private final int[] baseArgb = new int[RegionColumns.SIZE * RegionColumns.SIZE];
-        private final int[] xaeroBaseArgb = new int[RegionColumns.SIZE * RegionColumns.SIZE];
-        private final int[] tintArgb = new int[RegionColumns.SIZE * RegionColumns.SIZE];
-        private final int[] overlayArgb = new int[RegionColumns.SIZE * RegionColumns.SIZE];
-        private final int[] xaeroOverlayArgb = new int[RegionColumns.SIZE * RegionColumns.SIZE];
-        private final byte[] kind = new byte[RegionColumns.SIZE * RegionColumns.SIZE];
-        private final byte[] light = new byte[RegionColumns.SIZE * RegionColumns.SIZE];
-        private final boolean[] chunkPresent = new boolean[RegionFileCodec.CHUNK_TABLE_ENTRIES];
-        private final List<ChunkSnapshot> liveSnapshots = new ArrayList<>();
+        private final boolean liveOnly;
+        private final short[] surfaceY;
+        private final String[] biomeId;
+        private final byte[] fluidDepth;
+        private final int[] baseArgb;
+        private final int[] xaeroBaseArgb;
+        private final int[] tintArgb;
+        private final int[] overlayArgb;
+        private final int[] xaeroOverlayArgb;
+        private final byte[] kind;
+        private final byte[] light;
+        private final boolean[] chunkPresent;
+        private final List<ChunkSnapshot> liveSnapshots;
 
-        RegionBuilder(final int regionX, final int regionZ) {
+        RegionBuilder(final int regionX, final int regionZ, final boolean liveOnly) {
             this.regionX = regionX;
             this.regionZ = regionZ;
+            this.liveOnly = liveOnly;
+            if (liveOnly) {
+                this.surfaceY = null;
+                this.biomeId = null;
+                this.fluidDepth = null;
+                this.baseArgb = null;
+                this.xaeroBaseArgb = null;
+                this.tintArgb = null;
+                this.overlayArgb = null;
+                this.xaeroOverlayArgb = null;
+                this.kind = null;
+                this.light = null;
+                this.chunkPresent = null;
+                this.liveSnapshots = new ArrayList<>();
+            } else {
+                final int area = RegionColumns.SIZE * RegionColumns.SIZE;
+                this.surfaceY = filledShort(ChunkSnapshot.NO_SURFACE);
+                this.biomeId = new String[area];
+                this.fluidDepth = new byte[area];
+                this.baseArgb = new int[area];
+                this.xaeroBaseArgb = new int[area];
+                this.tintArgb = new int[area];
+                this.overlayArgb = new int[area];
+                this.xaeroOverlayArgb = new int[area];
+                this.kind = new byte[area];
+                this.light = new byte[area];
+                this.chunkPresent = new boolean[RegionFileCodec.CHUNK_TABLE_ENTRIES];
+                this.liveSnapshots = null;
+            }
         }
 
         int regionX() {
@@ -457,7 +520,10 @@ public final class XaeroImportService {
 
         int addTile(final XaeroTileData tile, final int chunkX, final int chunkZ, final long token, final MapLayer layer, final XaeroColumnBaker baker) {
             final ChunkSnapshot snapshot = XaeroSnapshotConverter.toSnapshot(tile, chunkX, chunkZ, token, layer, baker);
-            liveSnapshots.add(snapshot);
+            if (liveOnly) {
+                liveSnapshots.add(snapshot);
+                return 1;
+            }
             chunkPresent[(chunkZ & 15) * RegionColumns.CHUNKS + (chunkX & 15)] = true;
             final int baseX = (chunkX & 15) * 16;
             final int baseZ = (chunkZ & 15) * 16;
@@ -480,14 +546,6 @@ public final class XaeroImportService {
 
         List<ChunkSnapshot> snapshots() {
             return liveSnapshots;
-        }
-
-        List<TileService.RegionUnit> units() {
-            final List<TileService.RegionUnit> units = new ArrayList<>();
-            for (final ChunkSnapshot snapshot : liveSnapshots) {
-                units.add(new TileService.RegionUnit(snapshot.chunkX, snapshot.chunkZ));
-            }
-            return units;
         }
         RegionFileCodec.RegionData toRegionData() {
             final byte[] chunkSource = new byte[RegionFileCodec.CHUNK_TABLE_ENTRIES];

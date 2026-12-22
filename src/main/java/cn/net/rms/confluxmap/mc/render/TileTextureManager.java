@@ -10,7 +10,8 @@ import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.predict.PredictedTileKeys;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.pyramid.FramePlanner;
-import cn.net.rms.confluxmap.core.tile.RegionCoverageMask;
+import cn.net.rms.confluxmap.core.pyramid.TileUploadBus;
+import cn.net.rms.confluxmap.core.tile.TileCoverage;
 import cn.net.rms.confluxmap.core.tile.ResidentTileHierarchy;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
@@ -28,7 +29,7 @@ import net.minecraft.client.texture.NativeImage;
  * Render-thread-only cache of {@link TileKey} to GPU texture, an LRU whose cap at
  * {@link ConfluxConfig#gpuTileCacheLimit} never evicts a tile a recent frame drew (see
  * {@link #evictOverLimit}). Pulls finished compositions off
- * {@link TileService}'s upload queue and writes their pixels into a
+ * {@link TileUploadBus} and writes their pixels into a
  * {@link MutableTexture}; {@link NativeImages} normalizes the version-specific
  * native pixel representation to the core's ARGB colors.
  *
@@ -42,7 +43,7 @@ import net.minecraft.client.texture.NativeImage;
  * <p>Implements {@link FramePlanner.TextureLookup} so a render surface can hand the manager
  * itself to {@link FramePlanner#plan}.
  */
-public final class TileTextureManager implements FramePlanner.TextureLookup {
+public final class TileTextureManager implements FramePlanner.TextureLookup<TileKey> {
     // Real and predicted tiles share one upload queue; a slow predicted underlay leaves the real
     // tile's transparent (unexplored) pixels showing the screen background, so drain generously.
     private static final int UPLOADS_PER_FRAME = 8;
@@ -59,15 +60,14 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
     private static final int EMPTY_TILE_TRACK_LIMIT = HARD_CACHE_LIMIT * 4;
 
     private final ConfluxConfig config;
-    private final TileService tiles;
-    private final PredictionTileService predictionTiles;
+    private final TileUploadBus uploadBus;
     private final DaylightModel daylightModel;
     /**
      * Access-order LRU (least-recently-bound first) with a plain index beside it, so read-only
      * queries resolve entries without aging them; {@link AccessOrderLru#get} is the binding
      * path and is the only way a texture moves to the fresh end.
      */
-    private final AccessOrderLru<TileTexture> textures = new AccessOrderLru<>();
+    private final AccessOrderLru<TileKey, TileTexture> textures = new AccessOrderLru<>();
     /** Answers {@link #hasResidentDescendants} for the planner's stand-in pruning. */
     private final ResidentTileHierarchy residentHierarchy = new ResidentTileHierarchy();
     /** Access-order LRU of real tiles that composed completely transparent; holds zero GPU textures. */
@@ -77,10 +77,14 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
      * predicted, minimap, fallbacks): eviction skips them, so the cap limits tiles nothing is
      * looking at.
      */
-    private final Set<TileKey> drawnThisFrame = new HashSet<>();
-    private final Set<TileKey> drawnLastFrame = new HashSet<>();
-    private final Set<TileKey> emptyProbedThisFrame = new HashSet<>();
-    private final Set<TileKey> emptyProbedLastFrame = new HashSet<>();
+    private Set<TileKey> drawnThisFrame = new HashSet<>();
+    private Set<TileKey> drawnLastFrame = new HashSet<>();
+    private Set<TileKey> emptyProbedThisFrame = new HashSet<>();
+    private Set<TileKey> emptyProbedLastFrame = new HashSet<>();
+    /** Cached daylight/gamma bucket once every resident tile is up to date; avoids O(N) relight scans. */
+    private float lastCleanDaylight = Float.NaN;
+    private float lastCleanGamma = Float.NaN;
+    private boolean relightClean;
     /** Set once per hard-cap excursion so the warning can't spam every frame. */
     private boolean hardCapLogged;
     /** Decides which protocol call runs the frame's one roll and relight (see {@link TileFrameGate}). */
@@ -101,27 +105,25 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
     private static final class TileTexture {
         final MutableTexture texture;
         /** Which of the tile's regions have been composed into {@link #texture} so far. */
-        final RegionCoverageMask coverage;
+        final TileCoverage coverage;
         float appliedDaylight = Float.NaN;
         float appliedGamma = Float.NaN;
         byte[] lightLevels;
         MapColorStyle lightStyle = MapColorStyle.CONFLUX;
 
-        TileTexture(final MutableTexture texture, final int lod) {
+        TileTexture(final MutableTexture texture, final TileKey key) {
             this.texture = texture;
-            this.coverage = new RegionCoverageMask(lod);
+            this.coverage = TileCoverage.forKey(key);
         }
     }
 
     public TileTextureManager(
         final ConfluxConfig config,
-        final TileService tiles,
-        final PredictionTileService predictionTiles,
+        final TileUploadBus uploadBus,
         final DaylightModel daylightModel
     ) {
         this.config = config;
-        this.tiles = tiles;
-        this.predictionTiles = predictionTiles;
+        this.uploadBus = uploadBus;
         this.daylightModel = daylightModel;
     }
 
@@ -173,13 +175,16 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
         uploadAndEvict();
     }
 
-    /** One roll of the drawn-set eviction guard. */
+    /** One roll of the drawn-set eviction guard (O(1) reference swap + clear). */
     private void rollDrawSets() {
-        drawnLastFrame.clear();
-        drawnLastFrame.addAll(drawnThisFrame);
+        final Set<TileKey> recycledDrawn = drawnLastFrame;
+        drawnLastFrame = drawnThisFrame;
+        drawnThisFrame = recycledDrawn;
         drawnThisFrame.clear();
-        emptyProbedLastFrame.clear();
-        emptyProbedLastFrame.addAll(emptyProbedThisFrame);
+
+        final Set<TileKey> recycledEmpty = emptyProbedLastFrame;
+        emptyProbedLastFrame = emptyProbedThisFrame;
+        emptyProbedThisFrame = recycledEmpty;
         emptyProbedThisFrame.clear();
     }
 
@@ -188,7 +193,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
         if (uploadsHeldForTest) {
             return;
         }
-        final List<TileUpdate> updates = tiles.drainUploads(UPLOADS_PER_FRAME);
+        final List<TileUpdate> updates = uploadBus.drainUploads(UPLOADS_PER_FRAME);
         for (final TileUpdate update : updates) {
             upload(update);
         }
@@ -196,12 +201,8 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
     }
 
     private void upload(final TileUpdate update) {
-        final TileKey key = update.key();
+        final TileKey key = update.world2dKey();
         final boolean predicted = PredictedTileKeys.isPredicted(key);
-        // Debug-gated e2e accounting: the completion report closes the prediction viewport
-        // window's "displayed" half, so it must fire only when the texture actually uploaded.
-        final boolean timed = predicted && PredictionTileService.debugTimingEnabled();
-        final long uploadStartNanos = timed ? System.nanoTime() : 0L;
         TileTexture entry = textures.get(key);
         final boolean fresh = entry == null;
         final boolean wasTrackedEmpty = !predicted && emptyRealTiles.remove(key) != null;
@@ -209,26 +210,26 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             if (!update.fullComposition() && !wasTrackedEmpty) {
                 if (emptyProbedThisFrame.contains(key) || emptyProbedLastFrame.contains(key)
                     || drawnThisFrame.contains(key) || drawnLastFrame.contains(key)) {
-                    tiles.requestTile(key);
+                    uploadBus.requestTile(key);
                 }
                 return;
             }
             if (!update.hasVisiblePixels()) {
                 emptyRealTiles.put(key, Boolean.TRUE);
                 emptyProbedThisFrame.add(key);
-                tiles.retainTile(key);
+                uploadBus.notifyTileRetained(key);
                 return;
             }
         }
         if (fresh) {
-            entry = new TileTexture(new MutableTexture("Conflux Map tile", TILE_SIZE, TILE_SIZE), update.key().lod());
+            entry = new TileTexture(new MutableTexture("Conflux Map tile", TILE_SIZE, TILE_SIZE), key);
             textures.put(key, entry);
             residentHierarchy.onAdded(key);
             // Guard the fresh texture against same-frame eviction; tiles nothing draws lose
             // the guard on the next frame's roll.
             drawnThisFrame.add(key);
             if (!predicted) {
-                tiles.retainTile(key);
+                uploadBus.notifyTileRetained(key);
             }
         }
         final NativeImage image = entry.texture.image();
@@ -236,7 +237,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             return;
         }
         final TileUpdate.Relight relight = update.relight();
-        if (fresh) {
+        if (fresh && !coversFullTile(update.changed())) {
             // A NativeImage's content is undefined until written; with partial coverage the
             // unclaimed area must start transparent, not as whatever the allocation held.
             for (int y = 0; y < TILE_SIZE; y++) {
@@ -244,7 +245,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
                     NativeImages.setArgb(image, x, y, Argb.TRANSPARENT);
                 }
             }
-        } else if (relight != null && entry.lightLevels != null
+        } else if (!fresh && relight != null && entry.lightLevels != null
             && !DaylightModel.sameBucket(
                 entry.appliedDaylight,
                 entry.appliedGamma,
@@ -270,6 +271,11 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             if (entry.lightLevels == null) {
                 entry.lightLevels = new byte[TILE_SIZE * TILE_SIZE];
             }
+            if (relightClean && !DaylightModel.sameBucket(
+                entry.appliedDaylight, entry.appliedGamma, lastCleanDaylight, lastCleanGamma
+            )) {
+                relightClean = false;
+            }
         }
         final int[] pixels = update.argbPixels();
         for (final TileUpdate.Rect rect : update.changed()) {
@@ -290,11 +296,24 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
                 }
             }
         }
+        final boolean measureUpload = uploadBus.needsUploadTiming();
+        final long uploadStartNanos = measureUpload ? System.nanoTime() : 0L;
         entry.texture.upload();
         entry.texture.configureNearestClamp();
-        if (timed) {
-            predictionTiles.onPredictedUploaded(update.key(), System.nanoTime() - uploadStartNanos);
+        if (measureUpload) {
+            uploadBus.notifyTileUploaded(key, System.nanoTime() - uploadStartNanos);
         }
+    }
+
+    static boolean coversFullTile(final List<TileUpdate.Rect> rects) {
+        for (int i = 0; i < rects.size(); i++) {
+            final TileUpdate.Rect rect = rects.get(i);
+            if (rect.x() == 0 && rect.y() == 0
+                && rect.width() == TILE_SIZE && rect.height() == TILE_SIZE) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -308,10 +327,14 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
         final DaylightModel.State lighting = daylightModel.state();
         final float target = lighting.daylight();
         final float targetGamma = lighting.gamma();
+        if (relightClean && DaylightModel.sameBucket(lastCleanDaylight, lastCleanGamma, target, targetGamma)) {
+            return;
+        }
         int budget = RELIGHTS_PER_FRAME;
         final Iterator<Map.Entry<TileKey, TileTexture>> it = textures.iterator();
         while (it.hasNext()) {
             if (budget == 0) {
+                relightClean = false;
                 return;
             }
             final TileTexture entry = it.next().getValue();
@@ -338,6 +361,9 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             entry.texture.upload();
             budget--;
         }
+        lastCleanDaylight = target;
+        lastCleanGamma = targetGamma;
+        relightClean = true;
     }
 
     /** Rewrites every pixel from the daylight it was darkened with to {@code to}, per its block light. */
@@ -359,7 +385,9 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
                 final float ratio = ratios[Math.min(15, light[row + x] & 0xFF)];
                 if (ratio != 1f) {
                     final int argb = NativeImages.getArgb(image, x, y);
-                    NativeImages.setArgb(image, x, y, ShadingPipeline.applyBrightnessMultiplier(argb, ratio));
+                    if (argb != 0) {
+                        NativeImages.setArgb(image, x, y, ShadingPipeline.applyBrightnessMultiplier(argb, ratio));
+                    }
                 }
             }
         }
@@ -392,7 +420,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
             oldest.getValue().texture.close();
             // Nothing holds this tile's pixels any more, so the composer must stop refreshing it
             // and go back to composing it in full when bind() next asks for it.
-            tiles.forgetTile(oldest.getKey());
+            uploadBus.notifyTileEvicted(oldest.getKey());
             over--;
         }
         if (over > 0 && textures.size() > HARD_CACHE_LIMIT) {
@@ -411,7 +439,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
                 it.remove();
                 residentHierarchy.onRemoved(oldest.getKey());
                 oldest.getValue().texture.close();
-                tiles.forgetTile(oldest.getKey());
+                uploadBus.notifyTileEvicted(oldest.getKey());
                 over--;
             }
         }
@@ -429,7 +457,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
                 continue;
             }
             it.remove();
-            tiles.forgetTile(oldest);
+            uploadBus.notifyTileEvicted(oldest);
             over--;
         }
     }
@@ -455,12 +483,10 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
      * upload and nothing new to compose until a capture event reaches it.
      */
     public void request(final TileKey key) {
-        if (PredictedTileKeys.isPredicted(key)) {
-            predictionTiles.requestTile(key);
-        } else if (emptyRealTiles.get(key) != null) {
+        if (emptyRealTiles.get(key) != null) {
             emptyProbedThisFrame.add(key);
         } else {
-            tiles.requestTile(key);
+            uploadBus.requestTile(key);
         }
     }
 
@@ -506,13 +532,13 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
         while (it.hasNext()) {
             final Map.Entry<TileKey, TileTexture> entry = it.next();
             entry.getValue().texture.close();
-            tiles.forgetTile(entry.getKey());
+            uploadBus.notifyTileEvicted(entry.getKey());
             it.remove();
         }
         textures.clear();
         residentHierarchy.clear();
         for (final TileKey emptyKey : emptyRealTiles.keySet()) {
-            tiles.forgetTile(emptyKey);
+            uploadBus.notifyTileEvicted(emptyKey);
         }
         emptyRealTiles.clear();
         drawnThisFrame.clear();
@@ -538,7 +564,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
                 entry.getValue().texture.close();
                 it.remove();
                 residentHierarchy.onRemoved(entry.getKey());
-                tiles.forgetTile(entry.getKey());
+                uploadBus.notifyTileEvicted(entry.getKey());
                 released++;
             }
         }
@@ -578,7 +604,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup {
                 entry.getValue().texture.close();
                 it.remove();
                 residentHierarchy.onRemoved(entry.getKey());
-                tiles.forgetTile(entry.getKey());
+                uploadBus.notifyTileEvicted(entry.getKey());
                 released++;
             }
         }

@@ -27,15 +27,15 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  */
 class TileSchedulerTest {
 
-    private static AdmissionPolicy tiered() {
-        return new AdmissionPolicy() {
+    private static AdmissionPolicy<TileKey> tiered() {
+        return new AdmissionPolicy<TileKey>() {
             @Override
-            public int tier(final TileNode node) {
+            public int tier(final TileNode<TileKey> node) {
                 return node.demand;
             }
 
             @Override
-            public int compare(final TileNode a, final TileNode b) {
+            public int compare(final TileNode<TileKey> a, final TileNode<TileKey> b) {
                 int c = Integer.compare(a.key.lod(), b.key.lod());
                 if (c == 0) {
                     c = Integer.compare(a.key.tileX(), b.key.tileX());
@@ -76,19 +76,19 @@ class TileSchedulerTest {
             source.serve(busy);
             final CountDownLatch hold = new CountDownLatch(1);
             source.hold(busy, hold);
-            assertTrue(scheduler.request(new TileNode(busy)));
+            assertTrue(scheduler.request(new TileNode<TileKey>(busy)));
             assertTrue(source.awaitAdmitted(1, 5000));
 
             final TileKey low = key(0, 0, 1);
             final TileKey mid = key(0, 0, 2);
             final TileKey top = key(0, 0, 3);
-            final TileNode lowNode = new TileNode(low);
+            final TileNode<TileKey> lowNode = new TileNode<TileKey>(low);
             lowNode.demand = 2;
-            final TileNode midNode = new TileNode(mid);
+            final TileNode<TileKey> midNode = new TileNode<TileKey>(mid);
             midNode.demand = 1;
-            final TileNode topNode = new TileNode(top);
+            final TileNode<TileKey> topNode = new TileNode<TileKey>(top);
             topNode.demand = 0;
-            for (final TileNode node : List.of(lowNode, midNode, topNode)) {
+            for (final TileNode<TileKey> node : List.of(lowNode, midNode, topNode)) {
                 source.serve(node.key);
                 assertTrue(scheduler.request(node));
             }
@@ -113,7 +113,7 @@ class TileSchedulerTest {
 
         final TileKey key = key(0, 7, 0);
         source.serve(key);
-        final TileNode node = new TileNode(key);
+        final TileNode<TileKey> node = new TileNode<TileKey>(key);
         assertTrue(scheduler.request(node));
 
         assertEquals(TileNode.Work.IDLE, node.work);
@@ -132,13 +132,13 @@ class TileSchedulerTest {
             source.serve(busy);
             final CountDownLatch hold = new CountDownLatch(1);
             source.hold(busy, hold);
-            assertTrue(scheduler.request(new TileNode(busy)));
+            assertTrue(scheduler.request(new TileNode<TileKey>(busy)));
             assertTrue(source.awaitAdmitted(1, 5000));
 
             final TileKey cheap = key(0, 1, 0);
             source.serve(cheap);
             source.makeCheap(cheap);
-            final TileNode cheapNode = new TileNode(cheap);
+            final TileNode<TileKey> cheapNode = new TileNode<TileKey>(cheap);
             assertTrue(scheduler.request(cheapNode));
             assertEquals(TileNode.Work.RUNNING, cheapNode.work,
                 "the cheap channel does not wait for a composition slot");
@@ -170,7 +170,7 @@ class TileSchedulerTest {
             final TileKey cheap = key(0, 50, 0);
             source.serve(cheap);
             source.makeCheap(cheap);
-            final TileNode cheapNode = new TileNode(cheap);
+            final TileNode<TileKey> cheapNode = new TileNode<TileKey>(cheap);
             assertTrue(scheduler.request(cheapNode));
             assertEquals(0, source.admittedCount(), "a full mailbox holds cheap work too");
             assertEquals(TileNode.Work.QUEUED, cheapNode.work);
@@ -209,9 +209,9 @@ class TileSchedulerTest {
             source.serve(reshade);
             source.serve(visible);
             source.makeCheap(reshade);
-            final TileNode reshadeNode = new TileNode(reshade);
+            final TileNode<TileKey> reshadeNode = new TileNode<TileKey>(reshade);
             reshadeNode.demand = DemandRegistry.RING;
-            final TileNode visibleNode = new TileNode(visible);
+            final TileNode<TileKey> visibleNode = new TileNode<TileKey>(visible);
             visibleNode.demand = DemandRegistry.VIEWPORT;
             // The better-ranked node asks second: the queue, not the request order, decides.
             final CountDownLatch composing = new CountDownLatch(1);
@@ -253,7 +253,7 @@ class TileSchedulerTest {
             source.serve(busy);
             final CountDownLatch hold = new CountDownLatch(1);
             source.hold(busy, hold);
-            assertTrue(scheduler.request(new TileNode(busy)));
+            assertTrue(scheduler.request(new TileNode<TileKey>(busy)));
             assertTrue(source.awaitAdmitted(1, 5000));
 
             final TileKey visible = key(0, 1, 0);
@@ -261,9 +261,9 @@ class TileSchedulerTest {
             source.serve(visible);
             source.serve(reshade);
             source.makeCheap(reshade);
-            final TileNode visibleNode = new TileNode(visible);
+            final TileNode<TileKey> visibleNode = new TileNode<TileKey>(visible);
             visibleNode.demand = DemandRegistry.VIEWPORT;
-            final TileNode reshadeNode = new TileNode(reshade);
+            final TileNode<TileKey> reshadeNode = new TileNode<TileKey>(reshade);
             reshadeNode.demand = DemandRegistry.RING;
             assertTrue(scheduler.request(visibleNode));
             assertEquals(TileNode.Work.QUEUED, visibleNode.work, "the only slot is taken");
@@ -300,7 +300,7 @@ class TileSchedulerTest {
 
             final TileKey heldKey = key(0, 50, 0);
             source.serve(heldKey);
-            assertTrue(scheduler.request(new TileNode(heldKey)));
+            assertTrue(scheduler.request(new TileNode<TileKey>(heldKey)));
             assertEquals(0, source.admittedCount());
             assertFalse(scheduler.isQuiescent());
 
@@ -326,10 +326,10 @@ class TileSchedulerTest {
             source.serve(runningKey);
             final CountDownLatch hold = new CountDownLatch(1);
             source.hold(runningKey, hold);
-            assertTrue(scheduler.request(new TileNode(runningKey)));
+            assertTrue(scheduler.request(new TileNode<TileKey>(runningKey)));
             assertTrue(source.awaitAdmitted(1, 5000));
 
-            final TileNode cancelled = new TileNode(key(0, 1, 0));
+            final TileNode<TileKey> cancelled = new TileNode<TileKey>(key(0, 1, 0));
             source.serve(cancelled.key);
             assertTrue(scheduler.request(cancelled));
             assertEquals(TileNode.Work.QUEUED, cancelled.work);
@@ -357,7 +357,7 @@ class TileSchedulerTest {
             final TileKey faultKey = key(0, 3, 0);
             source.serve(faultKey);
             source.fault(faultKey);
-            assertTrue(scheduler.request(new TileNode(faultKey)));
+            assertTrue(scheduler.request(new TileNode<TileKey>(faultKey)));
             assertTrue(source.awaitAdmitted(1, 5000));
             assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
             assertEquals(0, uploads.pending());
@@ -386,13 +386,13 @@ class TileSchedulerTest {
             source.serve(deadKey);
             final CountDownLatch deadHold = new CountDownLatch(1);
             source.hold(deadKey, deadHold);
-            assertTrue(scheduler.request(new TileNode(deadKey)));
+            assertTrue(scheduler.request(new TileNode<TileKey>(deadKey)));
             assertTrue(source.awaitAdmitted(1, 5000));
 
             // The new session's first request cannot dispatch while the dead slot still counts.
             final TileKey newKey = key(0, 1, 0);
             source.serve(newKey);
-            final TileNode newNode = new TileNode(newKey);
+            final TileNode<TileKey> newNode = new TileNode<TileKey>(newKey);
             assertTrue(scheduler.request(newNode));
             assertFalse(scheduler.runningKeysForTest().contains(newKey),
                 "the pool is full; the new session's request waits for a slot");
@@ -429,7 +429,7 @@ class TileSchedulerTest {
             source.serve(deadKey);
             final CountDownLatch deadHold = new CountDownLatch(1);
             source.hold(deadKey, deadHold);
-            assertTrue(scheduler.request(new TileNode(deadKey)));
+            assertTrue(scheduler.request(new TileNode<TileKey>(deadKey)));
             assertTrue(source.awaitAdmitted(1, 5000));
 
             // The session ends while the dead compose still runs; it returns after.

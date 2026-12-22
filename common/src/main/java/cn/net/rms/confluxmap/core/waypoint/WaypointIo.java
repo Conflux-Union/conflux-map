@@ -144,19 +144,22 @@ public final class WaypointIo {
         }
     }
 
-    public static void save(final Path file, final List<Waypoint> waypoints, final Logger logger) {
-        save(file, new WaypointStore.State(List.of(), waypoints), logger);
+    public static boolean save(final Path file, final List<Waypoint> waypoints, final Logger logger) {
+        return save(file, new WaypointStore.State(List.of(), waypoints), logger);
     }
 
-    public static void save(final Path file, final WaypointStore.State state, final Logger logger) {
+    /** Returns true only after the snapshot was atomically written; failures are logged and reported false. */
+    public static boolean save(final Path file, final WaypointStore.State state, final Logger logger) {
         if (!state.persistenceWritable()) {
             logger.warn("Refusing to overwrite read-only waypoint file {}", file);
-            return;
+            return false;
         }
         try {
             saveChecked(file, state);
-        } catch (final IOException e) {
+            return true;
+        } catch (final IOException | RuntimeException e) {
             logger.error("Failed to save waypoints to {}", file, e);
+            return false;
         }
     }
 
@@ -181,9 +184,7 @@ public final class WaypointIo {
         for (final Waypoint waypoint : state.waypoints()) {
             shape.waypoints.add(toEntry(waypoint));
         }
-        final Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.writeString(tmp, GSON.toJson(shape), StandardCharsets.UTF_8);
-        AtomicFiles.moveReplacing(tmp, file);
+        AtomicFiles.writeStringAtomicOrThrow(file, GSON.toJson(shape));
     }
 
     private static JsonArray records(final JsonObject root, final String name, final boolean allowNull) {

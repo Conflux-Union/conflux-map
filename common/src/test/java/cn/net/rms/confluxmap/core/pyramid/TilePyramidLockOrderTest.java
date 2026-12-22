@@ -86,7 +86,7 @@ class TilePyramidLockOrderTest {
 
             final Set<TileKey> queued = new HashSet<>();
             for (final TileUpdate update : uploads.drain(UploadMailbox.CAPACITY)) {
-                queued.add(update.key());
+                queued.add(update.world2dKey());
             }
             assertEquals(UploadMailbox.CAPACITY, queued.size());
             assertTrue(queued.contains(freshReal), "the commit's upload must be queued");
@@ -99,7 +99,7 @@ class TilePyramidLockOrderTest {
                 "the evicted tile's recomposition never settled");
             final Set<TileKey> recomposed = new HashSet<>();
             for (final TileUpdate update : uploads.drain(UploadMailbox.CAPACITY)) {
-                recomposed.add(update.key());
+                recomposed.add(update.world2dKey());
             }
             assertEquals(Set.of(oldestPredicted), recomposed,
                 "the evicted tile must be handed back to the plane that composes it");

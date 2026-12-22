@@ -64,6 +64,29 @@ public final class AtomicFiles {
     }
 
     /**
+     * Writes {@code content} to {@code file} through a sibling {@code .tmp} file, cleaning up
+     * any leftover {@code .tmp} on failure and propagating the error to the caller.
+     */
+    public static void writeStringAtomicOrThrow(final Path file, final String content) throws IOException {
+        final Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
+        try {
+            final Path parent = file.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Files.writeString(temporary, content, StandardCharsets.UTF_8);
+            moveReplacing(temporary, file);
+        } catch (final IOException | RuntimeException e) {
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (final IOException ignored) {
+                // Best-effort cleanup of failed temp write.
+            }
+            throw e;
+        }
+    }
+
+    /**
      * Writes {@code content} to {@code file} through a sibling {@code .tmp} file, returning
      * {@code true} on success and cleaning up any leftover {@code .tmp} on failure.
      */
@@ -73,18 +96,10 @@ public final class AtomicFiles {
         final Logger logger,
         final String failureMessage
     ) {
-        final Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
         try {
-            Files.createDirectories(file.getParent());
-            Files.writeString(temporary, content, StandardCharsets.UTF_8);
-            moveReplacing(temporary, file);
+            writeStringAtomicOrThrow(file, content);
             return true;
         } catch (final IOException | RuntimeException e) {
-            try {
-                Files.deleteIfExists(temporary);
-            } catch (final IOException ignored) {
-                // Best-effort cleanup of failed temp write.
-            }
             logger.error(failureMessage, file, e);
             return false;
         }

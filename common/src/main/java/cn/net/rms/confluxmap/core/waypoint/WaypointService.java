@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.core.waypoint;
 
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.store.SessionSaveTracker;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
@@ -69,7 +71,10 @@ public final class WaypointService implements WaypointDataView {
     private final Map<WorldIdentity, Long> latestSaveSequence = new java.util.HashMap<>();
     private long nextSaveSequence;
 
+    private static final String SAVE_FAILURE_LOG = "Failed to save outgoing waypoints for {}";
+
     private volatile WaypointStore current;
+    private volatile SessionSaveTracker activeSession;
 
     public WaypointService(final Path baseDir, final MapExecutors executors, final Logger logger) {
         this.baseDir = baseDir;
@@ -84,21 +89,54 @@ public final class WaypointService implements WaypointDataView {
         if (Objects.equals(newWorld, oldWorld)) {
             return;
         }
-        if (current != null) {
-            saveOutgoingSnapshot(current.world(), current.state());
+        final WaypointStore outgoingStore = current;
+        final SessionSaveTracker outgoingSession = activeSession;
+        if (outgoingStore != null && outgoingSession != null) {
+            flushOutgoing(outgoingStore, outgoingSession);
         }
         if (newWorld == null) {
             current = null;
+            activeSession = null;
             return;
         }
         final Path file = WorldStorageMigration.file(baseDir, newWorld, ".json", logger);
         final WaypointStore.State loaded = WaypointIo.loadState(file, logger);
-        current = createStore(newWorld, loaded);
+        final SessionSaveTracker newSession = new SessionSaveTracker(newWorld);
+        current = createStore(newWorld, loaded, newSession);
+        activeSession = newSession;
     }
 
     /** The active store, or {@code null} between sessions. */
     public WaypointStore current() {
         return current;
+    }
+
+    /** True while the active session still has mutations not known to be on disk. */
+    public boolean hasUnsavedChanges() {
+        final SessionSaveTracker active = activeSession;
+        return active != null && active.hasUnsavedChanges();
+    }
+
+    /**
+     * Ensures the active session's latest snapshot reaches disk without blocking the
+     * caller. Returns a completed {@code true} future when there is nothing to write.
+     */
+    public CompletableFuture<Boolean> flushAsync() {
+        final WaypointStore store = current;
+        final SessionSaveTracker active = activeSession;
+        if (store == null || active == null || !active.hasUnsavedChanges()) {
+            return CompletableFuture.completedFuture(true);
+        }
+        final CompletableFuture<Boolean> pending = active.pendingFlush();
+        if (pending != null) {
+            return pending;
+        }
+        final long mutation = active.mutationSeq();
+        final WaypointStore.State snapshot = store.state();
+        if (!snapshot.persistenceWritable()) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return scheduleSave(store.world(), snapshot, active, mutation);
     }
 
     /**
@@ -158,14 +196,19 @@ public final class WaypointService implements WaypointDataView {
             () -> migrateOnIo(sourceFile, targetFile, activeState, activeSourceState)
         );
         final LegacyMigrationTaskResult outcome = waitForMigration(migration, targetWorld);
-        if (outcome.result().status() == LegacyMigrationStatus.APPLIED
-            && activeTarget != null
-            && current == activeTarget) {
-            current = createStore(targetWorld, outcome.mergedState());
-        } else if (outcome.result().status() == LegacyMigrationStatus.APPLIED
-            && activeSource != null
-            && current == activeSource) {
-            current = createStore(sourceWorld, new WaypointStore.State(List.of(), List.of()));
+        if (outcome.result().status() == LegacyMigrationStatus.APPLIED) {
+            // Older queued snapshots predate the migration write and must not clobber it.
+            nextSaveSequence(targetWorld);
+            nextSaveSequence(sourceWorld);
+            if (activeTarget != null && current == activeTarget) {
+                final SessionSaveTracker replacement = new SessionSaveTracker(targetWorld);
+                current = createStore(targetWorld, outcome.mergedState(), replacement);
+                activeSession = replacement;
+            } else if (activeSource != null && current == activeSource) {
+                final SessionSaveTracker replacement = new SessionSaveTracker(sourceWorld);
+                current = createStore(sourceWorld, new WaypointStore.State(List.of(), List.of()), replacement);
+                activeSession = replacement;
+            }
         }
         return outcome.result();
     }
@@ -176,18 +219,79 @@ public final class WaypointService implements WaypointDataView {
         return store == null ? WaypointDataView.Snapshot.empty() : store.dataSnapshot();
     }
 
-    private void saveSnapshot(final WorldIdentity world, final WaypointStore.State snapshot) {
-        final Path file = fileFor(world);
-        final long sequence = nextSaveSequence(world);
-        executors.io().execute(() -> writeSnapshot(world, file, snapshot, sequence));
+    private void saveSnapshot(
+        final WorldIdentity world,
+        final WaypointStore.State snapshot,
+        final SessionSaveTracker owner
+    ) {
+        if (!snapshot.persistenceWritable()) {
+            return;
+        }
+        final long mutation = owner.nextMutation();
+        scheduleSave(world, snapshot, owner, mutation);
     }
 
-    private void saveOutgoingSnapshot(final WorldIdentity world, final WaypointStore.State snapshot) {
+    private CompletableFuture<Boolean> scheduleSave(
+        final WorldIdentity world,
+        final WaypointStore.State snapshot,
+        final SessionSaveTracker owner,
+        final long mutation
+    ) {
         final Path file = fileFor(world);
         final long sequence = nextSaveSequence(world);
+        final CompletableFuture<Boolean> future = new CompletableFuture<>();
+        owner.recordSave(mutation, future);
+        try {
+            executors.io().execute(() -> {
+                final Boolean saved = writeSnapshot(world, file, snapshot, sequence, owner, mutation);
+                if (saved != null) {
+                    future.complete(saved);
+                    return;
+                }
+                // Superseded by a newer save sequence: chain to the latest save if still in flight.
+                final CompletableFuture<Boolean> latest = owner.lastSaveFuture();
+                if (latest != future) {
+                    latest.whenComplete((ok, err) -> {
+                        if (err != null) {
+                            future.completeExceptionally(err);
+                        } else {
+                            future.complete(Boolean.TRUE.equals(ok) || owner.isSavedAtLeast(mutation));
+                        }
+                    });
+                } else {
+                    future.complete(owner.isSavedAtLeast(mutation));
+                }
+            });
+        } catch (final RuntimeException e) {
+            logger.error("Failed to queue waypoint save for {}", world, e);
+            future.complete(false);
+        }
+        return future;
+    }
+
+    private void flushOutgoing(final WaypointStore store, final SessionSaveTracker outgoing) {
+        if (outgoing.isClean()) {
+            return;
+        }
+        if (!outgoing.hasUnsavedChanges()) {
+            SessionSaveTracker.awaitSave(
+                outgoing.lastSaveFuture(), logger, SAVE_FAILURE_LOG, store.world()
+            );
+            return;
+        }
+        final WaypointStore.State snapshot = store.state();
+        if (!snapshot.persistenceWritable()) {
+            return;
+        }
+        final long mutation = outgoing.mutationSeq();
+        final Path file = fileFor(store.world());
+        final long sequence = nextSaveSequence(store.world());
         // Write the small JSON snapshot directly instead of waiting behind the shared IO queue;
         // newer-wins sequencing makes superseded queued saves no-ops.
-        writeSnapshot(world, file, snapshot, sequence);
+        if (!Boolean.TRUE.equals(writeSnapshot(store.world(), file, snapshot, sequence, outgoing, mutation))
+            && !outgoing.isSavedAtLeast(mutation)) {
+            logger.error(SAVE_FAILURE_LOG, store.world());
+        }
     }
 
     private long nextSaveSequence(final WorldIdentity world) {
@@ -198,17 +302,24 @@ public final class WaypointService implements WaypointDataView {
         }
     }
 
-    private void writeSnapshot(
+    /** Returns {@code null} when superseded by a strictly newer save sequence for {@code world}. */
+    private Boolean writeSnapshot(
         final WorldIdentity world,
         final Path file,
         final WaypointStore.State snapshot,
-        final long sequence
+        final long sequence,
+        final SessionSaveTracker owner,
+        final long mutation
     ) {
         synchronized (saveLock) {
             if (latestSaveSequence.getOrDefault(world, Long.MIN_VALUE) > sequence) {
-                return;
+                return null;
             }
-            WaypointIo.save(file, snapshot, logger);
+            final boolean saved = WaypointIo.save(file, snapshot, logger);
+            if (saved && owner != null) {
+                owner.markSaved(mutation);
+            }
+            return saved;
         }
     }
 
@@ -222,10 +333,11 @@ public final class WaypointService implements WaypointDataView {
 
     private WaypointStore createStore(
         final WorldIdentity world,
-        final WaypointStore.State state
+        final WaypointStore.State state,
+        final SessionSaveTracker owner
     ) {
         final WaypointStore store = new WaypointStore(world, state);
-        store.addListener(waypoints -> saveSnapshot(world, store.state()));
+        store.addListener(waypoints -> saveSnapshot(world, store.state(), owner));
         for (final Consumer<List<Waypoint>> listener : changeListeners) {
             store.addListener(listener);
         }

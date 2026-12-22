@@ -9,6 +9,8 @@ import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.predict.StructureIndex;
 import cn.net.rms.confluxmap.core.survey.SurveyReminderSchedule;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -665,16 +667,129 @@ class ConfigIoTest {
     }
 
     @Test
-    void loadKeepsNewerSchemaFileIntact(@TempDir final Path tmp) throws IOException {
+    void newerSchemaFileWithAChangedFieldTypeLoadsDefaultsAndIsNeverQuarantined(
+        @TempDir final Path tmp
+    ) throws IOException {
+        // A later build turned a known field into an object; a typed parse of that looks corrupt.
         final Path file = tmp.resolve("config.json");
-        final int futureSchema = ConfluxConfig.SCHEMA_VERSION + 1;
-        final String futureJson = "{\"schemaVersion\": " + futureSchema + ", \"futureField\": true}";
+        final String futureJson = "{\"schemaVersion\":999,\"futureField\":true,\"minimapSize\":{}}";
         Files.writeString(file, futureJson, StandardCharsets.UTF_8);
 
         final ConfluxConfig loaded = new ConfigIo(file, LOGGER).load();
 
-        assertEquals(futureSchema, loaded.schemaVersion);
+        assertEquals(ConfluxConfig.DEFAULT_MINIMAP_SIZE, loaded.minimapSize);
         assertEquals(futureJson, Files.readString(file, StandardCharsets.UTF_8));
+        assertFalse(Files.exists(tmp.resolve("config.json.bad")));
+    }
+
+    @Test
+    void newerSchemaFileStaysByteForByteThroughEveryKindOfSave(@TempDir final Path tmp)
+        throws IOException
+    {
+        final Path file = tmp.resolve("config.json");
+        final ConfigIo io = new ConfigIo(file, LOGGER);
+        final String futureJson =
+            "{\"schemaVersion\":999,\"futureField\":true,\"minimapSize\":128}";
+        Files.writeString(file, futureJson, StandardCharsets.UTF_8);
+        final FileTime stamp = FileTime.fromMillis(1_000_000L);
+        Files.setLastModifiedTime(file, stamp);
+
+        final ConfluxConfig loaded = io.load();
+        assertEquals(ConfluxConfig.DEFAULT_MINIMAP_SIZE, loaded.minimapSize);
+
+        loaded.minimapSize = 96;
+        io.save(loaded);
+        io.save(loaded.copy());
+        io.save(new ConfluxConfig());
+
+        assertEquals(futureJson, Files.readString(file, StandardCharsets.UTF_8));
+        assertEquals(stamp, Files.getLastModifiedTime(file));
+        assertFalse(Files.exists(tmp.resolve("config.json.bad")));
+    }
+
+    @Test
+    void readOnlyLastsOnlyWhileTheNewerSchemaFileIsTheOneOnDisk(@TempDir final Path tmp)
+        throws IOException
+    {
+        final Path file = tmp.resolve("config.json");
+        final ConfigIo io = new ConfigIo(file, LOGGER);
+        Files.writeString(
+            file, "{\"schemaVersion\":999,\"futureField\":true}", StandardCharsets.UTF_8
+        );
+        io.load();
+
+        Files.writeString(
+            file, "{\"schemaVersion\":12,\"minimapSize\":64}", StandardCharsets.UTF_8
+        );
+        final ConfluxConfig reloaded = io.load();
+        assertEquals(64, reloaded.minimapSize);
+        reloaded.minimapSize = 96;
+        io.save(reloaded);
+        assertTrue(Files.readString(file, StandardCharsets.UTF_8).contains("\"minimapSize\": 96"));
+    }
+
+    @Test
+    void quotedFutureSchemaVersionIsReadOnlyToo(@TempDir final Path tmp) throws IOException {
+        // Gson reads a quoted number as an int, so the version gate must too.
+        final Path file = tmp.resolve("config.json");
+        final String futureJson = "{\"schemaVersion\":\"999\",\"minimapSize\":128}";
+        Files.writeString(file, futureJson, StandardCharsets.UTF_8);
+
+        final ConfigIo io = new ConfigIo(file, LOGGER);
+        final ConfluxConfig loaded = io.load();
+        io.save(loaded);
+
+        assertEquals(futureJson, Files.readString(file, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void olderSchemaUpgradesAndFillsMissingFields(@TempDir final Path tmp) throws IOException {
+        final Path file = tmp.resolve("config.json");
+        Files.writeString(
+            file,
+            "{\"schemaVersion\":3,\"minimapSize\":120}",
+            StandardCharsets.UTF_8
+        );
+
+        final ConfluxConfig loaded = new ConfigIo(file, LOGGER).load();
+
+        assertEquals(ConfluxConfig.SCHEMA_VERSION, loaded.schemaVersion);
+        assertEquals(120, loaded.minimapSize);
+        final JsonObject rewritten = JsonParser.parseString(
+            Files.readString(file, StandardCharsets.UTF_8)
+        ).getAsJsonObject();
+        assertEquals(ConfluxConfig.SCHEMA_VERSION, rewritten.get("schemaVersion").getAsInt());
+        assertEquals(120, rewritten.get("minimapSize").getAsInt());
+        assertTrue(rewritten.has("predictionBackend"));
+        assertTrue(rewritten.has("predictionStructureIconHideZoom"));
+        assertFalse(rewritten.has("predictionStructureMaxLod"));
+    }
+
+    @Test
+    void corruptFileQuarantineReplacesItWithWritableDefaults(@TempDir final Path tmp)
+        throws IOException
+    {
+        final Path file = tmp.resolve("config.json");
+        final ConfigIo io = new ConfigIo(file, LOGGER);
+        Files.writeString(
+            file,
+            "{\"schemaVersion\":" + (ConfluxConfig.SCHEMA_VERSION + 1) + ",\"minimapSize\":100}",
+            StandardCharsets.UTF_8
+        );
+        io.load();
+
+        Files.writeString(file, "{not valid json", StandardCharsets.UTF_8);
+        final ConfluxConfig recovered = io.load();
+
+        assertTrue(Files.exists(tmp.resolve("config.json.bad")));
+        assertTrue(
+            Files.readString(file, StandardCharsets.UTF_8)
+                .contains("\"schemaVersion\": " + ConfluxConfig.SCHEMA_VERSION),
+            "the previous load's read-only state must not block the recovery write"
+        );
+        recovered.minimapSize = 96;
+        io.save(recovered);
+        assertTrue(Files.readString(file, StandardCharsets.UTF_8).contains("\"minimapSize\": 96"));
     }
 
     @Test

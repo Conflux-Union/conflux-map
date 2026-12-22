@@ -338,8 +338,8 @@ class TileCompositionBenchmarkTest {
                 if (firstDrainNanos < 0L) {
                     firstDrainNanos = System.nanoTime();
                 }
-                uploaded.add(update.key());
-                service.onPredictedUploaded(update.key(), 0L);
+                uploaded.add(update.world2dKey());
+                service.onPredictedUploaded(update.world2dKey(), 0L);
             }
             if (uploaded.size() < expected.size()) {
                 Thread.sleep(5);

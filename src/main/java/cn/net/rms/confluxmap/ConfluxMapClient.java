@@ -10,6 +10,7 @@ import cn.net.rms.confluxmap.core.api.ConfluxMapApiImpl;
 import cn.net.rms.confluxmap.core.api.CustomMarkerService;
 import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.color.DaylightModel;
+import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.config.ConfigIo;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.export.MapExportService;
@@ -32,12 +33,17 @@ import cn.net.rms.confluxmap.core.portal.PortalService;
 import cn.net.rms.confluxmap.core.predict.PredictionState;
 import cn.net.rms.confluxmap.core.predict.PredictionDimensions;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
+import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.core.predict.CorrectionStore;
+import cn.net.rms.confluxmap.core.predict.CubiomesBiomeIds;
 import cn.net.rms.confluxmap.core.radar.RadarViewRange;
 import cn.net.rms.confluxmap.core.radar.ServerPlayerRadarState;
 import cn.net.rms.confluxmap.core.shared.SharedWaypoint;
+import cn.net.rms.confluxmap.core.store.ClientStoreRoots;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.NamespaceAdoption;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.task.CpuTopology;
 import cn.net.rms.confluxmap.core.task.CpuTopologyDetector;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
@@ -96,7 +102,10 @@ import cn.net.rms.confluxmap.mc.ui.world.WaypointHighlightState;
 import cn.net.rms.confluxmap.mc.ui.world.WaypointItemHudRenderer;
 import cn.net.rms.confluxmap.mc.world.DeathWatcher;
 import cn.net.rms.confluxmap.mc.world.ClientMultiworldService;
+import cn.net.rms.confluxmap.mc.world.ClientSessionCoordinator;
 import cn.net.rms.confluxmap.mc.world.LayerSelector;
+import cn.net.rms.confluxmap.mc.world.MapAppearanceController;
+import cn.net.rms.confluxmap.mc.world.MapTileStack;
 import cn.net.rms.confluxmap.mc.world.FullscreenMapBrowseService;
 import cn.net.rms.confluxmap.mc.world.McDaylightTracker;
 import cn.net.rms.confluxmap.mc.world.WorldSessionTracker;
@@ -112,7 +121,6 @@ import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.resource.ResourceType;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
@@ -130,10 +138,13 @@ public final class ConfluxMapClient implements ClientModInitializer {
     private GpuBenchmark.BenchmarkContext autoBenchmarkContext;
     private SessionGuard sessionGuard;
     private WorldSessionTracker sessionTracker;
+    private ClientSessionCoordinator sessionCoordinator;
     private ClientMultiworldService clientMultiworldService;
     private ServerAliasResolver serverAliasResolver;
     private GameBridge gameBridge;
     private MapWorldService mapWorlds;
+    private WorldMutationBus mutations;
+    private ViewportPinRegistry viewportPins;
     private TileService tileService;
     private RegionCacheService regionCache;
     private SpriteColorSampler spriteColorSampler;
@@ -174,6 +185,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
     private McDaylightTracker daylightTracker;
     private PredictionState predictionState;
     private PredictionTileService predictionTileService;
+    private MapAppearanceController appearance;
     private MapExportService mapExportService;
     private XaeroImportService xaeroImportService;
     private McaBackfillService mcaBackfillService;
@@ -290,7 +302,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         final ClientWorldProfileResolver clientWorldResolver = new ClientWorldProfileResolver(
             clientWorldProfiles, UUID::randomUUID, () -> clientWorldProfileIo.save(clientWorldProfiles)
         );
-        final StoreRoots stores = StoreRoots.under(confluxRoot, cacheRoot);
+        final ClientStoreRoots stores = ClientStoreRoots.under(confluxRoot, cacheRoot);
         final Path waypointRoot = stores.waypointRoot();
         final Path waypointLibraryRoot = stores.waypointLibraryRoot();
         final Path travelRoot = stores.travelRoot();
@@ -303,9 +315,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         final ServerAliasRegistry serverAliases = serverAliasIo.load();
         serverAliasResolver = new ServerAliasResolver(
             serverAliases,
-            storageId -> Files.isDirectory(cacheRoot.resolve(storageId))
-                || Files.isDirectory(waypointRoot.resolve(storageId))
-                || Files.isDirectory(annotationRoot.resolve(storageId)),
+            stores::hasExistingServerData,
             () -> serverAliasIo.save(serverAliases)
         );
         clientMultiworldService = new ClientMultiworldService(
@@ -333,14 +343,15 @@ public final class ConfluxMapClient implements ClientModInitializer {
                 mapScreenshotIndex.adoptNamespaceAsync(identity, legacyWorldId);
             return java.util.concurrent.CompletableFuture.allOf(cacheMove, mediaMove, screenshotMove);
         });
-        mapWorlds = new MapWorldService();
         daylightModel = new DaylightModel();
-        tileService = new TileService(mapWorlds, executors, config, daylightModel);
-        regionCache = new RegionCacheService(
-            cacheRoot,
-            mapWorlds, executors, tileService, ConfluxMapMod.LOGGER
+        final MapTileStack liveTileStack = MapTileStack.createLive(
+            cacheRoot, executors, config, daylightModel, ConfluxMapMod.LOGGER
         );
-        tileService.bindRegionCache(regionCache);
+        mapWorlds = liveTileStack.mapWorlds();
+        mutations = liveTileStack.mutations();
+        viewportPins = liveTileStack.viewportPins();
+        tileService = liveTileStack.tiles();
+        regionCache = liveTileStack.cache();
 
         predictionState = new PredictionState();
         spriteColorSampler = new SpriteColorSampler(client);
@@ -353,10 +364,76 @@ public final class ConfluxMapClient implements ClientModInitializer {
         );
         predictionTileService = new PredictionTileService(sessionGuard, predictionState, executors, tileService);
         predictionTileService.bindDaylightModel(daylightModel);
+        appearance = new MapAppearanceController(
+            config,
+            companionSession::predictionAllowed,
+            new MapAppearanceController.PredictionTiles() {
+                @Override
+                public void setViewMode(final PredictionViewMode mode) {
+                    predictionTileService.setViewMode(mode);
+                }
+
+                @Override
+                public void bumpMapColorStyle() {
+                    predictionTileService.bumpMapColorStyle();
+                }
+
+                @Override
+                public void setMapColorStyle(final MapColorStyle style) {
+                    predictionTileService.setMapColorStyle(style);
+                }
+
+                @Override
+                public void setVoidColumnColor(final ConfluxConfig.VoidColumnColor color) {
+                    predictionTileService.setVoidColumnColor(color);
+                }
+
+                @Override
+                public void setMapQuality(final ConfluxConfig.MapQuality quality) {
+                    predictionTileService.setMapQuality(quality);
+                }
+            },
+            new MapAppearanceController.TerrainPlanes() {
+                @Override
+                public void reloadMapColorStyle() {
+                    tileService.reloadMapColorStyle();
+                }
+
+                @Override
+                public void reloadVoidColumnColor() {
+                    tileService.reloadVoidColumnColor();
+                }
+
+                @Override
+                public void invalidateCompositions() {
+                    tileService.invalidateCompositions();
+                }
+
+                @Override
+                public void releaseTextures() {
+                    tileTextureManager.releaseAll();
+                }
+
+                @Override
+                public void recaptureCurrentView() {
+                    if (chunkCapture != null) {
+                        chunkCapture.recaptureCurrentView();
+                    }
+                }
+            },
+            GpuBackend::configure,
+            this::ensureAutoBenchmark,
+            () -> configIo.save(config),
+            () -> {
+                predictionPaletteBuilder.refreshCurrentWorld();
+                syncedMaterialResolver.refresh();
+            },
+            gameBridge::runOnRenderThread
+        );
         predictionTileService.setMapColorStyle(config.mapColorStyle);
         predictionTileService.setVoidColumnColor(config.voidColumnColor);
         predictionTileService.setMapQuality(config.mapQuality);
-        predictionTileService.setViewMode(config.predictionViewMode);
+        appearance.setPredictionViewMode(config.predictionViewMode, false);
         predictionTileService.setServerPolicyAllowsPrediction(companionSession::predictionAllowed);
         correctionStore = new CorrectionStore(
             cacheRoot.resolve("prediction")
@@ -395,11 +472,13 @@ public final class ConfluxMapClient implements ClientModInitializer {
         );
         ClientTickEvents.END_CLIENT_TICK.register(ignored -> mapExportService.tick());
         xaeroImportService = new XaeroImportService(
-            mapWorlds, regionCache, tileService, cacheRoot, new XaeroSnapshotBaker(client), ConfluxMapMod.LOGGER
+            mapWorlds, regionCache, mutations, cacheRoot, new XaeroSnapshotBaker(client), ConfluxMapMod.LOGGER
         );
         mcaBackfillService = new McaBackfillService(
-            mapWorlds, regionCache, tileService, executors, config,
-            new ClientMcaRegionScanner(client), new McaSnapshotBaker(client), ConfluxMapMod.LOGGER
+            mapWorlds, regionCache, mutations, executors, config,
+            new ClientMcaRegionScanner(client), new McaSnapshotBaker(client),
+            id -> CubiomesBiomeIds.nameForId(id).map(name -> "minecraft:" + name).orElse(null),
+            ConfluxMapMod.LOGGER
         );
         clientNetworking.bindMapSync(mapSyncClient);
         clientNetworking.bindChunkLoadStates(chunkLoadStateClient);
@@ -412,7 +491,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         groundTeleportService = new ClientGroundTeleportService(client, config, this::resolveUnknownLanding);
 
         predictionPaletteBuilder = new PredictionPaletteBuilder(client, predictionState, spriteColorSampler);
-        tileTextureManager = new TileTextureManager(config, tileService, predictionTileService, daylightModel);
+        tileTextureManager = new TileTextureManager(config, liveTileStack.uploadBus(), daylightModel);
         fullscreenMapBrowseService = new FullscreenMapBrowseService(
             cacheRoot,
             waypointRoot,
@@ -421,6 +500,12 @@ public final class ConfluxMapClient implements ClientModInitializer {
             config,
             daylightModel,
             predictionTileService
+        );
+        appearance.addMapColorStyleListener(
+            () -> fullscreenMapBrowseService.tiles().reloadMapColorStyle()
+        );
+        appearance.addVoidColumnColorListener(
+            () -> fullscreenMapBrowseService.tiles().reloadVoidColumnColor()
         );
         manualSeedService = new ManualSeedService(
             config,
@@ -434,7 +519,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         layerSelector = new LayerSelector(client, config, gameBridge);
 
         chunkCapture = new ChunkCaptureService(
-            client, gameBridge, config, mapWorlds, executors, tileService, predictionTileService,
+            client, gameBridge, config, mapWorlds, executors, mutations, predictionTileService,
             companionSession::serverViewDistance,
             regionCache, spriteColorSampler, biomeTintResolver, layerSelector
         );
@@ -515,40 +600,44 @@ public final class ConfluxMapClient implements ClientModInitializer {
             }
         );
 
-        // RegionCacheService owns the map-world rotation and final-flush boundary as one transition.
-        sessionTracker.addListener(regionCache::onSessionChanged);
-        sessionTracker.addListener(chunkCapture::onSessionChanged);
-        sessionTracker.addListener(tileService::onSessionChanged);
-        sessionTracker.addListener(mcaBackfillService::onSessionChanged);
-        sessionTracker.addListener(radarScanner::onSessionChanged);
-        sessionTracker.addListener(serverPlayerRadar::onSessionChanged);
-        sessionTracker.addListener(session -> gameBridge.runOnRenderThread(entityIconManager::onSessionChanged));
-        sessionTracker.addListener(playerTrailTracker::onSessionChanged);
-        sessionTracker.addListener(fullscreenMapViewState::onSessionChanged);
-        sessionTracker.addListener(waypointService::onSessionChanged);
-        sessionTracker.addListener(waypointLibraryService::onSessionChanged);
-        sessionTracker.addListener(navigation::onSessionChanged);
-        sessionTracker.addListener(portalService::onSessionChanged);
-        sessionTracker.addListener(portalScanService::onSessionChanged);
-        sessionTracker.addListener(session -> crossWorldWaypoints.update(
-            session.active() ? session.world() : null,
-            clientMultiworldService.currentSeedHash()
-        ));
-        sessionTracker.addListener(waypointHighlightState::onSessionChanged);
-        sessionTracker.addListener(measureState::onSessionChanged);
-        sessionTracker.addListener(annotationService::onSessionChanged);
-        sessionTracker.addListener(correctionStore::onSessionChanged);
-        sessionTracker.addListener(session -> mapSyncClient.reset());
-        sessionTracker.addListener(datapackBiomeNames::onSessionChanged);
-        sessionTracker.addListener(session -> chunkLoadStateClient.deactivate());
-        sessionTracker.addListener(session -> chunkTimingClient.onSessionChanged());
-        sessionTracker.addListener(predictionBootstrap::onSessionChanged);
-        sessionTracker.addListener(predictionPaletteBuilder::onSessionChanged);
-        sessionTracker.addListener(predictionTileService::onSessionChanged);
-        sessionTracker.addListener(structureMarkerService::onSessionChanged);
-        sessionTracker.addListener(session -> groundTeleportService.reset());
-        sessionTracker.addListener(session -> gameBridge.runOnRenderThread(fullscreenMapBrowseService::clear));
-        sessionTracker.addListener(session -> gameBridge.runOnRenderThread(tileTextureManager::releaseAll));
+        // One coordinator owns the whole session transition in four explicit phases:
+        // persist/rotate stores, reset in-memory state, release render resources once, notify API.
+        sessionCoordinator = new ClientSessionCoordinator(gameBridge::runOnRenderThread);
+        sessionCoordinator
+            .addPersistStep(regionCache::onSessionChanged)
+            .addPersistStep(waypointService::onSessionChanged)
+            .addPersistStep(waypointLibraryService::onSessionChanged)
+            .addPersistStep(portalService::onSessionChanged)
+            .addPersistStep(annotationService::onSessionChanged)
+            .addResetStep(chunkCapture::onSessionChanged)
+            .addResetStep(tileService::onSessionChanged)
+            .addResetStep(mcaBackfillService::onSessionChanged)
+            .addResetStep(radarScanner::onSessionChanged)
+            .addResetStep(serverPlayerRadar::onSessionChanged)
+            .addResetStep(playerTrailTracker::onSessionChanged)
+            .addResetStep(fullscreenMapViewState::onSessionChanged)
+            .addResetStep(navigation::onSessionChanged)
+            .addResetStep(portalScanService::onSessionChanged)
+            .addResetStep(session -> crossWorldWaypoints.update(
+                session.active() ? session.world() : null,
+                clientMultiworldService.currentSeedHash()
+            ))
+            .addResetStep(waypointHighlightState::onSessionChanged)
+            .addResetStep(measureState::onSessionChanged)
+            .addResetStep(correctionStore::onSessionChanged)
+            .addResetStep(session -> mapSyncClient.reset())
+            .addResetStep(datapackBiomeNames::onSessionChanged)
+            .addResetStep(session -> chunkLoadStateClient.deactivate())
+            .addResetStep(session -> chunkTimingClient.onSessionChanged())
+            .addResetStep(predictionBootstrap::onSessionChanged)
+            .addResetStep(predictionPaletteBuilder::onSessionChanged)
+            .addResetStep(predictionTileService::onSessionChanged)
+            .addResetStep(structureMarkerService::onSessionChanged)
+            .addResetStep(session -> groundTeleportService.reset())
+            .addRenderCleanup(entityIconManager::onSessionChanged)
+            .addRenderCleanup(fullscreenMapBrowseService::clear)
+            .addRenderCleanup(tileTextureManager::releaseAll);
+        sessionTracker.addListener(sessionCoordinator::onSessionChanged);
         clientMultiworldService.register();
         sessionTracker.register();
         ClientTickEvents.END_CLIENT_TICK.register(navigation::tick);
@@ -566,11 +655,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         daylightTracker.register();
         groundTeleportService.register();
         ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(
-            new ColorReloadListener(client, spriteColorSampler, () -> {
-                predictionPaletteBuilder.refreshCurrentWorld();
-                syncedMaterialResolver.refresh();
-                reloadPredictionTiles();
-            })
+            new ColorReloadListener(client, spriteColorSampler, appearance::onClientResourcesReloaded)
         );
         ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(
             new EntityIconReloadListener(entityIconManager)
@@ -620,9 +705,9 @@ public final class ConfluxMapClient implements ClientModInitializer {
             sharedWaypoints::availability
         );
         api.install();
-        // Last in the listener chain: plugins observe a session only after the mod's own
-        // listeners (notably the region-cache rotation) have applied it.
-        sessionTracker.addListener(api::onSessionChanged);
+        // Fourth coordinator phase: plugins observe a session only after every internal module
+        // (persist/rotate, state reset, render release) has applied it.
+        sessionCoordinator.bindExternalApi(api::onSessionChanged);
         waypointService.addChangeListener(api::onWaypointsChanged);
         sharedWaypoints.addListener(new SharedWaypointClient.Listener() {
             @Override
@@ -755,42 +840,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
     }
 
     static List<NamespaceAdoption.Store> adoptableStores(final Path confluxRoot, final Path cacheRoot) {
-        return StoreRoots.under(confluxRoot, cacheRoot).adoptableStores();
-    }
-
-    private record StoreRoots(
-        Path confluxRoot,
-        Path cacheRoot,
-        Path waypointRoot,
-        Path waypointLibraryRoot,
-        Path travelRoot,
-        Path portalRoot,
-        Path annotationRoot
-    ) {
-        static StoreRoots under(final Path confluxRoot, final Path cacheRoot) {
-            return new StoreRoots(
-                confluxRoot,
-                cacheRoot,
-                confluxRoot.resolve("waypoints"),
-                confluxRoot.resolve("waypoint-library"),
-                confluxRoot.resolve("travel"),
-                confluxRoot.resolve("portals"),
-                confluxRoot.resolve("annotations")
-            );
-        }
-
-        List<NamespaceAdoption.Store> adoptableStores() {
-            return List.of(
-                new NamespaceAdoption.Store(cacheRoot, ""),
-                new NamespaceAdoption.Store(confluxRoot.resolve("snapshots"), ""),
-                new NamespaceAdoption.Store(cacheRoot.resolve("prediction"), ""),
-                new NamespaceAdoption.Store(waypointRoot, ".json"),
-                new NamespaceAdoption.Store(waypointLibraryRoot, ".json"),
-                new NamespaceAdoption.Store(travelRoot, ".json"),
-                new NamespaceAdoption.Store(portalRoot, ".json"),
-                new NamespaceAdoption.Store(annotationRoot, ".json")
-            );
-        }
+        return ClientStoreRoots.under(confluxRoot, cacheRoot).adoptableStores();
     }
 
     public FullscreenMapBrowseService fullscreenMapBrowseService() {
@@ -801,13 +851,17 @@ public final class ConfluxMapClient implements ClientModInitializer {
         return uiResourceTheme;
     }
 
+    /** Single controller for every appearance and prediction setting shared by all entry points. */
+    public MapAppearanceController appearance() {
+        return appearance;
+    }
+
     /**
      * Forces a prediction-plane re-shade through the style epoch; no cache is cleared and
      * captured map textures remain resident.
      */
     public void reloadPredictionTiles() {
-        predictionTileService.bumpMapColorStyle();
-        ConfluxMapMod.LOGGER.info("Prediction tiles re-shaded");
+        appearance.reloadPredictionTiles();
     }
 
     /**
@@ -816,9 +870,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
      * tile's recomposed replacement uploads.
      */
     public void onMapColorStyleChanged() {
-        predictionTileService.setMapColorStyle(config.mapColorStyle);
-        tileService.reloadMapColorStyle();
-        ConfluxMapMod.LOGGER.info("Map color style changed to {}", config.mapColorStyle);
+        appearance.setMapColorStyle(config.mapColorStyle, false);
     }
 
     /**
@@ -827,20 +879,12 @@ public final class ConfluxMapClient implements ClientModInitializer {
      * tile's recomposed replacement uploads.
      */
     public void onVoidColumnColorChanged() {
-        predictionTileService.setVoidColumnColor(config.voidColumnColor);
-        tileService.reloadVoidColumnColor();
-        ConfluxMapMod.LOGGER.info("Void column color changed to {}", config.voidColumnColor);
+        appearance.setVoidColumnColor(config.voidColumnColor, false);
     }
 
     /** Invalidates terrain planes after the Nether ceiling bedrock thickness toggle changes. */
     public void onNetherCeilingBedrockThicknessChanged() {
-        // Predicted bedrock is flat regardless of this toggle, so only captured planes reload.
-        tileService.invalidateCompositions();
-        gameBridge.runOnRenderThread(tileTextureManager::releaseAll);
-        if (chunkCapture != null) {
-            chunkCapture.recaptureCurrentView();
-        }
-        ConfluxMapMod.LOGGER.info("Nether ceiling bedrock thickness shading toggled to {}", config.showNetherCeilingBedrockThickness);
+        appearance.setNetherCeilingBedrockThickness(config.showNetherCeilingBedrockThickness, false);
     }
 
     /** Re-resolves the active session's seed source after a local seed setting changes. */

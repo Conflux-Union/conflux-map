@@ -13,6 +13,8 @@ import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.TileService;
@@ -36,8 +38,10 @@ class ChunkCaptureBatchTest {
             final TileService tiles = new TileService(
                 worlds, executors, new ConfluxConfig(), new DaylightModel()
             );
+            final WorldMutationBus mutations = new WorldMutationBus();
+            mutations.subscribe(tiles);
             final ChunkCaptureService captures = new ChunkCaptureService(
-                null, null, new ConfluxConfig(), worlds, executors, tiles, null,
+                null, null, new ConfluxConfig(), worlds, executors, mutations, null,
                 () -> 0, null, null, null, null
             );
             final TileKey parent = new TileKey(
@@ -93,14 +97,18 @@ class ChunkCaptureBatchTest {
         try {
             final WorldIdentity world = new WorldIdentity("local", "capture-backfill-race");
             final MapWorldService worlds = new MapWorldService();
+            final ViewportPinRegistry viewportPins = new ViewportPinRegistry();
+            final WorldMutationBus mutations = new WorldMutationBus();
             final TileService tiles = new TileService(
-                worlds, executors, new ConfluxConfig(), new DaylightModel()
+                worlds, executors, new ConfluxConfig(), new DaylightModel(), viewportPins
             );
+            mutations.subscribe(tiles);
             final RegionCacheService regionCache = new RegionCacheService(
-                tempDir, worlds, executors, tiles, LogManager.getLogger("capture-backfill-test")
+                tempDir, worlds, executors, mutations, viewportPins,
+                LogManager.getLogger("capture-backfill-test")
             );
             final ChunkCaptureService captures = new ChunkCaptureService(
-                null, null, new ConfluxConfig(), worlds, executors, tiles, null,
+                null, null, new ConfluxConfig(), worlds, executors, mutations, null,
                 () -> 0, regionCache, null, null, null
             );
 

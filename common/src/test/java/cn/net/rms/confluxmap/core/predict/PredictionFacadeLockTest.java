@@ -49,7 +49,7 @@ class PredictionFacadeLockTest {
      * Tile source that turns the scheduler's {@code cheapFor} probe into a lock observation.
      * Compositions block on a latch so the test controls exactly when the node settles idle.
      */
-    private static final class ObservingSource implements TileSource {
+    private static final class ObservingSource implements TileSource<TileKey> {
         private final PredictionTileService facade;
         private final CountDownLatch composeStarted = new CountDownLatch(1);
         private final CountDownLatch releaseCompose = new CountDownLatch(1);
@@ -65,12 +65,12 @@ class PredictionFacadeLockTest {
         }
 
         @Override
-        public boolean isCurrent(final TileNode node) {
+        public boolean isCurrent(final TileNode<TileKey> node) {
             return false;
         }
 
         @Override
-        public TileUpdate compose(final TileNode node) {
+        public TileUpdate compose(final TileNode<TileKey> node) {
             composeStarted.countDown();
             try {
                 releaseCompose.await(2, TimeUnit.SECONDS);
@@ -82,21 +82,21 @@ class PredictionFacadeLockTest {
         }
 
         @Override
-        public boolean cheapFor(final TileNode node) {
+        public boolean cheapFor(final TileNode<TileKey> node) {
             cheapProbeHeldFacade.add(Thread.holdsLock(facade));
             return false;
         }
 
         @Override
-        public AdmissionPolicy admission() {
-            return new AdmissionPolicy() {
+        public AdmissionPolicy<TileKey> admission() {
+            return new AdmissionPolicy<TileKey>() {
                 @Override
-                public int tier(final TileNode node) {
+                public int tier(final TileNode<TileKey> node) {
                     return 0;
                 }
 
                 @Override
-                public int compare(final TileNode a, final TileNode b) {
+                public int compare(final TileNode<TileKey> a, final TileNode<TileKey> b) {
                     return 0;
                 }
             };

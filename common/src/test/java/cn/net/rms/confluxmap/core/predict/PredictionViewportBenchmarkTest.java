@@ -166,8 +166,8 @@ class PredictionViewportBenchmarkTest {
             final List<TileUpdate> updates = uploads.drainUploads(UPLOADS_PER_FRAME);
             final long elapsed = System.nanoTime() - start;
             for (final TileUpdate update : updates) {
-                assertTrue(keys.contains(update.key()), "only the fixed viewport is requested");
-                hashes.put(update.key(), Arrays.hashCode(update.argbPixels()));
+                assertTrue(keys.contains(update.world2dKey()), "only the fixed viewport is requested");
+                hashes.put(update.world2dKey(), Arrays.hashCode(update.argbPixels()));
             }
             if (first == 0L && !hashes.isEmpty()) {
                 first = elapsed;

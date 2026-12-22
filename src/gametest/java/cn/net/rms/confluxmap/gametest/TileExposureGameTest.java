@@ -158,7 +158,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$             if (releaseHoldAfterFrames > 0 && sample.frames >= releaseHoldAfterFrames) {
 //$$                 textures.holdUploadsForTest(false);
 //$$             }
-//$$             final FramePlanner.FramePlan plan = screen.lastPlanForTest();
+//$$             final FramePlanner.FramePlan<TileKey> plan = screen.lastPlanForTest();
 //$$             if (plan == null || !planIsForLod(plan, lod)) {
 //$$                 return false;
 //$$             }
@@ -176,7 +176,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$
 //$$     /** Samples one frame: every viewport slot, the predicted plane and its real twin alike. */
 //$$     private static void sampleFrame(
-//$$         final FramePlanner.FramePlan plan,
+//$$         final FramePlanner.FramePlan<TileKey> plan,
 //$$         final PredictionTileService prediction,
 //$$         final TileTextureManager textures,
 //$$         final Sample sample
@@ -198,7 +198,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$      * empty composed to zero alpha: nothing is left for an op to draw, so it counts as exact.
 //$$      */
 //$$     private static void countSlot(
-//$$         final FramePlanner.FramePlan plan,
+//$$         final FramePlanner.FramePlan<TileKey> plan,
 //$$         final TileKey slot,
 //$$         final Set<TileKey> resident,
 //$$         final Set<TileKey> empty,
@@ -264,11 +264,11 @@ package cn.net.rms.confluxmap.gametest;
 //$$     }
 //$$
 //$$     /** True when some op draws {@code slot}'s own texture across the slot's whole rectangle. */
-//$$     private static boolean hasExactOp(final FramePlanner.FramePlan plan, final TileKey slot) {
+//$$     private static boolean hasExactOp(final FramePlanner.FramePlan<TileKey> plan, final TileKey slot) {
 //$$         final long x = slotRectX(slot);
 //$$         final long z = slotRectZ(slot);
 //$$         final int size = TileMath.blocksPerTile(slot.lod());
-//$$         for (final FramePlanner.DrawOp op : ops(plan)) {
+//$$         for (final FramePlanner.DrawOp<TileKey> op : ops(plan)) {
 //$$             if (op.source().equals(slot) && covers(op, x, z, size)) {
 //$$                 return true;
 //$$             }
@@ -278,9 +278,9 @@ package cn.net.rms.confluxmap.gametest;
 //$$
 //$$     /** True when some op's rectangle fully covers the cell rectangle at {@code (cellX, cellZ)}. */
 //$$     private static boolean cellCovered(
-//$$         final FramePlanner.FramePlan plan, final long cellX, final long cellZ, final int cell
+//$$         final FramePlanner.FramePlan<TileKey> plan, final long cellX, final long cellZ, final int cell
 //$$     ) {
-//$$         for (final FramePlanner.DrawOp op : ops(plan)) {
+//$$         for (final FramePlanner.DrawOp<TileKey> op : ops(plan)) {
 //$$             if (covers(op, cellX, cellZ, cell)) {
 //$$                 return true;
 //$$             }
@@ -289,7 +289,7 @@ package cn.net.rms.confluxmap.gametest;
 //$$     }
 //$$
 //$$     private static boolean covers(
-//$$         final FramePlanner.DrawOp op, final long x, final long z, final int size
+//$$         final FramePlanner.DrawOp<TileKey> op, final long x, final long z, final int size
 //$$     ) {
 //$$         return op.blockX() <= x && op.blockZ() <= z
 //$$             && op.blockX() + op.sizeBlocks() >= x + size
@@ -297,8 +297,8 @@ package cn.net.rms.confluxmap.gametest;
 //$$     }
 //$$
 //$$     /** True when the plan was drawn for a viewport of {@code lod}: some op or request carries it. */
-//$$     private static boolean planIsForLod(final FramePlanner.FramePlan plan, final int lod) {
-//$$         for (final FramePlanner.DrawOp op : ops(plan)) {
+//$$     private static boolean planIsForLod(final FramePlanner.FramePlan<TileKey> plan, final int lod) {
+//$$         for (final FramePlanner.DrawOp<TileKey> op : ops(plan)) {
 //$$             if (op.source().lod() == lod) {
 //$$                 return true;
 //$$             }
@@ -311,8 +311,8 @@ package cn.net.rms.confluxmap.gametest;
 //$$         return false;
 //$$     }
 //$$
-//$$     private static List<FramePlanner.DrawOp> ops(final FramePlanner.FramePlan plan) {
-//$$         final List<FramePlanner.DrawOp> all = new ArrayList<>(
+//$$     private static List<FramePlanner.DrawOp<TileKey>> ops(final FramePlanner.FramePlan<TileKey> plan) {
+//$$         final List<FramePlanner.DrawOp<TileKey>> all = new ArrayList<>(
 //$$             plan.below().size() + plan.real().size() + plan.above().size()
 //$$         );
 //$$         all.addAll(plan.below());

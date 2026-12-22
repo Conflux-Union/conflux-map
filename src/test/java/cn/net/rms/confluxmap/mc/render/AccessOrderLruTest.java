@@ -27,7 +27,7 @@ class AccessOrderLruTest {
         return new TileKey(WorldIdentity.NONE, DimensionId.OVERWORLD, id, 0, 0, 0);
     }
 
-    private static List<TileKey> order(final AccessOrderLru<String> lru) {
+    private static List<TileKey> order(final AccessOrderLru<TileKey, String> lru) {
         final List<TileKey> keys = new ArrayList<>();
         final var it = lru.iterator();
         while (it.hasNext()) {
@@ -38,7 +38,7 @@ class AccessOrderLruTest {
 
     @Test
     void getAgesTheEntryToTheFreshEnd() {
-        final AccessOrderLru<String> lru = new AccessOrderLru<>();
+        final AccessOrderLru<TileKey, String> lru = new AccessOrderLru<>();
         final TileKey a = key("a");
         final TileKey b = key("b");
         lru.put(a, "a");
@@ -52,7 +52,7 @@ class AccessOrderLruTest {
 
     @Test
     void putOverAnExistingKeyKeepsOneEntry() {
-        final AccessOrderLru<String> lru = new AccessOrderLru<>();
+        final AccessOrderLru<TileKey, String> lru = new AccessOrderLru<>();
         final TileKey a = key("a");
         lru.put(a, "old");
         lru.put(a, "new");
@@ -62,7 +62,7 @@ class AccessOrderLruTest {
 
     @Test
     void peekResolvesTheEntryWithoutMovingIt() {
-        final AccessOrderLru<String> lru = new AccessOrderLru<>();
+        final AccessOrderLru<TileKey, String> lru = new AccessOrderLru<>();
         final TileKey a = key("a");
         final TileKey b = key("b");
         lru.put(a, "a");
@@ -77,7 +77,7 @@ class AccessOrderLruTest {
 
     @Test
     void containsKeyDoesNotMoveTheEntry() {
-        final AccessOrderLru<String> lru = new AccessOrderLru<>();
+        final AccessOrderLru<TileKey, String> lru = new AccessOrderLru<>();
         final TileKey a = key("a");
         final TileKey b = key("b");
         lru.put(a, "a");
@@ -91,7 +91,7 @@ class AccessOrderLruTest {
 
     @Test
     void iteratorRemoveDropsTheEntryFromBothViews() {
-        final AccessOrderLru<String> lru = new AccessOrderLru<>();
+        final AccessOrderLru<TileKey, String> lru = new AccessOrderLru<>();
         final TileKey a = key("a");
         final TileKey b = key("b");
         lru.put(a, "a");
@@ -111,7 +111,7 @@ class AccessOrderLruTest {
 
     @Test
     void clearDropsBothViews() {
-        final AccessOrderLru<String> lru = new AccessOrderLru<>();
+        final AccessOrderLru<TileKey, String> lru = new AccessOrderLru<>();
         final TileKey a = key("a");
         lru.put(a, "a");
 

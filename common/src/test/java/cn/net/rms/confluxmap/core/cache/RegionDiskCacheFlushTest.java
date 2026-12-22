@@ -17,6 +17,8 @@ import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.pyramid.ViewportRegionPrefetch;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
+import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -55,11 +57,15 @@ class RegionDiskCacheFlushTest {
     private MapWorldService mapWorlds;
     private SessionGuard.Session session;
     private final List<Runnable> ioTasks = new ArrayList<>();
+    private WorldMutationBus mutations;
+    private ViewportPinRegistry viewportPins;
 
     @BeforeEach
     void setUp() {
         executors = new MapExecutors();
         mapWorlds = new MapWorldService();
+        mutations = new WorldMutationBus();
+        viewportPins = new ViewportPinRegistry();
         session = new SessionGuard.Session(
             TOKEN, new WorldIdentity("local", "flush-test"), DimensionId.OVERWORLD
         );
@@ -71,13 +77,19 @@ class RegionDiskCacheFlushTest {
         executors.shutdown(1_000L);
     }
 
+    private TileService newTiles(final MapWorldService worlds) {
+        final TileService service = new TileService(
+            worlds, executors, new ConfluxConfig(), new DaylightModel(), viewportPins
+        );
+        mutations.subscribe(service);
+        return service;
+    }
+
     @Test
     void flushRegionIfDirtyRunsOnTheIoExecutorNotTheCallerThread() throws Exception {
-        final TileService tiles = new TileService(
-            mapWorlds, executors, new ConfluxConfig(), new DaylightModel()
-        );
+        final TileService tiles = newTiles(mapWorlds);
         final RegionDiskCache disk = new RegionDiskCache(
-            tempDir, session, mapWorlds, ioTasks::add, tiles, LogManager.getLogger("flush-test")
+            tempDir, session, mapWorlds, ioTasks::add, mutations, viewportPins, LogManager.getLogger("flush-test")
         );
         putChunk(0, 0);
 
@@ -95,8 +107,8 @@ class RegionDiskCacheFlushTest {
     void snapshotIncludesDirtyTerrainAndOtherDimensionsAndIsIndependentOfLiveData() throws Exception {
         final Path root = tempDir.resolve("cache");
         final var logger = LogManager.getLogger("snapshot-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
         putChunk(0, 0);
         final Path other = Path.of(DimensionId.END.fileName(), MapLayer.END_SURFACE.cacheId(), "r.1.2.cfr");
@@ -116,8 +128,8 @@ class RegionDiskCacheFlushTest {
         assertTrue(cache.snapshots(new WorldIdentity("local", "another")).join().isEmpty());
 
         final var archive = new MapWorldService();
-        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
-        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        final var archivedTiles = newTiles(archive);
+        final var browser = new RegionCacheService(root, archive, executors, mutations, viewportPins, logger, true);
         browser.browseSnapshot(session, first);
         browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
         assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
@@ -169,8 +181,8 @@ class RegionDiskCacheFlushTest {
     void flushForSnapshotMergesDirtyRegionWithoutLoadingOrRewritingUntouchedRegions() throws Exception {
         final Path root = tempDir.resolve("cache-merge");
         final var logger = LogManager.getLogger("snapshot-merge-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
 
         // Seed two regions on disk: r.0.0 (chunk 0,0) and untouched r.5.5 (chunk 80,80).
@@ -202,8 +214,8 @@ class RegionDiskCacheFlushTest {
         );
 
         final var archive = new MapWorldService();
-        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
-        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        final var archivedTiles = newTiles(archive);
+        final var browser = new RegionCacheService(root, archive, executors, mutations, viewportPins, logger, true);
         browser.browseSnapshot(nextSession, saved.get(1));
         browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
         assertTrue(archive.current().store(MapLayer.SURFACE).hasRealChunk(0, 0));
@@ -214,8 +226,8 @@ class RegionDiskCacheFlushTest {
     void snapshotFlushPreservesNewerLiveChunkOverOlderDiskChunk() throws Exception {
         final Path root = tempDir.resolve("cache-live-wins");
         final var logger = LogManager.getLogger("snapshot-live-wins-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
 
         // Previous session persisted (0,0) and (2,0) at y=64.
@@ -241,8 +253,8 @@ class RegionDiskCacheFlushTest {
 
         // Saved snapshot must contain y=95 for (0,0) AND preserve untouched disk chunk (2,0) at y=64.
         final var archive = new MapWorldService();
-        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
-        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        final var archivedTiles = newTiles(archive);
+        final var browser = new RegionCacheService(root, archive, executors, mutations, viewportPins, logger, true);
         browser.browseSnapshot(nextSession, saved.get(1));
         browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
         assertEquals((short) 95, archive.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0));
@@ -253,8 +265,8 @@ class RegionDiskCacheFlushTest {
     void snapshotFlushPersistsDirtyRegionEvenIfSessionRotatesWhileIoBlocked() throws Exception {
         final Path root = tempDir.resolve("cache-rotate-race");
         final var logger = LogManager.getLogger("snapshot-rotate-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
         putChunk(0, 0, session.token(), (short) 80);
 
@@ -288,8 +300,8 @@ class RegionDiskCacheFlushTest {
     void sessionEndFlushPreservesDiskChunkEvenIfQueuedLoadWasSkippedBySessionRotation() throws Exception {
         final Path root = tempDir.resolve("cache-skipped-load");
         final var logger = LogManager.getLogger("skipped-load-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
 
         // First session persists chunk (0,0) at y=64.
@@ -319,8 +331,8 @@ class RegionDiskCacheFlushTest {
         executors.io().submit(() -> {}).get();
 
         final var verifyWorlds = new MapWorldService();
-        final var verifyTiles = new TileService(verifyWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var verifyCache = new RegionCacheService(root, verifyWorlds, executors, verifyTiles, logger, true);
+        final var verifyTiles = newTiles(verifyWorlds);
+        final var verifyCache = new RegionCacheService(root, verifyWorlds, executors, mutations, viewportPins, logger, true);
         verifyCache.onSessionChanged(new SessionGuard.Session(TOKEN + 3, session.world(), DimensionId.OVERWORLD));
         verifyCache.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
         assertEquals((short) 64, verifyWorlds.current().store(MapLayer.SURFACE).region(0, 0).surfaceYAt(0, 0));
@@ -331,8 +343,8 @@ class RegionDiskCacheFlushTest {
     void flushMergeDoesNotLetLowerPriorityImportedChunkOverwriteDiskRealLiveChunk() throws Exception {
         final Path root = tempDir.resolve("cache-priority-merge");
         final var logger = LogManager.getLogger("priority-merge-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
 
         // Persist REAL_LIVE chunk (0,0) at y=100.
@@ -346,8 +358,8 @@ class RegionDiskCacheFlushTest {
         assertEquals(1, saved.size());
 
         final var archive = new MapWorldService();
-        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
-        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        final var archivedTiles = newTiles(archive);
+        final var browser = new RegionCacheService(root, archive, executors, mutations, viewportPins, logger, true);
         browser.browseSnapshot(new SessionGuard.Session(TOKEN + 2, session.world(), session.dimension()), saved.get(0));
         browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
         assertEquals(
@@ -359,7 +371,7 @@ class RegionDiskCacheFlushTest {
 
     @Test
     void sameWorldSessionChangeClearsQueuedTileUploadsSoPendingWorkReturnsFalse() throws Exception {
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var tiles = newTiles(mapWorlds);
         tiles.onSessionChanged(session);
         putChunk(0, 0, session.token(), (short) 70);
         tiles.markRegionsStored(
@@ -387,8 +399,8 @@ class RegionDiskCacheFlushTest {
     void snapshotSaveFailsAndPreservesRegionFileWhenExistingDiskFileCannotBeDecoded() throws Exception {
         final Path root = tempDir.resolve("cache-corrupt");
         final var logger = LogManager.getLogger("snapshot-corrupt-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
         putChunk(0, 0, session.token(), (short) 64);
         final long first = cache.saveSnapshot(session.world()).join().get(0);
@@ -413,8 +425,8 @@ class RegionDiskCacheFlushTest {
     void snapshotSaveRetriesDirtyRegionAfterDiskReadRecoversAndPreservesOldAndNewChunks() throws Exception {
         final Path root = tempDir.resolve("cache-corrupt-retry");
         final var logger = LogManager.getLogger("snapshot-corrupt-retry-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
         putChunk(0, 0, session.token(), (short) 64);
         final long first = cache.saveSnapshot(session.world()).join().get(0);
@@ -435,8 +447,8 @@ class RegionDiskCacheFlushTest {
         assertTrue(saved.contains(first));
 
         final var archive = new MapWorldService();
-        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
-        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        final var archivedTiles = newTiles(archive);
+        final var browser = new RegionCacheService(root, archive, executors, mutations, viewportPins, logger, true);
         browser.browseSnapshot(
             new SessionGuard.Session(TOKEN + 2, session.world(), session.dimension()), saved.get(1)
         );
@@ -450,11 +462,11 @@ class RegionDiskCacheFlushTest {
     @Test
     void snapshotFlushRefusesToOverwriteExistingRegionWhenReadThrowsIoException() throws Exception {
         final var logger = LogManager.getLogger("io-failure-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var tiles = newTiles(mapWorlds);
         final Path worldDir = tempDir.resolve("cache-io");
         final AtomicBoolean failRead = new AtomicBoolean();
         final RegionDiskCache disk = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, false, false,
+            session, worldDir, mapWorlds, executors.io(), mutations, viewportPins, logger, false, false,
             file -> {
                 if (failRead.get()) {
                     throw new IOException("simulated region read failure: " + file);
@@ -560,7 +572,7 @@ class RegionDiskCacheFlushTest {
     @Test
     void prefetchRetriesFailedRegionAfterSweepWithOneExtraRead() throws Exception {
         final var logger = LogManager.getLogger("prefetch-retry-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var tiles = newTiles(mapWorlds);
         final Path worldDir = tempDir.resolve("prefetch-retry");
         final Path region = worldDir.resolve(DimensionId.OVERWORLD.fileName())
             .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.0.cfr");
@@ -585,7 +597,7 @@ class RegionDiskCacheFlushTest {
         final AtomicBoolean failRead = new AtomicBoolean(true);
         final AtomicInteger reads = new AtomicInteger();
         final RegionDiskCache cache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false,
+            session, worldDir, mapWorlds, executors.io(), mutations, viewportPins, logger, true, false,
             file -> {
                 reads.incrementAndGet();
                 if (failRead.get()) {
@@ -616,7 +628,7 @@ class RegionDiskCacheFlushTest {
     @Test
     void ordinaryLoadFailureIsRetriedAfterSweepAndRecoversInTheSameCache() throws Exception {
         final var logger = LogManager.getLogger("load-region-retry-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var tiles = newTiles(mapWorlds);
         final Path worldDir = tempDir.resolve("load-region-retry");
         final Path region = worldDir.resolve(DimensionId.OVERWORLD.fileName())
             .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.0.cfr");
@@ -640,7 +652,7 @@ class RegionDiskCacheFlushTest {
         }
         final AtomicBoolean failRead = new AtomicBoolean(true);
         final RegionDiskCache cache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false,
+            session, worldDir, mapWorlds, executors.io(), mutations, viewportPins, logger, true, false,
             file -> {
                 if (failRead.get()) {
                     throw new IOException("simulated first load failure");
@@ -662,7 +674,7 @@ class RegionDiskCacheFlushTest {
     @Test
     void loadRegionDoesNotQuarantineOnOrdinaryIoFailureButQuarantinesCorruptFile() throws Exception {
         final var logger = LogManager.getLogger("load-region-io-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
+        final var tiles = newTiles(mapWorlds);
         final Path worldDir = tempDir.resolve("load-region-io");
         final Path region = worldDir.resolve(DimensionId.OVERWORLD.fileName())
             .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.0.cfr");
@@ -671,7 +683,7 @@ class RegionDiskCacheFlushTest {
         Files.write(region, bytes);
         final AtomicBoolean failRead = new AtomicBoolean(true);
         final RegionDiskCache ioFailCache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false,
+            session, worldDir, mapWorlds, executors.io(), mutations, viewportPins, logger, true, false,
             file -> {
                 if (failRead.get()) {
                     throw new IOException("simulated load IO failure");
@@ -690,7 +702,7 @@ class RegionDiskCacheFlushTest {
             .resolve(MapLayer.SURFACE.cacheId()).resolve("r.0.1.cfr");
         Files.write(corrupt, bytes);
         final RegionDiskCache corruptCache = new RegionDiskCache(
-            session, worldDir, mapWorlds, executors.io(), tiles, logger, true, false, Files::newInputStream
+            session, worldDir, mapWorlds, executors.io(), mutations, viewportPins, logger, true, false, Files::newInputStream
         );
         corruptCache.awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 1).join();
         assertTrue(Files.exists(corrupt.resolveSibling("r.0.1.cfr.bad")),
@@ -701,8 +713,8 @@ class RegionDiskCacheFlushTest {
     void readOnlyBrowserEvictsOffscreenRegionsWithoutWritingSnapshotAndReloadsOnReturn() throws Exception {
         final Path root = tempDir.resolve("cache-readonly-evict");
         final var logger = LogManager.getLogger("readonly-evict-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
 
         // Save a snapshot containing two distant regions: (0,0) and (20,0).
@@ -721,8 +733,8 @@ class RegionDiskCacheFlushTest {
         Files.setLastModifiedTime(snapRegion20, fixedMtime);
 
         final var archive = new MapWorldService();
-        final var archivedTiles = new TileService(archive, executors, new ConfluxConfig(), new DaylightModel());
-        final var browser = new RegionCacheService(root, archive, executors, archivedTiles, logger, true);
+        final var archivedTiles = newTiles(archive);
+        final var browser = new RegionCacheService(root, archive, executors, mutations, viewportPins, logger, true);
         browser.browseSnapshot(new SessionGuard.Session(TOKEN + 1, session.world(), DimensionId.OVERWORLD), snapshotTs);
         browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 0, 0).join();
         browser.current().awaitRegionLoaded(MapLayer.SURFACE.type(), 20, 0).join();
@@ -746,8 +758,8 @@ class RegionDiskCacheFlushTest {
     void midBackfillDimensionSwitchPreservesUnmergedDiskChunksOnSessionEndFlush() throws Exception {
         final Path root = tempDir.resolve("cache-mid-backfill-switch");
         final var logger = LogManager.getLogger("mid-backfill-switch-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
 
         // Session 1 persists three chunks (0,0), (1,0), (2,0) into r.0.0.cfr.
@@ -817,8 +829,8 @@ class RegionDiskCacheFlushTest {
     void diskBackfillPreservesFreshRealLiveAcrossArrivalOrdersAndRevisions() throws Exception {
         final Path root = tempDir.resolve("cache-backfill-admission");
         final var logger = LogManager.getLogger("backfill-admission-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
 
         // Persist four REAL_LIVE chunks on disk:
@@ -875,8 +887,8 @@ class RegionDiskCacheFlushTest {
     void flushForSnapshotAndSaveSnapshotRejectSessionTokenMismatch() throws Exception {
         final Path root = tempDir.resolve("cache-token-mismatch");
         final var logger = LogManager.getLogger("token-mismatch-test");
-        final var tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
-        final var cache = new RegionCacheService(root, mapWorlds, executors, tiles, logger);
+        final var tiles = newTiles(mapWorlds);
+        final var cache = new RegionCacheService(root, mapWorlds, executors, mutations, viewportPins, logger);
         cache.onSessionChanged(session);
         putChunk(0, 0, session.token(), (short) 70);
 

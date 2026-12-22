@@ -10,7 +10,6 @@ import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -94,25 +93,21 @@ public final class AnnotationIo {
         }
     }
 
-    public static void save(final Path file, final AnnotationStore.State state, final Logger logger) {
+    /** Returns true only after the snapshot was atomically written; failures are logged and reported false. */
+    public static boolean save(final Path file, final AnnotationStore.State state, final Logger logger) {
         if (!state.persistenceWritable()) {
             logger.warn("Refusing to overwrite read-only future-schema annotation file {}", file);
-            return;
+            return false;
         }
-        try {
-            Files.createDirectories(file.getParent());
-            final FileShape shape = new FileShape();
-            for (final Annotation annotation : state.annotations()) {
-                if (annotation.persistence() == AnnotationPersistence.PERSISTENT) {
-                    shape.annotations.add(toEntry(annotation));
-                }
+        final FileShape shape = new FileShape();
+        for (final Annotation annotation : state.annotations()) {
+            if (annotation.persistence() == AnnotationPersistence.PERSISTENT) {
+                shape.annotations.add(toEntry(annotation));
             }
-            final Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
-            Files.writeString(temporary, GSON.toJson(shape), StandardCharsets.UTF_8);
-            move(temporary, file);
-        } catch (final IOException | RuntimeException e) {
-            logger.error("Failed to save annotations to {}", file, e);
         }
+        return cn.net.rms.confluxmap.core.util.AtomicFiles.writeStringAtomicChecked(
+            file, GSON.toJson(shape), logger, "Failed to save annotations to {}"
+        );
     }
 
     private static Annotation toAnnotation(final Entry entry) {
@@ -218,14 +213,6 @@ public final class AnnotationIo {
             throw new JsonParseException("unsupported annotation schemaVersion " + version);
         }
         return false;
-    }
-
-    private static void move(final Path source, final Path target) throws IOException {
-        try {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (final AtomicMoveNotSupportedException e) {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
-        }
     }
 
     private static void quarantine(final Path file, final Logger logger) {

@@ -16,7 +16,7 @@ import cn.net.rms.confluxmap.core.model.TileKey;
  * republish; {@code volatile} because dispatch reads it under the scheduler monitor while
  * the render thread writes it.
  */
-public final class RealAdmission implements AdmissionPolicy {
+public final class RealAdmission implements AdmissionPolicy<TileKey> {
 
     /** The published viewpoint, {@code (blockX << 32) | (blockZ & 0xFFFFFFFF)}. */
     private volatile long viewpoint;
@@ -27,12 +27,12 @@ public final class RealAdmission implements AdmissionPolicy {
     }
 
     @Override
-    public int tier(final TileNode node) {
+    public int tier(final TileNode<TileKey> node) {
         return AdmissionPolicy.demandTier(node);
     }
 
     @Override
-    public int compare(final TileNode a, final TileNode b) {
+    public int compare(final TileNode<TileKey> a, final TileNode<TileKey> b) {
         if (inRingBand(a) && inRingBand(b)) {
             final long published = viewpoint;
             final int order = Long.compare(
@@ -47,7 +47,7 @@ public final class RealAdmission implements AdmissionPolicy {
     }
 
     /** Neither demand bit grants a visible tier, so only the RING band orders by distance. */
-    private static boolean inRingBand(final TileNode node) {
+    private static boolean inRingBand(final TileNode<?> node) {
         return (node.demand & (DemandRegistry.URGENT | DemandRegistry.VIEWPORT)) == 0;
     }
 

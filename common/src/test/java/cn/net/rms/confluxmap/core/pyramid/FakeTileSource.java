@@ -18,8 +18,8 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * and lets tests hold (latch), fault (abandon), or cheap-classify a node - the same seams
  * {@code PredictionTileServiceTest} drives against the production service.
  */
-public final class FakeTileSource implements TileSource {
-    private final AdmissionPolicy policy;
+public final class FakeTileSource implements TileSource<TileKey> {
+    private final AdmissionPolicy<TileKey> policy;
     private final Set<TileKey> served = new HashSet<>();
     private final Set<TileKey> cheapKeys = new HashSet<>();
     private final Set<TileKey> faultKeys = new HashSet<>();
@@ -29,7 +29,7 @@ public final class FakeTileSource implements TileSource {
     private final AtomicInteger admittedCount = new AtomicInteger();
     private final AtomicInteger returnedCount = new AtomicInteger();
 
-    public FakeTileSource(final AdmissionPolicy policy) {
+    public FakeTileSource(final AdmissionPolicy<TileKey> policy) {
         this.policy = policy;
     }
 
@@ -102,17 +102,17 @@ public final class FakeTileSource implements TileSource {
     }
 
     @Override
-    public boolean isCurrent(final TileNode node) {
+    public boolean isCurrent(final TileNode<TileKey> node) {
         return true;
     }
 
     @Override
-    public boolean cheapFor(final TileNode node) {
+    public boolean cheapFor(final TileNode<TileKey> node) {
         return cheapKeys.contains(node.key);
     }
 
     @Override
-    public TileUpdate compose(final TileNode node) {
+    public TileUpdate compose(final TileNode<TileKey> node) {
         final CountDownLatch hold;
         synchronized (this) {
             final java.util.ArrayDeque<CountDownLatch> queued = queuedHolds.get(node.key);
@@ -135,7 +135,7 @@ public final class FakeTileSource implements TileSource {
     }
 
     @Override
-    public AdmissionPolicy admission() {
+    public AdmissionPolicy<TileKey> admission() {
         return policy;
     }
 }

@@ -1,6 +1,6 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
-import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 
 /**
  * One consumer's demand rect in tile coordinates. The plane/dimension gate stays with the
@@ -9,17 +9,17 @@ import cn.net.rms.confluxmap.core.model.TileKey;
 public record ViewportRect(int lod, int minTileX, int maxTileX, int minTileZ, int maxTileZ) {
 
     /** The slot itself, not the ring around it. */
-    public boolean contains(final TileKey key) {
+    public boolean contains(final TileCacheKey key) {
         return key.lod() == lod
-            && key.tileX() >= minTileX && key.tileX() <= maxTileX
-            && key.tileZ() >= minTileZ && key.tileZ() <= maxTileZ;
+            && key.gridX() >= minTileX && key.gridX() <= maxTileX
+            && key.gridZ() >= minTileZ && key.gridZ() <= maxTileZ;
     }
 
     /** The slot plus its one-tile ring - the RING demand band. */
-    public boolean containsPadded(final TileKey key) {
+    public boolean containsPadded(final TileCacheKey key) {
         return key.lod() == lod
-            && key.tileX() >= minTileX - 1 && key.tileX() <= maxTileX + 1
-            && key.tileZ() >= minTileZ - 1 && key.tileZ() <= maxTileZ + 1;
+            && key.gridX() >= minTileX - 1 && key.gridX() <= maxTileX + 1
+            && key.gridZ() >= minTileZ - 1 && key.gridZ() <= maxTileZ + 1;
     }
 
     /**
@@ -27,9 +27,9 @@ public record ViewportRect(int lod, int minTileX, int maxTileX, int minTileZ, in
      * tile grid so an odd tile count per axis keeps an exact integer center. Four times the
      * real squared distance in tile units - ordering only.
      */
-    public long centerDistanceSq(final TileKey key) {
-        final long dx = 2L * key.tileX() - minTileX - maxTileX;
-        final long dz = 2L * key.tileZ() - minTileZ - maxTileZ;
+    public long centerDistanceSq(final TileCacheKey key) {
+        final long dx = 2L * key.gridX() - minTileX - maxTileX;
+        final long dz = 2L * key.gridZ() - minTileZ - maxTileZ;
         return dx * dx + dz * dz;
     }
 }

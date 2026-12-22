@@ -5,12 +5,13 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
-import cn.net.rms.confluxmap.core.model.TileKey;
+import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 
@@ -68,9 +69,9 @@ import cn.net.rms.confluxmap.core.tile.TileUpdate;
  * deliberate rework request, not per-frame noise; queued and in-flight nodes see both entries as
  * idempotent.
  */
-public final class TilePyramid {
+public final class TilePyramid<K extends TileCacheKey> {
 
-    private final TileScheduler scheduler;
+    private final TileScheduler<K> scheduler;
     private final InputEpochs epochs;
     private final DemandRegistry demands = new DemandRegistry();
     /**
@@ -79,14 +80,14 @@ public final class TilePyramid {
      * {@link #clearDemand} clears the whole map, and the plane owner re-publishes its
      * population right after, so demand items expire when the viewport moves.
      */
-    private final Map<TileKey, Integer> slotDemands = new HashMap<>();
+    private final Map<K, Integer> slotDemands = new HashMap<>();
     /** Guarded by {@code this}: the live node table; node identity is checked on commit. */
-    private final Map<TileKey, TileNode> nodes = new HashMap<>();
+    private final Map<K, TileNode<K>> nodes = new HashMap<>();
     private volatile UploadMailbox uploads;
 
     private static final InputEpochs.Input[] INPUTS = InputEpochs.Input.values();
 
-    public TilePyramid(final TileScheduler scheduler, final InputEpochs epochs) {
+    public TilePyramid(final TileScheduler<K> scheduler, final InputEpochs epochs) {
         this.scheduler = scheduler;
         this.epochs = epochs;
     }
@@ -106,20 +107,20 @@ public final class TilePyramid {
      * commit already enqueued the accepted results (snapshot, staleness settle, and mailbox
      * enqueue in one critical section), so the scheduler's completion path uploads nothing.
      */
-    public void attachSource(final TileSource attached) {
-        scheduler.attachSource(new TileSource() {
+    public void attachSource(final TileSource<K> attached) {
+        scheduler.attachSource(new TileSource<K>() {
             @Override
-            public boolean serves(final TileKey key) {
+            public boolean serves(final K key) {
                 return attached.serves(key);
             }
 
             @Override
-            public boolean isCurrent(final TileNode node) {
+            public boolean isCurrent(final TileNode<K> node) {
                 return attached.isCurrent(node);
             }
 
             @Override
-            public TileUpdate compose(final TileNode node) {
+            public TileUpdate compose(final TileNode<K> node) {
                 beginCompose(node);
                 final TileUpdate result = attached.compose(node);
                 commit(node, result, node.pendingWork != null);
@@ -127,12 +128,12 @@ public final class TilePyramid {
             }
 
             @Override
-            public boolean cheapFor(final TileNode node) {
+            public boolean cheapFor(final TileNode<K> node) {
                 return attached.cheapFor(node);
             }
 
             @Override
-            public AdmissionPolicy admission() {
+            public AdmissionPolicy<K> admission() {
                 return attached.admission();
             }
         });
@@ -145,7 +146,7 @@ public final class TilePyramid {
      * for an unchanged rect - a late upload eviction or a manual reload therefore self-heals.
      */
     public void setDemand(final String consumerId, final ViewportRect rect) {
-        final List<TileNode> requested;
+        final List<TileNode<K>> requested;
         synchronized (this) {
             demands.setDemand(consumerId, rect);
             slotDemands.clear();
@@ -155,7 +156,7 @@ public final class TilePyramid {
     }
 
     public void clearDemand(final String consumerId) {
-        final List<TileNode> requested;
+        final List<TileNode<K>> requested;
         synchronized (this) {
             demands.clearDemand(consumerId);
             slotDemands.clear();
@@ -171,7 +172,7 @@ public final class TilePyramid {
      */
     public void clearAll() {
         synchronized (this) {
-            for (final TileNode node : nodes.values()) {
+            for (final TileNode<K> node : nodes.values()) {
                 node.demand = 0;
                 node.uploadQueued = false;
                 scheduler.cancelIfQueued(node);
@@ -179,6 +180,32 @@ public final class TilePyramid {
             nodes.clear();
             slotDemands.clear();
         }
+    }
+
+    /**
+     * Atomically discards matching queued uploads from {@code bus} and clears the matching nodes'
+     * {@code uploadQueued} flags under this pyramid's monitor (preserving the {@code TilePyramid ->
+     * UploadMailbox} lock order used by {@link #commit}). Any freed capacity is broadcast to
+     * peer planes outside every monitor.
+     */
+    public List<TileCacheKey> discardQueuedUploads(
+        final TileUploadBus bus,
+        final java.util.function.Predicate<TileCacheKey> filter
+    ) {
+        final List<TileCacheKey> dropped;
+        synchronized (this) {
+            dropped = bus.discardForPlane(filter);
+            for (final TileCacheKey key : dropped) {
+                final TileNode<K> node = nodes.get(key);
+                if (node != null) {
+                    node.uploadQueued = false;
+                }
+            }
+        }
+        if (!dropped.isEmpty()) {
+            bus.notifyUploadCapacityFreed();
+        }
+        return dropped;
     }
 
     /**
@@ -212,17 +239,17 @@ public final class TilePyramid {
      * untouched (I3); the tier bits land in {@link TileNode#demand} and expire with the anchoring.
      * The setViewport population and the preload ring publish through this, in one call.
      */
-    public void demandTiles(final Collection<TileKey> keys, final int level) {
+    public void demandTiles(final Collection<K> keys, final int level) {
         if (keys.isEmpty()) {
             return;
         }
-        final List<TileNode> requested;
+        final Collection<TileNode<K>> requested;
         synchronized (this) {
-            for (final TileKey key : keys) {
+            for (final K key : keys) {
                 slotDemands.merge(key, level, (have, given) -> have | given);
             }
-            requested = new ArrayList<>(keys.size());
-            for (final TileKey key : keys) {
+            requested = new LinkedHashSet<>(keys.size());
+            for (final K key : keys) {
                 ensureNodeLocked(key, requested);
             }
             collectWorkLocked(requested);
@@ -236,22 +263,20 @@ public final class TilePyramid {
      * and reworks idle nodes - a miss whose texture just arrived is a no-op, everything else
      * recomposes; queued and in-flight nodes see it as idempotent.
      */
-    public void demandUrgent(final Collection<TileKey> keys) {
+    public void demandUrgent(final Collection<K> keys) {
         if (keys.isEmpty()) {
             return;
         }
-        final List<TileNode> requested = new ArrayList<>(keys.size());
+        final Set<TileNode<K>> requested = new LinkedHashSet<>(keys.size());
         synchronized (this) {
-            for (final TileKey key : keys) {
+            for (final K key : keys) {
                 slotDemands.merge(key, DemandRegistry.URGENT, (have, given) -> have | given);
-                final TileNode node = ensureNodeLocked(key, requested);
+                final TileNode<K> node = ensureNodeLocked(key, requested);
                 node.demand = demandLevelLocked(node.key);
                 if (node.work == TileNode.Work.IDLE) {
                     node.stale = true;
                     node.uploadQueued = false;
-                    if (!requested.contains(node)) {
-                        requested.add(node);
-                    }
+                    requested.add(node);
                 }
             }
         }
@@ -267,22 +292,31 @@ public final class TilePyramid {
      * slots), and the {@link #uploadLanded}/{@link #textureEvicted} notifications keep I3's
      * judgment honest.
      */
-    public void requestTile(final TileKey key) {
-        final List<TileNode> requested = new ArrayList<>(1);
+    public void requestTile(final K key) {
+        final TileNode<K> requested;
         synchronized (this) {
             slotDemands.merge(key, DemandRegistry.VIEWPORT, (have, given) -> have | given);
-            final TileNode node = ensureNodeLocked(key, requested);
-            node.demand = demandLevelLocked(node.key);
+            TileNode<K> node = nodes.get(key);
+            boolean shouldDispatch = false;
+            if (node == null) {
+                node = new TileNode<>(key);
+                node.demand = demandLevelLocked(key);
+                nodes.put(key, node);
+                shouldDispatch = true;
+            } else {
+                node.demand = demandLevelLocked(node.key);
+            }
             if (node.work == TileNode.Work.IDLE) {
                 node.stale = true;
                 node.uploadQueued = false;   // the rework supersedes the in-queue pixels
-                if (!requested.contains(node)) {
-                    requested.add(node);
-                }
+                shouldDispatch = true;
             }
+            requested = shouldDispatch ? node : null;
             // queued or in flight: idempotent
         }
-        dispatchWork(requested);
+        if (requested != null) {
+            scheduler.request(requested);
+        }
     }
 
     /**
@@ -290,9 +324,9 @@ public final class TilePyramid {
      * the render thread, so the texture is resident. Unblocks the node exactly once per
      * landing; the eviction counterpart keeps I3's {@code gpu} judgment honest.
      */
-    public void uploadLanded(final TileKey key) {
+    public void uploadLanded(final K key) {
         synchronized (this) {
-            final TileNode node = nodes.get(key);
+            final TileNode<K> node = nodes.get(key);
             if (node == null) {
                 return;
             }
@@ -307,9 +341,9 @@ public final class TilePyramid {
      * node requeues on the next demand refresh (I3), not here - an extra requeue per eviction
      * would loop evicted RING tiles through compose and evict forever.
      */
-    public void textureEvicted(final TileKey key) {
+    public void textureEvicted(final K key) {
         synchronized (this) {
-            final TileNode node = nodes.get(key);
+            final TileNode<K> node = nodes.get(key);
             if (node == null) {
                 return;
             }
@@ -322,19 +356,23 @@ public final class TilePyramid {
      * composition only takes the flag - commit keeps it and requeues; an idle demanded
      * node requeues right away.
      */
-    public void markStale(final TileKey key) {
-        final List<TileNode> requested = new ArrayList<>(1);
+    public void markStale(final K key) {
+        final TileNode<K> requested;
         synchronized (this) {
-            final TileNode node = nodes.get(key);
+            final TileNode<K> node = nodes.get(key);
             if (node == null) {
                 return;
             }
             node.stale = true;
             if (node.demand != 0 && node.work == TileNode.Work.IDLE && !node.uploadQueued) {
-                requested.add(node);
+                requested = node;
+            } else {
+                requested = null;
             }
         }
-        dispatchWork(requested);
+        if (requested != null) {
+            scheduler.request(requested);
+        }
     }
 
     /** Bump only; no sweep: every stale discovery is a version comparison. */
@@ -350,9 +388,9 @@ public final class TilePyramid {
      * wrapper on the worker. The scheduler retains the running slot until the worker exits,
      * including while the refresh is being queued.
      */
-    public void commit(final TileNode node, final TileUpdate result, final boolean incremental) {
+    public void commit(final TileNode<K> node, final TileUpdate result, final boolean incremental) {
         final boolean requeue;
-        List<TileKey> evicted = List.of();
+        List<TileCacheKey> evicted = List.of();
         synchronized (this) {
             if (nodes.get(node.key) != node) {
                 return;   // forgotten or re-created while composing: the result is dropped
@@ -395,9 +433,9 @@ public final class TilePyramid {
      * pixels were composed under matching inputs); consumers query it only for resident
      * tiles.
      */
-    public boolean current(final TileKey key) {
+    public boolean current(final K key) {
         synchronized (this) {
-            final TileNode node = nodes.get(key);
+            final TileNode<K> node = nodes.get(key);
             return node != null
                 && node.work != TileNode.Work.RUNNING
                 && !node.stale
@@ -410,7 +448,7 @@ public final class TilePyramid {
      * RING band schedules work but draws nothing, so it does not count. A query seam over
      * demand lifetime - today only tests read it.
      */
-    public boolean demanded(final TileKey slot) {
+    public boolean demanded(final K slot) {
         synchronized (this) {
             return (demands.demandLevel(slot) & DemandRegistry.VIEWPORT) != 0;
         }
@@ -423,13 +461,13 @@ public final class TilePyramid {
      * {@code markStale} acts only on existing nodes, so a parked payload would never be
      * consumed.
      */
-    public boolean hasNode(final TileKey key) {
+    public boolean hasNode(final K key) {
         synchronized (this) {
             return nodes.containsKey(key);
         }
     }
 
-    public Set<TileKey> viewportKeysForTest() {
+    public Set<K> viewportKeysForTest() {
         synchronized (this) {
             return Set.copyOf(nodes.keySet());
         }
@@ -439,10 +477,10 @@ public final class TilePyramid {
      * Test seam: the nodes currently queued for a dispatch slot - not yet running, not yet
      * committed.
      */
-    public Set<TileKey> queuedKeysForTest() {
+    public Set<K> queuedKeysForTest() {
         synchronized (this) {
-            final Set<TileKey> keys = new HashSet<>();
-            for (final TileNode node : nodes.values()) {
+            final Set<K> keys = new HashSet<>();
+            for (final TileNode<K> node : nodes.values()) {
                 if (node.work == TileNode.Work.QUEUED) {
                     keys.add(node.key);
                 }
@@ -454,7 +492,7 @@ public final class TilePyramid {
     /** Returns true when any tile has queued, composing, or pending-upload work. */
     public boolean hasPendingWork() {
         synchronized (this) {
-            for (final TileNode node : nodes.values()) {
+            for (final TileNode<K> node : nodes.values()) {
                 if (node.work != TileNode.Work.IDLE || node.uploadQueued) {
                     return true;
                 }
@@ -472,7 +510,7 @@ public final class TilePyramid {
             return false;
         }
         synchronized (this) {
-            for (final TileNode node : nodes.values()) {
+            for (final TileNode<K> node : nodes.values()) {
                 if (node.key.dimension().equals(dimension) && rect.contains(node.key)
                     && (node.work != TileNode.Work.IDLE || node.uploadQueued)) {
                     return true;
@@ -486,10 +524,10 @@ public final class TilePyramid {
      * Test seam: every node with work in the pipeline - queued, running, composing, or with an
      * upload still queued.
      */
-    public Set<TileKey> workKeysForTest() {
+    public Set<K> workKeysForTest() {
         synchronized (this) {
-            final Set<TileKey> keys = new HashSet<>();
-            for (final TileNode node : nodes.values()) {
+            final Set<K> keys = new HashSet<>();
+            for (final TileNode<K> node : nodes.values()) {
                 if (node.work != TileNode.Work.IDLE || node.uploadQueued) {
                     keys.add(node.key);
                 }
@@ -502,7 +540,7 @@ public final class TilePyramid {
      * The live node for {@code key}, or null when no surface has demanded the slot (or the
      * node was pruned). Tests read node fields to pin lifecycle transitions.
      */
-    public TileNode node(final TileKey key) {
+    public TileNode<K> node(final K key) {
         synchronized (this) {
             return nodes.get(key);
         }
@@ -520,10 +558,10 @@ public final class TilePyramid {
      * not cycle compose-and-evict), so the entry's own candidate list is the band's one shot
      * at work.
      */
-    private TileNode ensureNodeLocked(final TileKey key, final List<TileNode> requested) {
-        TileNode node = nodes.get(key);
+    private TileNode<K> ensureNodeLocked(final K key, final Collection<TileNode<K>> requested) {
+        TileNode<K> node = nodes.get(key);
         if (node == null) {
-            node = new TileNode(key);
+            node = new TileNode<>(key);
             node.demand = demandLevelLocked(key);
             nodes.put(key, node);
             requested.add(node);
@@ -532,7 +570,7 @@ public final class TilePyramid {
     }
 
     /** Caller must hold the monitor: geometric demand levels unioned with the per-slot entries. */
-    private int demandLevelLocked(final TileKey key) {
+    private int demandLevelLocked(final K key) {
         int level = demands.demandLevel(key);
         final Integer slot = slotDemands.get(key);
         return slot == null ? level : level | slot;
@@ -544,10 +582,10 @@ public final class TilePyramid {
      * nodes. Nodes that need work are collected into {@code requested} for the caller's
      * out-of-lock dispatch; nothing is requested here.
      */
-    private void collectWorkLocked(final List<TileNode> requested) {
-        final Iterator<TileNode> it = nodes.values().iterator();
+    private void collectWorkLocked(final Collection<TileNode<K>> requested) {
+        final Iterator<TileNode<K>> it = nodes.values().iterator();
         while (it.hasNext()) {
-            final TileNode node = it.next();
+            final TileNode<K> node = it.next();
             node.demand = demandLevelLocked(node.key);
             if (node.demand == 0) {
                 if (node.work != TileNode.Work.IDLE) {
@@ -563,23 +601,21 @@ public final class TilePyramid {
                 if (!node.stale && !inputsMatchLocked(node.composedInputs)) {
                     node.stale = true;
                 }
-                if (!requested.contains(node)) {
-                    requested.add(node);
-                }
+                requested.add(node);
             }
         }
     }
 
     /** Caller must hold the monitor: the demand diff plus the I3 re-check over every node. */
-    private List<TileNode> collectWorkLocked() {
-        final List<TileNode> requested = new ArrayList<>();
+    private List<TileNode<K>> collectWorkLocked() {
+        final List<TileNode<K>> requested = new ArrayList<>();
         collectWorkLocked(requested);
         return requested;
     }
 
     /** Outside every monitor: hands each candidate to the scheduler, which owns admission. */
-    private void dispatchWork(final List<TileNode> candidates) {
-        for (final TileNode node : candidates) {
+    private void dispatchWork(final Collection<TileNode<K>> candidates) {
+        for (final TileNode<K> node : candidates) {
             scheduler.request(node);
         }
     }
@@ -591,7 +627,7 @@ public final class TilePyramid {
      * never draws, so eviction always falls on it); the ring requeues through its entry
      * point, a stale event, or a band promotion instead.
      */
-    private boolean needsWorkLocked(final TileNode node) {
+    private boolean needsWorkLocked(final TileNode<K> node) {
         if ((node.demand & (DemandRegistry.URGENT | DemandRegistry.VIEWPORT)) == 0
                 || node.work != TileNode.Work.IDLE || node.uploadQueued) {
             return false;
@@ -605,7 +641,7 @@ public final class TilePyramid {
      * flag, so a presentation bump must reach it through {@code node.stale}. The caller
      * hands the node to {@link TileScheduler#request} itself, outside this monitor.
      */
-    private void foldEpochIntoStaleLocked(final TileNode node) {
+    private void foldEpochIntoStaleLocked(final TileNode<K> node) {
         if (!node.stale && !inputsMatchLocked(node.composedInputs)) {
             node.stale = true;
         }
@@ -617,7 +653,7 @@ public final class TilePyramid {
      * absorbed here - the compose reads current inputs anyway; an event landing after this
      * point survives into commit and triggers the I4 refresh.
      */
-    private void beginCompose(final TileNode node) {
+    private void beginCompose(final TileNode<K> node) {
         synchronized (this) {
             if (nodes.get(node.key) != node) {
                 return;   // forgotten while queued: compose runs, commit drops the result

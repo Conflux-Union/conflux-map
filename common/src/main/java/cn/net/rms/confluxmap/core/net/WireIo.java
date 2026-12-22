@@ -5,6 +5,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 
@@ -20,6 +21,12 @@ import java.nio.charset.StandardCharsets;
  * {@link MsgCodec}.
  */
 final class WireIo {
+    private static final ThreadLocal<CharsetDecoder> UTF8_DECODER = ThreadLocal.withInitial(() ->
+        StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+    );
+
     private WireIo() {
     }
 
@@ -50,9 +57,7 @@ final class WireIo {
         final byte[] bytes = new byte[len];
         in.readFully(bytes);
         try {
-            return StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            return UTF8_DECODER.get().reset()
                 .decode(ByteBuffer.wrap(bytes))
                 .toString();
         } catch (final CharacterCodingException e) {
@@ -119,6 +124,16 @@ final class WireIo {
         }
         if (lod < 0 || lod > cn.net.rms.confluxmap.core.util.TileMath.MAX_LOD) {
             throw new ProtoException(label + " LOD out of range: " + lod);
+        }
+    }
+
+    /** Checks that a tile expands to a region span representable by signed ints. */
+    static void validateTileRegionRange(final int lod, final int tileX, final int tileZ) throws ProtoException {
+        // The caller has already validated LOD. The signed-int range is aligned to this span.
+        final int minTile = Integer.MIN_VALUE >> lod;
+        final int maxTile = Integer.MAX_VALUE >> lod;
+        if (tileX < minTile || tileX > maxTile || tileZ < minTile || tileZ > maxTile) {
+            throw new ProtoException("requested tile is outside the region coordinate range");
         }
     }
 }

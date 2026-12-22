@@ -1,9 +1,9 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
-import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
+import cn.net.rms.confluxmap.core.cache.RegionLoadAccess;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.RegionCoord;
 import cn.net.rms.confluxmap.core.model.TileKey;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
@@ -11,7 +11,7 @@ import java.util.function.Supplier;
 /**
  * The bounded row-major slice of a viewport's LOD-0 regions offered to the disk cache per call -
  * the 128-attempts cap, the cursor read and advanced under monitor discipline, session-deduped
- * by {@link RegionDiskCache}. Keeps its own cursor and monitor so the offer path does not
+ * by the disk cache. Keeps its own cursor and monitor so the offer path does not
  * depend on the owner's dispatch lock.
  */
 public final class ViewportRegionPrefetch {
@@ -20,7 +20,7 @@ public final class ViewportRegionPrefetch {
     private static final int VIEWPORT_REGION_LOAD_ATTEMPTS = 128;
 
     /** Late-bound: the disk cache is constructed after this class's owner. */
-    private final Supplier<RegionDiskCache> cache;
+    private final Supplier<? extends RegionLoadAccess> cache;
 
     /**
      * The viewport the recorded cursor is traversing; the offer compares against it to detect a
@@ -33,7 +33,7 @@ public final class ViewportRegionPrefetch {
     /** The eviction epoch the last offer saw; a sweep since then makes the traversal stale. Guarded by {@code this}. */
     private long observedEvictionEpoch;
 
-    public ViewportRegionPrefetch(final Supplier<RegionDiskCache> cache) {
+    public ViewportRegionPrefetch(final Supplier<? extends RegionLoadAccess> cache) {
         this.cache = cache;
     }
 
@@ -52,13 +52,13 @@ public final class ViewportRegionPrefetch {
      * last offer, restarts the traversal from the first region; otherwise re-offering the same
      * rect continues past what previous offers covered. The cache has its own pending-read cap;
      * when full, the cursor stays put and the next rendered frame retries. Already accepted
-     * regions are session-deduped by {@link RegionDiskCache}.
+     * regions are session-deduped by the disk cache.
      */
     public void offer(final LayerViewportRect active) {
         if (!active.layerType().persistent()) {
             return;
         }
-        final RegionDiskCache diskCache = cache.get();
+        final RegionLoadAccess diskCache = cache.get();
         if (diskCache == null) {
             return;
         }
@@ -85,7 +85,7 @@ public final class ViewportRegionPrefetch {
             cursorAtRead = cursor;
         }
         final int offered = (int) Math.min(VIEWPORT_REGION_LOAD_ATTEMPTS, total - cursorAtRead);
-        final List<TileService.RegionUnit> regions = new ArrayList<>(offered);
+        final List<RegionCoord> regions = new ArrayList<>(offered);
         for (int offset = 0; offset < offered; offset++) {
             final long index = cursorAtRead + offset;
             final long tileIndex = index / regionsPerTileSquared;
@@ -94,7 +94,7 @@ public final class ViewportRegionPrefetch {
             final int tileZ = active.minTileZ() + (int) (tileIndex / tileWidth);
             final int regionX = tileX * regionsPerTile + regionIndex % regionsPerTile;
             final int regionZ = tileZ * regionsPerTile + regionIndex / regionsPerTile;
-            regions.add(new TileService.RegionUnit(regionX, regionZ));
+            regions.add(new RegionCoord(regionX, regionZ));
         }
         final int accepted = diskCache.ensureRegionsLoadedAsync(active.layerType(), regions).size();
         synchronized (this) {
@@ -109,7 +109,7 @@ public final class ViewportRegionPrefetch {
      * Stateless, so no cursor discipline applies.
      */
     public void requestSingle(final MapLayer.Type layerType, final int regionX, final int regionZ) {
-        final RegionDiskCache diskCache = cache.get();
+        final RegionLoadAccess diskCache = cache.get();
         if (diskCache != null) {
             diskCache.ensureRegionLoaded(layerType, regionX, regionZ);
         }

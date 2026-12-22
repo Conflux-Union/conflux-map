@@ -4,10 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
 import cn.net.rms.confluxmap.core.cache.RegionFileCodec;
-import cn.net.rms.confluxmap.core.color.DaylightModel;
-import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.RegionCoord;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
@@ -16,7 +15,6 @@ import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
 import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import cn.net.rms.confluxmap.core.tile.TileService;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -49,7 +47,7 @@ class ViewportRegionPrefetchTest {
             prefetch.offer(rect(MapLayer.Type.SURFACE, 0, 0, 1, 0, 1));
             prefetch.offer(rect(MapLayer.Type.SURFACE, 0, 2, 3, 0, 1));
 
-            final List<TileService.RegionUnit> panned = regions(2, 4, 0, 2);
+            final List<RegionCoord> panned = regions(2, 4, 0, 2);
             assertTrue(
                 awaitStored(fixture.mapWorlds.current(), panned, prefetch,
                     rect(MapLayer.Type.SURFACE, 0, 2, 3, 0, 1)),
@@ -76,14 +74,14 @@ class ViewportRegionPrefetchTest {
             // pending cap (64), so the traversal of this rect stops partway at cursor 64.
             prefetch.offer(rect(MapLayer.Type.SURFACE, 0, 0, 8, 0, 7));
 
-            final List<TileService.RegionUnit> panned = List.of(
-                new TileService.RegionUnit(20, 0),
-                new TileService.RegionUnit(21, 0),
-                new TileService.RegionUnit(20, 1),
-                new TileService.RegionUnit(21, 1)
+            final List<RegionCoord> panned = List.of(
+                new RegionCoord(20, 0),
+                new RegionCoord(21, 0),
+                new RegionCoord(20, 1),
+                new RegionCoord(21, 1)
             );
-            for (final TileService.RegionUnit region : panned) {
-                writeRegion(tempDir, fixture.session, region.x(), region.z());
+            for (final RegionCoord region : panned) {
+                writeRegion(tempDir, fixture.session, region.regionX(), region.regionZ());
             }
             assertTrue(
                 awaitStored(fixture.mapWorlds.current(), panned, prefetch,
@@ -114,11 +112,11 @@ class ViewportRegionPrefetchTest {
                 rect(MapLayer.Type.SURFACE, 0, 0, 11, 0, 11);
             prefetch.offer(viewport);
 
-            final List<TileService.RegionUnit> tail = new ArrayList<>();
+            final List<RegionCoord> tail = new ArrayList<>();
             for (int regionZ = 10; regionZ <= 11; regionZ++) {
                 for (int regionX = 8; regionX <= 11; regionX++) {
                     writeRegion(tempDir, fixture.session, regionX, regionZ);
-                    tail.add(new TileService.RegionUnit(regionX, regionZ));
+                    tail.add(new RegionCoord(regionX, regionZ));
                 }
             }
             assertTrue(
@@ -145,13 +143,13 @@ class ViewportRegionPrefetchTest {
     }
 
     /** Row-major LOD-0 regions of the tile span {@code [minX, maxX) x [minZ, maxZ)}. */
-    private static List<TileService.RegionUnit> regions(
+    private static List<RegionCoord> regions(
         final int minX, final int maxX, final int minZ, final int maxZ
     ) {
-        final List<TileService.RegionUnit> regions = new ArrayList<>();
+        final List<RegionCoord> regions = new ArrayList<>();
         for (int regionZ = minZ; regionZ < maxZ; regionZ++) {
             for (int regionX = minX; regionX < maxX; regionX++) {
-                regions.add(new TileService.RegionUnit(regionX, regionZ));
+                regions.add(new RegionCoord(regionX, regionZ));
             }
         }
         return regions;
@@ -164,7 +162,7 @@ class ViewportRegionPrefetchTest {
      */
     private static boolean awaitStored(
         final MapWorld world,
-        final List<TileService.RegionUnit> expected,
+        final List<RegionCoord> expected,
         final ViewportRegionPrefetch prefetch,
         final ViewportRegionPrefetch.LayerViewportRect viewport
     ) throws InterruptedException {
@@ -179,21 +177,21 @@ class ViewportRegionPrefetchTest {
         return false;
     }
 
-    private static boolean allStored(final MapWorld world, final List<TileService.RegionUnit> regions) {
-        for (final TileService.RegionUnit region : regions) {
-            if (world.store(MapLayer.SURFACE).region(region.x(), region.z()) == null) {
+    private static boolean allStored(final MapWorld world, final List<RegionCoord> regions) {
+        for (final RegionCoord region : regions) {
+            if (world.store(MapLayer.SURFACE).region(region.regionX(), region.regionZ()) == null) {
                 return false;
             }
         }
         return true;
     }
 
-    private static List<TileService.RegionUnit> missing(
-        final MapWorld world, final List<TileService.RegionUnit> regions
+    private static List<RegionCoord> missing(
+        final MapWorld world, final List<RegionCoord> regions
     ) {
-        final List<TileService.RegionUnit> gap = new ArrayList<>();
-        for (final TileService.RegionUnit region : regions) {
-            if (world.store(MapLayer.SURFACE).region(region.x(), region.z()) == null) {
+        final List<RegionCoord> gap = new ArrayList<>();
+        for (final RegionCoord region : regions) {
+            if (world.store(MapLayer.SURFACE).region(region.regionX(), region.regionZ()) == null) {
                 gap.add(region);
             }
         }
@@ -242,7 +240,6 @@ class ViewportRegionPrefetchTest {
         final SessionGuard.Session session;
         final MapWorldService mapWorlds;
         final MapExecutors executors;
-        final TileService tiles;
         final RegionDiskCache cache;
 
         CacheFixture(final Path tempDir, final String worldId) {
@@ -252,9 +249,8 @@ class ViewportRegionPrefetchTest {
             mapWorlds = new MapWorldService();
             mapWorlds.switchSession(session);
             executors = new MapExecutors();
-            tiles = new TileService(mapWorlds, executors, new ConfluxConfig(), new DaylightModel());
             cache = new RegionDiskCache(
-                tempDir, session, mapWorlds, executors, tiles,
+                tempDir, session, mapWorlds, executors, null, null,
                 LogManager.getLogger("ViewportRegionPrefetchTest")
             );
         }
