@@ -18,8 +18,8 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 /**
- * Verifies the GL 3.3 and native 26.2-26.4 oblique terrain shader sources against the M2 vertex
- * format and the shared std140 uniform contract.
+ * Verifies the GL 3.2+ (GLSL 150 core) and native 26.2-26.4 oblique terrain shader sources against
+ * the M2 vertex format and the shared std140 uniform contract.
  */
 class ObliqueShaderSourcesTest {
     private static final String NATIVE_VERTEX_RESOURCE =
@@ -56,17 +56,26 @@ class ObliqueShaderSourcesTest {
 
         assertNotNull(vertex);
         assertNotNull(fragment);
-        assertTrue(vertex.startsWith("#version 330 core\n"), "GL vertex must be GLSL 330 core");
-        assertTrue(fragment.startsWith("#version 330 core\n"), "GL fragment must be GLSL 330 core");
+        assertTrue(vertex.startsWith("#version 150 core\n"), "GL vertex must be GLSL 150 core");
+        assertTrue(fragment.startsWith("#version 150 core\n"), "GL fragment must be GLSL 150 core");
+        assertFalse(
+            vertex.contains("layout(location ="),
+            "GL 3.2 vertex shader must not use layout(location)"
+        );
+        assertFalse(
+            fragment.contains("layout(location ="),
+            "GL 3.2 fragment shader must not use layout(location)"
+        );
 
-        assertTrue(vertex.contains("layout(location = 0) in vec3 Position;"));
-        assertTrue(vertex.contains("layout(location = 1) in uint Packed;"));
-        assertTrue(vertex.contains("layout(location = 2) in vec4 Color;"));
+        assertTrue(vertex.contains("in vec3 Position;"));
+        assertTrue(vertex.contains("in uint Packed;"));
+        assertTrue(vertex.contains("in vec4 Color;"));
         assertTrue(vertex.contains("layout(std140) uniform ObliqueFrame {"));
         assertTrue(vertex.contains("layout(std140) uniform ObliqueDraw {"));
         assertTrue(fragment.contains("layout(std140) uniform ObliqueFrame {"));
         assertTrue(fragment.contains("layout(std140) uniform ObliqueDraw {"));
         assertTrue(fragment.contains("uniform sampler2D ShadowMap;"));
+        assertTrue(fragment.contains("out vec4 fragColor;"));
 
         for (final String name : REQUIRED_NAMES) {
             assertTrue(vertex.contains(name), "GL vertex shader missing " + name);
