@@ -308,10 +308,6 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         this.shadowsEnabled = enabled;
     }
 
-    public boolean isShadowsEnabled() {
-        return shadowsEnabled;
-    }
-
     public TickAccelerationLock tickAccelerationLock() {
         return tickAccelerationLock;
     }

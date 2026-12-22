@@ -210,7 +210,7 @@ final class MapCameraState {
     }
 
     /** Nearest cardinal yaw for a continuous yaw in degrees. */
-    private static CardinalYaw nearestCardinalYaw(final double yawDeg) {
+    static CardinalYaw nearestCardinalYaw(final double yawDeg) {
         final double normalized = FreeOrbitCamera.normalizeYawDeg(yawDeg);
         final int index = (int) Math.floor((normalized + 45.0) / 90.0) & 3;
         return CardinalYaw.values()[index];

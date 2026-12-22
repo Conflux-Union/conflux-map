@@ -368,14 +368,13 @@ final class MapLoadStateOverlay {
         final MapFrameContext frame,
         final ConfluxConfig config,
         final ChunkLoadStateClient chunkLoadStates,
-        final TextRenderer font,
-        final int bottomReserved
+        final TextRenderer font
     ) {
         final int rowHeight = font.fontHeight + 3;
         final int legendWidth = Math.min(180, Math.max(130, frame.viewportWidth() / 3));
         final int legendHeight = rowHeight * 5 + 8;
         final int x = MARGIN;
-        final int y = frame.viewportHeight() - MARGIN - legendHeight - bottomReserved;
+        final int y = frame.viewportHeight() - MARGIN - legendHeight;
         draw.fill(x, y, x + legendWidth, y + legendHeight, LOAD_STATE_LEGEND_BACKGROUND);
         final String status = Texts.translatable(
             chunkLoadStates.snapshot().complete()
