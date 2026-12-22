@@ -37,6 +37,7 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | --- | --- | --- |
 | 2.5D Daylight Follows World | `confluxmap.config.map.25d_auto_daylight` | Light the 2.5D map by the world's time of day. Off uses the fixed 2.5D Daylight Hour. |
 | 2.5D Daylight Hour | `confluxmap.config.map.25d_daylight_hour` | Time of day the 2.5D map keeps while 2.5D Daylight Follows World is off. |
+| Full 3D Free-Orbit Mode | `confluxmap.config.map.25d_full3d` | Use the GPU free-orbit 3D renderer in 2.5D view (right-drag to orbit 360° and tilt pitch). Falls back to Lite 2.5D if no GPU backend is available. |
 | Unexplored 2.5D Terrain | `confluxmap.config.map.25d_prediction` | — |
 | 2.5D Terrain Detail | `confluxmap.config.map.25d_quality` | Surface layers kept per chunk for the 2.5D view. Deeper tiers keep more stacked surfaces such as cave floors and the ground under trees, and read further below the surface. Changing the tier re-reads the loaded chunks. |
 | 2.5D Shadows | `confluxmap.config.map.25d_shadows` | Soft shadows, ambient occlusion and warm night glow on the 2.5D map. |
