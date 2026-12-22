@@ -189,6 +189,10 @@ final class MapInfoLabels {
         final int mouseY,
         final MapFrameContext frame
     ) {
+        // Vanilla reports a minimized window's pointer at Integer.MAX_VALUE on every axis.
+        if (!cursorOnScreen(mouseX, mouseY, frame.viewportWidth(), frame.viewportHeight())) {
+            return;
+        }
         final String text;
         if (screen.hoveredWaypoint != null) {
             text = (int) Math.floor(screen.hoveredWaypoint.x()) + ", "
@@ -223,6 +227,11 @@ final class MapInfoLabels {
             TEXT_COLOR
         );
     }
+
+    static boolean cursorOnScreen(final int mouseX, final int mouseY, final int width, final int height) {
+        return mouseX >= 0 && mouseX <= width && mouseY >= 0 && mouseY <= height;
+    }
+
     /**
      * Best-effort biome name at the given column, for the footer readout. Loaded real chunks win;
      * unexplored columns fall back to the same predicted biome sample and LOD as the rendered
