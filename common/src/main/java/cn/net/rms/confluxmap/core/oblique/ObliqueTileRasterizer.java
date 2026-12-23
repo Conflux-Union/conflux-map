@@ -33,9 +33,9 @@ public final class ObliqueTileRasterizer {
     private static final double REL_HIT_THRESHOLD = 16384.0;
 
     private static final float TOP_SHADE = 1.00f;
-    private static final float FRONT_SHADE_TOP = 0.81f;
-    private static final float FRONT_SHADE_BOT = 0.74f;
-    private static final float QUAD_SHADE = 0.92f;
+    private static final float FRONT_SHADE_TOP = 0.78f;
+    private static final float FRONT_SHADE_BOT = 0.70f;
+    private static final float QUAD_SHADE = 0.93f;
     private static final int VOID_BG_ARGB = 0xFF141822;
 
     /**
@@ -315,17 +315,28 @@ public final class ObliqueTileRasterizer {
         } else {
             depthBlocks = Math.max(1, Math.min(32, scratch.waterDepthHint[p] & 0xFF));
         }
+        return shadeWaterOverFloor(baseCol, scratch.waterColor[p], depthBlocks);
+    }
+
+    /**
+     * Depth-attenuated water composition using Beer-Lambert-inspired channel absorption:
+     * shallow shorelines stay clear and reveal sand/piers, while deeper basins absorb red/green
+     * faster than blue to build rich, luminous cobalt depth.
+     */
+    private static int shadeWaterOverFloor(final int floorCol, final int wArgb, final int depthBlocks) {
         final float floorBright = SEAFLOOR_BRIGHTNESS_LUT[depthBlocks];
-        final int darkenedFloor = Argb.scale(baseCol, floorBright);
-        final int wArgb = scratch.waterColor[p];
-        // Depth-dependent opacity: shallow water reveals riverbed/pillars, deep ocean saturates
-        final int baseA = Math.max(96, Argb.alpha(wArgb));
-        final int effA = Math.min(238, baseA + Math.min(95, depthBlocks * 9));
-        final int tintedWater = (effA << 24) | (wArgb & 0x00FFFFFF);
+        final int darkenedFloor = Argb.scale(floorCol, floorBright);
+        final float depthT = Math.min(1.0f, Math.max(0, depthBlocks - 1) / 16.0f);
+        final int wR = clamp255(Math.round(Argb.red(wArgb) * (1.0f - 0.56f * depthT)));
+        final int wG = clamp255(Math.round(Argb.green(wArgb) * (1.0f - 0.36f * depthT)));
+        final int wB = clamp255(Math.round(Argb.blue(wArgb) * (1.0f - 0.14f * depthT)));
+        final int baseA = Math.max(78, Math.min(148, Argb.alpha(wArgb)));
+        final int effA = Math.min(244, baseA + Math.min(126, depthBlocks * 11));
+        final int tintedWater = (effA << 24) | (wR << 16) | (wG << 8) | wB;
         int col = Argb.blendOver(darkenedFloor, tintedWater);
         if (depthBlocks <= 1) {
-            // Subtle shoreline clarity
-            col = Argb.blendOver(col, 0x18FFFFFF);
+            // Subtle shoreline clarity highlight
+            col = Argb.blendOver(col, 0x1CFFFFFF);
         }
         return col;
     }
@@ -976,10 +987,8 @@ public final class ObliqueTileRasterizer {
                     int sideColor = col.sideArgb();
                     if (col.water()) {
                         final int depth = Math.max(1, Math.min(32, col.fluidDepth()));
-                        final int darkFloor = Argb.scale(col.floorArgb(), SEAFLOOR_BRIGHTNESS_LUT[depth]);
-                        final int effA = Math.min(238, Math.max(96, Argb.alpha(topColor)) + Math.min(95, depth * 9));
-                        topColor = Argb.blendOver(darkFloor, (effA << 24) | (topColor & 0x00FFFFFF));
-                        sideColor = Argb.scale(topColor, 0.88f);
+                        topColor = shadeWaterOverFloor(col.floorArgb(), topColor, depth);
+                        sideColor = Argb.scale(topColor, 0.84f);
                     } else {
                         // Gentle slope relief shading for crisp distant readability (zero striping)
                         float slopeMul = 1.0f;
