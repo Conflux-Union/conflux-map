@@ -1010,7 +1010,6 @@ final class MapAnnotationController {
         final MatrixStack matrices = draw.matrices();
         final MapProjection mapProj = frame.projection();
         final List<AnnotationPoint> points = path.points();
-        final List<AnnotationPoint> points = path.points();
         final AnnotationProjection.ScreenPoint[] projectedPoints =
             new AnnotationProjection.ScreenPoint[points.size()];
         for (int i = 0; i < points.size(); i++) {
