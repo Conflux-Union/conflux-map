@@ -68,7 +68,7 @@ class FullscreenMapViewStateTest {
         state.rememberObliqueMode(true);
         state.rememberObliqueYaw(CardinalYaw.WEST);
 
-        state.onSessionChanged(new SessionGuard.Session(2L, firstWorld, DimensionId.THE_END));
+        state.onSessionChanged(new SessionGuard.Session(2L, firstWorld, DimensionId.END));
         assertTrue(state.obliqueMode());
         assertEquals(CardinalYaw.WEST, state.obliqueYaw());
 
