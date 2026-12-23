@@ -28,8 +28,9 @@ class McVersionsTest {
         assertEquals(36, McVersions.toCubiomes("26.4").orElseThrow());
         assertEquals(36, McVersions.toCubiomes("26.4.1").orElseThrow());
         final int selection = McVersions.selectionIndex("26.4");
-        assertEquals("26.4", McVersions.selections().get(selection).label());
-        assertEquals("26.4", McVersions.selections().get(selection).worldgenVersion());
+        assertEquals("26.4-26.4.1", McVersions.selections().get(selection).label());
+        assertEquals("26.4.1", McVersions.selections().get(selection).worldgenVersion());
+        assertEquals(selection, McVersions.selectionIndex("26.4.1"));
     }
 
     @Test
