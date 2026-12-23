@@ -564,6 +564,15 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final DaylightAtmosphere.HourPreset atmospherePreset,
         final int displaySlot
     ) {
+        return unpackShadowOverlay(key, atmospherePreset, displaySlot, null);
+    }
+
+    public int[] unpackShadowOverlay(
+        final ObliqueTileKey key,
+        final DaylightAtmosphere.HourPreset atmospherePreset,
+        final int displaySlot,
+        final int[] outRgba
+    ) {
         if (key == null || key.lod() > ObliqueShadowCache.MAX_SHADOW_LOD) {
             return null;
         }
@@ -590,7 +599,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                     atmospherePreset.nightGlowStrength(),
                     atmospherePreset.night()
                 );
-        return ObliqueShadowCache.unpackRgba8Overlay(state.slots, effectivePreset, state.hitBuffer, view);
+        return ObliqueShadowCache.unpackRgba8Overlay(state.slots, effectivePreset, state.hitBuffer, view, outRgba);
     }
 
     /**
@@ -610,7 +619,9 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final int minWz = chunkZ << 4;
         final int maxWz = minWz + 15;
         final boolean knownBounds = minY <= maxY;
-        final int loY = knownBounds ? minY : CompositeColumnView.DEFAULT_MIN_Y;
+        final int loY = knownBounds
+            ? Math.max(CompositeColumnView.DEFAULT_MIN_Y, minY - ObliqueTileRasterizer.MAX_K1_SKIRT_DEPTH)
+            : CompositeColumnView.DEFAULT_MIN_Y;
         final int hiY = knownBounds ? maxY : CompositeColumnView.DEFAULT_MAX_Y;
         invalidateWorldBox(layer, minWx, loY, minWz, maxWx + 1, hiY + 1, maxWz + 1, false);
     }
@@ -833,8 +844,13 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         }
     }
 
-    private static double chunkMinY(final ChunkDelta chunk) {
-        return chunk.hasVerticalBounds() ? chunk.minY() : CompositeColumnView.DEFAULT_MIN_Y;
+    private static double chunkMinY(final ChunkDelta chunk, final boolean detailOnly) {
+        if (!chunk.hasVerticalBounds()) {
+            return CompositeColumnView.DEFAULT_MIN_Y;
+        }
+        return detailOnly
+            ? chunk.minY()
+            : Math.max(CompositeColumnView.DEFAULT_MIN_Y, chunk.minY() - ObliqueTileRasterizer.MAX_K1_SKIRT_DEPTH);
     }
 
     private static double chunkMaxYExclusive(final ChunkDelta chunk) {
@@ -854,7 +870,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             final double minWz = c.chunkZ() << 4;
             invalidateWorldBoxByLayerType(
                 dimension, layerType,
-                minWx, chunkMinY(c), minWz,
+                minWx, chunkMinY(c, detailOnly), minWz,
                 minWx + 16.0, chunkMaxYExclusive(c), minWz + 16.0,
                 detailOnly
             );
@@ -867,7 +883,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             final ChunkDelta c = chunks.get(i);
             final double wx = c.chunkX() << 4;
             final double wz = c.chunkZ() << 4;
-            final double loY = chunkMinY(c);
+            final double loY = chunkMinY(c, detailOnly);
             final double hiY = chunkMaxYExclusive(c);
             if (wx < uMinWx) uMinWx = wx;
             if (wx + 16.0 > uMaxWx) uMaxWx = wx + 16.0;

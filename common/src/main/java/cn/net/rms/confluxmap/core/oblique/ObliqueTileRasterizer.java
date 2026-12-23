@@ -298,6 +298,14 @@ public final class ObliqueTileRasterizer {
         return new BaseTileResult(key, out, hitBuffer, chunksTouched);
     }
 
+    private static final float[] SEAFLOOR_BRIGHTNESS_LUT = new float[33];
+
+    static {
+        for (int d = 0; d <= 32; d++) {
+            SEAFLOOR_BRIGHTNESS_LUT[d] = (float) ShadingPipeline.seafloorBrightness(Math.max(1, d));
+        }
+    }
+
     private static int blendWaterLayer(final int baseCol, final int p, final Scratch scratch) {
         final float seaY = scratch.opaqueWorldY[p];
         final float watY = scratch.waterWorldY[p];
@@ -305,9 +313,9 @@ public final class ObliqueTileRasterizer {
         if (scratch.opaqueDepth[p] != Float.NEGATIVE_INFINITY && watY >= seaY) {
             depthBlocks = Math.max(1, Math.min(32, (int) Math.ceil(watY - seaY)));
         } else {
-            depthBlocks = Math.max(1, scratch.waterDepthHint[p] & 0xFF);
+            depthBlocks = Math.max(1, Math.min(32, scratch.waterDepthHint[p] & 0xFF));
         }
-        final float floorBright = (float) ShadingPipeline.seafloorBrightness(depthBlocks);
+        final float floorBright = SEAFLOOR_BRIGHTNESS_LUT[depthBlocks];
         final int darkenedFloor = Argb.scale(baseCol, floorBright);
         final int wArgb = scratch.waterColor[p];
         // Depth-dependent opacity: shallow water reveals riverbed/pillars, deep ocean saturates
@@ -816,7 +824,8 @@ public final class ObliqueTileRasterizer {
         final int shaded = Argb.scale(quad.argb(), QUAD_SHADE);
         final int shadedTip = Argb.scale(quad.argb(), 1.04f);
         final byte bl = (byte) blockLight;
-        final byte meta = SurfaceHitBuffer.HIT_VALID;
+        final byte meta = (byte) (SurfaceHitBuffer.HIT_VALID
+            | ((quad.flags() & ChunkShell.FLAG_EMISSIVE) != 0 ? SurfaceHitBuffer.HIT_EMISSIVE : 0));
 
         for (int px = pxStart; px <= pxEnd; px++) {
             final float uLocal = (px + 0.5f) * upp;
@@ -966,8 +975,8 @@ public final class ObliqueTileRasterizer {
                     int topColor = col.topArgb();
                     int sideColor = col.sideArgb();
                     if (col.water()) {
-                        final int depth = Math.max(1, col.fluidDepth());
-                        final int darkFloor = Argb.scale(col.floorArgb(), (float) ShadingPipeline.seafloorBrightness(depth));
+                        final int depth = Math.max(1, Math.min(32, col.fluidDepth()));
+                        final int darkFloor = Argb.scale(col.floorArgb(), SEAFLOOR_BRIGHTNESS_LUT[depth]);
                         final int effA = Math.min(238, Math.max(96, Argb.alpha(topColor)) + Math.min(95, depth * 9));
                         topColor = Argb.blendOver(darkFloor, (effA << 24) | (topColor & 0x00FFFFFF));
                         sideColor = Argb.scale(topColor, 0.88f);
@@ -1007,13 +1016,14 @@ public final class ObliqueTileRasterizer {
                             | (col.water() ? SurfaceHitBuffer.HIT_WATER : 0));
                         final byte bl = (byte) (col.blockLight() & 0xF);
                         final double topHitY = col.water() ? (topY + 14.0 / 16.0) : (topY + 1.0);
+                        final double frontFaceRz = rzi + step;
                         final int firstEvenPy = (drawStart & 1) == 0 ? drawStart : drawStart + 1;
                         for (int py = firstEvenPy; py < drawEnd; py += 2) {
                             final int sIdx = (py >>> 1) * SHADOW_SIZE + sx;
                             final double vCenter = originV + (py + 0.5) * upp;
                             final double hitY = py < effTopEnd
                                 ? topHitY
-                                : Math.min(topHitY, rzCenter - vCenter * invVScaleD);
+                                : Math.min(topHitY, frontFaceRz - vCenter * invVScaleD);
                             final double hitRz = vCenter * invVScaleD + hitY;
                             hits.setHit(sIdx, yaw.viewToWorldX(uCenter, hitRz), (float) hitY, yaw.viewToWorldZ(uCenter, hitRz));
                             hits.blockLight[sIdx] = bl;

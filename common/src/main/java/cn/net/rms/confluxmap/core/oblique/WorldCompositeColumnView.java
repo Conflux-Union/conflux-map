@@ -44,6 +44,9 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
     private int cachedRx = Integer.MIN_VALUE;
     private int cachedRz = Integer.MIN_VALUE;
     private RegionColumns cachedRegion;
+    private boolean globalYBoundsCached;
+    private int cachedGlobalMinY;
+    private int cachedGlobalMaxY;
 
     private RegionColumns regionAt(final int rx, final int rz) {
         if (store == null) {
@@ -103,6 +106,11 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
     @Override
     public CompositeColumnView.PredictedSource predictedSource() {
         return predictedSource;
+    }
+
+    @Override
+    public int predictedSampleLod() {
+        return predictedSampleLod;
     }
 
     @Override
@@ -245,32 +253,36 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
         return false;
     }
 
-    @Override
-    public int globalMinY() {
-        int min = predictedSource != null ? predictedSource.defaultMinY() : defaultMinY;
-        if (store != null) {
-            final int[] tmp = new int[2];
-            for (final RegionColumns reg : store.allRegions()) {
-                if (reg.regionYBounds(tmp) && tmp[0] < min) {
-                    min = tmp[0];
-                }
-            }
+    private void ensureGlobalYBounds() {
+        if (globalYBoundsCached) {
+            return;
         }
-        return min;
-    }
-
-    @Override
-    public int globalMaxY() {
+        int min = predictedSource != null ? predictedSource.defaultMinY() : defaultMinY;
         int max = predictedSource != null ? predictedSource.defaultMaxY() : defaultMaxY;
         if (store != null) {
             final int[] tmp = new int[2];
             for (final RegionColumns reg : store.allRegions()) {
-                if (reg.regionYBounds(tmp) && tmp[1] > max) {
-                    max = tmp[1];
+                if (reg.regionYBounds(tmp)) {
+                    if (tmp[0] < min) min = tmp[0];
+                    if (tmp[1] > max) max = tmp[1];
                 }
             }
         }
-        return max;
+        cachedGlobalMinY = min;
+        cachedGlobalMaxY = max;
+        globalYBoundsCached = true;
+    }
+
+    @Override
+    public int globalMinY() {
+        ensureGlobalYBounds();
+        return cachedGlobalMinY;
+    }
+
+    @Override
+    public int globalMaxY() {
+        ensureGlobalYBounds();
+        return cachedGlobalMaxY;
     }
 
     @Override

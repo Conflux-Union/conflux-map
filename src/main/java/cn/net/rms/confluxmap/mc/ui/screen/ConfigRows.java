@@ -509,7 +509,10 @@ final class ConfigRows {
                 );
                 y = addToggleRow(
                     y, "confluxmap.config.map.25d_auto_daylight", () -> config.obliqueAutoDaylight,
-                    v -> ConfluxMapClient.get().appearance().setObliqueDaylight(v, config.obliqueManualHour, false),
+                    v -> {
+                        ConfluxMapClient.get().appearance().setObliqueDaylight(v, config.obliqueManualHour, false);
+                        screen.rebuild();
+                    },
                     true, null, "confluxmap.config.map.25d_auto_daylight.tooltip"
                 );
                 y = addDecimalSliderRow(
@@ -518,7 +521,9 @@ final class ConfigRows {
                     v -> ConfluxMapClient.get().appearance().setObliqueDaylight(
                         config.obliqueAutoDaylight, (int) Math.round(v), false
                     ),
-                    v -> String.format(java.util.Locale.ROOT, "%02d:00", (int) Math.round(v)), true, null,
+                    v -> String.format(java.util.Locale.ROOT, "%02d:00", (int) Math.round(v)),
+                    !config.obliqueAutoDaylight,
+                    config.obliqueAutoDaylight ? "confluxmap.config.map.25d_auto_daylight.tooltip" : null,
                     "confluxmap.config.map.25d_daylight_hour.tooltip"
                 );
                 break;

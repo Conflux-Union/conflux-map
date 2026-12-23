@@ -245,6 +245,16 @@ public final class ObliqueShadowCache {
         final ObliqueTileRasterizer.SurfaceHitBuffer hits,
         final ObliqueColumnSource view
     ) {
+        return unpackRgba8Overlay(entry, preset, hits, view, null);
+    }
+
+    public static int[] unpackRgba8Overlay(
+        final TileShadowSlots entry,
+        final DaylightAtmosphere.HourPreset preset,
+        final ObliqueTileRasterizer.SurfaceHitBuffer hits,
+        final ObliqueColumnSource view,
+        final int[] outRgba
+    ) {
         final int slot = preset.shadowSlot();
         // Snapshot the 2,113-byte slot atomically under the monitor instead of 81,920 synchronized getBit() calls.
         // Return null if entry was invalidated concurrently so callers keep their previous valid texture.
@@ -257,7 +267,14 @@ public final class ObliqueShadowCache {
         } else {
             slotBits = null;
         }
-        final int[] rgba = new int[SHADOW_SIZE * SHADOW_SIZE];
+        final int pixelCount = SHADOW_SIZE * SHADOW_SIZE;
+        final int[] rgba;
+        if (outRgba != null && outRgba.length >= pixelCount) {
+            rgba = outRgba;
+            Arrays.fill(rgba, 0, pixelCount, 0);
+        } else {
+            rgba = new int[pixelCount];
+        }
 
         // Precompute soft radial blockLight bloom field for warm night lights (reuse ThreadLocal scratch)
         final boolean hasNightGlow = hits != null && preset.nightGlowStrength() > 0.01f;
@@ -901,7 +918,7 @@ public final class ObliqueShadowCache {
             if (!lastExplored) {
                 final CompositeColumnView.PredictedSource ps = view.predictedSource();
                 if (ps == null) return false;
-                final int top = ps.sampleSolidTopY(wx, wz);
+                final int top = ps.sampleSolidTopY(wx, wz, view.predictedSampleLod());
                 return top != Integer.MIN_VALUE && fy <= top + 1.0f;
             }
             return view.isShadowOccluder(wx, fy, wz);
@@ -942,7 +959,7 @@ public final class ObliqueShadowCache {
                 return Integer.MIN_VALUE;
             }
             if (!lastExplored && view.predictedSource() != null) {
-                return view.predictedSource().sampleSolidTopY(wx, wz);
+                return view.predictedSource().sampleSolidTopY(wx, wz, view.predictedSampleLod());
             }
             return view.neighborSurfaceY(wx, wz, refY);
         }

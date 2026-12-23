@@ -86,6 +86,8 @@ public final class MapAppearanceController {
     private MapColorStyle appliedMapColorStyle;
     private ConfluxConfig.VoidColumnColor appliedVoidColumnColor;
     private boolean appliedNetherCeilingBedrockThickness;
+    private ChunkShell.QualityTier appliedObliqueQualityTier;
+    private boolean appliedObliqueShowPrediction;
 
     /**
      * @param engineConfigurer receives the already-resolved engine backend
@@ -119,6 +121,10 @@ public final class MapAppearanceController {
             ? ConfluxConfig.VoidColumnColor.DARK_INDIGO
             : config.voidColumnColor;
         this.appliedNetherCeilingBedrockThickness = config.showNetherCeilingBedrockThickness;
+        this.appliedObliqueQualityTier = config.obliqueQualityTier == null
+            ? ChunkShell.QualityTier.STANDARD
+            : config.obliqueQualityTier;
+        this.appliedObliqueShowPrediction = config.obliqueShowPrediction;
     }
 
     /** Registers a listener notified only when the map colour style changes. */
@@ -285,13 +291,13 @@ public final class MapAppearanceController {
      */
     public void setObliqueQualityTier(final ChunkShell.QualityTier tier, final boolean save) {
         final ChunkShell.QualityTier target = tier == null ? ChunkShell.QualityTier.STANDARD : tier;
-        if (config.obliqueQualityTier == target) {
-            return;
-        }
         config.obliqueQualityTier = target;
-        oblique.recaptureShellsInView();
-        oblique.invalidateAllBaseTiles();
-        ConfluxMapMod.LOGGER.info("2.5D shell quality tier changed to {}", target);
+        if (target != appliedObliqueQualityTier) {
+            oblique.recaptureShellsInView();
+            oblique.invalidateAllBaseTiles();
+            appliedObliqueQualityTier = target;
+            ConfluxMapMod.LOGGER.info("2.5D shell quality tier changed to {}", target);
+        }
         if (save) {
             configSaver.run();
         }
@@ -310,8 +316,11 @@ public final class MapAppearanceController {
     /** Toggles unexplored cubiomes terrain continuation and invalidates all oblique base tiles. */
     public void setObliqueShowPrediction(final boolean enabled, final boolean save) {
         config.obliqueShowPrediction = enabled;
-        oblique.invalidateAllBaseTiles();
-        ConfluxMapMod.LOGGER.info("2.5D prediction overlay toggled to {}", enabled);
+        if (enabled != appliedObliqueShowPrediction) {
+            oblique.invalidateAllBaseTiles();
+            appliedObliqueShowPrediction = enabled;
+            ConfluxMapMod.LOGGER.info("2.5D prediction overlay toggled to {}", enabled);
+        }
         if (save) {
             configSaver.run();
         }

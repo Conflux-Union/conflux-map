@@ -31,6 +31,15 @@ public final class StructureDepthEstimator {
     }
 
     private static final DepthPin SURFACE_DEFAULT = new DepthPin(false, 63, 128, 64, Confidence.SURFACE);
+    private static final DepthPin PIN_ANCIENT_CITY = new DepthPin(true, -52, -32, -51, Confidence.ESTIMATED);
+    private static final DepthPin PIN_TRIAL_CHAMBERS = new DepthPin(true, -40, -10, -20, Confidence.ESTIMATED);
+    private static final DepthPin PIN_STRONGHOLD = new DepthPin(true, -32, 32, 0, Confidence.ESTIMATED);
+    private static final DepthPin PIN_MINESHAFT = new DepthPin(true, -48, 48, 16, Confidence.ESTIMATED);
+    private static final DepthPin PIN_OCEAN_MONUMENT = new DepthPin(true, 39, 61, 48, Confidence.ESTIMATED);
+    private static final DepthPin PIN_OCEAN_RUIN = new DepthPin(true, 36, 58, 46, Confidence.ESTIMATED);
+    private static final DepthPin PIN_BURIED_TREASURE = new DepthPin(true, 50, 62, 56, Confidence.ESTIMATED);
+    private static final DepthPin PIN_TRAIL_RUINS = new DepthPin(true, 44, 62, 54, Confidence.ESTIMATED);
+    private static final DepthPin PIN_NETHER_FOSSIL = new DepthPin(true, 32, 96, 48, Confidence.ESTIMATED);
 
     private StructureDepthEstimator() {
     }
@@ -41,23 +50,23 @@ public final class StructureDepthEstimator {
         }
         switch (type) {
             case ANCIENT_CITY:
-                return new DepthPin(true, -52, -32, -51, Confidence.ESTIMATED);
+                return PIN_ANCIENT_CITY;
             case TRIAL_CHAMBERS:
-                return new DepthPin(true, -40, -10, -20, Confidence.ESTIMATED);
+                return PIN_TRIAL_CHAMBERS;
             case STRONGHOLD:
-                return new DepthPin(true, -32, 32, 0, Confidence.ESTIMATED);
+                return PIN_STRONGHOLD;
             case MINESHAFT:
-                return new DepthPin(true, -48, 48, 16, Confidence.ESTIMATED);
+                return PIN_MINESHAFT;
             case OCEAN_MONUMENT:
-                return new DepthPin(true, 39, 61, 48, Confidence.ESTIMATED);
+                return PIN_OCEAN_MONUMENT;
             case OCEAN_RUIN:
-                return new DepthPin(true, 36, 58, 46, Confidence.ESTIMATED);
+                return PIN_OCEAN_RUIN;
             case BURIED_TREASURE:
-                return new DepthPin(true, 50, 62, 56, Confidence.ESTIMATED);
+                return PIN_BURIED_TREASURE;
             case TRAIL_RUINS:
-                return new DepthPin(true, 44, 62, 54, Confidence.ESTIMATED);
+                return PIN_TRAIL_RUINS;
             case NETHER_FOSSIL:
-                return new DepthPin(true, 32, 96, 48, Confidence.ESTIMATED);
+                return PIN_NETHER_FOSSIL;
             default:
                 return SURFACE_DEFAULT;
         }

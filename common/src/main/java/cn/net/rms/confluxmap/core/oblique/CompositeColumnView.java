@@ -423,7 +423,7 @@ public final class CompositeColumnView implements ObliqueColumnSource {
         if (isNonOccludingAoShape(s)) {
             return false;
         }
-        if ((shell.nodeFlags(nodeIdx) & ChunkShell.FLAG_FLUID) != 0) {
+        if ((shell.nodeFlags(nodeIdx) & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) != 0) {
             return false;
         }
         final int top = shell.nodeYTop(nodeIdx);

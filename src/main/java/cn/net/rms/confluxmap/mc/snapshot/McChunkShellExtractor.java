@@ -158,11 +158,12 @@ public final class McChunkShellExtractor {
             this.resourcePackGeneration = sampler.resourcePackGeneration();
             this.builder = new ChunkShell.Builder(tier, SampleSource.REAL_LIVE, world.getTime());
             this.builder.provisionalBorder(provisionalBorder);
-            // Sample representative chunk water biome tint at chunk center
-            final int waterTint = tints.resolve(Blocks.WATER.getDefaultState(), world, baseX + 8, 62, baseZ + 8);
-            final int waterBase = sampler.baseColorFor(Blocks.WATER.getDefaultState(), world, pos.set(baseX + 8, 62, baseZ + 8));
-            this.builder.chunkWaterArgb((0xA8 << 24) | (Argb.multiply(waterBase, waterTint) & 0x00FFFFFF));
             this.highestNonEmptyY = findHighestNonEmptyY(chunk, bottomY, topY);
+            // Sample representative chunk water biome tint near surface (clamped to valid world Y)
+            final int waterSampleY = Math.max(bottomY, Math.min(topY - 1, highestNonEmptyY >= bottomY ? highestNonEmptyY : 62));
+            final int waterTint = tints.resolve(Blocks.WATER.getDefaultState(), world, baseX + 8, waterSampleY, baseZ + 8);
+            final int waterBase = sampler.baseColorFor(Blocks.WATER.getDefaultState(), world, pos.set(baseX + 8, waterSampleY, baseZ + 8));
+            this.builder.chunkWaterArgb((0xA8 << 24) | (Argb.multiply(waterBase, waterTint) & 0x00FFFFFF));
         }
 
         /** Advances extraction within {@code budgetNanos}. Returns true when all 256 columns are complete. */

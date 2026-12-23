@@ -64,6 +64,8 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
     private static final int HARD_CACHE_LIMIT = 2048;
     /** Tracks empty real tiles so frames avoid re-requesting without allocating GPU textures. */
     private static final int EMPTY_TILE_TRACK_LIMIT = HARD_CACHE_LIMIT * 4;
+    /** Bounded free-list cap for recycling evicted 256x256 MutableTextures without GL alloc/delete churn. */
+    private static final int MAX_FREE_TEXTURES = 32;
 
     private final ConfluxConfig config;
     private final TileUploadBus uploadBus;
@@ -74,6 +76,9 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
      * path and is the only way a texture moves to the fresh end.
      */
     private final AccessOrderLru<TileCacheKey, TileTexture> textures = new AccessOrderLru<>();
+    private final ArrayDeque<MutableTexture> freeTextures = new ArrayDeque<>(MAX_FREE_TEXTURES);
+    private int resident2dCount;
+    private int residentObliqueCount;
     /** Answers {@link #hasResidentDescendants} for the planner's stand-in pruning. */
     private final ResidentTileHierarchy residentHierarchy = new ResidentTileHierarchy();
     /** Access-order LRU of 2D real tiles that composed completely transparent; holds zero GPU textures. */
@@ -256,13 +261,22 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
             }
         }
         if (fresh) {
-            entry = new TileTexture(
-                new MutableTexture(
+            MutableTexture tex = freeTextures.pollFirst();
+            if (tex == null) {
+                tex = new MutableTexture(
                     oblique ? "Conflux Map 2.5D tile" : "Conflux Map tile", TILE_SIZE, TILE_SIZE
-                ),
+                );
+            }
+            entry = new TileTexture(
+                tex,
                 TileCoverage.forKey(key)
             );
             textures.put(key, entry);
+            if (oblique) {
+                residentObliqueCount++;
+            } else {
+                resident2dCount++;
+            }
             residentHierarchy.onAdded(key);
             // Guard the fresh texture against same-frame eviction; tiles nothing draws lose
             // the guard on the next frame's roll.
@@ -339,7 +353,9 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
         final boolean measureUpload = uploadBus.needsUploadTiming();
         final long uploadStartNanos = measureUpload ? System.nanoTime() : 0L;
         entry.texture.upload();
-        entry.texture.configureNearestClamp();
+        if (!oblique) {
+            entry.texture.configureNearestClamp();
+        }
         if (measureUpload) {
             uploadBus.notifyTileUploaded(key, System.nanoTime() - uploadStartNanos);
         }
@@ -449,17 +465,9 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
             return;
         }
 
-        // Dynamic cross-plane guaranteed floors (Section 5.1, sum <= 100%).
-        int count2d = 0;
-        int countOblique = 0;
-        final Iterator<Map.Entry<TileCacheKey, TileTexture>> countIt = textures.iterator();
-        while (countIt.hasNext()) {
-            if (countIt.next().getKey().kind() == TileCacheKey.Kind.OBLIQUE_25D) {
-                countOblique++;
-            } else {
-                count2d++;
-            }
-        }
+        // Dynamic cross-plane guaranteed floors (Section 5.1, sum <= 100%) using O(1) maintained counts.
+        int count2d = resident2dCount;
+        int countOblique = residentObliqueCount;
         final boolean active2d = used2dThisFrame || used2dLastFrame;
         final boolean activeOblique = usedObliqueThisFrame || usedObliqueLastFrame;
         final int floor2d;
@@ -537,11 +545,24 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
     }
 
     private void evictEntry(final TileCacheKey key, final TileTexture entry) {
+        if (key.kind() == TileCacheKey.Kind.OBLIQUE_25D) {
+            residentObliqueCount = Math.max(0, residentObliqueCount - 1);
+        } else {
+            resident2dCount = Math.max(0, resident2dCount - 1);
+        }
         residentHierarchy.onRemoved(key);
-        entry.texture.close();
+        recycleOrCloseTexture(entry.texture);
         // Nothing holds this tile's pixels any more, so its plane must stop refreshing it
         // and go back to composing it in full when bind() next asks for it.
         uploadBus.notifyTileEvicted(key);
+    }
+
+    private void recycleOrCloseTexture(final MutableTexture texture) {
+        if (freeTextures.size() < MAX_FREE_TEXTURES) {
+            freeTextures.addLast(texture);
+        } else {
+            texture.close();
+        }
     }
 
     private void trimEmptyRealTiles() {
@@ -683,6 +704,11 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
             it.remove();
         }
         textures.clear();
+        resident2dCount = 0;
+        residentObliqueCount = 0;
+        while (!freeTextures.isEmpty()) {
+            freeTextures.pollFirst().close();
+        }
         residentHierarchy.clear();
         for (final TileKey emptyKey : emptyRealTiles.keySet()) {
             uploadBus.notifyTileEvicted(emptyKey);
@@ -715,6 +741,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
             if (key instanceof TileKey && PredictedTileKeys.isPredicted((TileKey) key)) {
                 entry.getValue().texture.close();
                 it.remove();
+                resident2dCount = Math.max(0, resident2dCount - 1);
                 residentHierarchy.onRemoved(key);
                 uploadBus.notifyTileEvicted(key);
                 released++;
@@ -737,6 +764,7 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
             if (key.kind() == TileCacheKey.Kind.OBLIQUE_25D) {
                 entry.getValue().texture.close();
                 it.remove();
+                residentObliqueCount = Math.max(0, residentObliqueCount - 1);
                 residentHierarchy.onRemoved(key);
                 uploadBus.notifyTileEvicted(key);
             }
@@ -783,6 +811,11 @@ public final class TileTextureManager implements FramePlanner.TextureLookup<Tile
             final Map.Entry<TileCacheKey, TileTexture> entry = it.next();
             if (entry.getKey().lod() > 0) {
                 entry.getValue().texture.close();
+                if (entry.getKey().kind() == TileCacheKey.Kind.OBLIQUE_25D) {
+                    residentObliqueCount = Math.max(0, residentObliqueCount - 1);
+                } else {
+                    resident2dCount = Math.max(0, resident2dCount - 1);
+                }
                 it.remove();
                 residentHierarchy.onRemoved(entry.getKey());
                 uploadBus.notifyTileEvicted(entry.getKey());
