@@ -510,6 +510,8 @@ public final class ConfluxMapClient implements ClientModInitializer {
             id -> CubiomesBiomeIds.nameForId(id).map(name -> "minecraft:" + name).orElse(null),
             ConfluxMapMod.LOGGER
         );
+        // 2.5D shell capture & backfill stay dormant until the player switches the world map into 2.5D view.
+        mcaBackfillService.setShellBackfillActive(false);
         clientNetworking.bindMapSync(mapSyncClient);
         clientNetworking.bindChunkLoadStates(chunkLoadStateClient);
         clientNetworking.bindChunkTimings(chunkTimingClient);
@@ -649,14 +651,17 @@ public final class ConfluxMapClient implements ClientModInitializer {
             .addPersistStep(waypointLibraryService::onSessionChanged)
             .addPersistStep(portalService::onSessionChanged)
             .addPersistStep(annotationService::onSessionChanged)
+            .addResetStep(fullscreenMapViewState::onSessionChanged)
             .addResetStep(chunkCapture::onSessionChanged)
             .addResetStep(tileService::onSessionChanged)
             .addResetStep(obliqueTileService::onSessionChanged)
             .addResetStep(mcaBackfillService::onSessionChanged)
+            .addResetStep(session -> mcaBackfillService.setShellBackfillActive(
+                chunkCapture.isShellCaptureActive()
+            ))
             .addResetStep(radarScanner::onSessionChanged)
             .addResetStep(serverPlayerRadar::onSessionChanged)
             .addResetStep(playerTrailTracker::onSessionChanged)
-            .addResetStep(fullscreenMapViewState::onSessionChanged)
             .addResetStep(navigation::onSessionChanged)
             .addResetStep(portalScanService::onSessionChanged)
             .addResetStep(session -> crossWorldWaypoints.update(
@@ -960,6 +965,21 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
     public FullscreenMapViewState fullscreenMapViewState() {
         return fullscreenMapViewState;
+    }
+
+    /**
+     * Enables or disables live 2.5D {@code ChunkShell} extraction and singleplayer MCA shell
+     * backfill together. Activated when the player switches the fullscreen map into 2.5D view,
+     * kept active when closing the fullscreen map from 2.5D view, and deactivated when returning
+     * to the fullscreen map and switching to another view mode (or leaving the world).
+     */
+    public void setObliqueCaptureActive(final boolean active) {
+        if (chunkCapture != null) {
+            chunkCapture.setShellCaptureActive(active);
+        }
+        if (mcaBackfillService != null) {
+            mcaBackfillService.setShellBackfillActive(active);
+        }
     }
 
     public LayerSelector layerSelector() {

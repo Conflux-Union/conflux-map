@@ -478,6 +478,16 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             && !biomeMode();
     }
 
+    /**
+     * Synchronizes background 2.5D shell capture with the active fullscreen map view.
+     * Intentionally NOT cleared in {@link #releaseMapView()} so closing the world map from 2.5D
+     * keeps live 2.5D shell capture running until the user re-opens the world map and switches
+     * to another view mode.
+     */
+    private void syncObliqueCaptureState() {
+        ConfluxMapClient.get().setObliqueCaptureActive(isObliqueMode());
+    }
+
     void setObliqueMode(final boolean enabled) {
         if (enabled && obliqueTiles == null) {
             return;
@@ -662,6 +672,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             camera.setScale(config.clampFullscreenMapScale(Math.min(camera.scale(), DEFAULT_SCALE)));
         }
         if (exportControls.selecting()) {
+            syncObliqueCaptureState();
             exportControls.rebuildExportSelectionControls();
             return;
         }
@@ -670,6 +681,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
 
     void rebuildWaypointControls() {
+        syncObliqueCaptureState();
         clearMapWidgets();
         expansionButtons.clear();
         sharedAvailability = viewSharedAvailability();

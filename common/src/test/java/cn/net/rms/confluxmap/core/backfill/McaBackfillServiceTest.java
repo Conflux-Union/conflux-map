@@ -1,15 +1,18 @@
 package cn.net.rms.confluxmap.core.backfill;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
+import cn.net.rms.confluxmap.core.model.ShellShape;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.net.SummaryCodec;
@@ -80,6 +83,37 @@ class McaBackfillServiceTest {
         volatile boolean slowMtimeProbes;
         volatile boolean poisonMtimeDuringScan;
         volatile int missingMcaRegionX = Integer.MIN_VALUE;
+        volatile boolean shellScanSupported;
+        final AtomicInteger shellScanCount = new AtomicInteger();
+
+        @Override
+        public boolean supportsShellScan() {
+            return shellScanSupported;
+        }
+
+        @Override
+        public ChunkShell[] scanRegionShells(
+            final DimensionId dimension,
+            final int regionX,
+            final int regionZ,
+            final long expectedMtimeMs,
+            final boolean[] needChunkMask,
+            final McaColumnBaker baker
+        ) {
+            shellScanCount.incrementAndGet();
+            final ChunkShell[] shells = new ChunkShell[256];
+            for (int i = 0; i < 256; i++) {
+                if (needChunkMask == null || needChunkMask[i]) {
+                    final ChunkShell.Builder b = new ChunkShell.Builder(
+                        ChunkShell.QualityTier.STANDARD, SampleSource.REAL_SCAN, expectedMtimeMs
+                    );
+                    b.addSegment(0, 0, 64, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF338844, 0xFF226633, 15, 0, 1);
+                    shells[i] = b.build();
+                }
+            }
+            return shells;
+        }
 
         @Override
         public long mtimeMs(final DimensionId dimension, final int regionX, final int regionZ) {
@@ -467,5 +501,27 @@ class McaBackfillServiceTest {
         ));
         chunks[0] = new SummaryCodec.SampledChunk(true, 0L, 1, columns);
         return new SummaryCodec.SampledRegion(0, 0, mtime, 1, chunks);
+    }
+
+    @Test
+    void shellBackfillStaysDormantUntilEnabledAndBackfillsPreviouslyDone2dRegions() throws Exception {
+        scanner.shellScanSupported = true;
+        service.setShellBackfillActive(false);
+
+        service.reportViewport(DimensionId.OVERWORLD, 0, 0, 0, 0, 0);
+        final MapWorld world = mapWorlds.current();
+        awaitChunkSource(world, 0, 0, SampleSource.REAL_SCAN);
+        awaitByPushing(() -> Files.exists(cfrFile(0, 0)));
+
+        assertEquals(0, scanner.shellScanCount.get(), "2D mode must not scan 2.5D shells");
+        assertNull(world.store(MapLayer.SURFACE).region(0, 0).chunkShell(0, 0));
+
+        // Simulate player switching fullscreen map into 2.5D view
+        clock.addAndGet(60_000L);
+        service.setShellBackfillActive(true);
+        awaitByPushing(() -> world.store(MapLayer.SURFACE).region(0, 0).chunkShell(0, 0) != null);
+
+        assertEquals(1, scanner.shellScanCount.get());
+        assertNotNull(world.store(MapLayer.SURFACE).region(0, 0).chunkShell(0, 0));
     }
 }

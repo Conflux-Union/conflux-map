@@ -14,6 +14,7 @@ import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.RegionCoord;
 import cn.net.rms.confluxmap.core.model.SampleSource;
+import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
@@ -36,6 +37,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntSupplier;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -91,6 +93,13 @@ public final class ChunkCaptureService {
     private long lastLoggedSnapshots = -1;
     private int tickCounter;
     private LayerSelector.Decision lastDecision;
+    private WorldIdentity currentWorld;
+    /**
+     * Dormant until the player switches the fullscreen map into 2.5D view; stays active when the
+     * fullscreen map closes from 2.5D view, and deactivates once the player switches the
+     * fullscreen map to another view mode or leaves the world.
+     */
+    private volatile boolean shellCaptureActive;
     private boolean shellReseedPending;
     private ChunkViewport localCaptureViewport;
     private volatile ChunkViewport minimapViewport;
@@ -156,7 +165,17 @@ public final class ChunkCaptureService {
         minimapViewport = null;
         layerSelector.onSessionChanged(session);
         lastDecision = null;
-        shellReseedPending = session.active();
+        if (!session.active()) {
+            currentWorld = null;
+            shellCaptureActive = false;
+            shellReseedPending = false;
+        } else if (!Objects.equals(currentWorld, session.world())) {
+            currentWorld = session.world();
+            shellCaptureActive = false;
+            shellReseedPending = false;
+        } else {
+            shellReseedPending = shellCaptureActive;
+        }
         localCaptureViewport = null;
         workerLayer = null;
         terrainWorker.reset(session.active() ? session.token() : 0L, 0);
@@ -178,9 +197,36 @@ public final class ChunkCaptureService {
         }
     }
 
+    public boolean isShellCaptureActive() {
+        return shellCaptureActive;
+    }
+
+    /**
+     * Toggles live main-thread 2.5D {@link ChunkShell} extraction. Enabling immediately schedules
+     * a viewport shell reseed so loaded chunks populate right away; disabling clears any pending
+     * shell queues and in-flight sliced capture so 2D mode pays zero main-thread shell cost.
+     */
+    public void setShellCaptureActive(final boolean active) {
+        if (this.shellCaptureActive == active) {
+            return;
+        }
+        this.shellCaptureActive = active;
+        if (active) {
+            recaptureShellsInView();
+        } else {
+            shellReseedPending = false;
+            activeShellSlice = null;
+            missingShellChunks.clear();
+            dirtyShellChunks.clear();
+        }
+    }
+
     /** Marks all loaded viewport chunks for 2.5D shell recapture (e.g. after quality tier or resource reload). */
     public void recaptureShellsInView() {
         activeShellSlice = null;
+        if (!shellCaptureActive) {
+            return;
+        }
         if (lastDecision == null) {
             shellReseedPending = true;
             return;
@@ -390,6 +436,9 @@ public final class ChunkCaptureService {
     }
 
     private void markShellChunkDirty(final int chunkX, final int chunkZ) {
+        if (!shellCaptureActive) {
+            return;
+        }
         final LayerSelector.Decision current = lastDecision;
         if (client.world == null || !isShellLayer(current != null ? current.layer() : null)) {
             return;
@@ -809,7 +858,14 @@ public final class ChunkCaptureService {
         final int centerChunkX,
         final int centerChunkZ
     ) {
-        if (shellExtractor == null || spriteColorSampler == null) {
+        if (!shellCaptureActive || shellExtractor == null || spriteColorSampler == null) {
+            activeShellSlice = null;
+            if (missingShellChunks.size() > 0) {
+                missingShellChunks.clear();
+            }
+            if (dirtyShellChunks.size() > 0) {
+                dirtyShellChunks.clear();
+            }
             return;
         }
         final long currentGen = spriteColorSampler.resourcePackGeneration();
