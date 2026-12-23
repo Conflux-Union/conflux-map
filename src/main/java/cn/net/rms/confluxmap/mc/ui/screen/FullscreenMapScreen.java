@@ -554,8 +554,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return null;
         }
         final MapProjection proj = projection();
-        final float u = (float) proj.screenToObliqueU(mouseX);
-        final float v = (float) proj.screenToObliqueV(mouseY);
+        final double u = proj.screenToObliqueU(mouseX);
+        final double v = proj.screenToObliqueV(mouseY);
         final ObliqueProjection.PickHit hit = obliqueTiles.pickBlock(
             viewLayer(), camera.obliqueYaw(), u, v
         );
@@ -1355,6 +1355,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     @Override
     public void tick() {
         super.tick();
+        camera.invalidatePickCache();
         if (applyServerRestriction()) {
             return;
         }
@@ -2268,7 +2269,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         final MatrixStack matrices = draw.matrices();
-        camera.invalidatePickCache();
         applyToolGroupFlight();
         final TileService visibleTiles = viewTiles();
         if (mapBrowser.browsing()) {

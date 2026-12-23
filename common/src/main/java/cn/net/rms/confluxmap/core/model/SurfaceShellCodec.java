@@ -430,8 +430,9 @@ public final class SurfaceShellCodec {
                 }
             }
 
-            // Strict end-of-frame contract (Section 2.4)
-            if (boundedRaw.remaining() != 0) {
+            // Strict end-of-frame contract (Section 2.4): check dis.read() too because
+            // BufferedInputStream may have eagerly buffered trailing bytes from boundedRaw.
+            if (dis.read() != -1 || boundedRaw.remaining() != 0) {
                 throw new ShellFormatException("Unconsumed raw bytes in Frame 2: " + boundedRaw.remaining());
             }
             if (infIn.read() != -1) {

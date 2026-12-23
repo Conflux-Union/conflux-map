@@ -76,6 +76,7 @@ import org.apache.logging.log4j.Logger;
 public final class RegionDiskCache implements RegionLoadAccess {
     private static final long FLUSH_INTERVAL_MS = 30_000L;
     private static final long READ_ONLY_SWEEP_INTERVAL_MS = 2_000L;
+    private static final long SHELL_BUDGET_CHECK_INTERVAL_MS = 2_000L;
     private static final int EVICT_DISTANCE_REGIONS = 6;
     static final int MAX_PENDING_REGION_LOADS = 64;
     static final int MAX_PENDING_SHELL_LOADS = 64;
@@ -156,6 +157,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
     /** Increments whenever {@link #sweep} evicts at least one loaded region back to disk. */
     private final AtomicLong evictionEpoch = new AtomicLong();
     private volatile long lastSweepAtMs = System.currentTimeMillis();
+    private volatile long lastShellBudgetCheckAtMs = System.currentTimeMillis();
 
     public RegionDiskCache(
         final Path root,
@@ -919,14 +921,47 @@ public final class RegionDiskCache implements RegionLoadAccess {
     public void tick(final int playerRegionX, final int playerRegionZ) {
         final long now = System.currentTimeMillis();
         final long interval = readOnly ? READ_ONLY_SWEEP_INTERVAL_MS : FLUSH_INTERVAL_MS;
-        if (now - lastSweepAtMs < interval) {
+        if (now - lastSweepAtMs >= interval) {
+            lastSweepAtMs = now;
+            lastShellBudgetCheckAtMs = now;
+            try {
+                io.execute(() -> sweep(playerRegionX, playerRegionZ));
+            } catch (final RejectedExecutionException ignored) {
+                // IO executor is shutting down; skip the periodic sweep without crashing the tick.
+            }
             return;
         }
-        lastSweepAtMs = now;
-        try {
-            io.execute(() -> sweep(playerRegionX, playerRegionZ));
-        } catch (final RejectedExecutionException ignored) {
-            // IO executor is shutting down; skip the periodic sweep without crashing the tick.
+        // In read-write mode, enforce the 96 MiB ChunkShell heap cap on a 2s cadence so rapid
+        // 2.5D panning cannot accumulate unbounded shell heap during the 30s flush window.
+        if (!readOnly && now - lastShellBudgetCheckAtMs >= SHELL_BUDGET_CHECK_INTERVAL_MS) {
+            lastShellBudgetCheckAtMs = now;
+            try {
+                io.execute(() -> enforceShellBudgetOnly(playerRegionX, playerRegionZ));
+            } catch (final RejectedExecutionException ignored) {
+                // IO executor is shutting down.
+            }
+        }
+    }
+
+    private void enforceShellBudgetOnly(final int playerRegionX, final int playerRegionZ) {
+        final MapWorld world = mapWorlds.ifCurrent(token);
+        if (world == null) {
+            return;
+        }
+        final int evicted = shellHeapBudgetMonitor.enforceBudget(
+            world,
+            PERSISTENT_LAYER_TYPES,
+            playerRegionX,
+            playerRegionZ,
+            viewportPins::isPinned,
+            (layer, store, region) -> {
+                final FlushResult res = flushIfDirty(region, layer);
+                return tryEvictRegionSerialized(layer, store, region, res.diskVersion());
+            }
+        );
+        if (evicted > 0) {
+            evictionEpoch.incrementAndGet();
+            logger.info("cache: evicted {} regions to enforce ChunkShell heap budget", evicted);
         }
     }
 

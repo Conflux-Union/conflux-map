@@ -280,8 +280,10 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             return;
         }
         final ObliqueTileKey obliqueKey = (ObliqueTileKey) key;
-        pyramid.textureEvicted(obliqueKey);
-        shadowStates.remove(obliqueKey);
+        final boolean stillQueued = pyramid.textureEvicted(obliqueKey);
+        if (!stillQueued) {
+            shadowStates.remove(obliqueKey);
+        }
     }
 
     @Override
@@ -372,7 +374,11 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     }
 
     public void setShadowsEnabled(final boolean enabled) {
+        final boolean prev = this.shadowsEnabled;
         this.shadowsEnabled = enabled;
+        if (enabled && !prev) {
+            scheduleShadowWorker();
+        }
     }
 
     public TickAccelerationLock tickAccelerationLock() {
@@ -566,6 +572,9 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             return null;
         }
         final ObliqueColumnSource view = createColumnView(key, true);
+        if (view == null) {
+            return null;
+        }
         final DaylightAtmosphere.HourPreset effectivePreset =
             atmospherePreset.shadowSlot() == displaySlot
                 ? atmospherePreset
@@ -639,6 +648,16 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final CardinalYaw yaw,
         final float u,
         final float v
+    ) {
+        return pickBlock(layer, yaw, (double) u, (double) v);
+    }
+
+    /** Double-precision exact block pick at oblique coordinates {@code (u, v)} on the active live world view. */
+    public ObliqueProjection.PickHit pickBlock(
+        final MapLayer layer,
+        final CardinalYaw yaw,
+        final double u,
+        final double v
     ) {
         final MapWorld world = mapWorlds.current();
         if (world == null) {
@@ -1044,12 +1063,12 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                 if (next == null) {
                     return;
                 }
+                nextSlotGen = next.state.slots.generation();
                 final ObliqueColumnSource view = createColumnView(next.key);
                 if (view == null) {
                     abortedOnNullView = true;
                     return;
                 }
-                nextSlotGen = next.state.slots.generation();
                 if (!next.state.isSlotComputed(next.slot)) {
                     final boolean committed = ObliqueShadowCache.computeSlot(
                         next.state.slots,

@@ -160,7 +160,7 @@ public final class TilePyramid<K extends TileCacheKey> {
         final List<TileNode<K>> requested;
         synchronized (this) {
             demands.setDemand(consumerId, rect);
-            slotDemands.clear();
+            expireSlotDemandsForLocked(consumerId);
             requested = collectWorkLocked();
         }
         dispatchWork(requested);
@@ -170,10 +170,18 @@ public final class TilePyramid<K extends TileCacheKey> {
         final List<TileNode<K>> requested;
         synchronized (this) {
             demands.clearDemand(consumerId);
-            slotDemands.clear();
+            expireSlotDemandsForLocked(consumerId);
             requested = collectWorkLocked();
         }
         dispatchWork(requested);
+    }
+
+    private void expireSlotDemandsForLocked(final String consumerId) {
+        if (demands.hasOtherConsumer(consumerId)) {
+            slotDemands.keySet().removeIf(k -> !demands.otherConsumerCovers(consumerId, k));
+        } else {
+            slotDemands.clear();
+        }
     }
 
     /**
@@ -385,14 +393,17 @@ public final class TilePyramid<K extends TileCacheKey> {
      * eviction or a session release). Clears the residency flag; a demanded stale-eligible
      * node requeues on the next demand refresh (I3), not here - an extra requeue per eviction
      * would loop evicted RING tiles through compose and evict forever.
+     *
+     * @return {@code true} if a newer composed update is still queued for upload for {@code key}
      */
-    public void textureEvicted(final K key) {
+    public boolean textureEvicted(final K key) {
         synchronized (this) {
             final TileNode<K> node = nodes.get(key);
             if (node == null) {
-                return;
+                return false;
             }
             node.gpu = false;
+            return node.uploadQueued;
         }
     }
 

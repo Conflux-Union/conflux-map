@@ -198,6 +198,7 @@ public final class McaChunkShellExtractor {
                 } else {
                     fluidDepthCount++;
                 }
+                skyAbove = Math.max(0, skyAbove - 1);
                 airAbove = 0;
                 y--;
                 continue;
@@ -386,10 +387,17 @@ public final class McaChunkShellExtractor {
                     everyAir = false;
                 } else {
                     final McaColumnBaker.ShellBlock sb = baker.bakeShellBlock(name, fluidKinds[i], 1);
-                    paletteAir[i] = sb.air();
-                    paletteOpaque[i] = !sb.air() && sb.opaqueOccluder();
-                    if (!paletteAir[i]) {
+                    if (sb.air() && fluidKinds[i] != SurfaceKind.UNKNOWN) {
+                        // Underwater plants (seagrass, kelp, bubble_column) bake as air with a fluid kind:
+                        // continue the fluid column instead of breaking inFluidRun underwater.
+                        palettePureFluid[i] = true;
                         everyAir = false;
+                    } else {
+                        paletteAir[i] = sb.air();
+                        paletteOpaque[i] = !sb.air() && sb.opaqueOccluder();
+                        if (!paletteAir[i]) {
+                            everyAir = false;
+                        }
                     }
                 }
             }

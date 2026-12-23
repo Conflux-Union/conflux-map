@@ -87,10 +87,18 @@ public final class MapCacheMigration {
                 synchronized (RegionFileWriter.lockFor(targetFile)) {
                     if (!Files.exists(targetFile)) {
                         // Validate and count before copying so a corrupt source never lands in target.
-                        final int realChunks = countRealChunks(
+                        final RegionFileCodec.IsolatedDecodeResult validated = readIsolated(
                             sourceFile, regionX, regionZ, layer.type().ordinal(), logger
                         );
-                        RegionFileWriter.copyAtomicOrThrow(sourceFile, targetFile);
+                        final int realChunks = countRealChunks(validated.data());
+                        if (validated.frame2Corrupt()) {
+                            // Never copy raw corrupt Frame 2 bytes verbatim; rewrite clean Frame 1 only.
+                            RegionFileWriter.writeAtomicOrThrow(
+                                targetFile, validated.data(), layer.type().ordinal()
+                            );
+                        } else {
+                            RegionFileWriter.copyAtomicOrThrow(sourceFile, targetFile);
+                        }
                         copiedRegions++;
                         migratedChunks += realChunks;
                         continue;
@@ -128,6 +136,16 @@ public final class MapCacheMigration {
         final int layerOrdinal,
         final Logger logger
     ) throws IOException {
+        return readIsolated(file, regionX, regionZ, layerOrdinal, logger).data();
+    }
+
+    private static RegionFileCodec.IsolatedDecodeResult readIsolated(
+        final Path file,
+        final int regionX,
+        final int regionZ,
+        final int layerOrdinal,
+        final Logger logger
+    ) throws IOException {
         try (InputStream input = new BufferedInputStream(Files.newInputStream(file), 16 * 1024)) {
             try {
                 final RegionFileCodec.IsolatedDecodeResult res =
@@ -138,21 +156,14 @@ public final class MapCacheMigration {
                         file, res.frame2Error()
                     );
                 }
-                return res.data();
+                return res;
             } catch (final RegionFileCodec.RegionFileException e) {
                 throw new IOException("invalid map cache region " + file, e);
             }
         }
     }
 
-    private static int countRealChunks(
-        final Path file,
-        final int regionX,
-        final int regionZ,
-        final int layerOrdinal,
-        final Logger logger
-    ) throws IOException {
-        final RegionFileCodec.RegionData data = read(file, regionX, regionZ, layerOrdinal, logger);
+    private static int countRealChunks(final RegionFileCodec.RegionData data) {
         int count = 0;
         for (final byte source : data.chunkSourceOrdinal()) {
             if (SampleSource.byOrdinal(source).priority() >= SampleSource.REAL_CACHED.priority()) {

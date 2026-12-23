@@ -203,6 +203,42 @@ public final class ObliqueShadowCache {
      *       {@code LINEAR + CLAMP_TO_EDGE} filtering.</li>
      * </ol>
      */
+    /** 16-entry LUT for {@code Math.pow(max(0, (bl - 3) / 12.0), 1.35)} avoiding per-pixel Math.pow. */
+    private static final float[] BLOCK_LIGHT_GLOW_LUT = new float[16];
+    /** Precomputed radial bloom falloff tables for radius 2 (5x5) and radius 4 (9x9). */
+    private static final float[] BLOOM_FALLOFF_R2 = new float[25];
+    private static final float[] BLOOM_FALLOFF_R4 = new float[81];
+    private static final ThreadLocal<float[]> GLOW_FIELD_SCRATCH =
+        ThreadLocal.withInitial(() -> new float[SHADOW_SIZE * SHADOW_SIZE]);
+    private static final ThreadLocal<int[]> DILATE_COPY_SCRATCH =
+        ThreadLocal.withInitial(() -> new int[SHADOW_SIZE * SHADOW_SIZE]);
+
+    static {
+        for (int bl = 4; bl < 16; bl++) {
+            final float norm = (bl - 3.0f) / 12.0f;
+            BLOCK_LIGHT_GLOW_LUT[bl] = (float) Math.pow(norm, 1.35);
+        }
+        initBloomLut(BLOOM_FALLOFF_R2, 2);
+        initBloomLut(BLOOM_FALLOFF_R4, 4);
+    }
+
+    private static void initBloomLut(final float[] lut, final int radius) {
+        final int dim = radius * 2 + 1;
+        for (int dy = -radius; dy <= radius; dy++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                final float dist = (float) Math.sqrt(dx * dx + dy * dy);
+                final float val;
+                if (dist > radius + 0.25f) {
+                    val = 0.0f;
+                } else {
+                    final float falloff = 1.0f - dist / (radius + 0.5f);
+                    val = falloff * falloff * 0.72f;
+                }
+                lut[(dy + radius) * dim + (dx + radius)] = val;
+            }
+        }
+    }
+
     public static int[] unpackRgba8Overlay(
         final TileShadowSlots entry,
         final DaylightAtmosphere.HourPreset preset,
@@ -223,10 +259,17 @@ public final class ObliqueShadowCache {
         }
         final int[] rgba = new int[SHADOW_SIZE * SHADOW_SIZE];
 
-        // Precompute soft radial blockLight bloom field for warm night lights (skip 64 KiB alloc in daytime)
+        // Precompute soft radial blockLight bloom field for warm night lights (reuse ThreadLocal scratch)
         final boolean hasNightGlow = hits != null && preset.nightGlowStrength() > 0.01f;
-        final float[] glowField = hasNightGlow ? new float[SHADOW_SIZE * SHADOW_SIZE] : null;
+        final float[] glowField;
         if (hasNightGlow) {
+            glowField = GLOW_FIELD_SCRATCH.get();
+            Arrays.fill(glowField, 0.0f);
+        } else {
+            glowField = null;
+        }
+        if (hasNightGlow) {
+            final float nightGlowStrength = preset.nightGlowStrength();
             for (int sy = 0; sy < SHADOW_SIZE; sy++) {
                 final int row = sy * SHADOW_SIZE;
                 for (int sx = 0; sx < SHADOW_SIZE; sx++) {
@@ -235,25 +278,27 @@ public final class ObliqueShadowCache {
                     final int bl = hits.blockLight[idx] & 0xF;
                     final boolean emissive = (hits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_EMISSIVE) != 0;
                     if (bl >= 4 || emissive) {
-                        final float norm = emissive ? 1.0f : Math.max(0.0f, (bl - 3.0f) / 12.0f);
-                        final float baseGlow = (float) Math.pow(norm, 1.35) * preset.nightGlowStrength();
+                        final float baseGlow = (emissive ? 1.0f : BLOCK_LIGHT_GLOW_LUT[bl]) * nightGlowStrength;
                         if (baseGlow > glowField[idx]) {
                             glowField[idx] = baseGlow;
                         }
                         // Small soft radial bloom around bright emitters (blockLight >= 11)
                         if (bl >= 11 || emissive) {
                             final int radius = emissive ? 4 : 2;
-                            for (int dy = -radius; dy <= radius; dy++) {
-                                final int ny = sy + dy;
-                                if (ny < 0 || ny >= SHADOW_SIZE) continue;
-                                for (int dx = -radius; dx <= radius; dx++) {
-                                    final int nx = sx + dx;
-                                    if (nx < 0 || nx >= SHADOW_SIZE) continue;
-                                    final float dist = (float) Math.sqrt(dx * dx + dy * dy);
-                                    if (dist > radius + 0.25f) continue;
-                                    final float falloff = 1.0f - dist / (radius + 0.5f);
-                                    final float gVal = baseGlow * falloff * falloff * 0.72f;
-                                    final int nIdx = ny * SHADOW_SIZE + nx;
+                            final float[] lut = emissive ? BLOOM_FALLOFF_R4 : BLOOM_FALLOFF_R2;
+                            final int dim = radius * 2 + 1;
+                            final int minDy = Math.max(-radius, -sy);
+                            final int maxDy = Math.min(radius, SHADOW_SIZE - 1 - sy);
+                            final int minDx = Math.max(-radius, -sx);
+                            final int maxDx = Math.min(radius, SHADOW_SIZE - 1 - sx);
+                            for (int dy = minDy; dy <= maxDy; dy++) {
+                                final int nRow = (sy + dy) * SHADOW_SIZE;
+                                final int lutRow = (dy + radius) * dim + radius;
+                                for (int dx = minDx; dx <= maxDx; dx++) {
+                                    final float factor = lut[lutRow + dx];
+                                    if (factor <= 0.0f) continue;
+                                    final float gVal = baseGlow * factor;
+                                    final int nIdx = nRow + sx + dx;
                                     if (gVal > glowField[nIdx]) {
                                         glowField[nIdx] = gVal;
                                     }
@@ -370,7 +415,8 @@ public final class ObliqueShadowCache {
     }
 
     private static void dilateTransparentRgb(final int[] rgba) {
-        final int[] copy = rgba.clone();
+        final int[] copy = DILATE_COPY_SCRATCH.get();
+        System.arraycopy(rgba, 0, copy, 0, rgba.length);
         for (int y = 0; y < SHADOW_SIZE; y++) {
             final int row = y * SHADOW_SIZE;
             for (int x = 0; x < SHADOW_SIZE; x++) {
@@ -479,7 +525,9 @@ public final class ObliqueShadowCache {
                 if (pred != null) predMaxY = pred.defaultMaxY();
             }
 
-            if (total <= 4096) {
+            // 16384 covers all LOD 0-3 shadow footprints (~4312 chunks at LOD 3) so LOD 3 stays on
+            // the flat-array fast path instead of falling back to per-step HashMap lookups.
+            if (total <= 16384) {
                 this.shells = new ChunkShell[total];
                 this.explored = new boolean[total];
                 final int[] chunkBounds = new int[2];

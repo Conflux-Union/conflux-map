@@ -389,8 +389,20 @@ public final class McaBackfillService {
         final int regionX = slot.regionX();
         final int regionZ = slot.regionZ();
         final RegionColumns existingRegion = initialWorld.store(layer).region(regionX, regionZ);
+        final boolean shellsNotHydrated = existingRegion != null
+            && existingRegion.shellLoadState() == RegionColumns.ShellLoadState.NOT_LOADED
+            && layerNeedsShells(layer)
+            && scanner.supportsShellScan();
         final boolean needColumns = !columnsSatisfied(existingRegion, mtime);
-        final boolean[] needShellMask = buildNeedShellMask(existingRegion, layer, mtime);
+        final boolean[] needShellMask = shellsNotHydrated
+            ? null
+            : buildNeedShellMask(existingRegion, layer, mtime);
+        if (shellsNotHydrated && !needColumns) {
+            // ensureShellLoadedAsync hit queue-full or transient IO error; do not rescan .mca
+            // as if shells were missing, and cool down before retrying hydration.
+            currentLedger.cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
+            return;
+        }
         if (!needColumns && needShellMask == null) {
             currentLedger.doneRegions.put(slot, mtime);
             return; // the awaited disk load already brought fresh columns and shells

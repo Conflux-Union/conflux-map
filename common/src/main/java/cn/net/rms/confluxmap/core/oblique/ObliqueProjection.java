@@ -70,9 +70,9 @@ public final class ObliqueProjection {
         int blockZ,
         int nodeIndex,
         ShellShape shape,
-        float hitX,
-        float hitY,
-        float hitZ,
+        double hitX,
+        double hitY,
+        double hitZ,
         boolean hitQuad
     ) {
     }
@@ -81,30 +81,41 @@ public final class ObliqueProjection {
      * Exact ray-cast picking at oblique plane coordinates {@code (u, v)} consuming the same
      * {@link ShellShapeGeometry} ({@link ShellShapeGeometry.SubBox} + double-sided cutout
      * {@link ShellShapeGeometry.Quad}) as the rasterizer.
-     *
-     * <p>The orthographic viewing ray at {@code (u, v)} satisfies {@code rx = u} and
-     * {@code rz - y = v / verticalScale}. Starting from a high camera anchor {@code yStart},
-     * the ray marches along {@code (drx = 0, dy = -1, drz = -1)}.
      */
     public PickHit pickBlock(
         final float u,
         final float v,
         final ObliqueColumnSource view
     ) {
-        final float vOverS = v * invVerticalScale;
-        final int rxBlock = (int) Math.floor(u);
-        // Conservative global Y scan range to locate candidate chunks along rx = u
-        final int yMinGlobal = -64;
-        final int yMaxGlobal = 384;
-        final float rzMin = vOverS + yMinGlobal - 1.0f;
-        final float rzMax = vOverS + yMaxGlobal + 1.0f;
+        return pickBlock((double) u, (double) v, view);
+    }
 
-        // Ray origin far above scene in view-space, transformed into world-space
-        final float rayStartY = yMaxGlobal + 32.0f;
-        final float rayStartRz = vOverS + rayStartY;
-        final float ox = yaw.viewToWorldX(u, rayStartRz);
-        final float oy = rayStartY;
-        final float oz = yaw.viewToWorldZ(u, rayStartRz);
+    /**
+     * Double-precision ray-cast picking at oblique plane coordinates {@code (u, v)}, safe up to
+     * the ±30M world border by evaluating ray-geometry intersections in local {@code [0..1]}
+     * block coordinates.
+     *
+     * <p>The orthographic viewing ray at {@code (u, v)} satisfies {@code rx = u} and
+     * {@code rz - y = v / verticalScale}. Starting from a high camera anchor {@code yStart},
+     * the ray marches along {@code (drx = 0, dy = -1, drz = -1)}.
+     */
+    public PickHit pickBlock(
+        final double u,
+        final double v,
+        final ObliqueColumnSource view
+    ) {
+        final double vOverS = v / (double) verticalScale;
+        final int yMinGlobal = Math.max(-64, view.globalMinY());
+        final int yMaxGlobal = Math.min(384, Math.max(yMinGlobal + 1, view.globalMaxY()));
+        final double rzMin = vOverS + yMinGlobal - 1.0;
+        final double rzMax = vOverS + yMaxGlobal + 1.0;
+
+        // Ray origin far above scene in view-space, transformed into world-space in double precision
+        final double rayStartY = yMaxGlobal + 32.0;
+        final double rayStartRz = vOverS + rayStartY;
+        final double ox = yaw.viewToWorldX(u, rayStartRz);
+        final double oy = rayStartY;
+        final double oz = yaw.viewToWorldZ(u, rayStartRz);
         // Ray direction toward scene: drx = 0, dy = -1, drz = -1
         final float dx = yaw.viewToWorldX(0.0f, -1.0f);
         final float dy = -1.0f;
@@ -113,7 +124,6 @@ public final class ObliqueProjection {
         final int minRzBlock = (int) Math.floor(rzMin);
         final int maxRzBlock = (int) Math.floor(rzMax);
 
-        // Compute chunk range intersecting the strip (rxBlock, rz in [minRzBlock..maxRzBlock])
         float bestT = Float.POSITIVE_INFINITY;
         PickHit bestHit = null;
 
@@ -128,8 +138,8 @@ public final class ObliqueProjection {
 
         for (int rz = maxRzBlock; rz >= minRzBlock; rz--) {
             // World block corresponding to continuous point (u, rz + 0.5)
-            final int wx = (int) Math.floor(yaw.viewToWorldX(u, rz + 0.5f));
-            final int wz = (int) Math.floor(yaw.viewToWorldZ(u, rz + 0.5f));
+            final int wx = (int) Math.floor(yaw.viewToWorldX(u, rz + 0.5));
+            final int wz = (int) Math.floor(yaw.viewToWorldZ(u, rz + 0.5));
             final int cx = wx >> 4;
             final int cz = wz >> 4;
             if (cx != prevCx || cz != prevCz) {
@@ -144,17 +154,22 @@ public final class ObliqueProjection {
             }
             if (!prevChunkValid) continue;
 
-            // At this rz column, ray Y spans [rz - vOverS, rz + 1 - vOverS]
-            final float rayYLow = rz - vOverS;
-            final float rayYHigh = (rz + 1.0f) - vOverS;
+            // At this rz column, ray Y spans [rz - vOverS, rz + 1 - vOverS] (subtract in double first)
+            final float rayYLow = (float) (rz - vOverS);
+            final float rayYHigh = (float) ((rz + 1.0) - vOverS);
             if (rayYHigh < prevChunkMinY || rayYLow > prevChunkMaxY + 1.0f) {
                 continue;
             }
             // Early exit: if even the highest possible hit in this column is farther than bestT
-            final float earliestT = rayStartY - Math.min(rayYHigh, prevChunkMaxY + 1.0f);
+            final float earliestT = (float) rayStartY - Math.min(rayYHigh, prevChunkMaxY + 1.0f);
             if (earliestT > bestT) {
                 break;
             }
+
+            // Local ray origin relative to block (wx, 0, wz) keeps float intersection exact at ±30M
+            final float lox = (float) (ox - wx);
+            final float loy = (float) oy;
+            final float loz = (float) (oz - wz);
 
             final ChunkShell shell = prevShell;
             if (shell != null) {
@@ -173,13 +188,13 @@ public final class ObliqueProjection {
                     final byte flags = shell.nodeFlags(i);
                     // Zero-allocation fast path for common FULL_CUBE (non-waterlogged)
                     if (sId == 0 && (flags & ChunkShell.FLAG_WATERLOGGED) == 0) {
-                        final float t = rayAabb(ox, oy, oz, dx, dy, dz, wx, nBot, wz, wx + 1.0f, nTop + 1.0f, wz + 1.0f);
+                        final float t = rayAabb(lox, loy, loz, dx, dy, dz, 0.0f, nBot, 0.0f, 1.0f, nTop + 1.0f, 1.0f);
                         if (t < bestT) {
                             bestT = t;
-                            final float hx = ox + t * dx;
-                            final float hy = oy + t * dy;
-                            final float hz = oz + t * dz;
-                            final int hitY = Math.max(nBot, Math.min(nTop, (int) Math.floor(hy - 1e-4f)));
+                            final double hx = ox + (double) t * dx;
+                            final double hy = oy + (double) t * dy;
+                            final double hz = oz + (double) t * dz;
+                            final int hitY = Math.max(nBot, Math.min(nTop, (int) Math.floor(hy - 1e-4)));
                             bestHit = new PickHit(wx, hitY, wz, i, ShellShape.FULL_CUBE, hx, hy, hz, false);
                         }
                         continue;
@@ -187,28 +202,28 @@ public final class ObliqueProjection {
                     final ShellShape shape = ShellShape.byId(sId & 0xFF);
                     final ShellShapeGeometry.ShapeGeometry geom = ShellShapeGeometry.expand(
                         shape, shell.nodeMeta(i),
-                        wx, nBot, nTop, wz,
+                        0, nBot, nTop, 0,
                         shell.nodeTopArgb(i), shell.nodeSideArgb(i),
                         flags, shell.chunkWaterArgb()
                     );
                     for (final ShellShapeGeometry.SubBox box : geom.boxes()) {
-                        final float t = box.rayIntersect(ox, oy, oz, dx, dy, dz);
+                        final float t = box.rayIntersect(lox, loy, loz, dx, dy, dz);
                         if (t < bestT) {
                             bestT = t;
-                            final float hx = ox + t * dx;
-                            final float hy = oy + t * dy;
-                            final float hz = oz + t * dz;
-                            final int hitY = Math.max(nBot, Math.min(nTop, (int) Math.floor(hy - 1e-4f)));
+                            final double hx = ox + (double) t * dx;
+                            final double hy = oy + (double) t * dy;
+                            final double hz = oz + (double) t * dz;
+                            final int hitY = Math.max(nBot, Math.min(nTop, (int) Math.floor(hy - 1e-4)));
                             bestHit = new PickHit(wx, hitY, wz, i, shape, hx, hy, hz, false);
                         }
                     }
                     for (final ShellShapeGeometry.Quad quad : geom.quads()) {
-                        final float t = quad.rayIntersect(ox, oy, oz, dx, dy, dz);
+                        final float t = quad.rayIntersect(lox, loy, loz, dx, dy, dz);
                         if (t < bestT) {
                             bestT = t;
-                            final float hx = ox + t * dx;
-                            final float hy = oy + t * dy;
-                            final float hz = oz + t * dz;
+                            final double hx = ox + (double) t * dx;
+                            final double hy = oy + (double) t * dy;
+                            final double hz = oz + (double) t * dz;
                             bestHit = new PickHit(wx, nTop, wz, i, shape, hx, hy, hz, true);
                         }
                     }
@@ -223,12 +238,12 @@ public final class ObliqueProjection {
                 if (boxTop < rayYLow - 0.1f || boxBot > rayYHigh + 0.1f) {
                     continue;
                 }
-                final float t = rayAabb(ox, oy, oz, dx, dy, dz, wx, boxBot, wz, wx + 1.0f, boxTop, wz + 1.0f);
+                final float t = rayAabb(lox, loy, loz, dx, dy, dz, 0.0f, boxBot, 0.0f, 1.0f, boxTop, 1.0f);
                 if (t < bestT) {
                     bestT = t;
-                    final float hx = ox + t * dx;
-                    final float hy = oy + t * dy;
-                    final float hz = oz + t * dz;
+                    final double hx = ox + (double) t * dx;
+                    final double hy = oy + (double) t * dy;
+                    final double hz = oz + (double) t * dz;
                     bestHit = new PickHit(
                         wx, Math.min(sy, (int) Math.floor(hy)), wz, -1,
                         col.water() ? ShellShape.FLUID_SURFACE : ShellShape.FULL_CUBE,

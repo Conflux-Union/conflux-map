@@ -125,14 +125,10 @@ public final class ObliqueTileRasterizer {
         void reset() {
             Arrays.fill(opaqueColor, Argb.TRANSPARENT);
             Arrays.fill(opaqueDepth, Float.NEGATIVE_INFINITY);
-            Arrays.fill(opaqueWorldY, Float.NEGATIVE_INFINITY);
             Arrays.fill(opaqueLight, (byte) 0);
             Arrays.fill(opaqueMeta, (byte) 0);
             Arrays.fill(waterDepth, Float.NEGATIVE_INFINITY);
-            Arrays.fill(waterColor, Argb.TRANSPARENT);
-            Arrays.fill(waterDepthHint, (byte) 0);
             Arrays.fill(glassDepth, Float.NEGATIVE_INFINITY);
-            Arrays.fill(glassColor, Argb.TRANSPARENT);
         }
     }
 
@@ -243,7 +239,8 @@ public final class ObliqueTileRasterizer {
                         if (!view.chunkYBounds(cx, cz, chkYBounds)) {
                             continue;
                         }
-                        final int chkMinY = view.getShell(cx, cz) != null
+                        final ChunkShell chunkShell = view.getShell(cx, cz);
+                        final int chkMinY = chunkShell != null
                             ? chkYBounds[0]
                             : chkYBounds[0] - MAX_K1_SKIRT_DEPTH;
                         if (!boxIntersectsTile(
@@ -256,7 +253,7 @@ public final class ObliqueTileRasterizer {
                         view.recordChunkFetched();
                         chunksTouched++;
                         rasterizeChunk(
-                            cx, cz, view, yaw, vScale, invVScale,
+                            cx, cz, chunkShell, view, yaw, vScale, invVScale,
                             originU, anchorRz, vOffset, upp, invUpp, span, scratch
                         );
                     }
@@ -305,7 +302,7 @@ public final class ObliqueTileRasterizer {
         final float seaY = scratch.opaqueWorldY[p];
         final float watY = scratch.waterWorldY[p];
         final int depthBlocks;
-        if (seaY > Float.NEGATIVE_INFINITY * 0.5f && watY >= seaY) {
+        if (scratch.opaqueDepth[p] != Float.NEGATIVE_INFINITY && watY >= seaY) {
             depthBlocks = Math.max(1, Math.min(32, (int) Math.ceil(watY - seaY)));
         } else {
             depthBlocks = Math.max(1, scratch.waterDepthHint[p] & 0xFF);
@@ -381,6 +378,7 @@ public final class ObliqueTileRasterizer {
 
     private static void rasterizeChunk(
         final int cx, final int cz,
+        final ChunkShell shell,
         final ObliqueColumnSource view,
         final CardinalYaw yaw,
         final float vScale, final float invVScale,
@@ -388,7 +386,6 @@ public final class ObliqueTileRasterizer {
         final float upp, final float invUpp, final float span,
         final Scratch scratch
     ) {
-        final ChunkShell shell = view.getShell(cx, cz);
         final int baseWx = cx << 4;
         final int baseWz = cz << 4;
 
@@ -420,12 +417,41 @@ public final class ObliqueTileRasterizer {
                         final int sideArgb = shell.nodeSideArgb(i);
                         final int bLight = shell.nodeBlockLight(i);
 
-                        // Zero-allocation fast path for common FULL_CUBE (non-waterlogged)
-                        if (sId == 0 && (flags & ChunkShell.FLAG_WATERLOGGED) == 0) {
+                        // Zero-allocation fast paths for single-box non-waterlogged shapes
+                        final boolean notWaterlogged = (flags & ChunkShell.FLAG_WATERLOGGED) == 0;
+                        if (sId == 0 && notWaterlogged) {
                             rasterizeBox(
                                 wx, wz, 0f, nBot, 0f, 1f, nTop + 1f, 1f,
                                 topArgb, sideArgb, flags, bLight, 0,
                                 yaw, vScale, invVScale, originU, anchorRz, vOffset, upp, invUpp, scratch, true
+                            );
+                        } else if (sId == 9 && notWaterlogged) {
+                            // FLUID_SURFACE
+                            final int meta = shell.nodeMeta(i);
+                            final float h = ((meta & 0xF) + 1) * (1.0f / 16.0f);
+                            final byte fluidFlags = (byte) (flags | ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT);
+                            final int fluidDepthHint = Math.max(1, ShellShape.fluidDepthBucket(meta) * 2);
+                            rasterizeBox(
+                                wx, wz, 0f, nBot, 0f, 1f, nTop + h, 1f,
+                                topArgb, sideArgb, fluidFlags, bLight, fluidDepthHint,
+                                yaw, vScale, invVScale, originU, anchorRz, vOffset, upp, invUpp, scratch, false
+                            );
+                        } else if ((sId == 1 || sId == 4) && notWaterlogged) {
+                            // SLAB_BOTTOM or SNOW_LAYER
+                            final float h = ((shell.nodeMeta(i) & 0xF) + 1) * (1.0f / 16.0f);
+                            rasterizeBox(
+                                wx, wz, 0f, nBot, 0f, 1f, nTop + h, 1f,
+                                topArgb, sideArgb, flags, bLight, 1,
+                                yaw, vScale, invVScale, originU, anchorRz, vOffset, upp, invUpp, scratch, false
+                            );
+                        } else if (sId == 2 && notWaterlogged) {
+                            // SLAB_TOP
+                            final float t = ((shell.nodeMeta(i) & 0xF) + 1) * (1.0f / 16.0f);
+                            final float y1 = nTop + 1.0f;
+                            rasterizeBox(
+                                wx, wz, 0f, y1 - t, 0f, 1f, y1, 1f,
+                                topArgb, sideArgb, flags, bLight, 1,
+                                yaw, vScale, invVScale, originU, anchorRz, vOffset, upp, invUpp, scratch, false
                             );
                         } else {
                             final ShellShape shape = ShellShape.byId(sId & 0xFF);

@@ -58,8 +58,8 @@ import net.minecraft.client.world.ClientWorld;
 public final class ChunkCaptureService {
     private static final int LOG_INTERVAL_TICKS = 100;
     private static final long FLOOR_FINISH_BUDGET_NANOS = 2_000_000L;
-    /** Bounded ~1.2 ms/tick main-thread budget for sliced 2.5D ChunkShell capture (Section 2.3). */
-    private static final long SHELL_TICK_BUDGET_NANOS = 1_200_000L;
+    /** Bounded ~0.45 ms/tick main-thread budget for sliced 2.5D ChunkShell capture (Section 2.3). */
+    private static final long SHELL_TICK_BUDGET_NANOS = 450_000L;
 
     private final MinecraftClient client;
     private final GameBridge gameBridge;
@@ -91,6 +91,7 @@ public final class ChunkCaptureService {
     private long lastLoggedSnapshots = -1;
     private int tickCounter;
     private LayerSelector.Decision lastDecision;
+    private boolean shellReseedPending;
     private ChunkViewport localCaptureViewport;
     private volatile ChunkViewport minimapViewport;
     private MapLayer workerLayer;
@@ -155,6 +156,7 @@ public final class ChunkCaptureService {
         minimapViewport = null;
         layerSelector.onSessionChanged(session);
         lastDecision = null;
+        shellReseedPending = session.active();
         localCaptureViewport = null;
         workerLayer = null;
         terrainWorker.reset(session.active() ? session.token() : 0L, 0);
@@ -179,6 +181,10 @@ public final class ChunkCaptureService {
     /** Marks all loaded viewport chunks for 2.5D shell recapture (e.g. after quality tier or resource reload). */
     public void recaptureShellsInView() {
         activeShellSlice = null;
+        if (lastDecision == null) {
+            shellReseedPending = true;
+            return;
+        }
         final PlayerView viewpoint = gameBridge.viewpoint().orElse(null);
         if (viewpoint != null) {
             reseedShellViewport(viewpoint.blockX() >> 4, viewpoint.blockZ() >> 4);
@@ -813,6 +819,7 @@ public final class ChunkCaptureService {
             reseedShellViewport(centerChunkX, centerChunkZ);
         }
         if (!isShellLayer(layer)) {
+            shellReseedPending = false;
             activeShellSlice = null;
             if (missingShellChunks.size() > 0) {
                 missingShellChunks.clear();
@@ -821,6 +828,10 @@ public final class ChunkCaptureService {
                 dirtyShellChunks.clear();
             }
             return;
+        }
+        if (shellReseedPending) {
+            shellReseedPending = false;
+            reseedShellViewport(centerChunkX, centerChunkZ);
         }
         if (activeShellSlice == null && missingShellChunks.size() == 0 && dirtyShellChunks.size() == 0) {
             return;
@@ -837,6 +848,9 @@ public final class ChunkCaptureService {
                 }
             }
             if (activeShellSlice == null) {
+                if (deadline - System.nanoTime() < 100_000L) {
+                    break;
+                }
                 // Strictly prioritize loaded chunks that have no ChunkShell yet so nearby leaf/vine
                 // updates can never starve outer viewport chunks into permanent K=1 fallback.
                 final DirtyChunkSet queue = missingShellChunks.size() > 0
