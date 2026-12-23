@@ -1010,13 +1010,16 @@ final class MapAnnotationController {
         final MatrixStack matrices = draw.matrices();
         final MapProjection mapProj = frame.projection();
         final List<AnnotationPoint> points = path.points();
+        final AnnotationProjection.ScreenPoint[] projectedPoints =
+            new AnnotationProjection.ScreenPoint[points.size()];
+        for (int i = 0; i < points.size(); i++) {
+            projectedPoints[i] = projectObliqueAnnotationPoint(mapProj, frame, points.get(i));
+        }
         for (int index = 1; index < points.size(); index++) {
             final AnnotationPoint a = points.get(index - 1);
             final AnnotationPoint b = points.get(index);
-            final AnnotationProjection.ScreenPoint start =
-                projectObliqueAnnotationPoint(mapProj, frame, a);
-            final AnnotationProjection.ScreenPoint end =
-                projectObliqueAnnotationPoint(mapProj, frame, b);
+            final AnnotationProjection.ScreenPoint start = projectedPoints[index - 1];
+            final AnnotationProjection.ScreenPoint end = projectedPoints[index];
             if (mapProj.isOblique()) {
                 strokeDrapedSegment(
                     matrices, frame, a.x(), a.z(), b.x(), b.z(),
@@ -1031,17 +1034,14 @@ final class MapAnnotationController {
                 draw, start, end, measureDistanceText(path.segmentLength(index - 1)), frame
             );
         }
-        for (final AnnotationPoint point : points) {
-            final AnnotationProjection.ScreenPoint at =
-                projectObliqueAnnotationPoint(mapProj, frame, point);
+        for (int i = 0; i < projectedPoints.length; i++) {
+            final AnnotationProjection.ScreenPoint at = projectedPoints[i];
             GuiShapes.fillBeveledDiamond(
                 matrices, (float) at.x(), (float) at.y(), MEASURE_VERTEX_RADIUS, MEASURE_VERTEX_COLOR
             );
         }
         if (points.size() >= 2) {
-            final AnnotationProjection.ScreenPoint last = projectObliqueAnnotationPoint(
-                mapProj, frame, points.get(points.size() - 1)
-            );
+            final AnnotationProjection.ScreenPoint last = projectedPoints[projectedPoints.length - 1];
             drawMeasureLabel(
                 draw,
                 last.x(),
@@ -1112,9 +1112,16 @@ final class MapAnnotationController {
         final MapFrameContext frame
     ) {
         final MapProjection mapProj = frame.projection();
+        final MapProjection.WorldBlockBounds wb = mapProj.visibleWorldBlockBounds(-64, 384);
+        final double cullMargin = Math.max(16.0, frame.scale() * 24.0);
         final MatrixStack matrices = draw.matrices();
         final float baseWidth = (float) AnnotationStyle.STROKE_WIDTH_PX;
         for (final Annotation annotation : annotations) {
+            if (!annotation.geometry().bounds().intersects(
+                wb.minX(), wb.minZ(), wb.maxX(), wb.maxZ(), cullMargin
+            )) {
+                continue;
+            }
             if (annotation.id().equals(selectedId)) {
                 drawObliqueGeometry(
                     matrices, frame, annotation.geometry(), 4.0f, 0xE6FFFFFF
@@ -1126,7 +1133,10 @@ final class MapAnnotationController {
             );
         }
         for (final Annotation annotation : annotations) {
-            if (annotation.label().isEmpty()) {
+            if (annotation.label().isEmpty()
+                || !annotation.geometry().bounds().intersects(
+                    wb.minX(), wb.minZ(), wb.maxX(), wb.maxZ(), cullMargin
+                )) {
                 continue;
             }
             final AnnotationPoint center = annotation.geometry().bounds().center();

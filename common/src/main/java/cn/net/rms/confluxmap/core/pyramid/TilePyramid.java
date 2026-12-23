@@ -83,6 +83,7 @@ public final class TilePyramid<K extends TileCacheKey> {
     private final Map<K, Integer> slotDemands = new HashMap<>();
     /** Guarded by {@code this}: the live node table; node identity is checked on commit. */
     private final Map<K, TileNode<K>> nodes = new HashMap<>();
+    private volatile TileSource<K> source;
     private volatile UploadMailbox uploads;
 
     private static final InputEpochs.Input[] INPUTS = InputEpochs.Input.values();
@@ -108,6 +109,7 @@ public final class TilePyramid<K extends TileCacheKey> {
      * enqueue in one critical section), so the scheduler's completion path uploads nothing.
      */
     public void attachSource(final TileSource<K> attached) {
+        this.source = attached;
         scheduler.attachSource(new TileSource<K>() {
             @Override
             public boolean serves(final K key) {
@@ -122,7 +124,16 @@ public final class TilePyramid<K extends TileCacheKey> {
             @Override
             public TileUpdate compose(final TileNode<K> node) {
                 beginCompose(node);
-                final TileUpdate result = attached.compose(node);
+                final TileUpdate result;
+                boolean completed = false;
+                try {
+                    result = attached.compose(node);
+                    completed = true;
+                } finally {
+                    if (!completed) {
+                        attached.onCommitDropped(node);
+                    }
+                }
                 commit(node, result, node.pendingWork != null);
                 return null;
             }
@@ -149,7 +160,7 @@ public final class TilePyramid<K extends TileCacheKey> {
         final List<TileNode<K>> requested;
         synchronized (this) {
             demands.setDemand(consumerId, rect);
-            slotDemands.clear();
+            expireSlotDemandsForLocked(consumerId);
             requested = collectWorkLocked();
         }
         dispatchWork(requested);
@@ -159,10 +170,18 @@ public final class TilePyramid<K extends TileCacheKey> {
         final List<TileNode<K>> requested;
         synchronized (this) {
             demands.clearDemand(consumerId);
-            slotDemands.clear();
+            expireSlotDemandsForLocked(consumerId);
             requested = collectWorkLocked();
         }
         dispatchWork(requested);
+    }
+
+    private void expireSlotDemandsForLocked(final String consumerId) {
+        if (demands.hasOtherConsumer(consumerId)) {
+            slotDemands.keySet().removeIf(k -> !demands.otherConsumerCovers(consumerId, k));
+        } else {
+            slotDemands.clear();
+        }
     }
 
     /**
@@ -320,6 +339,40 @@ public final class TilePyramid<K extends TileCacheKey> {
     }
 
     /**
+     * Demand-refreshes {@code key} under the VIEWPORT tier and dispatches composition only when
+     * the node actually needs work, without flipping {@code uploadQueued} or forcing {@code stale}
+     * on a tile already waiting in the {@link UploadMailbox}.
+     */
+    public void requestTileIfNeeded(final K key) {
+        final TileNode<K> requested;
+        synchronized (this) {
+            slotDemands.merge(key, DemandRegistry.VIEWPORT, (have, given) -> have | given);
+            TileNode<K> node = nodes.get(key);
+            if (node == null) {
+                node = new TileNode<>(key);
+                node.demand = demandLevelLocked(key);
+                nodes.put(key, node);
+                requested = node;
+            } else {
+                node.demand = demandLevelLocked(node.key);
+                if (node.work != TileNode.Work.IDLE) {
+                    requested = null;
+                } else if (node.uploadQueued && !node.stale && inputsMatchLocked(node.composedInputs)) {
+                    requested = null;
+                } else if (!node.gpu || node.stale || !inputsMatchLocked(node.composedInputs)) {
+                    foldEpochIntoStaleLocked(node);
+                    requested = node;
+                } else {
+                    requested = null;
+                }
+            }
+        }
+        if (requested != null) {
+            scheduler.request(requested);
+        }
+    }
+
+    /**
      * Facade texture callback: a queued update for {@code key} was drained on
      * the render thread, so the texture is resident. Unblocks the node exactly once per
      * landing; the eviction counterpart keeps I3's {@code gpu} judgment honest.
@@ -340,14 +393,17 @@ public final class TilePyramid<K extends TileCacheKey> {
      * eviction or a session release). Clears the residency flag; a demanded stale-eligible
      * node requeues on the next demand refresh (I3), not here - an extra requeue per eviction
      * would loop evicted RING tiles through compose and evict forever.
+     *
+     * @return {@code true} if a newer composed update is still queued for upload for {@code key}
      */
-    public void textureEvicted(final K key) {
+    public boolean textureEvicted(final K key) {
         synchronized (this) {
             final TileNode<K> node = nodes.get(key);
             if (node == null) {
-                return;
+                return false;
             }
             node.gpu = false;
+            return node.uploadQueued;
         }
     }
 
@@ -407,12 +463,20 @@ public final class TilePyramid<K extends TileCacheKey> {
      */
     public void commit(final TileNode<K> node, final TileUpdate result, final boolean incremental) {
         final boolean requeue;
+        boolean accepted = false;
+        final TileSource<K> attached = this.source;
         List<TileCacheKey> evicted = List.of();
         synchronized (this) {
             if (nodes.get(node.key) != node) {
+                if (attached != null) {
+                    attached.onCommitDropped(node);
+                }
                 return;   // forgotten or re-created while composing: the result is dropped
             }
             if (result == null) {
+                if (attached != null) {
+                    attached.onCommitDropped(node);
+                }
                 return;   // abandoned compose: the slot release is the scheduler's half
             }
             boolean drop = false;
@@ -421,9 +485,15 @@ public final class TilePyramid<K extends TileCacheKey> {
                 drop = !node.gpu;   // I1: drop it, refetch as full
             }
             if (drop) {
+                if (attached != null) {
+                    attached.onCommitDropped(node);
+                }
                 requeue = true;
             } else {
                 if (!inputsMatchLocked(node.composedInputs)) {
+                    if (attached != null) {
+                        attached.onCommitDropped(node);
+                    }
                     return;   // identity inputs moved mid-compose: discard, stay non-current
                 }
                 requeue = node.stale;   // I4: stale moved under the compose - refresh at once
@@ -432,10 +502,17 @@ public final class TilePyramid<K extends TileCacheKey> {
                 // visible band before ring-only entries.
                 evicted = uploads.enqueue(result, node.demand);
                 node.uploadQueued = true;
+                accepted = true;
+                if (attached != null) {
+                    attached.onCommitAccepted(node);
+                }
             }
             if (requeue) {
                 foldEpochIntoStaleLocked(node);
             }
+        }
+        if (accepted && attached != null) {
+            attached.afterCommitAccepted(node);
         }
         uploads.notifyEvicted(evicted);   // outside the pyramid's monitor
         if (requeue) {

@@ -20,10 +20,16 @@ import cn.net.rms.confluxmap.core.model.ShellShape;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.model.TileCacheKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.predict.BaselineSampler;
 import cn.net.rms.confluxmap.core.predict.PredictionState;
 import cn.net.rms.confluxmap.core.pyramid.DemandRegistry;
+import cn.net.rms.confluxmap.core.pyramid.InputEpochs;
+import cn.net.rms.confluxmap.core.pyramid.TileNode;
 import cn.net.rms.confluxmap.core.pyramid.TilePlane;
+import cn.net.rms.confluxmap.core.pyramid.TilePyramid;
+import cn.net.rms.confluxmap.core.pyramid.TileScheduler;
 import cn.net.rms.confluxmap.core.pyramid.TileUploadBus;
+import cn.net.rms.confluxmap.core.pyramid.UploadMailbox;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
@@ -34,12 +40,19 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.ResidentTileHierarchy;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
+import cn.net.rms.confluxmap.nativepredict.NativeLib;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -523,5 +536,636 @@ final class ObliqueTileServiceTest {
         bus.fireShellsChanged(1L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(ChunkDelta.fullColumn(0, 0)));
         assertEquals(0, chunksChangedCount[0], "2D onChunksChanged listeners must not fire for shell-only updates");
         assertEquals(1, shellsChangedCount[0], "2.5D onShellsChanged listeners must receive shell updates");
+    }
+
+    @Test
+    void chunkDeltaFullColumnInvalidatesSingleAndMixedBatches() throws Exception {
+        final MapWorldService worlds = new MapWorldService();
+        final MapExecutors executors = new MapExecutors(2);
+        final ConfluxConfig config = new ConfluxConfig();
+        config.predictionEnabled = false;
+        final ViewportPinRegistry pins = new ViewportPinRegistry();
+        final TileUploadBus uploadBus = new TileUploadBus();
+        try {
+            final SessionGuard.Session session = new SessionGuard.Session(40L, WORLD, DimensionId.OVERWORLD);
+            worlds.switchSession(session);
+            worlds.current().put(
+                MapLayer.SURFACE,
+                makeK1Snapshot(0, 0, 40L, (short) 64, makeFlatShell(64, 0xFF66AA44, 1L), 1L),
+                SampleSource.REAL_LIVE
+            );
+            final ObliqueTileService oblique = new ObliqueTileService(
+                worlds, executors, config, uploadBus, pins, () -> null,
+                new PredictionState(), () -> false
+            );
+            final ObliqueTileKey tileA = new ObliqueTileKey(
+                WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, -1
+            );
+            final DaylightAtmosphere.HourPreset p14 = DaylightAtmosphere.presetForHour(14);
+            oblique.setViewport(MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, 0, -1, -1, 32f, -32f, List.of(tileA), null);
+            oblique.requestTile(tileA);
+            assertTrue(awaitUpload(uploadBus, tileA, new HashSet<>()));
+            oblique.resolveSynchronizedShadowSlot(p14);
+            assertTrue(awaitTrue(() -> {
+                final var s = oblique.shadowState(tileA);
+                return s != null && s.isSlotComputed(3);
+            }, 5000));
+            assertTrue(oblique.isTileCurrent(tileA));
+
+            // Single fullColumn chunk delta
+            final var state1 = oblique.shadowState(tileA);
+            final long rev1 = state1.revision();
+            oblique.setShadowsEnabled(false);
+            oblique.onChunksChanged(
+                40L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(ChunkDelta.fullColumn(0, 0))
+            );
+            assertTrue(oblique.shadowState(tileA) != state1 || oblique.shadowState(tileA).revision() > rev1,
+                "Single fullColumn delta must invalidate shadow state");
+            assertEquals(0, oblique.shadowState(tileA).computedMask(),
+                "Single fullColumn delta must clear shadow computedMask");
+            assertTrue(awaitUpload(uploadBus, tileA, new HashSet<>()),
+                "Single fullColumn delta must trigger a fresh base tile upload");
+
+            // Restore shadow slot, then test mixed batch with fullColumn first
+            oblique.setShadowsEnabled(true);
+            oblique.setViewport(MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, 0, -1, -1, 32f, -32f, List.of(tileA), null);
+            assertTrue(awaitTrue(() -> {
+                final var s = oblique.shadowState(tileA);
+                return s != null && s.isSlotComputed(3);
+            }, 5000));
+            final var state2 = oblique.shadowState(tileA);
+            final long rev2 = state2.revision();
+            oblique.setShadowsEnabled(false);
+            oblique.onChunksChanged(
+                40L, DimensionId.OVERWORLD, MapLayer.SURFACE,
+                List.of(ChunkDelta.fullColumn(0, 0), new ChunkDelta(100, 100, 64, 64))
+            );
+            assertTrue(oblique.shadowState(tileA) != state2 || oblique.shadowState(tileA).revision() > rev2,
+                "Mixed batch with fullColumn first must invalidate shadow state");
+            assertEquals(0, oblique.shadowState(tileA).computedMask());
+            assertTrue(awaitUpload(uploadBus, tileA, new HashSet<>()),
+                "Mixed batch with fullColumn first must trigger a fresh base tile upload");
+
+            // Restore shadow slot, then test mixed batch with fullColumn second via onShellsChanged
+            oblique.setShadowsEnabled(true);
+            oblique.setViewport(MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, 0, -1, -1, 32f, -32f, List.of(tileA), null);
+            assertTrue(awaitTrue(() -> {
+                final var s = oblique.shadowState(tileA);
+                return s != null && s.isSlotComputed(3);
+            }, 5000));
+            final var state3 = oblique.shadowState(tileA);
+            final long rev3 = state3.revision();
+            oblique.setShadowsEnabled(false);
+            oblique.onShellsChanged(
+                40L, DimensionId.OVERWORLD, MapLayer.SURFACE,
+                List.of(new ChunkDelta(100, 100, 64, 64), ChunkDelta.fullColumn(0, 0))
+            );
+            assertTrue(oblique.shadowState(tileA) != state3 || oblique.shadowState(tileA).revision() > rev3,
+                "Mixed batch with fullColumn second must invalidate shadow state");
+            assertEquals(0, oblique.shadowState(tileA).computedMask());
+            assertTrue(awaitUpload(uploadBus, tileA, new HashSet<>()),
+                "Mixed batch with fullColumn second must trigger a fresh base tile upload");
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    @Test
+    void shadowStatesSurviveEvictionDuringComposeAndClearOnInvalidationAndDisplacement() throws Exception {
+        final MapWorldService worlds = new MapWorldService();
+        final MapExecutors executors = new MapExecutors(2);
+        final ConfluxConfig config = new ConfluxConfig();
+        config.predictionEnabled = false;
+        final ViewportPinRegistry pins = new ViewportPinRegistry();
+        final TileUploadBus uploadBus = new TileUploadBus();
+        try {
+            final SessionGuard.Session session = new SessionGuard.Session(50L, WORLD, DimensionId.OVERWORLD);
+            worlds.switchSession(session);
+            final ObliqueTileService oblique = new ObliqueTileService(
+                worlds, executors, config, uploadBus, pins, () -> null,
+                new PredictionState(), () -> false
+            );
+            final AtomicBoolean armed = new AtomicBoolean(false);
+            final AtomicReference<CountDownLatch> enteredRef = new AtomicReference<>(new CountDownLatch(1));
+            final AtomicReference<CountDownLatch> releaseRef = new AtomicReference<>(new CountDownLatch(1));
+            oblique.setOverridePredictedSourceForTest(new CompositeColumnView.PredictedSource() {
+                @Override
+                public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
+                    if (armed.compareAndSet(true, false)) {
+                        enteredRef.get().countDown();
+                        try {
+                            releaseRef.get().await(5, TimeUnit.SECONDS);
+                        } catch (final InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    return new CompositeColumnView.K1Column(
+                        true, false, (short) 64, 0xFF5FA83C, 0xFF447722, false, 0, 64, 0xFF5FA83C, 0
+                    );
+                }
+
+                @Override
+                public int defaultMinY() {
+                    return 0;
+                }
+
+                @Override
+                public int defaultMaxY() {
+                    return 128;
+                }
+            });
+
+            final ObliqueTileKey tileA = new ObliqueTileKey(
+                WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, -1
+            );
+
+            // (a) Eviction firing between compose start and commit must NOT drop the new commit's shadow state.
+            oblique.setShadowsEnabled(false);
+            armed.set(true);
+            oblique.requestTile(tileA);
+            assertTrue(enteredRef.get().await(5, TimeUnit.SECONDS));
+            oblique.onTileEvicted(tileA);
+            releaseRef.get().countDown();
+            assertTrue(awaitUpload(uploadBus, tileA, new HashSet<>()));
+            assertTrue(awaitTrue(oblique::isIdleForTest, 5000));
+            assertNotNull(oblique.shadowState(tileA),
+                "Committed tile must retain its ShadowTileState even if onTileEvicted raced during compose");
+
+            // (b) invalidateAllBaseTiles racing mid-compose must reject the stale hit buffer and upload.
+            enteredRef.set(new CountDownLatch(1));
+            releaseRef.set(new CountDownLatch(1));
+            armed.set(true);
+            oblique.requestTile(tileA);
+            assertTrue(enteredRef.get().await(5, TimeUnit.SECONDS));
+            oblique.invalidateAllBaseTiles();
+            releaseRef.get().countDown();
+            assertTrue(awaitTrue(oblique::isIdleForTest, 5000));
+            assertNull(oblique.shadowState(tileA),
+                "Stale hit buffer composed before invalidateAllBaseTiles must not be inserted");
+            assertEquals(0, uploadBus.mailbox().pending(),
+                "Compose invalidated mid-flight by invalidateAllBaseTiles must not enqueue an upload");
+
+            // (c) onUploadDisplaced must remove shadowState even when session no longer matches.
+            oblique.requestTile(tileA);
+            assertTrue(awaitUpload(uploadBus, tileA, new HashSet<>()));
+            assertTrue(awaitTrue(oblique::isIdleForTest, 5000));
+            assertNotNull(oblique.shadowState(tileA));
+            final WorldIdentity otherWorld = new WorldIdentity("local", "other-world");
+            worlds.switchSession(new SessionGuard.Session(51L, otherWorld, DimensionId.OVERWORLD));
+            oblique.onUploadDisplaced(tileA);
+            assertNull(oblique.shadowState(tileA),
+                "onUploadDisplaced must release ShadowTileState even when session no longer matches");
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    @Test
+    void tilePyramidCommitCallsDropAndAcceptHooksCorrectly() throws Exception {
+        final MapExecutors executors = new MapExecutors(1);
+        final InputEpochs epochs = new InputEpochs();
+        final UploadMailbox mailbox = new UploadMailbox(k -> {});
+        final TileScheduler<ObliqueTileKey> scheduler = new TileScheduler<>(executors, mailbox);
+        final TilePyramid<ObliqueTileKey> pyramid = new TilePyramid<>(scheduler, epochs);
+        pyramid.bindUploads(mailbox);
+
+        final AtomicInteger accepted = new AtomicInteger();
+        final AtomicInteger afterAccepted = new AtomicInteger();
+        final AtomicInteger dropped = new AtomicInteger();
+        final AtomicInteger pendingDuringAccept = new AtomicInteger(-1);
+        final AtomicBoolean returnNull = new AtomicBoolean(false);
+        final AtomicBoolean bumpEpochMidCompose = new AtomicBoolean(false);
+        final AtomicBoolean clearPyramidMidCompose = new AtomicBoolean(false);
+
+        final ObliqueTileSource.HitBufferLifecycle lifecycle = new ObliqueTileSource.HitBufferLifecycle() {
+            @Override
+            public void stage(
+                final TileNode<ObliqueTileKey> node,
+                final ObliqueTileRasterizer.SurfaceHitBuffer hitBuffer,
+                final long startSessionEpoch,
+                final long startShadowEpoch
+            ) {
+            }
+
+            @Override
+            public void onCommitAccepted(final TileNode<ObliqueTileKey> node) {
+                accepted.incrementAndGet();
+                pendingDuringAccept.set(mailbox.pending());
+            }
+
+            @Override
+            public void onCommitDropped(final TileNode<ObliqueTileKey> node) {
+                dropped.incrementAndGet();
+            }
+
+            @Override
+            public void afterCommitAccepted(final TileNode<ObliqueTileKey> node) {
+                afterAccepted.incrementAndGet();
+            }
+        };
+
+        final ObliqueTileKey key = new ObliqueTileKey(
+            WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, 0
+        );
+        final ObliqueAdmission admission = new ObliqueAdmission();
+        pyramid.attachSource(new ObliqueTileSource(
+            admission,
+            k -> {
+                if (bumpEpochMidCompose.get()) {
+                    epochs.bump(InputEpochs.Input.MAP_COLOR_STYLE);
+                }
+                if (clearPyramidMidCompose.get()) {
+                    pyramid.clearAll();
+                }
+                if (returnNull.get()) {
+                    return null;
+                }
+                final CompositeColumnView view = new CompositeColumnView();
+                view.setPredictedSource(new CompositeColumnView.PredictedSource() {
+                    @Override
+                    public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
+                        return new CompositeColumnView.K1Column(
+                            true, false, (short) 64, 0xFF5FA83C, 0xFF447722, false, 0, 64, 0xFF5FA83C, 0
+                        );
+                    }
+
+                    @Override
+                    public int defaultMinY() {
+                        return 0;
+                    }
+
+                    @Override
+                    public int defaultMaxY() {
+                        return 128;
+                    }
+                });
+                return view;
+            },
+            lifecycle,
+            () -> 1L,
+            () -> 1L
+        ));
+
+        try {
+            // 1. Null result drop
+            returnNull.set(true);
+            pyramid.requestTile(key);
+            assertTrue(awaitTrue(pyramid::isIdleForTest, 5000));
+            assertEquals(1, dropped.get());
+            assertEquals(0, accepted.get());
+
+            // 2. Replaced/forgotten node drop
+            returnNull.set(false);
+            clearPyramidMidCompose.set(true);
+            pyramid.requestTile(key);
+            assertTrue(awaitTrue(pyramid::isIdleForTest, 5000));
+            assertEquals(2, dropped.get());
+            assertEquals(0, accepted.get());
+
+            // 3. Input snapshot mismatch drop
+            clearPyramidMidCompose.set(false);
+            bumpEpochMidCompose.set(true);
+            pyramid.requestTile(key);
+            assertTrue(awaitTrue(pyramid::isIdleForTest, 5000));
+            assertEquals(3, dropped.get());
+            assertEquals(0, accepted.get());
+
+            // 4. Accepted commit invokes onCommitAccepted atomically after enqueue, then afterCommitAccepted
+            bumpEpochMidCompose.set(false);
+            pyramid.requestTile(key);
+            assertTrue(awaitTrue(pyramid::isIdleForTest, 5000));
+            assertEquals(1, accepted.get());
+            assertEquals(1, afterAccepted.get());
+            assertEquals(1, pendingDuringAccept.get(),
+                "onCommitAccepted must observe the enqueued upload inside the same critical section");
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    @Test
+    void requestTileIfNeededLeavesIdleQueuedUploadUntouched() throws Exception {
+        final MapWorldService worlds = new MapWorldService();
+        final MapExecutors executors = new MapExecutors(2);
+        final ConfluxConfig config = new ConfluxConfig();
+        config.predictionEnabled = false;
+        final ViewportPinRegistry pins = new ViewportPinRegistry();
+        final TileUploadBus uploadBus = new TileUploadBus();
+        try {
+            final SessionGuard.Session session = new SessionGuard.Session(60L, WORLD, DimensionId.OVERWORLD);
+            worlds.switchSession(session);
+            worlds.current().put(
+                MapLayer.SURFACE,
+                makeK1Snapshot(0, 0, 60L, (short) 64, makeFlatShell(64, 0xFF66AA44, 1L), 1L),
+                SampleSource.REAL_LIVE
+            );
+            final ObliqueTileService oblique = new ObliqueTileService(
+                worlds, executors, config, uploadBus, pins, () -> null,
+                new PredictionState(), () -> false
+            );
+            final ObliqueTileKey tileA = new ObliqueTileKey(
+                WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, -1
+            );
+            oblique.requestTileIfNeeded(tileA);
+            assertTrue(awaitTrue(() -> uploadBus.mailbox().pending() == 1 && oblique.isIdleForTest(), 5000));
+            assertTrue(oblique.isTileCurrent(tileA));
+
+            // Repeated requestTileIfNeeded calls while upload is queued (IDLE + uploadQueued && !stale)
+            // must NOT disrupt the queued upload or trigger a rework compose.
+            oblique.requestTileIfNeeded(tileA);
+            oblique.requestTileIfNeeded(tileA);
+            assertTrue(oblique.isTileCurrent(tileA));
+            assertTrue(oblique.isIdleForTest());
+
+            final List<TileUpdate> firstDrain = uploadBus.drainUploads(16);
+            assertEquals(1, firstDrain.size());
+            assertEquals(tileA, firstDrain.get(0).key());
+            oblique.requestTileIfNeeded(tileA);
+            Thread.sleep(60L);
+            assertEquals(0, uploadBus.mailbox().pending(),
+                "Current GPU-resident tile must not recompose on requestTileIfNeeded");
+
+            // After eviction, requestTileIfNeeded must recompose.
+            oblique.onTileEvicted(tileA);
+            oblique.requestTileIfNeeded(tileA);
+            assertTrue(awaitUpload(uploadBus, tileA, new HashSet<>()));
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    @Test
+    void shadowBackfillLoopDoesNotSpinOnDeterministicFailure() throws Exception {
+        final MapWorldService worlds = new MapWorldService();
+        final MapExecutors executors = new MapExecutors(2);
+        final ConfluxConfig config = new ConfluxConfig();
+        config.predictionEnabled = false;
+        final ViewportPinRegistry pins = new ViewportPinRegistry();
+        final TileUploadBus uploadBus = new TileUploadBus();
+        final ExecutorService shadowPool = Executors.newSingleThreadExecutor();
+        final AtomicInteger shadowSubmissions = new AtomicInteger();
+        final AtomicBoolean failInShadow = new AtomicBoolean(false);
+        try {
+            final SessionGuard.Session session = new SessionGuard.Session(70L, WORLD, DimensionId.OVERWORLD);
+            worlds.switchSession(session);
+            final ObliqueTileService oblique = new ObliqueTileService(
+                worlds, executors, config, uploadBus, pins, () -> null,
+                new PredictionState(),
+                task -> {
+                    shadowSubmissions.incrementAndGet();
+                    shadowPool.execute(task);
+                },
+                (v, s, d, f) -> null,
+                () -> false
+            );
+            oblique.setOverridePredictedSourceForTest(new CompositeColumnView.PredictedSource() {
+                @Override
+                public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
+                    return new CompositeColumnView.K1Column(
+                        true, false, (short) 64, 0xFF5FA83C, 0xFF447722, false, 0, 64, 0xFF5FA83C, 0
+                    );
+                }
+
+                @Override
+                public int defaultMinY() {
+                    if (failInShadow.get()) {
+                        throw new IllegalStateException("deterministic shadow boom");
+                    }
+                    return 0;
+                }
+
+                @Override
+                public int defaultMaxY() {
+                    return 128;
+                }
+            });
+
+            final ObliqueTileKey tileA = new ObliqueTileKey(
+                WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, -1
+            );
+            oblique.setShadowsEnabled(false);
+            oblique.requestTile(tileA);
+            assertTrue(awaitUpload(uploadBus, tileA, new HashSet<>()));
+            assertTrue(awaitTrue(oblique::isIdleForTest, 5000));
+            assertNotNull(oblique.shadowState(tileA));
+
+            shadowSubmissions.set(0);
+            failInShadow.set(true);
+            oblique.setShadowsEnabled(true);
+            oblique.setViewport(MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, 0, -1, -1, 32f, -32f, List.of(tileA), null);
+            assertTrue(awaitTrue(() -> shadowSubmissions.get() > 0 && oblique.isIdleForTest(), 5000));
+            final int afterFailure = shadowSubmissions.get();
+            Thread.sleep(150L);
+            assertEquals(afterFailure, shadowSubmissions.get(),
+                "Shadow backfill loop must not spin-reschedule after a deterministic failure");
+            assertTrue(afterFailure <= 2, "Expected bounded submissions on failure, got " + afterFailure);
+            assertFalse(oblique.shadowState(tileA).isSlotComputed(3));
+
+            // After chunk update clears failed slots and fault resolves, shadow slot computes cleanly.
+            failInShadow.set(false);
+            oblique.onChunkUpdated(MapLayer.SURFACE, 0, 0, 60, 70);
+            assertTrue(awaitTrue(() -> oblique.shadowState(tileA).isSlotComputed(3), 5000));
+        } finally {
+            shadowPool.shutdownNow();
+            executors.shutdown(5000);
+        }
+    }
+
+    @Test
+    void predictedColumnProviderCompletesFutureOnError() throws Exception {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        final BaselineSampler failingSampler = new BaselineSampler() {
+            private void fail() {
+                entered.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new AssertionError("synthetic native error");
+            }
+
+            @Override
+            public boolean biomes(final int scale, final int x, final int z, final int w, final int h, final int[] out) {
+                fail();
+                return false;
+            }
+
+            @Override
+            public boolean heights(final int x4, final int z4, final int w, final int h, final int[] outY) {
+                fail();
+                return false;
+            }
+
+            @Override
+            public boolean overviewHeights(
+                final int x, final int z, final int w, final int h, final int step, final int[] outY
+            ) {
+                fail();
+                return false;
+            }
+
+            @Override
+            public boolean endHeights(final int x4, final int z4, final int w, final int h, final int[] outY) {
+                fail();
+                return false;
+            }
+        };
+
+        final PredictedColumnProvider provider = new PredictedColumnProvider(failingSampler, 123L, null, false);
+        final AtomicReference<Throwable> t1Error = new AtomicReference<>();
+        final AtomicReference<CompositeColumnView.K1Column> t2Result = new AtomicReference<>();
+        final Thread t1 = new Thread(() -> {
+            try {
+                provider.sampleColumn(0, 0);
+            } catch (final Throwable t) {
+                t1Error.set(t);
+            }
+        });
+        final Thread t2 = new Thread(() -> t2Result.set(provider.sampleColumn(0, 0)));
+
+        t1.start();
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        t2.start();
+        Thread.sleep(50L);
+        release.countDown();
+        t1.join(5000);
+        t2.join(5000);
+        assertFalse(t1.isAlive());
+        assertFalse(t2.isAlive(), "Concurrent joiner must not deadlock when sampler throws an Error");
+        assertTrue(t1Error.get() instanceof AssertionError);
+        assertEquals(CompositeColumnView.K1Column.UNKNOWN, t2Result.get());
+    }
+
+    @Test
+    void tickAccelerationLockSupportsNegativeTimestampsAndConsecutiveIntervals() {
+        final TickAccelerationLock lock = new TickAccelerationLock();
+        long t = -10_000L;
+        long day = 6_000L;
+        // Alternating fast/normal intervals are NOT consecutive and must not trigger the lock.
+        for (int i = 0; i < 8; i++) {
+            final long dd = (i % 2 == 0) ? 8L : 2L;
+            assertFalse(lock.update(t, day, 20.0f, false),
+                "Non-consecutive fast intervals must not trigger lock");
+            t += 100L;
+            day += dd;
+        }
+        // Consecutive fast intervals starting at negative timestamps must trigger the lock.
+        boolean locked = false;
+        for (int i = 0; i < 6; i++) {
+            locked = lock.update(t, day, 20.0f, false);
+            t += 100L;
+            day += 6L;
+        }
+        assertTrue(locked, "Sustained consecutive fast intervals at negative nowMs must trigger lock");
+        // Stable normal speed at negative timestamps stays locked until 3s elapses, then unlocks.
+        for (int i = 0; i < 20; i++) {
+            t += 100L;
+            day += 2L;
+            assertTrue(lock.update(t, day, 20.0f, false));
+        }
+        t += 1_500L;
+        day += 30L;
+        assertFalse(lock.update(t, day, 20.0f, false), "Must unlock after 3s normal speed at negative nowMs");
+
+        // DaylightAtmosphere.TickAccelerationGuard: negative timestamps, day wrap, /time set ignore, rollback.
+        final DaylightAtmosphere.TickAccelerationGuard guard = new DaylightAtmosphere.TickAccelerationGuard();
+        assertFalse(guard.update(-5_000L, 1_000L, 20.0f, false));
+        assertFalse(guard.update(-3_500L, 11_000L, 20.0f, false), "Huge one-shot /time set jump must be ignored");
+        assertFalse(guard.update(-2_500L, 23_980L, 20.0f, false));
+        assertTrue(guard.update(-1_000L, 70L, 20.0f, false), "Day-cycle wrap acceleration must lock");
+        assertFalse(guard.update(-2_000L, 70L, 20.0f, false), "Clock rollback must reset guard");
+    }
+
+    @Test
+    void sessionTokenGuardFiltersStaleMutationsAndSessionChangeClearsPredictedCache() throws Exception {
+        final MapWorldService worlds = new MapWorldService();
+        final MapExecutors executors = new MapExecutors(2);
+        final ConfluxConfig config = new ConfluxConfig();
+        config.predictionEnabled = true;
+        config.obliqueShowPrediction = true;
+        final ViewportPinRegistry pins = new ViewportPinRegistry();
+        final TileUploadBus uploadBus = new TileUploadBus();
+        final AtomicInteger samplerCreations = new AtomicInteger();
+        final PredictionState predState = new PredictionState();
+        predState.setSeed(42L, 21);
+        try {
+            final SessionGuard.Session s1 = new SessionGuard.Session(80L, WORLD, DimensionId.OVERWORLD);
+            worlds.switchSession(s1);
+            worlds.current().put(
+                MapLayer.SURFACE,
+                makeK1Snapshot(0, 0, 80L, (short) 64, makeFlatShell(64, 0xFF66AA44, 1L), 1L),
+                SampleSource.REAL_LIVE
+            );
+            final ObliqueTileService oblique = new ObliqueTileService(
+                worlds, executors, config, uploadBus, pins, () -> null,
+                predState, executors.side(),
+                (mcVer, seed, nativeDim, flags) -> {
+                    samplerCreations.incrementAndGet();
+                    return new BaselineSampler() {
+                        @Override
+                        public boolean biomes(final int scale, final int x, final int z, final int w, final int h, final int[] out) {
+                            Arrays.fill(out, 1);
+                            return true;
+                        }
+
+                        @Override
+                        public boolean heights(final int x4, final int z4, final int w, final int h, final int[] outY) {
+                            Arrays.fill(outY, 64);
+                            return true;
+                        }
+
+                        @Override
+                        public boolean endHeights(final int x4, final int z4, final int w, final int h, final int[] outY) {
+                            Arrays.fill(outY, 0);
+                            return true;
+                        }
+                    };
+                },
+                () -> true
+            );
+            oblique.onSessionChanged(s1);
+
+            final ObliqueTileKey tileA = new ObliqueTileKey(
+                WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, -1
+            );
+            final DaylightAtmosphere.HourPreset p14 = DaylightAtmosphere.presetForHour(14);
+            oblique.setViewport(MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, 0, -1, -1, 32f, -32f, List.of(tileA), null);
+            oblique.requestTile(tileA);
+            assertTrue(awaitUpload(uploadBus, tileA, new HashSet<>()));
+            oblique.resolveSynchronizedShadowSlot(p14);
+            assertTrue(awaitTrue(() -> {
+                final var s = oblique.shadowState(tileA);
+                return s != null && s.isSlotComputed(3);
+            }, 5000));
+
+            // Stale session token (79 != 80) must be ignored by all mutation handlers.
+            oblique.setShadowsEnabled(false);
+            oblique.onChunksChanged(79L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(ChunkDelta.fullColumn(0, 0)));
+            oblique.onShellsChanged(79L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(ChunkDelta.fullColumn(0, 0)));
+            oblique.onRegionsLoaded(79L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(new RegionCoord(0, 0)));
+            assertTrue(oblique.isTileCurrent(tileA), "Stale session mutations must not invalidate active tiles");
+            assertTrue(oblique.shadowState(tileA).computedMask() != 0);
+
+            // Matching session token (80) must invalidate.
+            oblique.onChunksChanged(80L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(ChunkDelta.fullColumn(0, 0)));
+            assertFalse(oblique.isTileCurrent(tileA));
+            assertEquals(0, oblique.shadowState(tileA).computedMask());
+
+            // Session change clears cached predicted provider (verified when native library is present).
+            if (NativeLib.available()) {
+                final int countSession1 = samplerCreations.get();
+                assertTrue(countSession1 >= 1);
+                final SessionGuard.Session s2 = new SessionGuard.Session(81L, WORLD, DimensionId.OVERWORLD);
+                worlds.switchSession(s2);
+                oblique.onSessionChanged(s2);
+                oblique.createColumnView(tileA);
+                assertEquals(countSession1 + 1, samplerCreations.get(),
+                    "onSessionChanged must clear cachedPredictedProvider");
+            }
+        } finally {
+            executors.shutdown(5000);
+        }
     }
 }

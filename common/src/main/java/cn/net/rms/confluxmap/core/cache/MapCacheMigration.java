@@ -87,19 +87,27 @@ public final class MapCacheMigration {
                 synchronized (RegionFileWriter.lockFor(targetFile)) {
                     if (!Files.exists(targetFile)) {
                         // Validate and count before copying so a corrupt source never lands in target.
-                        final int realChunks = countRealChunks(
-                            sourceFile, regionX, regionZ, layer.type().ordinal()
+                        final RegionFileCodec.IsolatedDecodeResult validated = readIsolated(
+                            sourceFile, regionX, regionZ, layer.type().ordinal(), logger
                         );
-                        RegionFileWriter.copyAtomicOrThrow(sourceFile, targetFile);
+                        final int realChunks = countRealChunks(validated.data());
+                        if (validated.frame2Corrupt()) {
+                            // Never copy raw corrupt Frame 2 bytes verbatim; rewrite clean Frame 1 only.
+                            RegionFileWriter.writeAtomicOrThrow(
+                                targetFile, validated.data(), layer.type().ordinal()
+                            );
+                        } else {
+                            RegionFileWriter.copyAtomicOrThrow(sourceFile, targetFile);
+                        }
                         copiedRegions++;
                         migratedChunks += realChunks;
                         continue;
                     }
 
                     final RegionFileCodec.RegionData sourceData =
-                        read(sourceFile, regionX, regionZ, layer.type().ordinal());
+                        read(sourceFile, regionX, regionZ, layer.type().ordinal(), logger);
                     final RegionFileCodec.RegionData targetData =
-                        read(targetFile, regionX, regionZ, layer.type().ordinal());
+                        read(targetFile, regionX, regionZ, layer.type().ordinal(), logger);
                     final MergeResult merged = mergeRegion(targetData, sourceData);
                     if (merged.migratedChunks() > 0) {
                         RegionFileWriter.writeAtomicOrThrow(
@@ -125,24 +133,37 @@ public final class MapCacheMigration {
         final Path file,
         final int regionX,
         final int regionZ,
-        final int layerOrdinal
+        final int layerOrdinal,
+        final Logger logger
+    ) throws IOException {
+        return readIsolated(file, regionX, regionZ, layerOrdinal, logger).data();
+    }
+
+    private static RegionFileCodec.IsolatedDecodeResult readIsolated(
+        final Path file,
+        final int regionX,
+        final int regionZ,
+        final int layerOrdinal,
+        final Logger logger
     ) throws IOException {
         try (InputStream input = new BufferedInputStream(Files.newInputStream(file), 16 * 1024)) {
             try {
-                return RegionFileCodec.decode(input, regionX, regionZ, layerOrdinal);
+                final RegionFileCodec.IsolatedDecodeResult res =
+                    RegionFileCodec.decodeWithFrame2Isolation(input, regionX, regionZ, layerOrdinal);
+                if (res.frame2Corrupt()) {
+                    logger.warn(
+                        "map-cache-migration: Frame 2 shell data in {} corrupt ({}), preserving Frame 1 columns only",
+                        file, res.frame2Error()
+                    );
+                }
+                return res;
             } catch (final RegionFileCodec.RegionFileException e) {
                 throw new IOException("invalid map cache region " + file, e);
             }
         }
     }
 
-    private static int countRealChunks(
-        final Path file,
-        final int regionX,
-        final int regionZ,
-        final int layerOrdinal
-    ) throws IOException {
-        final RegionFileCodec.RegionData data = read(file, regionX, regionZ, layerOrdinal);
+    private static int countRealChunks(final RegionFileCodec.RegionData data) {
         int count = 0;
         for (final byte source : data.chunkSourceOrdinal()) {
             if (SampleSource.byOrdinal(source).priority() >= SampleSource.REAL_CACHED.priority()) {
@@ -176,9 +197,20 @@ public final class MapCacheMigration {
                     ? base.withChunkShells(new ChunkShell[RegionFileCodec.CHUNK_TABLE_ENTRIES])
                     : base;
             }
+            final ChunkShell existingShell =
+                merged.chunkShells() != null ? merged.chunkShells()[chunkIndex] : null;
+            final ChunkShell incomingShell =
+                source.chunkShells() != null ? source.chunkShells()[chunkIndex] : null;
             RegionFileCodec.copyChunkColumns(
                 source, merged, chunkIndex % RegionColumns.CHUNKS, chunkIndex / RegionColumns.CHUNKS
             );
+            if (existingShell != null
+                && (incomingShell == null
+                    || !RegionColumns.shouldShellReplace(
+                        existingShell, incomingShell.shellSource(), incomingShell.shellRevision()
+                    ))) {
+                merged.chunkShells()[chunkIndex] = existingShell;
+            }
             migratedChunks++;
         }
         if (migratedChunks == 0) {

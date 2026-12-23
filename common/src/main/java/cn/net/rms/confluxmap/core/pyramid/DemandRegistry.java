@@ -39,6 +39,34 @@ public final class DemandRegistry {
         }
     }
 
+    /** Returns true if any consumer other than {@code consumerId} currently has a registered rect. */
+    public boolean hasOtherConsumer(final String consumerId) {
+        synchronized (this) {
+            for (final String id : demands.keySet()) {
+                if (!id.equals(consumerId)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /** Returns true if any consumer other than {@code consumerId} covers {@code key} (viewport or ring). */
+    public boolean otherConsumerCovers(final String consumerId, final TileCacheKey key) {
+        synchronized (this) {
+            for (final Map.Entry<String, ViewportRect> entry : demands.entrySet()) {
+                if (entry.getKey().equals(consumerId)) {
+                    continue;
+                }
+                final ViewportRect rect = entry.getValue();
+                if (rect.contains(key) || rect.containsPadded(key)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     /** Union bitmask over consumers, 0 when no consumer wants the tile. */
     public int demandLevel(final TileCacheKey key) {
         synchronized (this) {

@@ -573,9 +573,11 @@ public final class ChunkShell {
             int curGap = airGapAbove;
             while (rem > 0) {
                 final int seg = Math.min(MAX_THICKNESS, rem);
-                // Try merging into previous segment if contiguous & homogeneous
+                // Try merging into previous segment if contiguous, homogeneous, and vertically extrudable.
+                // Shapes whose geometry ignores yBottom (THIN_COVER, CROSS_PLANT, STAIRS, DECOR_SMALL,
+                // SLAB_TOP) or waterlogged nodes must not merge across Y levels or lower blocks vanish.
                 boolean merged = false;
-                if (!col.isEmpty() && curGap == 0) {
+                if (!col.isEmpty() && curGap == 0 && canMergeVertically(shape, flags)) {
                     final CandidateNode prev = col.get(col.size() - 1);
                     if (prev.yBottom() - 1 == curTop
                         && prev.thickness() + seg <= MAX_THICKNESS
@@ -611,6 +613,16 @@ public final class ChunkShell {
                 curGap = 0;
             }
             return this;
+        }
+
+        private static boolean canMergeVertically(final ShellShape shape, final byte flags) {
+            if ((flags & FLAG_WATERLOGGED) != 0) {
+                return false;
+            }
+            return shape == ShellShape.FULL_CUBE
+                || shape == ShellShape.WALL
+                || shape == ShellShape.FLUID_SURFACE
+                || shape == ShellShape.FENCE_POST;
         }
 
         private static boolean canMergeLight(

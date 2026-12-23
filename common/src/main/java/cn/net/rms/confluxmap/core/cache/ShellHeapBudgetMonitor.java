@@ -78,7 +78,19 @@ public final class ShellHeapBudgetMonitor {
         final ViewportPredicate viewportPinned,
         final RegionEvictor evictor
     ) {
+        // Fast zero-allocation sum pass: skip candidate list allocation & pinning checks when within budget.
         long totalBytes = 0L;
+        for (final MapLayer.Type type : persistentLayers) {
+            final ColumnStore store = world.store(new MapLayer(type, 0));
+            for (final RegionColumns region : store.allRegions()) {
+                totalBytes += region.shellEstimatedBytes();
+            }
+        }
+        if (totalBytes <= maxShellHeapBytes) {
+            return 0;
+        }
+
+        totalBytes = 0L;
         final List<Candidate> candidates = new ArrayList<>();
         for (final MapLayer.Type type : persistentLayers) {
             final ColumnStore store = world.store(new MapLayer(type, 0));

@@ -248,6 +248,10 @@ final class MapLoadStateOverlay {
             chunkSize, config.chunkLoadDetailMode
         );
         final double refY = proj.centerY();
+        final List<GuiShapes.ColoredRect> batchedRects = new ArrayList<>();
+        record LevelLabel(String text, float x, float y) {
+        }
+        final List<LevelLabel> labels = style.drawLevelLabel() ? new ArrayList<>() : null;
         for (final LoadStateDeltaS2C.Entry entry : chunkLoadStates.snapshot().entries()) {
             if (entry.chunkX() < minChunkX || entry.chunkX() > maxChunkX
                 || entry.chunkZ() < minChunkZ || entry.chunkZ() > maxChunkZ) {
@@ -277,22 +281,31 @@ final class MapLoadStateOverlay {
                 cellW = chunkSize;
                 cellH = chunkSize;
             }
-            GuiShapes.fillRect(
-                matrices, screenX, screenY, cellW, cellH, loadStateColor(entry.band())
-            );
+            batchedRects.add(new GuiShapes.ColoredRect(
+                screenX, screenY, cellW, cellH, loadStateColor(entry.band())
+            ));
             if (style.drawOutline()) {
-                drawChunkLoadOutline(matrices, screenX, screenY, cellW, cellH);
+                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
+                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY + cellH - 1f, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
+                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
+                batchedRects.add(new GuiShapes.ColoredRect(screenX + cellW - 1f, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
             }
-            if (style.drawLevelLabel()) {
+            if (labels != null) {
                 final String level = "L" + entry.level();
                 final int textWidth = font.getWidth(level);
-                draw.drawTextWithShadow(
-                    font,
+                labels.add(new LevelLabel(
                     level,
                     screenX + (cellW - textWidth) / 2f,
-                    screenY + (cellH - font.fontHeight) / 2f,
-                    TEXT_COLOR
-                );
+                    screenY + (cellH - font.fontHeight) / 2f
+                ));
+            }
+        }
+        if (!batchedRects.isEmpty()) {
+            GuiShapes.fillRects(matrices, batchedRects);
+        }
+        if (labels != null) {
+            for (final LevelLabel lbl : labels) {
+                draw.drawTextWithShadow(font, lbl.text(), lbl.x(), lbl.y(), TEXT_COLOR);
             }
         }
     }
@@ -304,19 +317,6 @@ final class MapLoadStateOverlay {
             case BORDER -> LOAD_STATE_BORDER_COLOR;
             case UNLOADED -> LOAD_STATE_UNLOADED_COLOR;
         };
-    }
-
-    private static void drawChunkLoadOutline(
-        final MatrixStack matrices,
-        final float x,
-        final float y,
-        final float width,
-        final float height
-    ) {
-        GuiShapes.fillRect(matrices, x, y, width, 1f, LOAD_STATE_OUTLINE_COLOR);
-        GuiShapes.fillRect(matrices, x, y + height - 1f, width, 1f, LOAD_STATE_OUTLINE_COLOR);
-        GuiShapes.fillRect(matrices, x, y, 1f, height, LOAD_STATE_OUTLINE_COLOR);
-        GuiShapes.fillRect(matrices, x + width - 1f, y, 1f, height, LOAD_STATE_OUTLINE_COLOR);
     }
 
     void drawChunkLoadStateLegend(

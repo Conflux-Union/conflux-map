@@ -96,10 +96,14 @@ public final class McaChunkShellExtractor {
         if (grid.highestNonEmptyY < grid.minY) {
             return builder.build();
         }
+        final int[] waterArgbOut = new int[1];
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
-                scanColumn(grid, north, south, west, east, lx, lz, baker, builder);
+                scanColumn(grid, north, south, west, east, lx, lz, baker, builder, waterArgbOut);
             }
+        }
+        if (waterArgbOut[0] != 0) {
+            builder.chunkWaterArgb(waterArgbOut[0]);
         }
         return builder.build();
     }
@@ -113,10 +117,11 @@ public final class McaChunkShellExtractor {
         final int lx,
         final int lz,
         final McaColumnBaker baker,
-        final ChunkShell.Builder builder
+        final ChunkShell.Builder builder,
+        final int[] waterArgbOut
     ) {
         int y = grid.highestNonEmptyY;
-        int minScanY = grid.minY;
+        final int minScanY = grid.minY;
         int topSurfaceY = Integer.MIN_VALUE;
         int airAbove = 15;
         int skyAbove = 15;
@@ -160,7 +165,10 @@ public final class McaChunkShellExtractor {
 
             if (topSurfaceY == Integer.MIN_VALUE) {
                 topSurfaceY = y;
-                minScanY = Math.max(grid.minY, topSurfaceY - MAX_SURFACE_SCAN_DEPTH);
+            }
+            if (topSurfaceY - y > MAX_SURFACE_SCAN_DEPTH) {
+                builder.markColumnDepthTruncated(lx, lz);
+                break;
             }
 
             final SurfaceKind fluidKind = sec.fluidKinds[palIdx];
@@ -176,14 +184,22 @@ public final class McaChunkShellExtractor {
                     fluidDepthCount = 1;
                     final int biomeId = grid.source.biomeIdAt(lx, y, lz);
                     final McaColumnBaker.ShellBlock sb = baker.bakeShellBlock(sec.names[palIdx], fluidKind, biomeId);
-                    fluidArgb = sb.topArgb();
+                    final boolean isLava = fluidKind == SurfaceKind.LAVA || "minecraft:lava".equals(sec.names[palIdx]);
+                    final int rawTop = sb.topArgb();
+                    fluidArgb = isLava
+                        ? (0xFF000000 | (rawTop & 0x00FFFFFF))
+                        : ((0xA8 << 24) | (rawTop & 0x00FFFFFF));
+                    if (!isLava && waterArgbOut[0] == 0) {
+                        waterArgbOut[0] = fluidArgb;
+                    }
                     fluidSky = skyAbove;
-                    fluidBlockLight = Math.max(grid.blockLightAt(lx, y + 1, lz), sb.luminance());
+                    fluidBlockLight = isLava ? 15 : grid.blockLightAt(lx, y + 1, lz);
                     fluidAirGap = Math.min(15, Math.max(1, airAbove));
                 } else {
                     fluidDepthCount++;
                 }
-                airAbove = 1;
+                skyAbove = Math.max(0, skyAbove - 1);
+                airAbove = 0;
                 y--;
                 continue;
             }
@@ -371,10 +387,17 @@ public final class McaChunkShellExtractor {
                     everyAir = false;
                 } else {
                     final McaColumnBaker.ShellBlock sb = baker.bakeShellBlock(name, fluidKinds[i], 1);
-                    paletteAir[i] = sb.air();
-                    paletteOpaque[i] = !sb.air() && sb.opaqueOccluder();
-                    if (!paletteAir[i]) {
+                    if (sb.air() && fluidKinds[i] != SurfaceKind.UNKNOWN) {
+                        // Underwater plants (seagrass, kelp, bubble_column) bake as air with a fluid kind:
+                        // continue the fluid column instead of breaking inFluidRun underwater.
+                        palettePureFluid[i] = true;
                         everyAir = false;
+                    } else {
+                        paletteAir[i] = sb.air();
+                        paletteOpaque[i] = !sb.air() && sb.opaqueOccluder();
+                        if (!paletteAir[i]) {
+                            everyAir = false;
+                        }
                     }
                 }
             }

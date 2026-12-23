@@ -500,6 +500,21 @@ public final class SpriteColorSampler {
 
     /** Equal-weighted average across every quad's resolved sprite color; null if none were usable. */
     private RawMaterial averageSprites(final List<Sprite> sprites) {
+        if (sprites.isEmpty()) {
+            return null;
+        }
+        // Fast path when all quads share the exact same Sprite instance (common on 4 cube side faces)
+        final Sprite first = sprites.get(0);
+        boolean allSame = true;
+        for (int i = 1; i < sprites.size(); i++) {
+            if (sprites.get(i) != first) {
+                allSame = false;
+                break;
+            }
+        }
+        if (allSame) {
+            return sampleOneSprite(first);
+        }
         long sumA = 0;
         long sumR = 0;
         long sumG = 0;
@@ -617,10 +632,14 @@ public final class SpriteColorSampler {
         return (argb & 0x00FFFFFF) | (alpha & 0xFF) << 24;
     }
 
+    private static final Direction[] HORIZONTAL_DIRECTIONS = {
+        Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST
+    };
+
     private TopSideSample computeTopSide(final BlockState state, final BlockView world, final BlockPos pos) {
-        final int fallbackTop = baseColorFor(state, world, pos);
         final boolean isFluid = state.isOf(Blocks.WATER) || state.isOf(Blocks.LAVA);
         if (isFluid) {
+            final int fallbackTop = baseColorFor(state, world, pos);
             return new TopSideSample(fallbackTop, true, fallbackTop, true, fallbackTop, false);
         }
         //#if MC>=260100
@@ -629,13 +648,14 @@ public final class SpriteColorSampler {
         final BakedModel model = client.getBlockRenderManager().getModel(state);
         //#endif
         if (model == null) {
+            final int fallbackTop = baseColorFor(state, world, pos);
             return new TopSideSample(fallbackTop, true, fallbackTop, false, fallbackTop, true);
         }
         final List<Sprite> topSprites = new ArrayList<>(4);
         final List<Sprite> sideUntinted = new ArrayList<>(4);
         final List<Sprite> sideTinted = new ArrayList<>(4);
         boolean topTinted = false;
-        final Direction[] horizontal = {Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
+        final Direction[] horizontal = HORIZONTAL_DIRECTIONS;
 
         //#if MC>=260100
         //$$ final List<BlockStateModelPart> parts = new ArrayList<>();
@@ -713,7 +733,7 @@ public final class SpriteColorSampler {
         //#endif
 
         final RawMaterial topMat = averageSprites(topSprites);
-        final int topArgb = topMat != null ? clampAlphaFloor(topMat.argb()) : fallbackTop;
+        final int topArgb = topMat != null ? clampAlphaFloor(topMat.argb()) : baseColorFor(state, world, pos);
         final RawMaterial sideUntintedMat = averageSprites(sideUntinted);
         final RawMaterial sideTintedMat = averageSprites(sideTinted);
 

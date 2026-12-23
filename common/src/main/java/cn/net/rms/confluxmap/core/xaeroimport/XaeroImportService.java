@@ -5,6 +5,7 @@ import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
 import cn.net.rms.confluxmap.core.cache.RegionFileCodec;
 import cn.net.rms.confluxmap.core.cache.RegionFileWriter;
 import cn.net.rms.confluxmap.core.model.ChunkDelta;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
@@ -527,9 +528,11 @@ public final class XaeroImportService {
                 RegionFileCodec.RegionData merged = null;
                 final byte[] existingSource = existing.chunkSourceOrdinal();
                 final byte[] incomingSource = imported.chunkSourceOrdinal();
+                final ChunkShell[] existingShells = existing.chunkShells();
                 for (int chunkIndex = 0; chunkIndex < existingSource.length; chunkIndex++) {
                     if (SampleSource.byOrdinal(existingSource[chunkIndex]).isExplored()
-                        || SampleSource.byOrdinal(incomingSource[chunkIndex]) != SampleSource.IMPORTED) {
+                        || SampleSource.byOrdinal(incomingSource[chunkIndex]) != SampleSource.IMPORTED
+                        || (existingShells != null && existingShells[chunkIndex] != null)) {
                         continue;
                     }
                     if (merged == null) {
@@ -575,7 +578,16 @@ public final class XaeroImportService {
         final Path file, final DimensionPlan plan, final RegionBuilder bucket
     ) throws IOException {
         try (InputStream in = new BufferedInputStream(Files.newInputStream(file))) {
-            return RegionFileCodec.decode(in, bucket.regionX(), bucket.regionZ(), plan.layer().type().ordinal());
+            final RegionFileCodec.IsolatedDecodeResult res = RegionFileCodec.decodeWithFrame2Isolation(
+                in, bucket.regionX(), bucket.regionZ(), plan.layer().type().ordinal()
+            );
+            if (res.frame2Corrupt()) {
+                logger.warn(
+                    "xaero-import: Frame 2 shell data in {} corrupt ({}), preserving Frame 1 columns only",
+                    file, res.frame2Error()
+                );
+            }
+            return res.data();
         } catch (final NoSuchFileException missing) {
             // Only a confirmed missing file may be created from scratch; all other IO or decode
             // failures must preserve the existing on-disk region and fail the import.

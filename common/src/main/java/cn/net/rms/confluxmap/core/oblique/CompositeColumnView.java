@@ -388,28 +388,8 @@ public final class CompositeColumnView implements ObliqueColumnSource {
                         if (wy > top + 1.0f) {
                             return false; // nodes are strictly descending
                         }
-                        if (wy >= bot) {
-                            final ShellShape s = shell.nodeShape(i);
-                            if (s == ShellShape.FLUID_SURFACE
-                                || s == ShellShape.CROSS_PLANT
-                                || s == ShellShape.THIN_COVER
-                                || s == ShellShape.DECOR_SMALL) {
-                                continue;
-                            }
-                            if ((shell.nodeFlags(i) & ChunkShell.FLAG_FLUID) != 0) {
-                                continue;
-                            }
-                            // Partial heights (slab/snow) refine top check
-                            float effectiveTop = top + 1.0f;
-                            if (s == ShellShape.SLAB_BOTTOM || s == ShellShape.SNOW_LAYER) {
-                                effectiveTop = top + ((shell.nodeMeta(i) & 0xF) + 1) / 16.0f;
-                            } else if (s == ShellShape.SLAB_TOP) {
-                                final float t = ((shell.nodeMeta(i) & 0xF) + 1) / 16.0f;
-                                if (wy < top + 1.0f - t) continue;
-                            }
-                            if (wy <= effectiveTop) {
-                                return true;
-                            }
+                        if (wy >= bot && isShellNodeShadowOccluder(shell, i, wy)) {
+                            return true;
                         }
                     }
                     return false;
@@ -431,6 +411,35 @@ public final class CompositeColumnView implements ObliqueColumnSource {
         return false;
     }
 
+    static boolean isNonOccludingAoShape(final ShellShape shape) {
+        return shape == ShellShape.FLUID_SURFACE
+            || shape == ShellShape.CROSS_PLANT
+            || shape == ShellShape.THIN_COVER
+            || shape == ShellShape.DECOR_SMALL;
+    }
+
+    static boolean isShellNodeShadowOccluder(final ChunkShell shell, final int nodeIdx, final float wy) {
+        final ShellShape s = shell.nodeShape(nodeIdx);
+        if (isNonOccludingAoShape(s)) {
+            return false;
+        }
+        if ((shell.nodeFlags(nodeIdx) & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) != 0) {
+            return false;
+        }
+        final int top = shell.nodeYTop(nodeIdx);
+        // Partial heights (slab/snow) refine top/bottom check to match ShellShapeGeometry
+        float effectiveTop = top + 1.0f;
+        if (s == ShellShape.SLAB_BOTTOM || s == ShellShape.SNOW_LAYER) {
+            effectiveTop = top + ((shell.nodeMeta(nodeIdx) & 0xF) + 1) / 16.0f;
+        } else if (s == ShellShape.SLAB_TOP) {
+            final float t = ((shell.nodeMeta(nodeIdx) & 0xF) + 1) / 16.0f;
+            if (wy < top + 1.0f - t) {
+                return false;
+            }
+        }
+        return wy <= effectiveTop;
+    }
+
     /** Global highest Y across all loaded regions (for fast shadow ray early-exit). */
     public int globalMaxY() {
         int max = predictedSource != null ? defaultMaxY : Integer.MIN_VALUE;
@@ -450,7 +459,7 @@ public final class CompositeColumnView implements ObliqueColumnSource {
     }
 
     /**
-     * Queries the highest surface Y at {@code (wx, wz)} at or below {@code refY + 2} for local AO.
+     * Queries the highest surface Y at {@code (wx, wz)} at or below {@code refY + 6} for local AO.
      * Returns {@link Integer#MIN_VALUE} if unknown/void.
      */
     public int neighborSurfaceY(final int wx, final int wz, final int refY) {
@@ -469,9 +478,7 @@ public final class CompositeColumnView implements ObliqueColumnSource {
                     final int end = shell.columnEnd(colIdx);
                     int best = Integer.MIN_VALUE;
                     for (int i = start; i < end; i++) {
-                        final ShellShape s = shell.nodeShape(i);
-                        if (s == ShellShape.CROSS_PLANT || s == ShellShape.DECOR_SMALL
-                            || s == ShellShape.THIN_COVER || s == ShellShape.FLUID_SURFACE) {
+                        if (isNonOccludingAoShape(shell.nodeShape(i))) {
                             continue;
                         }
                         final int y = shell.nodeYTop(i);
@@ -510,9 +517,7 @@ public final class CompositeColumnView implements ObliqueColumnSource {
         for (int i = start; i < end; i++) {
             final int bot = shell.nodeYBottom(i);
             if (bot > wy) {
-                final ShellShape s = shell.nodeShape(i);
-                if (s == ShellShape.FLUID_SURFACE || s == ShellShape.CROSS_PLANT
-                    || s == ShellShape.DECOR_SMALL || s == ShellShape.THIN_COVER) {
+                if (isNonOccludingAoShape(shell.nodeShape(i))) {
                     continue;
                 }
                 final int gap = bot - wy;

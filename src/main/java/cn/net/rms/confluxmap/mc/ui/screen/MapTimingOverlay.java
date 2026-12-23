@@ -21,7 +21,7 @@ final class MapTimingOverlay {
     private TimingSnapshotS2C displayed;
     private final List<GuiShapes.ColoredRect> cells = new ArrayList<>();
     private final List<Label> labels = new ArrayList<>();
-    private double centerX, centerZ, scale;
+    private double centerX, centerZ, scale, refY;
     private int width, height;
     private boolean oblique;
     private CardinalYaw obliqueYaw;
@@ -73,7 +73,7 @@ final class MapTimingOverlay {
                 || scale != frame.scale() || width != frame.viewportWidth()
                 || height != frame.viewportHeight()
                 || oblique != proj.isOblique()
-                || (proj.isOblique() && obliqueYaw != proj.yaw())) {
+                || (proj.isOblique() && (obliqueYaw != proj.yaw() || refY != proj.centerY()))) {
                 layout(snapshot, frame);
             }
             GuiShapes.fillRects(draw.matrices(), cells);
@@ -107,9 +107,9 @@ final class MapTimingOverlay {
         final MapProjection proj = frame.projection();
         oblique = proj.isOblique();
         obliqueYaw = proj.yaw();
+        refY = proj.centerY();
         cells.clear();
         labels.clear();
-        final double refY = proj.centerY();
         for (final var entry : snapshot.entries()) {
             final float x;
             final float y;

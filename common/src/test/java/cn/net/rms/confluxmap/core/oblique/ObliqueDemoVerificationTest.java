@@ -307,6 +307,320 @@ class ObliqueDemoVerificationTest {
     }
 
     @Test
+    void verifyPr332AuditRegressions() {
+        final ObliqueProjection northProj = ObliqueProjection.liteDefault(CardinalYaw.NORTH);
+        final ObliqueTileRasterizer.Scratch scratch = new ObliqueTileRasterizer.Scratch();
+
+        // 1. K=1-only mountain above Y=256 must not be clipped by LocalChunkGrid maxLocalY fallback
+        final CompositeColumnView k1Mountain = new CompositeColumnView();
+        final CompositeColumnView.K1Column[] k1Cols = new CompositeColumnView.K1Column[256];
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                final boolean isWall = lx == 10;
+                final short y = (short) (isWall ? 275 : 260);
+                k1Cols[(lz << 4) | lx] = new CompositeColumnView.K1Column(
+                    true, false, y, 0xFF808080, 0xFF606060, false, 0, y, 0xFF808080, 0
+                );
+            }
+        }
+        k1Mountain.putK1Chunk(0, 0, k1Cols);
+        // Ground at (0..9, 260, 0..15) projects to v = (z - 260) * 0.75 in [-195..-183] -> vTile = -4 ([-256..-192]) and -3 ([-192..-128])
+        final ObliqueTileKey k1Key = new ObliqueTileKey(
+            DEMO_WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, -3
+        );
+        final ObliqueTileRasterizer.BaseTileResult k1Base = ObliqueTileRasterizer.rasterizeBaseTile(
+            k1Key, northProj, k1Mountain, scratch
+        );
+        final ObliqueShadowCache.TileShadowSlots k1Slots = new ObliqueShadowCache.TileShadowSlots();
+        assertTrue(ObliqueShadowCache.computeSlot(k1Slots, 0, k1Key, northProj, k1Mountain, k1Base.hitBuffer()));
+        assertTrue(countShadowBits(k1Slots, 0) > 20, "K=1 mountain above Y=256 failed to cast shadow");
+
+        // 2. LOD 2 shadow margin exceeds 36 blocks and passes sampleLod = lod - 1 (1) to PredictedSource
+        final CompositeColumnView lod2View = new CompositeColumnView();
+        final CompositeColumnView.K1Column[] flatGround = new CompositeColumnView.K1Column[256];
+        Arrays.fill(flatGround, new CompositeColumnView.K1Column(
+            true, false, (short) 64, 0xFF60A040, 0xFF504030, false, 0, 64, 0xFF60A040, 0
+        ));
+        for (int cz = 0; cz < 4; cz++) {
+            lod2View.putK1Chunk(15, cz, flatGround); // wx in [240..255], wz in [0..63]
+        }
+        final int[] lod2Calls = new int[5];
+        lod2View.setPredictedSource(new CompositeColumnView.PredictedSource() {
+            @Override
+            public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
+                return CompositeColumnView.K1Column.UNKNOWN;
+            }
+
+            @Override
+            public int sampleSolidTopY(final int wx, final int wz) {
+                return Integer.MIN_VALUE;
+            }
+
+            @Override
+            public int sampleSolidTopY(final int wx, final int wz, final int sampleLod) {
+                if (sampleLod >= 0 && sampleLod < lod2Calls.length) {
+                    lod2Calls[sampleLod]++;
+                }
+                if (sampleLod == 1 && wx >= 296 && wx <= 304 && wz >= -64 && wz <= 128) {
+                    return 120;
+                }
+                return Integer.MIN_VALUE;
+            }
+
+            @Override
+            public int defaultMinY() {
+                return 0;
+            }
+
+            @Override
+            public int defaultMaxY() {
+                return 128;
+            }
+        });
+        final ObliqueTileKey lod2Key = new ObliqueTileKey(
+            DEMO_WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, -1
+        );
+        final ObliqueTileRasterizer.BaseTileResult lod2Base = ObliqueTileRasterizer.rasterizeBaseTile(
+            lod2Key, northProj, lod2View, scratch
+        );
+        final ObliqueShadowCache.TileShadowSlots lod2Slots = new ObliqueShadowCache.TileShadowSlots();
+        assertTrue(ObliqueShadowCache.computeSlot(lod2Slots, 0, lod2Key, northProj, lod2View, lod2Base.hitBuffer()));
+        assertTrue(lod2Calls[1] > 0, "Expected LOD 2 shadow march to query sampleSolidTopY with sampleLod=1");
+        assertTrue(countShadowBits(lod2Slots, 0) > 0, "Expected LOD 2 occluder 41+ blocks outside tile to cast shadow");
+
+        // 3. Partial-height slab/snow occlusion must agree between CompositeColumnView and LocalChunkGrid
+        final CompositeColumnView slabView = new CompositeColumnView();
+        final ChunkShell.Builder slabBuilder = new ChunkShell.Builder(
+            ChunkShell.QualityTier.COMPACT, SampleSource.REAL_LIVE, 1L
+        );
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                slabBuilder.addSegment(lx, lz, 63, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                    0xFF808080, 0xFF606060, 15, 0, 16);
+            }
+        }
+        // Bottom slab (4/16 tall) at (4, 65, 5) and snow layer (2/16 tall) at (4, 65, 10): rays from Y=64 cross at y~65.42 > 65.25
+        slabBuilder.addSegment(4, 5, 65, 1, ShellShape.SLAB_BOTTOM, ShellShape.slabBottomMeta(4), (byte) 0,
+            0xFFCCCCCC, 0xFFAAAAAA, 15, 0, 16);
+        slabBuilder.addSegment(4, 10, 65, 1, ShellShape.SNOW_LAYER, ShellShape.snowLayerMeta(2), (byte) 0,
+            0xFFFFFFFF, 0xFFEEEEEE, 15, 0, 16);
+        slabView.putChunkShell(0, 0, slabBuilder.build());
+        assertTrue(slabView.isShadowOccluder(4, 65.10f, 5));
+        assertFalse(slabView.isShadowOccluder(4, 65.42f, 5));
+        assertTrue(slabView.isShadowOccluder(4, 65.0625f, 10));
+        assertFalse(slabView.isShadowOccluder(4, 65.40f, 10));
+
+        final ObliqueTileKey slabTile = new ObliqueTileKey(
+            DEMO_WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, -1
+        );
+        final ObliqueTileRasterizer.BaseTileResult slabBase = ObliqueTileRasterizer.rasterizeBaseTile(
+            slabTile, northProj, slabView, scratch
+        );
+        final ObliqueShadowCache.TileShadowSlots slabSlots = new ObliqueShadowCache.TileShadowSlots();
+        ObliqueShadowCache.computeSlot(slabSlots, 0, slabTile, northProj, slabView, slabBase.hitBuffer());
+        assertEquals(0, countShadowBits(slabSlots, 0),
+            "Partial-height bottom slab/snow must not falsely shadow rays passing above them");
+
+        // Top slab (4/16 thick at [65.75, 66.0]) at (8, 65, 5): must not shadow at y~65.42, must shadow at y~65.91
+        final CompositeColumnView topSlabView = new CompositeColumnView();
+        final ChunkShell.Builder topSlabBuilder = new ChunkShell.Builder(
+            ChunkShell.QualityTier.COMPACT, SampleSource.REAL_LIVE, 1L
+        );
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                topSlabBuilder.addSegment(lx, lz, 63, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                    0xFF808080, 0xFF606060, 15, 0, 16);
+            }
+        }
+        topSlabBuilder.addSegment(8, 5, 65, 1, ShellShape.SLAB_TOP, ShellShape.slabTopMeta(4), (byte) 0,
+            0xFFCCCCCC, 0xFFAAAAAA, 15, 0, 16);
+        topSlabView.putChunkShell(0, 0, topSlabBuilder.build());
+        assertFalse(topSlabView.isShadowOccluder(8, 65.40f, 5));
+        assertTrue(topSlabView.isShadowOccluder(8, 65.90f, 5));
+        final ObliqueTileRasterizer.BaseTileResult topSlabBase = ObliqueTileRasterizer.rasterizeBaseTile(
+            slabTile, northProj, topSlabView, scratch
+        );
+        final ObliqueShadowCache.TileShadowSlots topSlabSlots = new ObliqueShadowCache.TileShadowSlots();
+        ObliqueShadowCache.computeSlot(topSlabSlots, 0, slabTile, northProj, topSlabView, topSlabBase.hitBuffer());
+        // Pixel (6.25, 64.0, 4.75) crosses x=8 at y~65.42 (empty space below top slab)
+        final int gapSx = (int) Math.floor((6.25 - slabTile.originU()) * 2.0);
+        final int gapSy = (int) Math.floor(((4.75 - 64.0) * 0.75 - slabTile.originV()) * 2.0);
+        assertFalse(topSlabSlots.getBit(0, gapSx + 1, gapSy + 1),
+            "Top slab must not falsely shadow a ray passing beneath its bottom face");
+        assertTrue(countShadowBits(topSlabSlots, 0) > 0,
+            "Top slab should still cast a shadow on rays passing through its upper quarter");
+
+        // 4. Glass-over-water depth sorting (bridge above water vs submerged glass)
+        final int floorColor = 0xFF808080;
+        final int waterColor = 0xA02060FF;
+        final int glassColor = 0x80FF0000;
+        final CompositeColumnView glassOverWater = buildSingleColumnOverlayScene(60, 64, 68, floorColor, waterColor, glassColor);
+        final CompositeColumnView waterOverGlass = buildSingleColumnOverlayScene(60, 66, 62, floorColor, waterColor, glassColor);
+        final ObliqueTileKey overlayTile = new ObliqueTileKey(
+            DEMO_WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, -1
+        );
+        final int[] gowPx = ObliqueTileRasterizer.rasterizeBaseTile(overlayTile, northProj, glassOverWater, scratch, false).basePixels256();
+        final int[] wogPx = ObliqueTileRasterizer.rasterizeBaseTile(overlayTile, northProj, waterOverGlass, scratch, false).basePixels256();
+        // Sample center of top face at (4, y, 12) so water and floor rays hit within the same chunk
+        final int pxCol = (int) Math.floor((4.5 - overlayTile.originU()) * 4.0);
+        final int pyGow = (int) Math.floor(((12.5 - 69.0) * 0.75 - overlayTile.originV()) * 4.0);
+        final int pyWog = (int) Math.floor(((12.5 - 67.0) * 0.75 - overlayTile.originV()) * 4.0);
+        final int cGow = gowPx[pyGow * 256 + pxCol];
+        final int cWog = wogPx[pyWog * 256 + pxCol];
+        assertTrue(Argb.red(cGow) > Argb.red(cWog) + 30,
+            "Glass above water must appear substantially redder than submerged glass: gow="
+                + Integer.toHexString(cGow) + " wog=" + Integer.toHexString(cWog));
+
+        // 5. Far-coordinate (+20M) precision: 1-block checkerboard and 4/16 slab must not collapse
+        final int farBaseX = 20_000_000;
+        final int farBaseZ = 20_000_000;
+        final CompositeColumnView farView = new CompositeColumnView();
+        final ChunkShell.Builder farBuilder = new ChunkShell.Builder(
+            ChunkShell.QualityTier.COMPACT, SampleSource.REAL_LIVE, 1L
+        );
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                final int color = ((lx ^ lz) & 1) == 0 ? 0xFFE02020 : 0xFF2040E0;
+                farBuilder.addSegment(lx, lz, 64, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                    color, color, 15, 0, 16);
+            }
+        }
+        farBuilder.addSegment(4, 4, 65, 1, ShellShape.SLAB_BOTTOM, ShellShape.slabBottomMeta(4), (byte) 0,
+            0xFF20E040, 0xFF20E040, 15, 0, 16);
+        // Pillar casting a shadow across 1 block onto adjacent ground to verify hitBuffer anchor precision
+        farBuilder.addSegment(10, 4, 72, 8, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+            0xFFC0C0C0, 0xFFA0A0A0, 15, 0, 16);
+        farView.putChunkShell(farBaseX >> 4, farBaseZ >> 4, farBuilder.build());
+        final int farU = Math.floorDiv(farBaseX, 64);
+        final int farV = Math.floorDiv((int) Math.floor((farBaseZ - 65.0) * 0.75), 64);
+        final ObliqueTileKey farKey = new ObliqueTileKey(
+            DEMO_WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, farU, farV
+        );
+        final ObliqueTileRasterizer.BaseTileResult farBase = ObliqueTileRasterizer.rasterizeBaseTile(
+            farKey, northProj, farView, scratch
+        );
+        final int[] farPx = farBase.basePixels256();
+        final int farRow = (int) Math.floor(((farBaseZ + 8.5 - 65.0) * 0.75 - farKey.originV()) * 4.0);
+        int colorTransitions = 0;
+        boolean prevRed = false;
+        boolean hasPrev = false;
+        for (int lx = 0; lx < 16; lx++) {
+            final int samplePx = (int) Math.floor((farBaseX + lx + 0.5 - farKey.originU()) * 4.0);
+            final int c = farPx[farRow * 256 + samplePx];
+            final boolean isRed = Argb.red(c) > Argb.blue(c);
+            if (hasPrev && isRed != prevRed) colorTransitions++;
+            prevRed = isRed;
+            hasPrev = true;
+        }
+        assertTrue(colorTransitions >= 14, "1-block checkerboard collapsed at +20M, transitions=" + colorTransitions);
+        final int slabPxX = (int) Math.floor((farBaseX + 4.5 - farKey.originU()) * 4.0);
+        final int slabPxY = (int) Math.floor(((farBaseZ + 4.5 - 65.25) * 0.75 - farKey.originV()) * 4.0);
+        final int slabSample = farPx[slabPxY * 256 + slabPxX];
+        assertTrue(Argb.green(slabSample) > Argb.red(slabSample) && Argb.green(slabSample) > Argb.blue(slabSample),
+            "1/4-height slab collapsed at +20M, sample=" + Integer.toHexString(slabSample));
+        final ObliqueShadowCache.TileShadowSlots farSlots = new ObliqueShadowCache.TileShadowSlots();
+        assertTrue(ObliqueShadowCache.computeSlot(farSlots, 0, farKey, northProj, farView, farBase.hitBuffer()));
+        assertTrue(farSlots.getBit(0, 14, 36), "1-block pillar at +20M must shadow its expected ray texel");
+        assertTrue(countShadowBits(farSlots, 0) >= 4, "Shadow cast failed at +20M coordinates");
+
+        // Also check LOD 2 coarse sweep at +20M
+        final ObliqueTileKey farLod2 = new ObliqueTileKey(
+            DEMO_WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH,
+            2, Math.floorDiv(farBaseX, 256), Math.floorDiv((int) Math.floor((farBaseZ - 65.0) * 0.75), 256)
+        );
+        final int[] farLod2Px = ObliqueTileRasterizer.rasterizeBaseTile(
+            farLod2, northProj, farView, scratch, false
+        ).basePixels256();
+        final int farLod2Row = (int) Math.floor((farBaseZ + 8.5 - 65.0) * 0.75 - farLod2.originV());
+        int lod2Transitions = 0;
+        hasPrev = false;
+        for (int lx = 0; lx < 16; lx++) {
+            final int samplePx = (int) Math.floor(farBaseX + lx + 0.5 - farLod2.originU());
+            final int c = farLod2Px[farLod2Row * 256 + samplePx];
+            final boolean isRed = Argb.red(c) > Argb.blue(c);
+            if (hasPrev && isRed != prevRed) lod2Transitions++;
+            prevRed = isRed;
+            hasPrev = true;
+        }
+        assertTrue(lod2Transitions >= 14, "LOD 2 1-block checkerboard collapsed at +20M, transitions=" + lod2Transitions);
+
+        // 6. pickApronSurface 32-block K=1 skirt (24 blocks below cliff top must hit and match shadow caster)
+        final CompositeColumnView skirtView = new CompositeColumnView();
+        final CompositeColumnView.K1Column[] skirtCols = new CompositeColumnView.K1Column[256];
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                if (lz == 15) {
+                    skirtCols[(lz << 4) | lx] = new CompositeColumnView.K1Column(
+                        true, false, (short) 100, 0xFF808080, 0xFF606060, false, 0, 100, 0xFF808080, 0
+                    );
+                } else {
+                    skirtCols[(lz << 4) | lx] = CompositeColumnView.K1Column.VOID;
+                }
+            }
+        }
+        final CompositeColumnView.K1Column[] lowCols = new CompositeColumnView.K1Column[256];
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                final boolean caster = lx == 4 && lz == 1;
+                final short y = (short) (caster ? 100 : 60);
+                lowCols[(lz << 4) | lx] = new CompositeColumnView.K1Column(
+                    true, false, y, 0xFF508040, 0xFF404040, false, 0, y, 0xFF508040, 0
+                );
+            }
+        }
+        skirtView.putK1Chunk(-1, 0, skirtCols);
+        skirtView.putK1Chunk(0, 0, skirtCols);
+        skirtView.putK1Chunk(0, 1, lowCols);
+        final ObliqueTileKey skirtTile = new ObliqueTileKey(
+            DEMO_WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 0, 0, -1
+        );
+        final ObliqueTileRasterizer.BaseTileResult skirtBase = ObliqueTileRasterizer.rasterizeBaseTile(
+            skirtTile, northProj, skirtView, scratch
+        );
+        final ObliqueShadowCache.TileShadowSlots skirtSlots = new ObliqueShadowCache.TileShadowSlots();
+        assertTrue(ObliqueShadowCache.computeSlot(skirtSlots, 0, skirtTile, northProj, skirtView, skirtBase.hitBuffer()));
+        // Front face of z=15 cliff at y=76 (24 blocks below 100): v = (16 - 76) * 0.75 = -45.0 -> sy = 38, ay = 39
+        assertTrue(skirtSlots.getBit(0, 0, 39),
+            "Apron ray at 24 blocks below K=1 cliff top should hit the 32-block skirt and observe shadow");
+
+        // 7. unpackRgba8Overlay returns null if entry is non-null and slot is uncomputed/invalidated
+        final DaylightAtmosphere.HourPreset p14 = DaylightAtmosphere.presetForHour(14);
+        final ObliqueShadowCache.TileShadowSlots invSlots = new ObliqueShadowCache.TileShadowSlots();
+        assertTrue(ObliqueShadowCache.computeSlot(invSlots, p14.shadowSlot(), skirtTile, northProj, skirtView, skirtBase.hitBuffer()));
+        assertNotNull(ObliqueShadowCache.unpackRgba8Overlay(invSlots, p14, skirtBase.hitBuffer(), skirtView));
+        invSlots.invalidateAll();
+        assertEquals(null, ObliqueShadowCache.unpackRgba8Overlay(invSlots, p14, skirtBase.hitBuffer(), skirtView));
+        assertNotNull(ObliqueShadowCache.unpackRgba8Overlay(null, p14, skirtBase.hitBuffer(), skirtView));
+    }
+
+    private static CompositeColumnView buildSingleColumnOverlayScene(
+        final int floorY,
+        final int waterY,
+        final int glassY,
+        final int floorArgb,
+        final int waterArgb,
+        final int glassArgb
+    ) {
+        final CompositeColumnView view = new CompositeColumnView();
+        final ChunkShell.Builder b = new ChunkShell.Builder(
+            ChunkShell.QualityTier.COMPACT, SampleSource.REAL_LIVE, 1L
+        );
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                b.addSegment(lx, lz, floorY, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                    floorArgb, floorArgb, 15, 0, 16);
+                b.addSegment(lx, lz, waterY, 1, ShellShape.FLUID_SURFACE, ShellShape.fluidSurfaceMeta(16, false, 4),
+                    (byte) (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT),
+                    waterArgb, waterArgb, 15, 0, 16);
+                b.addSegment(lx, lz, glassY, 1, ShellShape.FULL_CUBE, (short) 0, ChunkShell.FLAG_TRANSLUCENT,
+                    glassArgb, glassArgb, 15, 0, 16);
+            }
+        }
+        view.putChunkShell(0, 0, b.build());
+        return view;
+    }
+
+    @Test
     void runFullVisualDemoAndBenchmarks() throws Exception {
         final boolean renderSnapshots = Boolean.getBoolean("oblique.renderSnapshots");
         final Path outDir = Paths.get("build", "demo-25d").toAbsolutePath();
