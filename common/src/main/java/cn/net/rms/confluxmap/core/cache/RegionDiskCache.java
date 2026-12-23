@@ -886,9 +886,8 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
                     final RegionReadException readFailure = readFailureOf(step);
                     if (readFailure != null) {
-                        if (readFailure.retryable()
-                            && attemptAtAwait + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
-                            && discardRecordedReadFailure(slot, step)) {
+                        if (readFailure.retryable() && attemptAtAwait + 1 < SNAPSHOT_READ_MAX_ATTEMPTS) {
+                            discardRecordedReadFailure(slot, step);
                             awaitNextRegion(
                                 layerType, baseRegionX, baseRegionZ, regionsPerSide,
                                 nextIndex, attemptAtAwait + 1, result
@@ -912,9 +911,8 @@ public final class RegionDiskCache implements RegionLoadAccess {
             final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
             final RegionReadException readFailure = readFailureOf(step);
             if (readFailure != null) {
-                if (readFailure.retryable()
-                    && attempt + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
-                    && discardRecordedReadFailure(slot, step)) {
+                if (readFailure.retryable() && attempt + 1 < SNAPSHOT_READ_MAX_ATTEMPTS) {
+                    discardRecordedReadFailure(slot, step);
                     attempt++;
                     continue;
                 }
@@ -929,27 +927,23 @@ public final class RegionDiskCache implements RegionLoadAccess {
 
     /**
      * Clears a failed read slot so a strict snapshot/export wait can retry it immediately instead
-     * of waiting for the next periodic sweep. Returns true if either this caller cleared the failed
-     * completion or another caller/sweep already moved the slot past that failed completion.
+     * of waiting for the next periodic sweep.
      */
-    private synchronized boolean discardRecordedReadFailure(
+    private synchronized void discardRecordedReadFailure(
         final RegionSlot slot,
         final CompletableFuture<Void> failedStep
     ) {
         final CompletableFuture<Void> current = regionLoadCompletions.get(slot);
         if (current != null && !current.isDone()) {
             // A fresh retry is already in flight; awaiting again will attach to it.
-            return true;
+            return;
         }
         if (current == failedStep || current == null || readFailureOf(current) != null) {
             regionLoadFailures.remove(slot);
             if (current != null) {
                 regionLoadCompletions.remove(slot, current);
             }
-            return true;
         }
-        // Slot already transitioned to a newer completed load; re-awaiting will observe it.
-        return true;
     }
 
     private static RegionReadException readFailureOf(final CompletableFuture<Void> step) {
@@ -1414,10 +1408,9 @@ public final class RegionDiskCache implements RegionLoadAccess {
             }
             final FlushResult result = flushIfDirty(region, layerType);
             if (result.diskVersion() < 0) {
-                final String reason = result.failure() == null ? "unknown write failure" : result.failure();
                 done.completeExceptionally(regionFlushFailure(
                     layerType, regionX, regionZ, regionFile(layerType, regionX, regionZ),
-                    new IOException(reason)
+                    new IOException(result.failure())
                 ));
                 return;
             }
@@ -1499,13 +1492,6 @@ public final class RegionDiskCache implements RegionLoadAccess {
      */
     CompletableFuture<Void> flushAllOnSessionEnd(final MapWorld world) {
         final CompletableFuture<Void> done = new CompletableFuture<>();
-        if (world == null) {
-            final String message = "Session-end region cache flush failed: no world supplied for "
-                + baseDir;
-            logger.error("cache: {}", message);
-            done.completeExceptionally(new RegionFlushException(message, List.of(), null));
-            return done;
-        }
         try {
             io.execute(() -> runSessionEndFlush(world, done));
         } catch (final RejectedExecutionException rejected) {
