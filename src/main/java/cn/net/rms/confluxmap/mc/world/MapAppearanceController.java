@@ -297,9 +297,9 @@ public final class MapAppearanceController {
             oblique.invalidateAllBaseTiles();
             appliedObliqueQualityTier = target;
             ConfluxMapMod.LOGGER.info("2.5D shell quality tier changed to {}", target);
-        }
-        if (save) {
-            configSaver.run();
+            if (save) {
+                configSaver.run();
+            }
         }
     }
 
