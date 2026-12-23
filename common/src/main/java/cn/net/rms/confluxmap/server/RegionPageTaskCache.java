@@ -105,14 +105,6 @@ public final class RegionPageTaskCache<K, R> {
         }
     }
 
-    public R poll(
-        final K key,
-        final BoundedTaskCache.Task<R> task,
-        final Predicate<R> current
-    ) {
-        return poll(key, task, current, null);
-    }
-
     public void evict(final long nowNanos) {
         tasks.evict(nowNanos);
     }
