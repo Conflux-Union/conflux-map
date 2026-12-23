@@ -21,7 +21,7 @@ public final class BoundedTaskCache<K, R> {
     /** One cached future plus the nano-timestamp of the newest request that selected it. */
     public static class Task<R> {
         private final CompletableFuture<R> future;
-        private long lastRequestedAtNanos;
+        private volatile long lastRequestedAtNanos;
 
         public Task(final CompletableFuture<R> future, final long lastRequestedAtNanos) {
             this.future = future;
@@ -105,7 +105,7 @@ public final class BoundedTaskCache<K, R> {
         final Task<R> expected,
         final Task<R> replacement
     ) {
-        if (tasks.get(key) != expected) {
+        if (expected == null || tasks.get(key) != expected) {
             return false;
         }
         tasks.put(key, replacement);

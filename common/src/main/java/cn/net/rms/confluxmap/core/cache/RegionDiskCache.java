@@ -251,8 +251,6 @@ public final class RegionDiskCache implements RegionLoadAccess {
     private final LinkedHashMap<RegionSlot, CompletableFuture<Void>> regionLoadWaiters = new LinkedHashMap<>();
     /** Regions whose last read failed with an ordinary IO error; cleared once a sweep allows retry. */
     private final Set<RegionSlot> regionLoadFailures = ConcurrentHashMap.newKeySet();
-    /** Details of the last read failure per slot so strict snapshot/export waits can report it. */
-    private final Map<RegionSlot, RegionReadException> regionReadFailures = new ConcurrentHashMap<>();
     /** Bounds queued disk reads when a wide coarse viewport covers hundreds of LOD-0 regions. */
     private final AtomicInteger pendingRegionLoads = new AtomicInteger();
     /** Guarded by {@code this}: accepted reads waiting for the single IO drain. */
@@ -890,7 +888,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     if (readFailure != null) {
                         if (readFailure.retryable()
                             && attemptAtAwait + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
-                            && discardRecordedReadFailure(slot, step, readFailure)) {
+                            && discardRecordedReadFailure(slot, step)) {
                             awaitNextRegion(
                                 layerType, baseRegionX, baseRegionZ, regionsPerSide,
                                 nextIndex, attemptAtAwait + 1, result
@@ -916,7 +914,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
             if (readFailure != null) {
                 if (readFailure.retryable()
                     && attempt + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
-                    && discardRecordedReadFailure(slot, step, readFailure)) {
+                    && discardRecordedReadFailure(slot, step)) {
                     attempt++;
                     continue;
                 }
@@ -936,8 +934,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
      */
     private synchronized boolean discardRecordedReadFailure(
         final RegionSlot slot,
-        final CompletableFuture<Void> failedStep,
-        final RegionReadException failure
+        final CompletableFuture<Void> failedStep
     ) {
         final CompletableFuture<Void> current = regionLoadCompletions.get(slot);
         if (current != null && !current.isDone()) {
@@ -945,7 +942,6 @@ public final class RegionDiskCache implements RegionLoadAccess {
             return true;
         }
         if (current == failedStep || current == null || readFailureOf(current) != null) {
-            regionReadFailures.remove(slot, failure);
             regionLoadFailures.remove(slot);
             if (current != null) {
                 regionLoadCompletions.remove(slot, current);
@@ -986,7 +982,6 @@ public final class RegionDiskCache implements RegionLoadAccess {
         final RegionFileCodec.ColumnsDecodeResult decoded;
         synchronized (RegionFileWriter.lockFor(file)) {
             regionLoadFailures.remove(slot);
-            regionReadFailures.remove(slot);
             // Distinguish a missing cache file (legitimate empty/unexplored region) from a file
             // that exists but cannot be stat'ed/opened (permission error, lock, or IO failure).
             try {
@@ -1102,7 +1097,6 @@ public final class RegionDiskCache implements RegionLoadAccess {
             completion.readFailure = failure;
         }
         regionLoadFailures.add(slot);
-        regionReadFailures.put(slot, failure);
         logger.warn(
             "cache: region file {} could not be read ({}), recording {} read failure for strict waits",
             file, cause.toString(), retryable ? "retryable" : "permanent"
@@ -1307,7 +1301,6 @@ public final class RegionDiskCache implements RegionLoadAccess {
             final List<RegionSlot> failed = new ArrayList<>(regionLoadFailures);
             regionLoadFailures.removeAll(failed);
             for (final RegionSlot slot : failed) {
-                regionReadFailures.remove(slot);
                 final CompletableFuture<Void> completion = regionLoadCompletions.get(slot);
                 if (completion != null && completion.isDone()) {
                     regionLoadCompletions.remove(slot, completion);

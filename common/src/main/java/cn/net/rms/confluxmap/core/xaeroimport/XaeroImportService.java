@@ -347,10 +347,10 @@ public final class XaeroImportService {
             if (keptChunks < 0) {
                 return true;
             }
-            counters.kept += keptChunks;
             if (!awaitLiveFlushes(liveFlushes, plan, boundSession)) {
                 return true;
             }
+            counters.kept += keptChunks;
         }
         return false;
     }
