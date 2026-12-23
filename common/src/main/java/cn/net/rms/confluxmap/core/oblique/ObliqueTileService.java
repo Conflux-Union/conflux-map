@@ -906,7 +906,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                 final ChunkDelta c = chunks.get(i);
                 final double wx = c.chunkX() << 4;
                 final double wz = c.chunkZ() << 4;
-                if (tileIntersectsWorldBox(key, wx, chunkMinY(c), wz, wx + 16.0, chunkMaxYExclusive(c), wz + 16.0, vScale, 0.0)) {
+                if (tileIntersectsWorldBox(key, wx, chunkMinY(c, detailOnly), wz, wx + 16.0, chunkMaxYExclusive(c), wz + 16.0, vScale, 0.0)) {
                     return true;
                 }
             }
@@ -927,7 +927,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                 final ChunkDelta c = chunks.get(i);
                 final double wx = c.chunkX() << 4;
                 final double wz = c.chunkZ() << 4;
-                if (tileIntersectsWorldBox(key, wx, chunkMinY(c), wz, wx + 16.0, chunkMaxYExclusive(c), wz + 16.0, vScale, shadowPad)) {
+                if (tileIntersectsWorldBox(key, wx, chunkMinY(c, detailOnly), wz, wx + 16.0, chunkMaxYExclusive(c), wz + 16.0, vScale, shadowPad)) {
                     entry.getValue().slots.invalidateAll();
                     entry.getValue().clearFailedSlots();
                     entry.getValue().revision.set(nextShadowRevision.getAndIncrement());
