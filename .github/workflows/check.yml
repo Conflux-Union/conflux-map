@@ -147,7 +147,7 @@ jobs:
               ./gradlew ":$minecraft_version:runClientGameTest" \
               --no-daemon --no-parallel --console=plain
             echo "Client-server connection GameTest passed for Minecraft $minecraft_version"
-            if [[ "$minecraft_version" == "26.4" || "$minecraft_version" == "1.21.4" ]]; then
+            if [[ "$minecraft_version" == "26.4.1" || "$minecraft_version" == "1.21.4" ]]; then
               echo "Running waypoint and map UI regression GameTest for Minecraft $minecraft_version"
               timeout --signal=TERM --kill-after=15s 360s \
                 xvfb-run -a -s '-screen 0 1280x720x24' \

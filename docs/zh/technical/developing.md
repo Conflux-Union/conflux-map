@@ -16,7 +16,7 @@ title: 参与开发
 
 - 将 `1.21.11` 替换为[支持的版本表](../getting-started/install.md#支持的版本)中的任意版本即可构建对应节点；
 - 构建产物分别输出至 `versions/<版本>/build/libs/` 与 `paper/build/libs/`；
-- `:paper:runServer` 会下载本地 Paper 26.4 开发服务器并加载构建好的插件（首次运行需在 `paper/run/eula.txt` 中同意 EULA 后重新执行）。
+- `:paper:runServer` 会下载本地 Paper 26.4.1 开发服务器并加载构建好的插件（首次运行需在 `paper/run/eula.txt` 中同意 EULA 后重新执行）。
 
 ## 模组开发者
 

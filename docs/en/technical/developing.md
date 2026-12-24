@@ -17,7 +17,7 @@ Swap `1.21.11` for any version from the
 [supported versions table](../getting-started/install.md#Supported-versions).
 Jars are written to `versions/<minecraft-version>/build/libs/` and the
 standalone Paper plugin to `paper/build/libs/`. `:paper:runServer` downloads
-a local Paper 26.4 development server and installs the freshly built
+a local Paper 26.4.1 development server and installs the freshly built
 plugin; accept the Minecraft EULA in `paper/run/eula.txt` and run the task
 again.
 
