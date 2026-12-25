@@ -185,18 +185,25 @@ jobs:
           minecraft_version_number=$((10#$major * 10000 + 10#$minor * 100 + 10#${patch:-0}))
 
           if (( minecraft_version_number >= 12104 )); then
+            # runClientGameTest reuses the daemon the check step left running. The
+            # client is a child of that daemon, outside this process group, so one
+            # that outlives the timeout has to be reaped by name.
+            client_gametest() {
+              local status=0
+              timeout --signal=TERM --kill-after=15s 360s \
+                xvfb-run -a -s '-screen 0 1280x720x24' \
+                ./gradlew ":$minecraft_version:runClientGameTest" "$@" \
+                --no-parallel --console=plain || status=$?
+              pkill -f -- '-Dfabric\.client\.gametest( |$)' || true
+              return "$status"
+            }
+
             echo "Running controlled client connection GameTest for Minecraft $minecraft_version"
-            timeout --signal=TERM --kill-after=15s 360s \
-              xvfb-run -a -s '-screen 0 1280x720x24' \
-              ./gradlew ":$minecraft_version:runClientGameTest" $IMPACT_TRACE \
-              --no-daemon --no-parallel --console=plain
+            client_gametest $IMPACT_TRACE
             echo "Client-server connection GameTest passed for Minecraft $minecraft_version"
             if [[ "$minecraft_version" == "26.4.1" || "$minecraft_version" == "1.21.4" ]]; then
               echo "Running waypoint and map UI regression GameTest for Minecraft $minecraft_version"
-              timeout --signal=TERM --kill-after=15s 360s \
-                xvfb-run -a -s '-screen 0 1280x720x24' \
-                ./gradlew ":$minecraft_version:runClientGameTest" -PwaypointSmoke $IMPACT_TRACE \
-                --no-daemon --no-parallel --console=plain
+              client_gametest -PwaypointSmoke $IMPACT_TRACE
             fi
             exit 0
           fi
@@ -294,8 +301,9 @@ jobs:
             'sync-chunk-writes=true' \
             'view-distance=2' > "$server_dir/server.properties"
 
-          ./gradlew ":$minecraft_version:configureClientLaunch" ":$minecraft_version:downloadAssets" \
-            --no-daemon --console=plain
+          # The server and client of this smoke keep single-use daemons: they are
+          # stopped by process group below, which would miss a child of the shared daemon.
+          ./gradlew ":$minecraft_version:configureClientLaunch" ":$minecraft_version:downloadAssets" --console=plain
 
           echo "Starting Minecraft $minecraft_version server"
           setsid ./gradlew ":$minecraft_version:runServer" -PconnectionSmoke $IMPACT_TRACE \
