@@ -1,83 +1,123 @@
 package cn.net.rms.confluxmap.core.oblique;
 
 /**
- * Pure-Java hysteresis and smooth animation controller for automatic far-view transitions between
+ * Pure-Java continuous zoom-coupled controller for automatic far-view transitions between
  * Full-3D free-orbit rendering and the top-down 2D tile pyramid.
  *
- * <p>When zoomed out past {@link #DEFAULT_ENTER_2D_BPP} ({@code 8.0} blocks/pixel), the controller
- * smoothly tilts the free-orbit pitch up toward top-down ({@code 89°}), rotates yaw along the
- * shortest angular path back to North ({@code 0°}), warms up the 2D tile layer underneath, and
- * cross-fades the 3D offscreen render out so the crisp 2D tile pyramid takes over with zero pop.
- * Zooming back in to {@link #DEFAULT_EXIT_2D_BPP} ({@code 6.0} blocks/pixel) reverses the animation
- * and restores the user's exact saved 3D pitch and yaw.
+ * <p>As the user zooms out across the logarithmic ramp {@code [startRampBpp, full2dBpp]}
+ * (where {@code startRampBpp = full2dBpp * 0.25}, e.g. {@code 2.0 -> 8.0} blocks/px by default),
+ * the camera continuously tilts {@code pitch -> 89°} and rotates {@code yaw -> 0°} (North) along
+ * the shortest angular arc in direct lockstep with zoom scale, warming up the 2D tile layer once
+ * {@link #WARMUP_2D_BLEND} is reached and cross-fading the 3D render out over
+ * {@code [FADE_START_BLEND, 1.0]}. Zooming back in reverses the ramp smoothly so the map tilts
+ * straight back into 3D without an abrupt end-of-zoom jump.
  */
 public final class Full3dAuto2dTransition {
-    /** Zoom threshold (blocks/pixel) at or above which Full 3D transitions into 2D. */
+    /** Default zoom threshold (blocks/pixel) at or above which Full 3D settles into pure 2D. */
     public static final double DEFAULT_ENTER_2D_BPP = 8.0;
-    /** Lower hysteresis threshold (blocks/pixel) at or below which 2D transitions back to Full 3D. */
+    /** Minimum allowed user-configured Auto-2D threshold (blocks/pixel). */
+    public static final double MIN_THRESHOLD_BPP = 2.0;
+    /** Maximum allowed user-configured Auto-2D threshold (blocks/pixel). */
+    public static final double MAX_THRESHOLD_BPP = 32.0;
+    /** Ratio of {@code startRampBpp / full2dBpp} (2 octaves of smooth continuous leveling). */
+    public static final double RAMP_START_RATIO = 0.25;
+    /** Legacy default lower threshold retained for source compatibility with callers/tests. */
     public static final double DEFAULT_EXIT_2D_BPP = 6.0;
-    /** Total duration of one full 3D <-> 2D tilt and cross-fade animation, in nanoseconds. */
-    public static final long DEFAULT_DURATION_NANOS = 320_000_000L;
+    /** Smoothing duration (nanos) for chasing target blend so discrete wheel notches glide. */
+    public static final long DEFAULT_DURATION_NANOS = 180_000_000L;
     /** Maximum single-frame time step so frame hitches never teleport the transition. */
     private static final long MAX_DT_NANOS = 100_000_000L;
     /** Top-down pitch reached before cross-fading completely into 2D. */
     public static final double TARGET_2D_PITCH_DEG = FreeOrbitCamera.MAX_PITCH_DEG;
-    /** Blend progress where 3D alpha cross-fade begins (after tilt/yaw mostly align). */
-    private static final double FADE_START_BLEND = 0.35;
+    /** Blend progress where 2D tiles begin warming up underneath the 3D render. */
+    public static final double WARMUP_2D_BLEND = 0.55;
+    /** Blend progress where 3D alpha cross-fade begins (after tilt/yaw are nearly flush). */
+    public static final double FADE_START_BLEND = 0.72;
 
-    private final double enter2dBpp;
-    private final double exit2dBpp;
+    private double enter2dBpp;
+    private double startRampBpp;
     private final long durationNanos;
 
     private boolean initialized;
-    private boolean auto2dTarget;
+    private double targetBlend;
     private double blend;
     private long lastUpdateNanos;
 
     public Full3dAuto2dTransition() {
-        this(DEFAULT_ENTER_2D_BPP, DEFAULT_EXIT_2D_BPP, DEFAULT_DURATION_NANOS);
+        this(DEFAULT_ENTER_2D_BPP, DEFAULT_ENTER_2D_BPP * RAMP_START_RATIO, DEFAULT_DURATION_NANOS);
     }
 
     public Full3dAuto2dTransition(
         final double enter2dBpp,
-        final double exit2dBpp,
+        final double startRampBpp,
         final long durationNanos
     ) {
-        if (!Double.isFinite(enter2dBpp) || !Double.isFinite(exit2dBpp)
-            || exit2dBpp <= 0.0 || enter2dBpp <= exit2dBpp) {
+        if (!Double.isFinite(enter2dBpp) || !Double.isFinite(startRampBpp)
+            || startRampBpp <= 0.0 || enter2dBpp <= startRampBpp) {
             throw new IllegalArgumentException(
-                "Thresholds must satisfy 0 < exit2dBpp < enter2dBpp: "
-                    + exit2dBpp + ", " + enter2dBpp
+                "Thresholds must satisfy 0 < startRampBpp < enter2dBpp: "
+                    + startRampBpp + ", " + enter2dBpp
             );
         }
         if (durationNanos <= 0L) {
             throw new IllegalArgumentException("durationNanos must be positive: " + durationNanos);
         }
         this.enter2dBpp = enter2dBpp;
-        this.exit2dBpp = exit2dBpp;
+        this.startRampBpp = startRampBpp;
         this.durationNanos = durationNanos;
+    }
+
+    /** Clamps a user-configured Auto-2D threshold into {@code [MIN_THRESHOLD_BPP, MAX_THRESHOLD_BPP]}. */
+    public static double clampThresholdBpp(final double thresholdBpp) {
+        if (!Double.isFinite(thresholdBpp)) {
+            return DEFAULT_ENTER_2D_BPP;
+        }
+        return Math.max(MIN_THRESHOLD_BPP, Math.min(MAX_THRESHOLD_BPP, thresholdBpp));
+    }
+
+    /** Updates the full-2D threshold dynamically (start of ramp tracks {@code threshold * 0.25}). */
+    public void setThresholdBpp(final double thresholdBpp) {
+        final double clamped = clampThresholdBpp(thresholdBpp);
+        this.enter2dBpp = clamped;
+        this.startRampBpp = clamped * RAMP_START_RATIO;
     }
 
     public double enter2dBpp() {
         return enter2dBpp;
     }
 
-    public double exit2dBpp() {
-        return exit2dBpp;
+    public double startRampBpp() {
+        return startRampBpp;
     }
 
     /** Resets all state immediately (called when Full 3D or oblique mode is deactivated). */
     public void reset() {
         initialized = false;
-        auto2dTarget = false;
+        targetBlend = 0.0;
         blend = 0.0;
         lastUpdateNanos = 0L;
     }
 
     /**
-     * Advances the hysteresis and animation state for the current frame.
+     * Computes the exact zoom-coupled target blend in {@code [0, 1]} for {@code blocksPerPixel}
+     * on the logarithmic ramp {@code [startRampBpp, enter2dBpp]}.
+     */
+    public double targetBlendForBpp(final double blocksPerPixel) {
+        if (!Double.isFinite(blocksPerPixel) || blocksPerPixel <= startRampBpp) {
+            return 0.0;
+        }
+        if (blocksPerPixel >= enter2dBpp) {
+            return 1.0;
+        }
+        final double num = Math.log(blocksPerPixel / startRampBpp);
+        final double den = Math.log(enter2dBpp / startRampBpp);
+        return Math.max(0.0, Math.min(1.0, num / den));
+    }
+
+    /**
+     * Advances the continuous zoom-coupled transition state for the current frame.
      *
-     * @param full3dEligible true when Full 3D GPU mode is active and not disabled/overridden
+     * @param full3dEligible true when Full 3D GPU mode is active and Auto-2D is enabled
      * @param blocksPerPixel current map zoom scale in blocks per GUI pixel
      * @param nowNanos       monotonic clock timestamp (e.g. {@link System#nanoTime()})
      */
@@ -90,37 +130,38 @@ public final class Full3dAuto2dTransition {
             reset();
             return;
         }
+        targetBlend = targetBlendForBpp(blocksPerPixel);
         if (!initialized) {
             initialized = true;
             lastUpdateNanos = nowNanos;
-            auto2dTarget = blocksPerPixel >= enter2dBpp;
-            blend = auto2dTarget ? 1.0 : 0.0;
+            blend = targetBlend;
             return;
-        }
-        if (!auto2dTarget && blocksPerPixel >= enter2dBpp) {
-            auto2dTarget = true;
-        } else if (auto2dTarget && blocksPerPixel <= exit2dBpp) {
-            auto2dTarget = false;
         }
         final long rawDt = Math.max(0L, nowNanos - lastUpdateNanos);
         lastUpdateNanos = nowNanos;
         final long dt = Math.min(rawDt, MAX_DT_NANOS);
-        final double step = dt / (double) durationNanos;
-        if (auto2dTarget) {
-            blend = Math.min(1.0, blend + step);
+        final double maxStep = dt / (double) durationNanos;
+        final double diff = targetBlend - blend;
+        if (Math.abs(diff) <= maxStep) {
+            blend = targetBlend;
         } else {
-            blend = Math.max(0.0, blend - step);
+            blend += Math.copySign(maxStep, diff);
         }
     }
 
-    /** Current raw blend progress in {@code [0, 1]} ({@code 0} = Full 3D, {@code 1} = pure Auto-2D). */
+    /** Current smoothed blend progress in {@code [0, 1]} ({@code 0} = pure 3D, {@code 1} = pure 2D). */
     public double blend() {
         return blend;
     }
 
-    /** True when hysteresis target is currently the 2D plane. */
+    /** Target zoom-coupled blend in {@code [0, 1]} for the current {@code blocksPerPixel}. */
+    public double targetBlend() {
+        return targetBlend;
+    }
+
+    /** True when the zoom target has reached or passed the full-2D threshold. */
     public boolean isAuto2dTarget() {
-        return auto2dTarget;
+        return targetBlend >= 1.0 - 1e-6;
     }
 
     /** True when fully settled in 2D mode (3D rendering should be skipped and workers paused). */
@@ -128,17 +169,17 @@ public final class Full3dAuto2dTransition {
         return blend >= 1.0 - 1e-6;
     }
 
-    /** True when a 3D <-> 2D tilt/cross-fade animation is actively in progress. */
+    /** True when a 3D <-> 2D continuous tilt/cross-fade is actively in progress. */
     public boolean isTransitioning() {
         return blend > 1e-6 && blend < 1.0 - 1e-6;
     }
 
-    /** True when the 2D tile layer should be drawn (warming up during transition and settled in 2D). */
+    /** True when the 2D tile layer should be drawn (warming up before fade and settled in 2D). */
     public boolean shouldDraw2dTiles() {
-        return blend > 1e-6;
+        return blend > WARMUP_2D_BLEND;
     }
 
-    /** True when the Full-3D GPU pass should run this frame (pure 3D or cross-fading). */
+    /** True when the Full-3D GPU pass should run this frame (pure 3D, tilting, or cross-fading). */
     public boolean shouldDraw3d() {
         return blend < 1.0 - 1e-6;
     }
@@ -155,7 +196,7 @@ public final class Full3dAuto2dTransition {
         return (float) (1.0 - smoothstep(t));
     }
 
-    /** Effective camera pitch in degrees, smoothly interpolated toward top-down during transition. */
+    /** Effective camera pitch in degrees, smoothly interpolated toward top-down as zoom increases. */
     public double effectivePitchDeg(final double userPitchDeg) {
         if (blend <= 0.0) {
             return userPitchDeg;
@@ -168,7 +209,7 @@ public final class Full3dAuto2dTransition {
 
     /**
      * Effective camera yaw in degrees, smoothly rotating along the shortest angular arc to North
-     * ({@code 0°}) during transition so the 3D render aligns seamlessly with North-up 2D tiles.
+     * ({@code 0°}) as zoom increases so the 3D render aligns seamlessly with North-up 2D tiles.
      */
     public double effectiveYawDeg(final double userYawDeg) {
         final double normalized = FreeOrbitCamera.normalizeYawDeg(userYawDeg);

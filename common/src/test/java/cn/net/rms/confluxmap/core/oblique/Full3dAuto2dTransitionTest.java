@@ -23,78 +23,83 @@ final class Full3dAuto2dTransitionTest {
     }
 
     @Test
-    void hysteresisThresholdsAvoidJitterAtBoundary() {
+    void continuousZoomRampLevelsMapProgressivelyAsUserZoomsOutAndBackIn() {
         final Full3dAuto2dTransition tr = new Full3dAuto2dTransition();
         long t = 1_000_000L;
 
-        // Start in normal near/mid 3D zoom.
-        tr.update(true, 4.0, t);
-        assertFalse(tr.isAuto2dTarget());
+        // Default threshold 8.0 -> continuous ramp spans [2.0, 8.0].
+        assertEquals(8.0, tr.enter2dBpp(), 1e-6);
+        assertEquals(2.0, tr.startRampBpp(), 1e-6);
+
+        // Below ramp start (2.0): pure user 3D orbit.
+        tr.update(true, 1.5, t);
         assertEquals(0.0, tr.blend(), 1e-6);
+        assertEquals(35.0, tr.effectivePitchDeg(35.0), 1e-6);
+        assertEquals(40.0, tr.effectiveYawDeg(40.0), 1e-6);
         assertTrue(tr.shouldDraw3d());
         assertFalse(tr.shouldDraw2dTiles());
 
-        // Below enter threshold (8.0) stays 3D.
-        t += 50_000_000L;
-        tr.update(true, 7.9, t);
-        assertFalse(tr.isAuto2dTarget());
-        assertEquals(0.0, tr.blend(), 1e-6);
+        // Midpoint in log space: sqrt(2.0 * 8.0) = 4.0 -> targetBlend = 0.50!
+        assertEquals(0.5, tr.targetBlendForBpp(4.0), 1e-6);
+        t = advanceFrames(tr, true, 4.0, t, 8, 40_000_000L);
+        assertEquals(0.5, tr.blend(), 1e-6);
+        assertTrue(tr.isTransitioning());
+        assertFalse(tr.isFully2d());
+        assertEquals(1.0f, tr.threeDOpacity(), 1e-6f, "Still opaque 3D while halfway tilted");
+        assertEquals(62.0, tr.effectivePitchDeg(35.0), 1e-3);
+        assertEquals(20.0, tr.effectiveYawDeg(40.0), 1e-3);
 
-        // Crossing >= 8.0 enters Auto-2D transition.
-        t += 16_000_000L;
-        tr.update(true, 8.0, t);
-        assertTrue(tr.isAuto2dTarget());
+        // Near full 2D (6.8 bpp -> blend ~0.88 > FADE_START_BLEND): 2D warms up & 3D cross-fades.
+        t = advanceFrames(tr, true, 6.8, t, 8, 40_000_000L);
+        assertTrue(tr.shouldDraw2dTiles());
+        assertTrue(tr.shouldDraw3d());
+        assertTrue(tr.threeDOpacity() > 0.0f && tr.threeDOpacity() < 1.0f);
 
-        // Dropping back to 6.5 (between exit 6.0 and enter 8.0) stays targeting 2D (hysteresis).
-        t = advanceFrames(tr, true, 6.5, t, 8, 50_000_000L);
-        assertTrue(tr.isAuto2dTarget());
+        // At/above 8.0 bpp: fully settled in 2D, exact top-down North-up.
+        t = advanceFrames(tr, true, 8.0, t, 8, 40_000_000L);
         assertTrue(tr.isFully2d());
         assertEquals(1.0, tr.blend(), 1e-6);
         assertEquals(0.0f, tr.threeDOpacity(), 1e-6f);
+        assertEquals(89.0, tr.effectivePitchDeg(35.0), 1e-6);
+        assertEquals(0.0, tr.effectiveYawDeg(350.0), 1e-6);
 
-        // Zooming back in to <= 6.0 exits Auto-2D and smoothly restores 3D.
-        t += 16_000_000L;
-        tr.update(true, 6.0, t);
-        assertFalse(tr.isAuto2dTarget());
-        t = advanceFrames(tr, true, 5.5, t, 8, 50_000_000L);
+        // Zooming back in to 4.0 immediately tilts halfway back to 3D.
+        t = advanceFrames(tr, true, 4.0, t, 8, 40_000_000L);
+        assertEquals(0.5, tr.blend(), 1e-6);
         assertFalse(tr.isFully2d());
+
+        // Zooming back to <= 2.0 restores exact user orbit.
+        advanceFrames(tr, true, 1.8, t, 8, 40_000_000L);
         assertEquals(0.0, tr.blend(), 1e-6);
         assertEquals(1.0f, tr.threeDOpacity(), 1e-6f);
     }
 
     @Test
-    void pitchTiltsToTopDownAndYawTakesShortestArcToNorth() {
+    void configurableThresholdShiftsRampAndClampsBounds() {
+        final Full3dAuto2dTransition tr = new Full3dAuto2dTransition();
+        tr.setThresholdBpp(16.0);
+        assertEquals(16.0, tr.enter2dBpp(), 1e-6);
+        assertEquals(4.0, tr.startRampBpp(), 1e-6);
+        assertEquals(0.0, tr.targetBlendForBpp(4.0), 1e-6);
+        assertEquals(0.5, tr.targetBlendForBpp(8.0), 1e-6);
+        assertEquals(1.0, tr.targetBlendForBpp(16.0), 1e-6);
+
+        tr.setThresholdBpp(0.5);
+        assertEquals(Full3dAuto2dTransition.MIN_THRESHOLD_BPP, tr.enter2dBpp(), 1e-6);
+        tr.setThresholdBpp(99.0);
+        assertEquals(Full3dAuto2dTransition.MAX_THRESHOLD_BPP, tr.enter2dBpp(), 1e-6);
+    }
+
+    @Test
+    void yawTakesShortestArcAcrossNorthWrap() {
         final Full3dAuto2dTransition tr = new Full3dAuto2dTransition();
         long t = 1_000_000L;
-        tr.update(true, 2.0, t);
+        tr.update(true, 1.0, t);
+        // Settle at log-midpoint 4.0 bpp (blend = 0.5, smoothstep = 0.5).
+        advanceFrames(tr, true, 4.0, t, 8, 40_000_000L);
 
-        // Trigger transition and advance halfway through 320ms duration (4 x 40ms = 160ms).
-        t = advanceFrames(tr, true, 9.0, t, 4, 40_000_000L);
-
-        assertTrue(tr.isTransitioning());
-        assertTrue(tr.shouldDraw2dTiles());
-        assertTrue(tr.shouldDraw3d());
-        final double midPitch = tr.effectivePitchDeg(35.0);
-        assertTrue(midPitch > 55.0 && midPitch < 70.0, "Mid pitch=" + midPitch);
-
-        // Shortest arc from 350° to 0° goes clockwise through 355° (not backward through 175°).
-        final double midYaw350 = tr.effectiveYawDeg(350.0);
-        assertTrue(midYaw350 > 352.0 && midYaw350 < 358.0, "Shortest arc from 350°=" + midYaw350);
-
-        // Shortest arc from 30° to 0° goes counter-clockwise through 15°.
-        final double midYaw30 = tr.effectiveYawDeg(30.0);
-        assertTrue(midYaw30 > 12.0 && midYaw30 < 18.0, "Shortest arc from 30°=" + midYaw30);
-
-        // Cross-fade opacity is between 0 and 1 once blend > 0.35.
-        final float opacity = tr.threeDOpacity();
-        assertTrue(opacity > 0.0f && opacity < 1.0f, "Cross-fade opacity=" + opacity);
-
-        // Finish transition: exact top-down North-up.
-        advanceFrames(tr, true, 9.0, t, 6, 40_000_000L);
-        assertTrue(tr.isFully2d());
-        assertEquals(89.0, tr.effectivePitchDeg(35.0), 1e-6);
-        assertEquals(0.0, tr.effectiveYawDeg(350.0), 1e-6);
-        assertEquals(0.0f, tr.threeDOpacity(), 1e-6f);
+        assertEquals(355.0, tr.effectiveYawDeg(350.0), 1e-3);
+        assertEquals(15.0, tr.effectiveYawDeg(30.0), 1e-3);
     }
 
     @Test
@@ -104,7 +109,6 @@ final class Full3dAuto2dTransitionTest {
         assertTrue(tr.isFully2d(), "Initial zoomed-out open should snap without tilt flash");
         assertEquals(1.0, tr.blend(), 1e-6);
 
-        // Disabling Auto-2D (e.g. config toggle off) immediately restores pure 3D.
         tr.update(false, 16.0, 20_000_000L);
         assertFalse(tr.isFully2d());
         assertTrue(tr.shouldDraw3d());

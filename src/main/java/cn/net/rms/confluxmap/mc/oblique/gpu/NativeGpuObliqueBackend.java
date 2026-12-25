@@ -94,8 +94,9 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$  * Native RenderPearl Full-3D oblique terrain backend for Minecraft 26.2-26.4.
 //$$  *
 //$$  * <p>Owns the RenderPearl pipelines, uniform buffers, shadow target and offscreen scene
-//$$  * target; renders the near-field shadow pass, near-field LOD0 opaque pass, mid/far GPU
-//$$  * Heightfield DDA pass, and near-field translucent pass through
+//$$  * target; at near zoom ({@code lod == 0}) renders full-screen LOD0 shadow, opaque+cutout, and
+//$$  * translucent water passes, and at mid/far zoom ({@code lod > 0}, replacing legacy LOD 1-4
+//$$  * coarse meshes) switches to full-screen GPU Heightfield DDA raymarching through
 //$$  * {@code CommandEncoder}/{@code RenderPass}, then composites the offscreen color view onto
 //$$  * the GUI through {@link ObliqueComposite}. All GPU resources are render-thread owned;
 //$$  * planner resets and closes requested from other threads are deferred safely.
@@ -108,8 +109,6 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$     private static final int MAX_WORLD_Y = 320;
 //$$     private static final long MESH_CACHE_CAP_BYTES = 192L * 1024L * 1024L;
 //$$     private static final int MAX_UPLOADS_PER_FRAME = 128;
-//$$     private static final int NEAR_MESH_CHUNK_RADIUS = 16;
-//$$     private static final float HYBRID_HEIGHTFIELD_DEPTH_BIAS = 0.0004f;
 //$$     private static final String SHADER_ID = "core/oblique_terrain";
 //$$     private static final String HEIGHTFIELD_SHADER_ID = "core/oblique_heightfield";
 //$$
@@ -641,21 +640,25 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             config.obliqueShowShadows && sun.shadowStrength() > 0.001f;
 //$$
 //$$         final ObliqueColumnSource columnSource = meshFeed.columnSource();
-//$$         final boolean hybridHeightfield = columnSource != null
+//$$         final boolean useHeightfieldDda = columnSource != null
 //$$             && heightfieldHeightTexture != null
-//$$             && heightfieldColorTexture != null;
-//$$         final boolean useNearMeshes = !hybridHeightfield || lod == 0;
-//$$         if (hybridHeightfield) {
+//$$             && heightfieldColorTexture != null
+//$$             && lod > 0;
+//$$         final boolean useNearMeshes = !useHeightfieldDda;
+//$$         if (useHeightfieldDda) {
 //$$             heightfieldInvalidationCursor = meshFeed.syncHeightfieldInvalidations(
 //$$                 heightfieldInvalidationCursor, heightfield
 //$$             );
 //$$             final boolean fadingTo2d = request.compositeOpacity() < 0.999f;
+//$$             final int tileBudget = fadingTo2d
+//$$                 ? 4
+//$$                 : (!heightfield.hasValidData() ? 64 : ObliqueHeightfieldField.DEFAULT_TILES_PER_FRAME);
 //$$             heightfield.update(
 //$$                 columnSource,
 //$$                 freeOrbit,
 //$$                 terrainMinY,
 //$$                 terrainMaxY,
-//$$                 fadingTo2d ? 4 : ObliqueHeightfieldField.DEFAULT_TILES_PER_FRAME,
+//$$                 tileBudget,
 //$$                 fadingTo2d
 //$$             );
 //$$         }
@@ -670,13 +673,13 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                 terrainMinY,
 //$$                 terrainMaxY,
 //$$                 sessionToken,
-//$$                 hybridHeightfield ? NEAR_MESH_CHUNK_RADIUS : 0,
+//$$                 0,
 //$$                 entries::add
 //$$             );
 //$$         } else {
 //$$             meshFeed.pauseAsyncBuilds();
 //$$         }
-//$$         final boolean drawHeightfield = hybridHeightfield && heightfield.hasValidData();
+//$$         final boolean drawHeightfield = useHeightfieldDda && heightfield.hasValidData();
 //$$         final boolean shadowPassActive = shadowsEnabled && !entries.isEmpty();
 //$$
 //$$         shadowDepthSpanScratch[0] = 512.0f;
@@ -733,19 +736,13 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             false
 //$$         );
 //$$         if (drawHeightfield) {
-//$$             final int readyRing = useNearMeshes ? meshFeed.lastNearReadyChunkRadius() : -1;
-//$$             final float nearCenterX = readyRing >= 0
-//$$                 ? (meshFeed.lastNearFocusChunkX() + 0.5f) * 16.0f : (float) camera.centerX();
-//$$             final float nearCenterZ = readyRing >= 0
-//$$                 ? (meshFeed.lastNearFocusChunkZ() + 0.5f) * 16.0f : (float) camera.centerZ();
-//$$             final float nearHalfExtent = readyRing >= 0 ? (readyRing + 0.5f) * 16.0f : 0.0f;
 //$$             heightfield.packUniforms(
 //$$                 heightfieldBytes,
 //$$                 camera,
-//$$                 useNearMeshes ? HYBRID_HEIGHTFIELD_DEPTH_BIAS : 0.0f,
-//$$                 nearCenterX,
-//$$                 nearCenterZ,
-//$$                 nearHalfExtent
+//$$                 0.0f,
+//$$                 (float) camera.centerX(),
+//$$                 (float) camera.centerZ(),
+//$$                 0.0f
 //$$             );
 //$$         }
 //$$

@@ -135,6 +135,7 @@ final class MapCameraState {
     }
 
     private boolean full3dAuto2dEnabled = true;
+    private boolean full3dRememberOrbit = true;
 
     boolean full3dAuto2dEnabled() {
         return full3dAuto2dEnabled;
@@ -151,12 +152,57 @@ final class MapCameraState {
         }
     }
 
-    /** Advances far-view automatic 3D <-> 2D hysteresis and tilt/cross-fade animation. */
+    double full3dAuto2dThreshold() {
+        return auto2dTransition.enter2dBpp();
+    }
+
+    void setFull3dAuto2dThreshold(final double thresholdBpp) {
+        final double clamped = Full3dAuto2dTransition.clampThresholdBpp(thresholdBpp);
+        if (Math.abs(auto2dTransition.enter2dBpp() - clamped) <= 1e-6) {
+            return;
+        }
+        auto2dTransition.setThresholdBpp(clamped);
+        invalidatePickCache();
+    }
+
+    boolean full3dRememberOrbit() {
+        return full3dRememberOrbit;
+    }
+
+    void setFull3dRememberOrbit(final boolean remember) {
+        this.full3dRememberOrbit = remember;
+    }
+
+    /** Restores exact free-orbit yaw and pitch (used when reopening with orbit memory enabled). */
+    void setOrbitAngles(final double yawDeg, final double pitchDeg) {
+        orbitYawDeg = FreeOrbitCamera.normalizeYawDeg(yawDeg);
+        orbitPitchDeg = FreeOrbitCamera.clampPitchDeg(pitchDeg);
+        invalidatePickCache();
+    }
+
+    /** Resets user free-orbit yaw and pitch to the default viewing angle (North-up, 45° pitch). */
+    void resetOrbitToDefault() {
+        if (orbitYawDeg == 0.0 && orbitPitchDeg == FreeOrbitCamera.DEFAULT_PITCH_DEG) {
+            return;
+        }
+        orbitYawDeg = 0.0;
+        orbitPitchDeg = FreeOrbitCamera.DEFAULT_PITCH_DEG;
+        invalidatePickCache();
+    }
+
+    /** Advances far-view automatic 3D <-> 2D continuous zoom ramp and smooth transition state. */
     void updateAuto2dTransition(final boolean full3dEligible, final long nowNanos) {
         final double prevBlend = auto2dTransition.blend();
+        final boolean wasFully2d = auto2dTransition.isFully2d();
         auto2dTransition.update(
             full3dAuto2dEnabled && full3dEligible && !gpuFallbackActive, scale, nowNanos
         );
+        if (!full3dRememberOrbit && !wasFully2d && auto2dTransition.isFully2d()) {
+            // Reset silently once fully settled in 2D (3D opacity is 0) so zooming back in
+            // smoothly returns to the default 3D viewing angle with zero pop.
+            orbitYawDeg = 0.0;
+            orbitPitchDeg = FreeOrbitCamera.DEFAULT_PITCH_DEG;
+        }
         if (Math.abs(auto2dTransition.blend() - prevBlend) > 1e-6) {
             invalidatePickCache();
         }
@@ -218,7 +264,9 @@ final class MapCameraState {
         full3dMode = enabled;
         auto2dTransition.reset();
         if (enabled) {
-            orbitYawDeg = FreeOrbitCamera.normalizeYawDeg(obliqueYaw.screenRotationDegrees());
+            orbitYawDeg = full3dRememberOrbit
+                ? FreeOrbitCamera.normalizeYawDeg(obliqueYaw.screenRotationDegrees())
+                : 0.0;
             orbitPitchDeg = FreeOrbitCamera.DEFAULT_PITCH_DEG;
         } else {
             obliqueYaw = nearestCardinalYaw(orbitYawDeg);

@@ -55,11 +55,12 @@ import com.mojang.blaze3d.platform.GlStateManager;
  * <p>Renders the visible M2 chunk meshes offscreen into a vanilla {@link SimpleFramebuffer} color
  * texture through raw GL passes:
  * <ol>
- *   <li>shadow depth pass into a {@code 2048x2048} (or {@code 1024x1024}) depth texture when
- *       shadows are enabled and near-field LOD0 meshes are drawn;</li>
- *   <li>scene pass: near-field LOD0 opaque+cutout meshes, mid/far GPU Heightfield DDA raymarching
- *       (with hierarchical max-height mipmap traversal and shadow raymarching), and near-field
- *       translucent water with depth-write disabled and standard alpha blending.</li>
+ *   <li>when {@code lod == 0} (near zoom): shadow depth pass into a {@code 2048x2048} (or
+ *       {@code 1024x1024}) depth texture when shadows are enabled, followed by full-screen LOD0
+ *       {@code ChunkShell} opaque+cutout and translucent water passes;</li>
+ *   <li>when {@code lod > 0} (mid/far zoom, replacing legacy LOD 1-4 coarse meshes): full-screen
+ *       GPU Heightfield DDA raymarching pass (hierarchical max-height mipmap traversal and shadow
+ *       raymarching) with zero CPU chunk meshing.</li>
  * </ol>
  * Every raw GL call is bracketed by {@link GlStateSnapshot} capture/restore so vanilla
  * {@code GlStateManager}, Sodium, and Iris observe the exact state they had on entry. After the
@@ -77,8 +78,6 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private static final int MIN_TEXTURE_SIZE = 1024;
     private static final long DEFAULT_GPU_MESH_BUDGET_BYTES = 192L * 1024L * 1024L;
     private static final int MAX_GPU_UPLOADS_PER_FRAME = 128;
-    private static final int NEAR_MESH_CHUNK_RADIUS = 16;
-    private static final float HYBRID_HEIGHTFIELD_DEPTH_BIAS = 0.0004f;
     private static final int MIN_TERRAIN_Y = -64;
     private static final int MAX_TERRAIN_Y = 320;
     private static final float FOG_DENSITY = 0.35f;
@@ -265,24 +264,28 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         final int terrainMaxY = meshFeed.terrainMaxY(MAX_TERRAIN_Y);
 
         final ObliqueColumnSource columnSource = meshFeed.columnSource();
-        final boolean hybridHeightfield = columnSource != null && heightfieldProgram != 0;
-        final boolean useNearMeshes = !hybridHeightfield || lod == 0;
-        if (hybridHeightfield) {
+        final boolean useHeightfieldDda = columnSource != null && heightfieldProgram != 0 && lod > 0;
+        final boolean useNearMeshes = !useHeightfieldDda;
+        if (useHeightfieldDda) {
             heightfieldInvalidationCursor = meshFeed.syncHeightfieldInvalidations(
                 heightfieldInvalidationCursor, heightfield
             );
             final boolean fadingTo2d = request.compositeOpacity() < 0.999f;
+            final int tileBudget = fadingTo2d
+                ? 4
+                : (!heightfield.hasValidData() ? 64 : ObliqueHeightfieldField.DEFAULT_TILES_PER_FRAME);
             heightfield.update(
                 columnSource,
                 freeOrbit,
                 terrainMinY,
                 terrainMaxY,
-                fadingTo2d ? 4 : ObliqueHeightfieldField.DEFAULT_TILES_PER_FRAME,
+                tileBudget,
                 fadingTo2d
             );
         }
 
-        // Collect near-field LOD0 meshes (or all visible meshes for pure-mesh test feeds).
+        // Near zoom (lod == 0): full-screen LOD0 ChunkShell meshes;
+        // Mid/far zoom (lod > 0): full-screen GPU Heightfield DDA (pause CPU chunk meshing).
         final List<ObliqueMeshFeed.MeshEntry> drawableEntries = new ArrayList<>();
         final DimensionId dimension = request.session() != null && request.session().dimension() != null
             ? request.session().dimension()
@@ -293,7 +296,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         if (useNearMeshes) {
             meshFeed.collectVisible(
                 dimension, layerType, freeOrbit, lod, terrainMinY, terrainMaxY, sessionToken,
-                hybridHeightfield ? NEAR_MESH_CHUNK_RADIUS : 0,
+                0,
                 entry -> {
                     if (entry == null || entry.key() == null || entry.data() == null) {
                         return;
@@ -307,10 +310,9 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 }
             );
         } else {
-            // Mid/far field is rendered entirely by GPU Heightfield DDA; pause LOD 1-4 CPU meshing.
             meshFeed.pauseAsyncBuilds();
         }
-        final boolean drawHeightfield = hybridHeightfield && heightfield.hasValidData();
+        final boolean drawHeightfield = useHeightfieldDda && heightfield.hasValidData();
         final boolean shadowPassActive =
             shadowsEnabled && sun.shadowStrength() > 0.001f && !drawableEntries.isEmpty();
         final int visibleSlots = drawableEntries.size() + (drawHeightfield ? 1 : 0);
@@ -400,19 +402,13 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             false
         );
         if (drawHeightfield) {
-            final int readyRing = useNearMeshes ? meshFeed.lastNearReadyChunkRadius() : -1;
-            final float nearCenterX = readyRing >= 0
-                ? (meshFeed.lastNearFocusChunkX() + 0.5f) * 16.0f : (float) camera.centerX();
-            final float nearCenterZ = readyRing >= 0
-                ? (meshFeed.lastNearFocusChunkZ() + 0.5f) * 16.0f : (float) camera.centerZ();
-            final float nearHalfExtent = readyRing >= 0 ? (readyRing + 0.5f) * 16.0f : 0.0f;
             heightfield.packUniforms(
                 heightfieldUniformBytes,
                 camera,
-                useNearMeshes ? HYBRID_HEIGHTFIELD_DEPTH_BIAS : 0.0f,
-                nearCenterX,
-                nearCenterZ,
-                nearHalfExtent
+                0.0f,
+                (float) camera.centerX(),
+                (float) camera.centerZ(),
+                0.0f
             );
         }
 

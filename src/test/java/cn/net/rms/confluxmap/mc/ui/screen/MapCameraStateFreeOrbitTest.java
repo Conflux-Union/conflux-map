@@ -251,4 +251,67 @@ final class MapCameraStateFreeOrbitTest {
         assertNotNull(camera.buildFreeOrbitProjection(VIEWPORT_WIDTH, VIEWPORT_HEIGHT));
         assertEquals(MapProjection.Mode.FREE_ORBIT_3D, camera.projection(VIEWPORT_WIDTH, VIEWPORT_HEIGHT).mode());
     }
+
+    @Test
+    void auto2dThresholdAndRememberOrbitPolicyControlZoomCycleAngles() {
+        final MapCameraState camera = liteCamera(CardinalYaw.NORTH);
+        camera.setFull3dMode(true);
+        camera.setFull3dAuto2dEnabled(true);
+        camera.setFull3dAuto2dThreshold(16.0);
+        camera.setFull3dRememberOrbit(true);
+        camera.setOrbitAngles(135.0, 28.0);
+
+        long t = 1_000_000L;
+        camera.setScale(1.0);
+        camera.updateAuto2dTransition(true, t);
+        assertEquals(0.0, camera.auto2dBlend(), 1e-6);
+
+        // At bpp=8.0 with threshold=16.0 (ramp 4..16), map is halfway leveled, not yet settled in 2D.
+        camera.setScale(8.0);
+        for (int i = 0; i < 8; i++) {
+            t += 40_000_000L;
+            camera.updateAuto2dTransition(true, t);
+        }
+        assertFalse(camera.isAuto2dSettled());
+        assertEquals(0.5, camera.auto2dBlend(), 1e-6);
+
+        // Zoom out to >= 16.0 -> settles in 2D; with rememberOrbit=true, user orbit stays intact.
+        camera.setScale(16.0);
+        for (int i = 0; i < 8; i++) {
+            t += 40_000_000L;
+            camera.updateAuto2dTransition(true, t);
+        }
+        assertTrue(camera.isAuto2dSettled());
+        assertEquals(135.0, camera.orbitYawDeg(), 1e-6);
+        assertEquals(28.0, camera.orbitPitchDeg(), 1e-6);
+
+        // Zoom back in -> exact manual orbit restored.
+        camera.setScale(1.0);
+        for (int i = 0; i < 8; i++) {
+            t += 40_000_000L;
+            camera.updateAuto2dTransition(true, t);
+        }
+        assertEquals(135.0, camera.effectiveOrbitYawDeg(), 1e-6);
+        assertEquals(28.0, camera.effectiveOrbitPitchDeg(), 1e-6);
+
+        // Disable rememberOrbit: zooming out into 2D resets user orbit back to default (0°, 45°).
+        camera.setFull3dRememberOrbit(false);
+        camera.setScale(16.0);
+        for (int i = 0; i < 8; i++) {
+            t += 40_000_000L;
+            camera.updateAuto2dTransition(true, t);
+        }
+        assertTrue(camera.isAuto2dSettled());
+        assertEquals(0.0, camera.orbitYawDeg(), 1e-6);
+        assertEquals(FreeOrbitCamera.DEFAULT_PITCH_DEG, camera.orbitPitchDeg(), 1e-6);
+
+        // Zooming back into 3D now opens at the default viewing angle.
+        camera.setScale(1.0);
+        for (int i = 0; i < 8; i++) {
+            t += 40_000_000L;
+            camera.updateAuto2dTransition(true, t);
+        }
+        assertEquals(0.0, camera.effectiveOrbitYawDeg(), 1e-6);
+        assertEquals(FreeOrbitCamera.DEFAULT_PITCH_DEG, camera.effectiveOrbitPitchDeg(), 1e-6);
+    }
 }

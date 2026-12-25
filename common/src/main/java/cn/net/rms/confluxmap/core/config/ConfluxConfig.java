@@ -536,9 +536,21 @@ public final class ConfluxConfig {
     public boolean obliqueFull3dMode = false;
     /**
      * Automatically tilt to top-down and cross-fade into the 2D tile pyramid when zoomed far out
-     * in Full 3D mode ({@code bpp >= 8.0}); off keeps GPU Heightfield DDA active at all zoom levels.
+     * in Full 3D mode; off keeps GPU Heightfield DDA active at all zoom levels.
      */
     public boolean obliqueFull3dAuto2d = true;
+    /**
+     * Zoom scale (blocks/pixel, {@code 2..32}) at which Full 3D finishes tilting to top-down and
+     * settles into 2D tiles when {@link #obliqueFull3dAuto2d} is enabled. Continuous leveling
+     * starts at {@code 0.25x} of this threshold.
+     */
+    public double obliqueFull3dAuto2dThreshold =
+        cn.net.rms.confluxmap.core.oblique.Full3dAuto2dTransition.DEFAULT_ENTER_2D_BPP;
+    /**
+     * Whether manual Full 3D orbit rotation (yaw and pitch) is remembered across Auto-2D
+     * zoom-out/zoom-in cycles and screen reopens; off resets back to the default 3D viewing angle.
+     */
+    public boolean obliqueFull3dRememberOrbit = true;
 
     public ConfluxConfig copy() {
         final ConfluxConfig c = new ConfluxConfig();
@@ -683,6 +695,8 @@ public final class ConfluxConfig {
         c.obliqueTerrainDiff = obliqueTerrainDiff;
         c.obliqueFull3dMode = obliqueFull3dMode;
         c.obliqueFull3dAuto2d = obliqueFull3dAuto2d;
+        c.obliqueFull3dAuto2dThreshold = obliqueFull3dAuto2dThreshold;
+        c.obliqueFull3dRememberOrbit = obliqueFull3dRememberOrbit;
         return c;
     }
 
@@ -1066,6 +1080,10 @@ public final class ConfluxConfig {
             obliqueQualityTier = ChunkShell.QualityTier.STANDARD;
         }
         obliqueManualHour = clamp(obliqueManualHour, 0, 22) & ~1;
+        obliqueFull3dAuto2dThreshold =
+            cn.net.rms.confluxmap.core.oblique.Full3dAuto2dTransition.clampThresholdBpp(
+                obliqueFull3dAuto2dThreshold
+            );
     }
 
     private static int clamp(final int v, final int min, final int max) {

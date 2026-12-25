@@ -489,13 +489,38 @@ final class ConfigRows {
                 y = addSectionRow(y, "confluxmap.screen.config.section.map_25d");
                 y = addToggleRow(
                     y, "confluxmap.config.map.25d_full3d", () -> config.obliqueFull3dMode,
-                    v -> config.obliqueFull3dMode = v,
+                    v -> {
+                        config.obliqueFull3dMode = v;
+                        screen.rebuild();
+                    },
                     true, null, "confluxmap.config.map.25d_full3d.tooltip"
                 );
                 y = addToggleRow(
                     y, "confluxmap.config.map.25d_full3d_auto_2d", () -> config.obliqueFull3dAuto2d,
-                    v -> config.obliqueFull3dAuto2d = v,
+                    v -> {
+                        config.obliqueFull3dAuto2d = v;
+                        screen.rebuild();
+                    },
                     true, null, "confluxmap.config.map.25d_full3d_auto_2d.tooltip"
+                );
+                y = addDecimalSliderRow(
+                    y, "confluxmap.config.map.25d_full3d_auto_2d_threshold",
+                    cn.net.rms.confluxmap.core.oblique.Full3dAuto2dTransition.MIN_THRESHOLD_BPP,
+                    cn.net.rms.confluxmap.core.oblique.Full3dAuto2dTransition.MAX_THRESHOLD_BPP,
+                    1.0,
+                    () -> config.obliqueFull3dAuto2dThreshold,
+                    v -> config.obliqueFull3dAuto2dThreshold =
+                        cn.net.rms.confluxmap.core.oblique.Full3dAuto2dTransition.clampThresholdBpp(v),
+                    v -> String.format(java.util.Locale.ROOT, "%.0f bpp", v),
+                    config.obliqueFull3dAuto2d,
+                    config.obliqueFull3dAuto2d ? null : "confluxmap.config.map.25d_full3d_auto_2d.tooltip",
+                    "confluxmap.config.map.25d_full3d_auto_2d_threshold.tooltip"
+                );
+                y = addToggleRow(
+                    y, "confluxmap.config.map.25d_full3d_remember_orbit",
+                    () -> config.obliqueFull3dRememberOrbit,
+                    v -> config.obliqueFull3dRememberOrbit = v,
+                    true, null, "confluxmap.config.map.25d_full3d_remember_orbit.tooltip"
                 );
                 y = addEnumRow(
                     y, "confluxmap.config.map.25d_quality", ChunkShell.QualityTier.values(),

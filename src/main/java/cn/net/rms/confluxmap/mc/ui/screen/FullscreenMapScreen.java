@@ -580,8 +580,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         camera.setScale(config.clampFullscreenMapScale(initialView.scale()));
         camera.setObliqueMode(viewState.obliqueMode());
         camera.setObliqueYaw(viewState.obliqueYaw());
-        camera.setFull3dMode(config.obliqueFull3dMode);
         camera.setFull3dAuto2dEnabled(config.obliqueFull3dAuto2d);
+        camera.setFull3dAuto2dThreshold(config.obliqueFull3dAuto2dThreshold);
+        camera.setFull3dRememberOrbit(config.obliqueFull3dRememberOrbit);
+        camera.setFull3dMode(config.obliqueFull3dMode);
+        if (config.obliqueFull3dMode && config.obliqueFull3dRememberOrbit && viewState.hasSavedOrbit()) {
+            camera.setOrbitAngles(viewState.orbitYawDeg(), viewState.orbitPitchDeg());
+        }
         camera.setObliqueCenterY(
             player.isPresent() ? player.get().y() : MapCameraState.DEFAULT_OBLIQUE_CENTER_Y
         );
@@ -624,8 +629,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         camera.setObliqueMode(enabled);
         viewState.rememberObliqueMode(enabled);
         if (enabled) {
-            camera.setFull3dMode(config.obliqueFull3dMode);
             camera.setFull3dAuto2dEnabled(config.obliqueFull3dAuto2d);
+            camera.setFull3dAuto2dThreshold(config.obliqueFull3dAuto2dThreshold);
+            camera.setFull3dRememberOrbit(config.obliqueFull3dRememberOrbit);
+            camera.setFull3dMode(config.obliqueFull3dMode);
+            if (config.obliqueFull3dMode && !config.obliqueFull3dRememberOrbit) {
+                camera.resetOrbitToDefault();
+            }
             camera.setObliqueCenterY(sampleCenterGroundY());
             tiles.clearViewport();
             predictionTiles.clearViewport();
@@ -647,6 +657,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     /** Syncs camera Full 3D free-orbit state with config (e.g. after returning from ConfigScreen). */
     private void syncFull3dModeFromConfig() {
         camera.setFull3dAuto2dEnabled(config.obliqueFull3dAuto2d);
+        camera.setFull3dAuto2dThreshold(config.obliqueFull3dAuto2dThreshold);
+        camera.setFull3dRememberOrbit(config.obliqueFull3dRememberOrbit);
+        if (!config.obliqueFull3dRememberOrbit) {
+            viewState.clearSavedOrbit();
+        }
         final boolean enabled = config.obliqueFull3dMode;
         if (camera.full3dMode() == enabled) {
             return;
@@ -1897,7 +1912,16 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         MapChildLifecycle.mapClosed(this);
         viewState.rememberScale(viewSession().dimension(), camera.scale());
         viewState.rememberObliqueMode(camera.obliqueMode());
-        viewState.rememberObliqueYaw(camera.persistedObliqueYaw());
+        if (camera.full3dMode()) {
+            if (config.obliqueFull3dRememberOrbit) {
+                viewState.rememberObliqueYaw(camera.persistedObliqueYaw());
+                viewState.rememberOrbit(camera.orbitYawDeg(), camera.orbitPitchDeg());
+            } else {
+                viewState.clearSavedOrbit();
+            }
+        } else {
+            viewState.rememberObliqueYaw(camera.obliqueYaw());
+        }
         tiles.clearViewport();
         mapBrowser.tiles().clearViewport();
         predictionTiles.clearViewport();
