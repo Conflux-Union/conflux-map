@@ -1058,4 +1058,134 @@ class XaeroImportServiceTest {
             executors.shutdown(1000L);
         }
     }
+
+    @Test
+    void liveImportSkipsUnrelatedUnreadableCacheRegion() throws Exception {
+        final Path gameDir = tempDir.resolve("live-unrelated-game");
+        final Path layer = gameDir.resolve("xaero/world-map/Multiplayer_127.0.0.1/null/mw$default");
+        Files.createDirectories(layer);
+        // Only chunk (0, 0) is present, which belongs solely to cache region r.0.0.
+        writeXaeroRegion(layer, 0, 0, 0, 0, 90);
+        final Path cacheRoot = tempDir.resolve("live-unrelated-cache");
+        final WorldIdentity world = WorldIdentity.multiplayer("127.0.0.1:25565");
+        final Path surfaceDir = WorldStorageMigration.directory(cacheRoot, world, LOGGER)
+            .resolve("minecraft_overworld").resolve("surface");
+        final Path targetRegion = surfaceDir.resolve("r.0.0.cfr");
+        final Path unrelatedRegion = surfaceDir.resolve("r.1.1.cfr");
+        // Make an unrelated sibling region fail to read while target r.0.0 remains writable.
+        Files.createDirectories(unrelatedRegion);
+
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final WorldMutationBus mutations = new WorldMutationBus();
+            final RegionCacheService cache = new RegionCacheService(
+                cacheRoot, mapWorlds, executors, mutations, new ViewportPinRegistry(), LOGGER
+            );
+            final XaeroImportService service = new XaeroImportService(
+                mapWorlds, cache, mutations, cacheRoot, BAKER, LOGGER
+            );
+            cache.onSessionChanged(new SessionGuard.Session(
+                1L, world, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD
+            ));
+            final XaeroImportService.ScanResult result = service.scan(gameDir, "127.0.0.1:25565", false);
+            assertNotNull(result);
+            service.start(planFor(result, "overworld"));
+            awaitTerminal(service);
+
+            final XaeroImportService.Progress progress = service.progress();
+            assertEquals(XaeroImportService.State.DONE, progress.state(),
+                "an unreadable unrelated sibling region must not abort the import: " + progress.message());
+            assertEquals(1, progress.importedChunks());
+            assertEquals(1, progress.keptChunks());
+            assertEquals(0, progress.skippedChunks());
+            final RegionFileCodec.RegionData disk =
+                decodeRegion(targetRegion, 0, 0, MapLayer.Type.SURFACE);
+            assertEquals((short) 90, disk.surfaceY()[(0 * 16 + 2) * 256 + 5]);
+        } finally {
+            executors.shutdown(1000L);
+        }
+    }
+
+    @Test
+    void liveImportRetryAfterFlushFailureFailsWhileBlockedAndSucceedsWhenUnblocked() throws Exception {
+        final Path gameDir = tempDir.resolve("live-retry-game");
+        final Path layer = gameDir.resolve("xaero/world-map/Multiplayer_127.0.0.1/null/mw$default");
+        Files.createDirectories(layer);
+        writeXaeroRegion(layer, 0, 0, 0, 0, 90);
+        final Path cacheRoot = tempDir.resolve("live-retry-cache");
+        final WorldIdentity world = WorldIdentity.multiplayer("127.0.0.1:25565");
+        final Path regionPath = WorldStorageMigration.directory(cacheRoot, world, LOGGER)
+            .resolve("minecraft_overworld").resolve("surface").resolve("r.0.0.cfr");
+        final Path savedRegionPath = regionPath.resolveSibling("r.0.0.cfr.saved");
+        final byte[] chunkSource = new byte[RegionFileCodec.CHUNK_TABLE_ENTRIES];
+        chunkSource[0] = (byte) SampleSource.IMPORTED.ordinal();
+        writeSeedRegion(regionPath, MapLayer.Type.SURFACE, 0, 0, (short) 70, chunkSource);
+
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final WorldMutationBus mutations = new WorldMutationBus();
+            final RegionCacheService cache = new RegionCacheService(
+                cacheRoot, mapWorlds, executors, mutations, new ViewportPinRegistry(), LOGGER
+            );
+            final AtomicBoolean blocked = new AtomicBoolean();
+            final XaeroColumnBaker blockingBaker = (column, worldX, worldZ, waterDepth, biomeId, ceiling) -> {
+                if (blocked.compareAndSet(false, true)) {
+                    try {
+                        // Wait for pre-read to load Y=70 into memory, then block atomic writes.
+                        executors.io().submit(() -> { }).get(10, TimeUnit.SECONDS);
+                        Files.move(regionPath, savedRegionPath);
+                        Files.createDirectories(regionPath);
+                    } catch (final Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+                return BAKER.bake(column, worldX, worldZ, waterDepth, biomeId, ceiling);
+            };
+            final XaeroImportService service = new XaeroImportService(
+                mapWorlds, cache, mutations, cacheRoot, blockingBaker, LOGGER
+            );
+            cache.onSessionChanged(new SessionGuard.Session(
+                1L, world, cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD
+            ));
+            final XaeroImportService.ScanResult result = service.scan(gameDir, "127.0.0.1:25565", false);
+            assertNotNull(result);
+            final XaeroImportService.DimensionPlan overworld = planFor(result, "overworld");
+
+            // First attempt updates memory to Y=90 but fails to persist.
+            service.start(overworld);
+            awaitTerminal(service);
+            assertEquals(XaeroImportService.State.FAILED, service.progress().state());
+            assertTrue(service.progress().message() != null
+                && service.progress().message().contains("r.0.0"));
+
+            // Second attempt while disk write is still blocked must still report FAILED.
+            service.start(overworld);
+            awaitTerminal(service);
+            final XaeroImportService.Progress stillBlocked = service.progress();
+            assertEquals(XaeroImportService.State.FAILED, stillBlocked.state(),
+                "retry while persistence is still blocked must not falsely report DONE: "
+                    + stillBlocked.message());
+            assertTrue(stillBlocked.message() != null && stillBlocked.message().contains("r.0.0"));
+
+            // Restore writable target file (still Y=70) and retry: must persist Y=90 and report DONE.
+            Files.delete(regionPath);
+            Files.move(savedRegionPath, regionPath);
+            service.start(overworld);
+            awaitTerminal(service);
+            final XaeroImportService.Progress recovered = service.progress();
+            assertEquals(XaeroImportService.State.DONE, recovered.state(),
+                "retry after unblocking persistence must succeed: " + recovered.message());
+            assertEquals(1, recovered.importedChunks());
+            assertEquals(0, recovered.keptChunks());
+            assertEquals(1, recovered.skippedChunks());
+            final RegionFileCodec.RegionData disk =
+                decodeRegion(regionPath, 0, 0, MapLayer.Type.SURFACE);
+            assertEquals((short) 90, disk.surfaceY()[(0 * 16 + 2) * 256 + 5],
+                "recovered retry must flush the pending Y=90 terrain to disk");
+        } finally {
+            executors.shutdown(1000L);
+        }
+    }
 }

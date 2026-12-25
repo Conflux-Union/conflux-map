@@ -25,7 +25,8 @@ public final class LiveDemandTracker {
         int minChunkZ,
         int maxChunkX,
         int maxChunkZ,
-        long expiresAtNanos
+        long expiresAtNanos,
+        boolean persistent
     ) {
         boolean contains(
             final int dimension,
@@ -33,7 +34,7 @@ public final class LiveDemandTracker {
             final int chunkZ,
             final long nowNanos
         ) {
-            return dimensionIndex == dimension && nowNanos < expiresAtNanos
+            return dimensionIndex == dimension && (persistent || nowNanos - expiresAtNanos < 0L)
                 && chunkX >= minChunkX && chunkX <= maxChunkX
                 && chunkZ >= minChunkZ && chunkZ <= maxChunkZ;
         }
@@ -55,7 +56,7 @@ public final class LiveDemandTracker {
             }
             requests.add(new Demand(
                 request.dimIndex(), (int) minX, (int) minZ, (int) maxX, (int) maxZ,
-                expiresAt
+                expiresAt, false
             ));
         }
     }
@@ -75,7 +76,7 @@ public final class LiveDemandTracker {
             }
             requests.add(new Demand(
                 request.dimIndex(), (int) minX, (int) minZ, (int) maxX, (int) maxZ,
-                expiresAt
+                expiresAt, false
             ));
         }
     }
@@ -95,7 +96,7 @@ public final class LiveDemandTracker {
         }
         watched.put(player, new Demand(
             request.dimIndex(), (int) minX, (int) minZ, (int) maxX, (int) maxZ,
-            Long.MAX_VALUE
+            0L, true
         ));
         return true;
     }
@@ -111,7 +112,7 @@ public final class LiveDemandTracker {
             request.minChunkZ(),
             request.maxChunkX(),
             request.maxChunkZ(),
-            Long.MAX_VALUE
+            0L, true
         ));
         return true;
     }
@@ -137,7 +138,7 @@ public final class LiveDemandTracker {
 
     /** Drops expired request demands; persistent viewport watches stay until removed. */
     public synchronized void tick(final long nowNanos) {
-        requests.removeIf(demand -> nowNanos >= demand.expiresAtNanos());
+        requests.removeIf(demand -> nowNanos - demand.expiresAtNanos() >= 0L);
     }
 
     public synchronized boolean isEmpty() {

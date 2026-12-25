@@ -24,7 +24,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -242,10 +241,20 @@ public final class CorrectionStore {
                 }
                 // Expiry lets files published outside this store become visible without probing each frame.
                 if (missingTiles.size() >= MAX_MISSING_TILES) {
-                    final Iterator<Key> oldest = missingTiles.keySet().iterator();
-                    if (oldest.hasNext()) {
-                        oldest.next();
-                        oldest.remove();
+                    missingTiles.entrySet().removeIf(entry -> now - entry.getValue() >= 0L);
+                    if (missingTiles.size() >= MAX_MISSING_TILES) {
+                        Key oldestKey = null;
+                        long oldestRetryAt = 0L;
+                        for (final Map.Entry<Key, Long> entry : missingTiles.entrySet()) {
+                            final long entryRetryAt = entry.getValue();
+                            if (oldestKey == null || entryRetryAt - oldestRetryAt < 0L) {
+                                oldestKey = entry.getKey();
+                                oldestRetryAt = entryRetryAt;
+                            }
+                        }
+                        if (oldestKey != null) {
+                            missingTiles.remove(oldestKey);
+                        }
                     }
                 }
                 missingTiles.put(key, now + MISSING_TILE_RETRY_NANOS);

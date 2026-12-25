@@ -327,7 +327,8 @@ public final class XaeroImportService {
         if (cancelRequested || !isSessionCurrent(boundSession)) {
             return true;
         }
-        if (prefetched != null && !awaitLivePrefetch(prefetched, plan, boundSession)) {
+        if (prefetched != null
+            && !awaitLivePrefetch(prefetched, importedByBucket, plan, boundSession)) {
             return true;
         }
         final List<CompletableFuture<Void>> liveFlushes = new ArrayList<>();
@@ -398,10 +399,15 @@ public final class XaeroImportService {
      */
     private boolean awaitLivePrefetch(
         final List<PrefetchedRegion> prefetched,
+        final int[] importedByBucket,
         final DimensionPlan plan,
         final SessionGuard.Session boundSession
     ) throws IOException {
-        for (final PrefetchedRegion region : prefetched) {
+        for (int i = 0; i < prefetched.size(); i++) {
+            if (importedByBucket[i] <= 0) {
+                continue;
+            }
+            final PrefetchedRegion region = prefetched.get(i);
             while (true) {
                 if (cancelRequested || !isSessionCurrent(boundSession)) {
                     return false;
@@ -439,6 +445,9 @@ public final class XaeroImportService {
             return -1;
         }
         final List<ChunkSnapshot> snapshots = bucket.snapshots();
+        if (snapshots.isEmpty()) {
+            return 0;
+        }
         final List<ChunkDelta> deltas = new ArrayList<>(snapshots.size());
         int accepted = 0;
         for (final ChunkSnapshot snapshot : snapshots) {
@@ -455,12 +464,15 @@ public final class XaeroImportService {
             mutations.fireChunksChanged(
                 boundSession.token(), boundSession.dimension(), plan.layer(), deltas
             );
-            final RegionDiskCache disk = regionCaches.ifCurrent(boundSession.token());
-            if (disk != null) {
-                pendingFlushes.add(
-                    disk.flushRegionIfDirty(plan.layer().type(), bucket.regionX(), bucket.regionZ())
-                );
-            }
+        }
+        // Always flush non-empty buckets even when accepted == 0: if an earlier import updated
+        // memory but failed to write disk, the retry sees identical bytes in memory yet must
+        // wait for flushRegionIfDirty to retry/verify persistence instead of reporting DONE.
+        final RegionDiskCache disk = regionCaches.ifCurrent(boundSession.token());
+        if (disk != null) {
+            pendingFlushes.add(
+                disk.flushRegionIfDirty(plan.layer().type(), bucket.regionX(), bucket.regionZ())
+            );
         }
         return accepted;
     }

@@ -161,4 +161,25 @@ class LiveDemandTrackerTest {
         assertEquals(0, tracker.pendingRequests());
         assertTrue(tracker.isEmpty());
     }
+
+    @Test
+    void nanoTimeWraparoundExpiresRequestsCorrectlyAndKeepsWatches() {
+        final LiveDemandTracker tracker = new LiveDemandTracker();
+        final UUID player = UUID.fromString("00000000-0000-0000-0000-000000000007");
+        final long nearWrap = Long.MAX_VALUE - 500_000_000L;
+        tracker.watch(player, new MapSyncSubscribeC2S(0, 0, true, 1, 1, 1, 1));
+        tracker.nominate(new MapViewReqC2S(
+            0, 0, 0, List.of(new MapViewReqC2S.TileReq(0, 0, Long.MIN_VALUE))
+        ), nearWrap);
+
+        assertTrue(tracker.contains(0, 0, 0, nearWrap + 1_000_000_000L));
+        assertTrue(tracker.contains(0, 16, 16, nearWrap + 1_000_000_000L));
+        final long afterExpiry = nearWrap + LiveDemandTracker.REQUEST_TTL_NANOS;
+        assertFalse(tracker.contains(0, 0, 0, afterExpiry));
+        assertTrue(tracker.contains(0, 16, 16, afterExpiry));
+
+        tracker.tick(afterExpiry);
+        assertEquals(0, tracker.pendingRequests());
+        assertTrue(tracker.contains(0, 16, 16, afterExpiry));
+    }
 }
