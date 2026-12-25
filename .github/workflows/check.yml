@@ -31,15 +31,16 @@ jobs:
   Get-Versions:
     runs-on: ubuntu-24.04
     outputs:
-      gradle-hash: ${{ steps.cache-hash.outputs.hash }}
+      gradle-hash: ${{ steps.gradle-cache.outputs.hash }}
+      gradle-cache-key: ${{ steps.gradle-cache.outputs.cache-key }}
+      warm-needed: ${{ steps.gradle-cache.outputs.warm-needed }}
       shards: ${{ steps.Get_Versions.outputs.shards }}
-      latest: ${{ steps.Get_Versions.outputs.latest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
-      - name: Compute Gradle cache hash
-        id: cache-hash
-        run: echo "hash=${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}" >> "$GITHUB_OUTPUT"
+      - name: Probe unified Gradle cache
+        id: gradle-cache
+        uses: ./.github/actions/gradle-cache-probe
       - name: Get Minecraft versions
         id: Get_Versions
         run: |
@@ -49,10 +50,34 @@ jobs:
           # (8 shards + Get-Versions + Paper + Api per run).
           SHARDS=$(echo "$VERSIONS" | jq -R -s -c 'split("\n") | map(select(length > 0)) as $v | reduce range(0; ($v|length)) as $i ([[],[],[],[]]; .[$i % 4] += [$v[$i]])')
           echo "shards=$SHARDS" >> $GITHUB_OUTPUT
-          echo "latest=$(echo "$VERSIONS" | tail -1)" >> $GITHUB_OUTPUT
-  Build-Matrix:
+  # Runs only when the probe found no complete entry: one job downloads each
+  # missing dependency once, instead of ten consumers racing for the same files.
+  Warm-Deps:
     runs-on: ubuntu-24.04
     needs: Get-Versions
+    if: needs.Get-Versions.outputs.warm-needed == 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v5
+      - name: Setup JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - name: Resolve every dependency and publish the Gradle home
+        uses: ./.github/actions/gradle-cache-warm
+        with:
+          gradle-hash: ${{ needs.Get-Versions.outputs.gradle-hash }}
+  # A skipped Warm-Deps means the cache was already complete; a failed one
+  # stops the run instead of letting the consumers run cold.
+  Build-Matrix:
+    runs-on: ubuntu-24.04
+    needs: [Get-Versions, Warm-Deps]
+    if: needs.Get-Versions.result == 'success' && needs.Warm-Deps.result != 'failure' && !cancelled()
     name: Check (${{ join(matrix.shard, ', ') }})
     strategy:
       fail-fast: true
@@ -73,22 +98,11 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-      # One shared cache for the whole matrix: every shard builds the preprocessor
-      # chain up to its versions, so the shard containing the highest version has
-      # the union. Only that shard saves - a shared key never gets overwritten, so
-      # another shard saving first would pin the entry to partial content forever.
-      - name: Cache Gradle packages
-        id: gradle-cache
-        uses: actions/cache/restore@v5
+      - name: Restore Gradle cache
+        uses: ./.github/actions/gradle-cache-restore
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-v2-${{ needs.Get-Versions.outputs.gradle-hash }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-unified-v2-${{ needs.Get-Versions.outputs.gradle-hash }}-
-            ${{ runner.os }}-gradle-unified-
-            ${{ runner.os }}-gradle-
+          cache-key: ${{ needs.Get-Versions.outputs.gradle-cache-key }}
+          gradle-hash: ${{ needs.Get-Versions.outputs.gradle-hash }}
       - name: Clean stale Gradle and Loom lock files
         run: find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Make Gradle wrapper executable
@@ -311,17 +325,10 @@ jobs:
         run: |
           ./gradlew --stop
           find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
-      - name: Save unified Gradle cache
-        if: success() && contains(matrix.shard, needs.Get-Versions.outputs.latest) && (steps.gradle-cache.outputs.cache-matched-key == '' || !startsWith(steps.gradle-cache.outputs.cache-matched-key, format('{0}-gradle-unified-v2-{1}', runner.os, needs.Get-Versions.outputs.gradle-hash)))
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-v2-${{ needs.Get-Versions.outputs.gradle-hash }}-build-${{ github.run_id }}-${{ github.run_attempt }}
   GameTest-Matrix:
     runs-on: ubuntu-24.04
-    needs: Get-Versions
+    needs: [Get-Versions, Warm-Deps]
+    if: needs.Get-Versions.result == 'success' && needs.Warm-Deps.result != 'failure' && !cancelled()
     name: Gametest (${{ join(matrix.shard, ', ') }})
     strategy:
       fail-fast: true
@@ -342,18 +349,11 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-      - name: Cache Gradle packages
-        id: gradle-cache
-        uses: actions/cache/restore@v5
+      - name: Restore Gradle cache
+        uses: ./.github/actions/gradle-cache-restore
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-v2-${{ needs.Get-Versions.outputs.gradle-hash }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-unified-v2-${{ needs.Get-Versions.outputs.gradle-hash }}-
-            ${{ runner.os }}-gradle-unified-
-            ${{ runner.os }}-gradle-
+          cache-key: ${{ needs.Get-Versions.outputs.gradle-cache-key }}
+          gradle-hash: ${{ needs.Get-Versions.outputs.gradle-hash }}
       - name: Clean stale Gradle and Loom lock files
         run: find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Make Gradle wrapper executable
@@ -497,15 +497,14 @@ jobs:
         run: ./gradlew --stop
   Build-Paper:
     runs-on: ubuntu-24.04
+    needs: [Get-Versions, Warm-Deps]
+    if: needs.Get-Versions.result == 'success' && needs.Warm-Deps.result != 'failure' && !cancelled()
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
           submodules: true
-      - name: Compute Gradle cache hash
-        id: cache-hash
-        run: echo "hash=${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}" >> "$GITHUB_OUTPUT"
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v5
       - name: Setup JDK
@@ -513,17 +512,11 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-      - name: Cache Gradle packages
-        uses: actions/cache/restore@v5
+      - name: Restore Gradle cache
+        uses: ./.github/actions/gradle-cache-restore
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-paper-v2-${{ steps.cache-hash.outputs.hash }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-paper-v2-${{ steps.cache-hash.outputs.hash }}-
-            ${{ runner.os }}-gradle-paper-
-            ${{ runner.os }}-gradle-
+          cache-key: ${{ needs.Get-Versions.outputs.gradle-cache-key }}
+          gradle-hash: ${{ needs.Get-Versions.outputs.gradle-hash }}
       - name: Clean stale Gradle and Loom lock files
         run: find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Make Gradle wrapper executable
@@ -541,15 +534,14 @@ jobs:
         run: ./gradlew --stop
   Check-Api:
     runs-on: ubuntu-24.04
+    needs: [Get-Versions, Warm-Deps]
+    if: needs.Get-Versions.result == 'success' && needs.Warm-Deps.result != 'failure' && !cancelled()
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
           submodules: true
-      - name: Compute Gradle cache hash
-        id: cache-hash
-        run: echo "hash=${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/workflows/cache-refresh.yml', '!**/.gradle/**', '!**/build/**') }}" >> "$GITHUB_OUTPUT"
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v5
       - name: Setup JDK
@@ -557,18 +549,11 @@ jobs:
         with:
           java-version: '25'
           distribution: 'temurin'
-      - name: Cache Gradle packages
-        uses: actions/cache/restore@v5
+      - name: Restore Gradle cache
+        uses: ./.github/actions/gradle-cache-restore
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-unified-v2-${{ steps.cache-hash.outputs.hash }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-unified-v2-${{ steps.cache-hash.outputs.hash }}-
-            ${{ runner.os }}-gradle-unified-
-            ${{ runner.os }}-gradle-api-
-            ${{ runner.os }}-gradle-
+          cache-key: ${{ needs.Get-Versions.outputs.gradle-cache-key }}
+          gradle-hash: ${{ needs.Get-Versions.outputs.gradle-hash }}
       - name: Clean stale Gradle and Loom lock files
         run: find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
       - name: Make Gradle wrapper executable

@@ -1,0 +1,68 @@
+name: Warm Gradle cache
+description: >-
+  The only writer of the unified Gradle cache entry. Resolves every dependency
+  configuration and downloads every Minecraft version's assets, then publishes
+  the result for the current run: on the default branch as a cache entry that
+  later runs restore directly, elsewhere as an artifact for this run's jobs.
+  Runs only when the Probe Gradle cache action found no complete entry.
+inputs:
+  gradle-hash:
+    description: Hash of the Gradle build inputs, from the Probe Gradle cache action.
+    required: true
+runs:
+  using: composite
+  steps:
+    # The exact key is the one this action saves further down, so this always
+    # falls through to the newest complete entry of an earlier hash as the base.
+    - name: Restore the newest unified entry as the base
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ runner.os }}-gradle-unified-v3-${{ inputs.gradle-hash }}-warm-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          ${{ runner.os }}-gradle-unified-v3-
+    - name: Clean stale Gradle and Loom lock files
+      shell: bash
+      run: find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
+    - name: Make Gradle wrapper executable
+      shell: bash
+      run: chmod +x ./gradlew
+    - name: Resolve every dependency and download every version's assets
+      shell: bash
+      run: |
+        versions=$(find versions -maxdepth 1 -type d -name "[0-9]*.[0-9]*" | xargs -I {} basename {} | sort -V)
+        ./gradlew -I .github/warm-artifacts.gradle :api:resolveWarmupArtifacts :common:resolveWarmupArtifacts :paper:resolveWarmupArtifacts
+        for version in $versions; do
+          ./gradlew -I .github/warm-artifacts.gradle ":$version:resolveWarmupArtifacts" ":$version:downloadAssets"
+        done
+    - name: Stop Gradle daemon
+      shell: bash
+      run: |
+        ./gradlew --stop
+        find ~/.gradle/caches -name '*.lock' -delete 2>/dev/null || true
+    # An entry saved from a pull request can only be read by that pull request's
+    # re-runs yet still evicts shared entries from the repository-wide quota, so
+    # only the default branch writes it; other refs get an artifact instead.
+    - name: Save unified Gradle cache
+      if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      uses: actions/cache/save@v5
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ runner.os }}-gradle-unified-v3-${{ inputs.gradle-hash }}-warm-${{ github.run_id }}-${{ github.run_attempt }}
+    - name: Pack Gradle home
+      if: github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+      shell: bash
+      run: |
+        tar -I 'zstd -T0' -cf "$RUNNER_TEMP/gradle-home.tar.zst" -C "$HOME" .gradle/caches .gradle/wrapper
+    - name: Upload Gradle home for this run
+      if: github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+      uses: actions/upload-artifact@v5
+      with:
+        name: gradle-home-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/gradle-home.tar.zst
+        retention-days: 1
+        if-no-files-found: error

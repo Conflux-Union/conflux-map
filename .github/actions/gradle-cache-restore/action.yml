@@ -1,0 +1,37 @@
+name: Restore Gradle cache
+description: >-
+  Restores the Gradle home for a job that runs Gradle. With cache-key set it
+  restores that complete entry. With cache-key empty the Warm Gradle cache
+  action ran for this run instead, so it restores what that action published:
+  the cache entry it saved on the default branch, or the artifact it uploaded
+  elsewhere. Never saves.
+inputs:
+  cache-key:
+    description: Key of the complete entry for the current hash, from the Probe Gradle cache action. Empty when the cache was warmed in this run.
+    required: true
+  gradle-hash:
+    description: Hash of the Gradle build inputs, from the Probe Gradle cache action.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Restore Gradle cache
+      if: inputs.cache-key != '' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ inputs.cache-key != '' && inputs.cache-key || format('{0}-gradle-unified-v3-{1}-warm-{2}-{3}', runner.os, inputs.gradle-hash, github.run_id, github.run_attempt) }}
+    - name: Download warmed Gradle home
+      if: inputs.cache-key == '' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+      uses: actions/download-artifact@v5
+      with:
+        name: gradle-home-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}
+    - name: Unpack warmed Gradle home
+      if: inputs.cache-key == '' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+      shell: bash
+      run: |
+        tar --zstd -xf "$RUNNER_TEMP/gradle-home.tar.zst" -C "$HOME"
+        rm -f "$RUNNER_TEMP/gradle-home.tar.zst"
