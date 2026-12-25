@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
@@ -14,6 +15,7 @@ import cn.net.rms.confluxmap.core.oblique.FreeOrbitCamera;
 import cn.net.rms.confluxmap.core.oblique.FreeOrbitProjection;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.oblique.ObliqueMeshFeed;
+import cn.net.rms.confluxmap.core.oblique.ObliqueShadowMath;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.util.ArrayList;
 import java.util.List;
@@ -299,6 +301,31 @@ final class ObliqueBackendsTest {
         assertEquals(request.viewportHeight(), fallback.viewportHeight());
         assertEquals(request.backgroundColorArgb(), fallback.backgroundColorArgb());
         assertFalse(fallback.full3d());
+    }
+
+    @Test
+    void gpuLodCurveAndShadowFrustumCullingBehaveConsistently() {
+        // Default opening zoom and close-in views stay at LOD 0 up to 1.35 bpp at BALANCED quality.
+        assertEquals(0, ObliqueRenderBackend.selectGpuObliqueLod(0.5, ConfluxConfig.MapQuality.BALANCED));
+        assertEquals(0, ObliqueRenderBackend.selectGpuObliqueLod(1.35, ConfluxConfig.MapQuality.BALANCED));
+        assertEquals(1, ObliqueRenderBackend.selectGpuObliqueLod(2.0, ConfluxConfig.MapQuality.BALANCED));
+        assertEquals(2, ObliqueRenderBackend.selectGpuObliqueLod(4.0, ConfluxConfig.MapQuality.BALANCED));
+        assertEquals(3, ObliqueRenderBackend.selectGpuObliqueLod(8.0, ConfluxConfig.MapQuality.BALANCED));
+        assertEquals(4, ObliqueRenderBackend.selectGpuObliqueLod(16.0, ConfluxConfig.MapQuality.BALANCED));
+        assertEquals(0, ObliqueRenderBackend.selectGpuObliqueLod(1.8, ConfluxConfig.MapQuality.QUALITY),
+            "QUALITY preset retains full ChunkShell detail further out");
+        assertEquals(0, ObliqueRenderBackend.selectGpuObliqueLod(2.0, ConfluxConfig.MapQuality.ULTRA_QUALITY),
+            "ULTRA_QUALITY preset retains LOD 0 at default 2.0 bpp opening scale");
+
+        final float[] shadowMatrix = ObliqueShadowMath.computeStableSceneShadowMatrix(
+            FREE_ORBIT.camera(), -64.0, 320.0, 0.55f, 0.75f, 0.35f, 2048, null
+        );
+        assertTrue(ObliqueRenderBackend.intersectsClipFrustum(
+            shadowMatrix, 16.0, 40.0, -16.0, 32.0, 96.0, 0.0
+        ), "Chunk at camera center must intersect shadow frustum");
+        assertFalse(ObliqueRenderBackend.intersectsClipFrustum(
+            shadowMatrix, 8000.0, 40.0, 8000.0, 8016.0, 96.0, 8016.0
+        ), "Far off-frustum chunk must be culled from the shadow pass");
     }
 
     private static ObliqueRenderRequest request(final boolean full3d) {

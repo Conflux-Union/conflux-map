@@ -940,6 +940,29 @@ public final class ChunkShellMesher {
             final byte fluidFlags,
             final int blockLight
         ) {
+            emitShellFluidVolume(
+                shell, colStart, colEnd, nodeIndex, wx, wz,
+                y0, y1, topArgb, sideArgb, fluidFlags, blockLight,
+                false, false
+            );
+        }
+
+        void emitShellFluidVolume(
+            final ChunkShell shell,
+            final int colStart,
+            final int colEnd,
+            final int nodeIndex,
+            final int wx,
+            final int wz,
+            final float y0,
+            final float y1,
+            final int topArgb,
+            final int sideArgb,
+            final byte fluidFlags,
+            final int blockLight,
+            final boolean forceCullTop,
+            final boolean forceCullBottom
+        ) {
             if (y1 <= y0 + EPS) {
                 return;
             }
@@ -952,8 +975,8 @@ public final class ChunkShellMesher {
             final int nodeTop = shell.nodeYTop(nodeIndex);
             final boolean reachesFullTop = y1 >= nodeTop + 1.0f - EPS;
 
-            boolean cullTop = false;
-            if (reachesFullTop && nodeIndex > colStart) {
+            boolean cullTop = forceCullTop;
+            if (!cullTop && reachesFullTop && nodeIndex > colStart) {
                 final int above = nodeIndex - 1;
                 if (shell.nodeYBottom(above) <= nodeTop + 1
                     && (isOpaqueFullCubeNode(shell, above)
@@ -961,8 +984,8 @@ public final class ChunkShellMesher {
                     cullTop = true;
                 }
             }
-            boolean cullBottom = false;
-            if (Math.abs(y0 - nodeBot) < EPS && nodeIndex + 1 < colEnd) {
+            boolean cullBottom = forceCullBottom;
+            if (!cullBottom && Math.abs(y0 - nodeBot) < EPS && nodeIndex + 1 < colEnd) {
                 final int below = nodeIndex + 1;
                 if (shell.nodeYTop(below) + 1 == nodeBot
                     && (isOpaqueFullCubeNode(shell, below)
@@ -1016,21 +1039,35 @@ public final class ChunkShellMesher {
         ) {
             float fy0 = waterBox.y0();
             float fy1 = waterBox.y1();
+            boolean cullHostTop = false;
+            boolean cullHostBottom = false;
             if (hostShape == ShellShape.SLAB_BOTTOM || hostShape == ShellShape.SNOW_LAYER) {
                 final float h = ((hostMeta & 0xF) + 1) * INV16;
-                fy0 = Math.max(fy0, yTopFloat(wx, fy0, shell.nodeYTop(nodeIndex)) + h);
+                final float slabTop = yTopFloat(wx, fy0, shell.nodeYTop(nodeIndex)) + h;
+                if (slabTop >= fy0 - EPS) {
+                    fy0 = Math.max(fy0, slabTop);
+                    cullHostBottom = true;
+                }
             } else if (hostShape == ShellShape.SLAB_TOP) {
                 final float t = ((hostMeta & 0xF) + 1) * INV16;
                 final float slabBottom = shell.nodeYTop(nodeIndex) + 1.0f - t;
-                if (slabBottom < fy1) {
-                    fy1 = slabBottom;
+                if (slabBottom <= fy1 + EPS) {
+                    fy1 = Math.min(fy1, slabBottom);
+                    cullHostTop = true;
                 }
             } else if (hostShape == ShellShape.STAIRS) {
                 final boolean topHalf = (hostMeta & 0x4) != 0;
+                final float mid = shell.nodeYTop(nodeIndex) + 0.5f;
                 if (!topHalf) {
-                    fy0 = Math.max(fy0, shell.nodeYTop(nodeIndex) + 0.5f);
+                    if (mid >= fy0 - EPS) {
+                        fy0 = Math.max(fy0, mid);
+                        cullHostBottom = true;
+                    }
                 } else {
-                    fy1 = Math.min(fy1, shell.nodeYTop(nodeIndex) + 0.5f);
+                    if (mid <= fy1 + EPS) {
+                        fy1 = Math.min(fy1, mid);
+                        cullHostTop = true;
+                    }
                 }
             }
             if (fy1 <= fy0 + EPS) {
@@ -1038,7 +1075,8 @@ public final class ChunkShellMesher {
             }
             emitShellFluidVolume(
                 shell, colStart, colEnd, nodeIndex, wx, wz,
-                fy0, fy1, waterBox.topArgb(), waterBox.sideArgb(), waterBox.flags(), blockLight
+                fy0, fy1, waterBox.topArgb(), waterBox.sideArgb(), waterBox.flags(), blockLight,
+                cullHostTop, cullHostBottom
             );
         }
 

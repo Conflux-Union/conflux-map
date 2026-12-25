@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cn.net.rms.confluxmap.core.color.MapColorStyle;
+import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
@@ -17,10 +19,13 @@ import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshCache;
 import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshData;
 import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshKey;
 import cn.net.rms.confluxmap.core.oblique.mesh.ChunkShellMesher;
+import cn.net.rms.confluxmap.core.store.ColumnStore;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Executor;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -538,6 +543,161 @@ class ObliqueM2MeshFeedTest {
                 "coarse region hooks are deduplicated per frame");
             assertTrue(view.coarseCalls.contains(regionCoord(-1, -1)));
             assertTrue(view.coarseCalls.contains(regionCoord(0, 0)));
+        }
+    }
+
+    @Test
+    void cacheHitPinningPreventsMidFrameLruEvictionFlicker() {
+        final CompositeColumnView view = new CompositeColumnView();
+        view.putChunkShell(-2, -3, patchShell(64));
+        view.putChunkShell(-3, -3, patchShell(66));
+        view.putChunkShell(-1, -2, patchShell(68));
+        view.putChunkShell(0, 0, patchShell(70));
+
+        final ChunkMeshData sample = ChunkShellMesher.meshChunk(view, -2, -3, 0);
+        final long entryBytes = sample.estimatedHeapBytes();
+        // Tight cache budget fits only 2 meshes, while 4 chunks are visible simultaneously.
+        final ChunkMeshCache tightCache = new ChunkMeshCache(entryBytes * 2);
+        final ChunkMeshKey outerA = key(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, 0, 0, EPOCH);
+        final ChunkMeshKey outerB = key(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, -1, -2, EPOCH);
+        tightCache.put(outerA, ChunkShellMesher.meshChunk(view, 0, 0, 0));
+        tightCache.put(outerB, ChunkShellMesher.meshChunk(view, -1, -2, 0));
+        assertEquals(2, tightCache.residentCount());
+
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, tightCache, 8);
+        final List<ObliqueMeshFeed.MeshEntry> frame = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, visibleProjection(), 0, EPOCH
+        );
+        assertEquals(4, frame.size(),
+            "Phase 1 must pin outer cache hits before Phase 2 builds inner misses so all 4 stay visible");
+        assertNotNull(tightCache.get(outerA), "Pinned visible outer chunk (0,0) must not be evicted mid-frame");
+        assertNotNull(tightCache.get(outerB), "Pinned visible outer chunk (-1,-2) must not be evicted mid-frame");
+
+        // Once the camera narrows away from outer chunks, building/updating trims unpinned entries back to budget.
+        view.putChunkShell(10, 10, patchShell(72));
+        final FreeOrbitProjection farNarrow = new FreeOrbitProjection(
+            FreeOrbitCamera.of(164.0, 64.0, 164.0, 0.0, 45.0, 16.0, 16.0, 1.0)
+        );
+        final List<ObliqueMeshFeed.MeshEntry> panned = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, farNarrow, 0, EPOCH
+        );
+        assertEquals(1, panned.size());
+        assertTrue(tightCache.residentBytes() <= tightCache.maxBytes(),
+            "Unpinned off-screen chunks must be evicted down to cache budget on subsequent frames");
+    }
+
+    @Test
+    void asyncWorkerStreamsMeshesOffCallerThreadAndHotSwapsStaleInvalidations() {
+        final CompositeColumnView view = new CompositeColumnView();
+        view.putChunkShell(-2, -3, patchShell(64));
+        view.putChunkShell(-3, -3, patchShell(70));
+        final ManualQueueExecutor queue = new ManualQueueExecutor();
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(
+            view, new ChunkMeshCache(), 0, queue, 2
+        );
+        final FreeOrbitProjection projection = visibleProjection();
+        final ChunkMeshKey targetKey = key(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, -2, -3, EPOCH);
+
+        // Frame 1: zero synchronous builds on the caller/render thread; worker tasks queued.
+        final List<ObliqueMeshFeed.MeshEntry> frame1 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertTrue(frame1.isEmpty(), "Async mode with 0 sync budget must not block caller thread");
+        assertEquals(0, feed.buildsThisFrame());
+        assertEquals(0L, feed.totalBuilds());
+        assertTrue(queue.pendingCount() > 0, "Visible misses must be scheduled onto async executor");
+
+        // Complete background workers -> Frame 2 streams built meshes cleanly.
+        queue.runAll();
+        final List<ObliqueMeshFeed.MeshEntry> frame2 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(2, frame2.size());
+        assertEquals(0, feed.buildsThisFrame());
+        assertEquals(2L, feed.totalBuilds());
+        final long revBefore = revisionOf(frame2, targetKey);
+        assertEquals(65, meshOf(frame2, targetKey).maxY());
+
+        // Live chunk update: mark (-2, -3) dirty via invalidateChunks after raising terrain to y=80.
+        view.putChunkShell(-2, -3, patchShell(80));
+        feed.invalidateChunks(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE,
+            List.of(ChunkDelta.fullColumn(-2, -3)), false
+        );
+
+        // Frame 3 (before worker finishes): stale-while-revalidating keeps old mesh visible (zero blank flicker!).
+        final List<ObliqueMeshFeed.MeshEntry> frame3 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(2, frame3.size(), "Stale chunk must remain visible while async rebuild is in flight");
+        assertEquals(revBefore, revisionOf(frame3, targetKey));
+        assertEquals(65, meshOf(frame3, targetKey).maxY());
+        assertTrue(queue.pendingCount() > 0);
+
+        // Complete background rebuild -> Frame 4 hot-swaps to y=80 mesh with advanced revision.
+        queue.runAll();
+        final List<ObliqueMeshFeed.MeshEntry> frame4 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH
+        );
+        assertEquals(2, frame4.size());
+        final long revAfter = revisionOf(frame4, targetKey);
+        assertTrue(revAfter > revBefore, "Hot-swapped async rebuild must advance revision");
+        assertEquals(81, meshOf(frame4, targetKey).maxY());
+    }
+
+    @Test
+    void worldCompositeColumnViewFreshReaderSeesNewlyPopulatedStoreRegions() {
+        final ColumnStore store = new ColumnStore();
+        final WorldCompositeColumnView view = new WorldCompositeColumnView(
+            store, MapLayer.Type.SURFACE, null, MapColorStyle.CONFLUX,
+            null, false, -64, 320
+        );
+        // Prime the initial view's 1-slot region locality cache while region (0, 0) is still absent.
+        assertNull(view.getShell(0, 0));
+
+        // Populate region (0, 0) in ColumnStore (simulating disk load or live chunk shell capture).
+        store.ensureRegionForDiskShells(0, 0).putChunkShell(0, 0, patchShell(68), null);
+
+        // freshReader() must observe the newly populated region immediately without stale null caching.
+        assertNotNull(view.freshReader().getShell(0, 0));
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, new ChunkMeshCache(), 8);
+        final List<ObliqueMeshFeed.MeshEntry> entries = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, visibleProjection(), 0, EPOCH
+        );
+        assertEquals(1, entries.size());
+        assertEquals(0, entries.get(0).key().chunkX());
+        assertEquals(0, entries.get(0).key().chunkZ());
+        assertEquals(69, entries.get(0).data().maxY());
+    }
+
+    private static ChunkMeshData meshOf(
+        final List<ObliqueMeshFeed.MeshEntry> entries,
+        final ChunkMeshKey key
+    ) {
+        for (final ObliqueMeshFeed.MeshEntry entry : entries) {
+            if (entry.key().equals(key)) {
+                return entry.data();
+            }
+        }
+        throw new AssertionError("missing entry for key " + key);
+    }
+
+    private static final class ManualQueueExecutor implements Executor {
+        private final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
+
+        @Override
+        public void execute(final Runnable command) {
+            tasks.addLast(command);
+        }
+
+        int pendingCount() {
+            return tasks.size();
+        }
+
+        void runAll() {
+            while (!tasks.isEmpty()) {
+                tasks.pollFirst().run();
+            }
         }
     }
 

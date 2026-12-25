@@ -182,6 +182,16 @@ class ObliqueShaderSourcesTest {
                 vertex.contains(hexMask(MeshVertexFormat.ATTR_EMISSIVE)),
                 "emissive bit mismatch"
             );
+            assertTrue(
+                vertex.contains(hexMask(MeshVertexFormat.QUAD_U_BIT)),
+                "cutout quadU bit mismatch"
+            );
+            assertTrue(
+                vertex.contains(hexMask(MeshVertexFormat.QUAD_V_BIT)),
+                "cutout quadV bit mismatch"
+            );
+            assertTrue(vertex.contains("vQuadUv"), "vertex shader must output vQuadUv");
+            assertEquals(~0x1FFFF, MeshVertexFormat.RESERVED_MASK);
             assertTrue(vertex.contains("float(ao) / 3.0"), "AO must map 4 levels");
             assertTrue(
                 vertex.contains("float(blockLight) / " + formatFloat(MeshVertexFormat.BLOCK_LIGHT_MASK)),
@@ -211,6 +221,8 @@ class ObliqueShaderSourcesTest {
             ObliqueShaderSources.GL_FRAGMENT, nativeFragment
         )) {
             assertTrue(fragment.contains("vColor.a < 0.1"), "cutout alpha discard");
+            assertTrue(fragment.contains("plantCutoutOpaque(vQuadUv)"), "botanical cutout silhouette discard");
+            assertTrue(fragment.contains("smoothstep(0.0, 0.08, edgeDist)"), "shadow frustum edge fade");
             assertTrue(fragment.contains("discard;"));
             assertTrue(fragment.contains("uClipParams.z > 0.5 && uSunDirStrength.w > 0.001"));
             assertTrue(fragment.contains("uClipParams.y"), "shadow map texel size");

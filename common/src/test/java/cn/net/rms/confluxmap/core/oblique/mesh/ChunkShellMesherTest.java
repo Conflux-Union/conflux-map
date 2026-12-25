@@ -493,6 +493,207 @@ class ChunkShellMesherTest {
         }
     }
 
+    @Test
+    void fluidOceanAndWaterloggedSlabsCullInternalAndCoplanarFaces() {
+        final ChunkShell.Builder oceanBuilder = newBuilder();
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                oceanBuilder.addSegment(lx, lz, 62, 2, ShellShape.FLUID_SURFACE,
+                    ShellShape.fluidSurfaceMeta(14, false, 3),
+                    (byte) (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT),
+                    WATER_TOP, WATER_SIDE, 15, 0, 16);
+                oceanBuilder.addSegment(lx, lz, 60, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                    GROUND_TOP, GROUND_SIDE, 12, 0, 0);
+            }
+        }
+        final ChunkShell oceanShell = oceanBuilder.build();
+        final CompositeColumnView oceanView = new CompositeColumnView();
+        oceanView.putChunkShell(0, 0, oceanShell);
+        oceanView.putChunkShell(1, 0, oceanShell);
+
+        final ChunkMeshData oceanMesh = ChunkShellMesher.meshChunk(oceanView, 0, 0, 0);
+        assertValidMesh(oceanMesh);
+        assertTrue(oceanMesh.opaqueIndexCount() > 0);
+        assertTrue(oceanMesh.translucentIndexCount() > 0);
+
+        int waterTop = 0;
+        int waterBottom = 0;
+        int waterPosXOnSharedBorder = 0;
+        int waterOtherOuterBorder = 0;
+        for (final QuadInfo q : decodeQuads(oceanMesh)) {
+            if (!q.translucentRange) {
+                continue;
+            }
+            if (q.faceDir == MeshVertexFormat.FACE_POS_Y) {
+                waterTop++;
+            } else if (q.faceDir == MeshVertexFormat.FACE_NEG_Y) {
+                waterBottom++;
+            } else if (q.faceDir == MeshVertexFormat.FACE_POS_X) {
+                waterPosXOnSharedBorder++;
+            } else {
+                waterOtherOuterBorder++;
+            }
+        }
+        assertEquals(256, waterTop, "Every ocean column keeps its translucent water surface");
+        assertEquals(0, waterBottom,
+            "Seafloor-coplanar water -Y faces must be culled to prevent Z-fighting");
+        assertEquals(0, waterPosXOnSharedBorder,
+            "Internal and cross-chunk +X water curtains must be culled against neighbor ocean");
+        assertEquals(3 * 16, waterOtherOuterBorder,
+            "Only the three unbordered chunk edges (-X, +Z, -Z) emit water perimeter walls");
+
+        // Waterlogged bottom slabs (8/16 tall): water volume must sit strictly above slab top (y >= 0.5).
+        final ChunkShell.Builder wlBuilder = newBuilder();
+        for (int lz = 0; lz < 4; lz++) {
+            for (int lx = 0; lx < 4; lx++) {
+                wlBuilder.addSegment(lx, lz, 0, 1, ShellShape.SLAB_BOTTOM,
+                    ShellShape.slabBottomMeta(8), ChunkShell.FLAG_WATERLOGGED,
+                    BRIDGE_TOP, BRIDGE_SIDE, 15, 0, 16);
+            }
+        }
+        final ChunkMeshData wlMesh = ChunkShellMesher.meshChunk(singleChunkView(wlBuilder.build()), 0, 0, 0);
+        assertValidMesh(wlMesh);
+        assertTrue(wlMesh.opaqueIndexCount() > 0);
+        assertTrue(wlMesh.translucentIndexCount() > 0);
+        for (final QuadInfo q : decodeQuads(wlMesh)) {
+            if (q.translucentRange) {
+                assertTrue(q.minY() >= 0.5f - 1e-4f,
+                    "Waterlogged slab fluid faces must not overlap opaque slab half below y=0.5, minY=" + q.minY());
+                assertTrue(q.faceDir != MeshVertexFormat.FACE_NEG_Y,
+                    "Waterlogged bottom slab must cull its fluid -Y face coplanar with the host slab top");
+            }
+        }
+    }
+
+    @Test
+    void crossPlantEncodesQuadCornerUvsAndSlabsCullSharedInteriorSides() {
+        final ChunkShell.Builder slabTerrace = newBuilder();
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                slabTerrace.addSegment(lx, lz, 10, 1, ShellShape.SLAB_BOTTOM,
+                    ShellShape.slabBottomMeta(8), (byte) 0,
+                    BRIDGE_TOP, BRIDGE_SIDE, 15, 0, 16);
+            }
+        }
+        final ChunkMeshData slabMesh = ChunkShellMesher.meshChunk(singleChunkView(slabTerrace.build()), 0, 0, 0);
+        assertValidMesh(slabMesh);
+        int slabSides = 0;
+        for (final QuadInfo q : decodeQuads(slabMesh)) {
+            if (q.faceDir != MeshVertexFormat.FACE_POS_Y && q.faceDir != MeshVertexFormat.FACE_NEG_Y) {
+                slabSides++;
+            }
+        }
+        assertEquals(4 * 16, slabSides,
+            "Adjacent matching horizontal slabs must cull all shared interior vertical edges");
+
+        final ChunkShell.Builder plantBuilder = newBuilder();
+        plantBuilder.addSegment(5, 5, 64, 1, ShellShape.CROSS_PLANT,
+            ShellShape.crossPlantMeta(12, false), (byte) 0,
+            0xFF3C8A2E, 0xFF2E6B22, 15, 0, 16);
+        final ChunkMeshData plantMesh = ChunkShellMesher.meshChunk(singleChunkView(plantBuilder.build()), 0, 0, 0);
+        assertValidMesh(plantMesh);
+        assertEquals(4 * 6, plantMesh.opaqueIndexCount(), "2 double-sided cutout quads = 4 triangles pairs");
+        for (int i = 0; i < plantMesh.indexCount(); i += 6) {
+            final int[] vs = {
+                plantMesh.index(i),
+                plantMesh.index(i + 1),
+                plantMesh.index(i + 2),
+                plantMesh.index(i + 5)
+            };
+            int cornerMask = 0;
+            for (final int v : vs) {
+                final int attrs = plantMesh.vertexAttributes(v);
+                assertTrue(MeshVertexFormat.isCutout(attrs));
+                final int u = MeshVertexFormat.quadU(attrs);
+                final int qv = MeshVertexFormat.quadV(attrs);
+                cornerMask |= 1 << ((qv << 1) | u);
+            }
+            assertEquals(0b1111, cornerMask,
+                "Every cutout quad must encode all 4 local (quadU, quadV) corners for shader silhouette discard");
+        }
+    }
+
+    @Test
+    void k1CliffNextToPredictedTreeAndCoarseWaterSeafloorStayWatertight() {
+        // 1. K=1 cliff at surfaceY=70 next to a predicted tree column (floorY=64, surfaceY=72):
+        //    cliff side wall from y=65..71 must NOT be culled by the floating tree canopy!
+        final CompositeColumnView.K1Column[] treeCliffCols = new CompositeColumnView.K1Column[256];
+        for (int i = 0; i < 256; i++) {
+            treeCliffCols[i] = CompositeColumnView.K1Column.VOID;
+        }
+        treeCliffCols[0] = new CompositeColumnView.K1Column(
+            true, false, (short) 70, WALL_TOP, WALL_SIDE, false, 0, 70, WALL_TOP, 0
+        );
+        treeCliffCols[1] = new CompositeColumnView.K1Column(
+            true, false, (short) 72, GROUND_TOP, GROUND_SIDE, false, 0, 64, GROUND_SIDE, 0
+        );
+        final CompositeColumnView treeCliffView = new CompositeColumnView();
+        treeCliffView.putK1Chunk(0, 0, treeCliffCols);
+        final ChunkMeshData treeCliffMesh = ChunkShellMesher.meshChunk(treeCliffView, 0, 0, 0);
+        assertValidMesh(treeCliffMesh);
+        boolean sawExposedCliffWallUnderCanopy = false;
+        for (final QuadInfo q : decodeQuads(treeCliffMesh)) {
+            if (q.faceDir == MeshVertexFormat.FACE_POS_X
+                && Math.abs(q.vx[0] - 1.0f) < 1e-4f
+                && Math.abs(q.minY() - 65.0f) < 1e-4f
+                && Math.abs(q.maxY() - 71.0f) < 1e-4f) {
+                sawExposedCliffWallUnderCanopy = true;
+            }
+        }
+        assertTrue(sawExposedCliffWallUnderCanopy,
+            "Hillside cliff beside a predicted tree must emit its [floorY+1..cliffTop+1] side wall");
+
+        // 2. Shell-to-K=1 chunk border culling: subterranean shell walls below neighbor K=1 ground cull cleanly.
+        final ChunkShell.Builder borderShell = newBuilder();
+        for (int lz = 0; lz < 16; lz++) {
+            borderShell.addSegment(15, lz, 64, 32, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                GROUND_TOP, GROUND_SIDE, 15, 0, 16);
+        }
+        final CompositeColumnView.K1Column[] neighborK1 = new CompositeColumnView.K1Column[256];
+        for (int i = 0; i < 256; i++) {
+            neighborK1[i] = new CompositeColumnView.K1Column(
+                true, false, (short) 64, GROUND_TOP, GROUND_SIDE, false, 0, 64, GROUND_TOP, 0
+            );
+        }
+        final CompositeColumnView mixedBorderView = new CompositeColumnView();
+        mixedBorderView.putChunkShell(0, 0, borderShell.build());
+        mixedBorderView.putK1Chunk(1, 0, neighborK1);
+        final ChunkMeshData mixedBorderMesh = ChunkShellMesher.meshChunk(mixedBorderView, 0, 0, 0);
+        assertValidMesh(mixedBorderMesh);
+        for (final QuadInfo q : decodeQuads(mixedBorderMesh)) {
+            assertFalse(q.faceDir == MeshVertexFormat.FACE_POS_X && Math.abs(q.vx[0] - 16.0f) < 1e-4f,
+                "Shell +X boundary wall completely covered by adjacent K=1 ground must be culled");
+        }
+
+        // 3. Coarse LOD 1..4 water chunks must emit both opaque seafloor and translucent water surface.
+        final CompositeColumnView.K1Column[] oceanK1 = new CompositeColumnView.K1Column[256];
+        for (int i = 0; i < 256; i++) {
+            oceanK1[i] = new CompositeColumnView.K1Column(
+                true, false, (short) 62, WATER_TOP, WATER_SIDE, true, 8, 54, BRIDGE_TOP, 0
+            );
+        }
+        final CompositeColumnView coarseOceanView = new CompositeColumnView();
+        for (int cz = -1; cz <= 1; cz++) {
+            for (int cx = -1; cx <= 1; cx++) {
+                coarseOceanView.putK1Chunk(cx, cz, oceanK1);
+            }
+        }
+        for (int lod = 1; lod <= 4; lod++) {
+            final ChunkMeshData coarseOcean = ChunkShellMesher.meshChunk(coarseOceanView, 0, 0, lod);
+            assertValidMesh(coarseOcean);
+            assertTrue(coarseOcean.opaqueIndexCount() > 0,
+                "Coarse LOD " + lod + " ocean must emit opaque seafloor geometry");
+            assertTrue(coarseOcean.translucentIndexCount() > 0,
+                "Coarse LOD " + lod + " ocean must emit translucent water surface geometry");
+            for (final QuadInfo q : decodeQuads(coarseOcean)) {
+                if (q.translucentRange) {
+                    assertEquals(MeshVertexFormat.FACE_POS_Y, q.faceDir,
+                        "Interior coarse ocean chunk surrounded by ocean must cull all vertical water walls at LOD " + lod);
+                }
+            }
+        }
+    }
+
     private static void assertEmpty(final ChunkMeshData mesh, final int originX, final int originZ) {
         assertTrue(mesh.isEmpty());
         assertEquals(0, mesh.vertexCount());

@@ -217,4 +217,73 @@ class ObliqueShadowMathTest {
         assertThrows(IllegalArgumentException.class,
             () -> new FreeOrbitProjection.WorldBounds(0, Double.NaN, 0, 1, 0, 1));
     }
+
+    @Test
+    void stableSceneShadowMatrixIsYawInvariantAndScalesWorldUnitBias() {
+        final float sx = 0.58f;
+        final float sy = 0.72f;
+        final float sz = 0.38f;
+        final int shadowSize = 2048;
+        final float[] baseSpan = new float[1];
+        final FreeOrbitCamera baseCam = FreeOrbitCamera.of(
+            120.0, 72.0, -80.0, 0.0, 35.0, 1280.0, 720.0, 1.0
+        );
+        final float[] baseMatrix = ObliqueShadowMath.computeStableSceneShadowMatrix(
+            baseCam, -64.0, 320.0, sx, sy, sz, shadowSize, baseSpan
+        );
+        assertTrue(baseSpan[0] > 400.0f && baseSpan[0] < 3000.0f,
+            "Bounded shadow depth span in blocks: " + baseSpan[0]);
+        final double baseScaleX = Math.hypot(
+            Math.hypot(baseMatrix[0], baseMatrix[4]), baseMatrix[8]
+        );
+        final double baseScaleZ = Math.hypot(
+            Math.hypot(baseMatrix[2], baseMatrix[6]), baseMatrix[10]
+        );
+
+        // Rotating 360 degrees in yaw must keep the light-space frustum scale & depth span invariant.
+        final double[] yaws = { 0.0, 17.3, 45.0, 90.0, 143.7, 180.0, 251.2, 270.0, 359.9 };
+        for (final double yaw : yaws) {
+            final float[] span = new float[1];
+            final FreeOrbitCamera rotated = baseCam.withYawDeg(yaw);
+            final float[] m = ObliqueShadowMath.computeStableSceneShadowMatrix(
+                rotated, -64.0, 320.0, sx, sy, sz, shadowSize, span
+            );
+            assertEquals(baseSpan[0], span[0], 1e-4f, "depth span invariant at yaw=" + yaw);
+            for (int i = 0; i < 12; i++) {
+                assertEquals(baseMatrix[i], m[i], 1e-6f,
+                    "upper 3x3 light basis/scale entry " + i + " must be bit-stable across yaw=" + yaw);
+            }
+            final double scaleX = Math.hypot(Math.hypot(m[0], m[4]), m[8]);
+            final double scaleZ = Math.hypot(Math.hypot(m[2], m[6]), m[10]);
+            assertEquals(baseScaleX, scaleX, 1e-6);
+            assertEquals(baseScaleZ, scaleZ, 1e-6);
+
+            // Screen-center ground focus projects near the center of the shadow map clip cube.
+            final FreeOrbitProjection proj = new FreeOrbitProjection(rotated);
+            final FreeOrbitProjection.WorldXZ focus = proj.screenToWorldAtY(640.0, 360.0, 72.0);
+            final double[] focusClip = clip(m, focus.x(), 72.0, focus.z());
+            assertTrue(Math.abs(focusClip[0]) < 0.25 && Math.abs(focusClip[1]) < 0.25
+                && Math.abs(focusClip[2]) < 0.35,
+                "Visible ground focus must stay centered in shadow frustum at yaw=" + yaw);
+        }
+
+        // Sub-texel pan keeps all 16 entries stable (texel snapping).
+        final FreeOrbitCamera microPanned = baseCam.withCenter(
+            baseCam.centerX() + 0.005, baseCam.centerY(), baseCam.centerZ() - 0.004
+        );
+        final float[] pannedMatrix = ObliqueShadowMath.computeStableSceneShadowMatrix(
+            microPanned, -64.0, 320.0, sx, sy, sz, shadowSize, null
+        );
+        assertArrayEquals(baseMatrix, pannedMatrix, 1e-5f);
+
+        // World-unit-scaled shadow bias prevents multi-block Peter-Panning across depth spans.
+        final float biasNear = ObliqueShadowMath.shadowBiasForDepthSpan(400.0f);
+        final float biasMid = ObliqueShadowMath.shadowBiasForDepthSpan(1200.0f);
+        final float biasFar = ObliqueShadowMath.shadowBiasForDepthSpan(3000.0f);
+        assertTrue(biasNear > biasMid && biasMid > biasFar,
+            "Shadow bias must scale inversely with depth span");
+        assertEquals(0.38f, biasMid * 1200.0f, 0.05f,
+            "World-space bias stays ~0.38 blocks instead of multi-block Peter-Panning");
+        assertEquals(0.001f, ObliqueShadowMath.shadowBiasForDepthSpan(0.0f), 1e-6f);
+    }
 }

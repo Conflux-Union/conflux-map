@@ -15,7 +15,6 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$ import cn.net.rms.confluxmap.core.oblique.TickAccelerationLock;
 //$$ import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshData;
 //$$ import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshKey;
-//$$ import cn.net.rms.confluxmap.core.oblique.mesh.ChunkShellMesher;
 //$$ import cn.net.rms.confluxmap.core.oblique.mesh.MeshVertexFormat;
 //$$ import cn.net.rms.confluxmap.mc.oblique.CpuObliqueBackend;
 //$$ import cn.net.rms.confluxmap.mc.oblique.ObliqueRenderBackend;
@@ -724,7 +723,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         final Minecraft client
 //$$     ) {
 //$$         if (client != null && client.getWindow() != null) {
-//$$             final var window = client.getWindow();
+//$$             final com.mojang.blaze3d.platform.Window window = client.getWindow();
 //$$             if (viewportWidth == window.getGuiScaledWidth()
 //$$                 && viewportHeight == window.getGuiScaledHeight()
 //$$                 && window.getWidth() > 0

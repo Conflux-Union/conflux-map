@@ -274,7 +274,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
 
         // Match physical framebuffer dimensions 1:1 on fullscreen viewports so composite sampling
         // has zero fractional-HiDPI resampling shimmer.
-        final var window = MinecraftClient.getInstance().getWindow();
+        final net.minecraft.client.util.Window window = MinecraftClient.getInstance().getWindow();
         int pxW;
         int pxH;
         if (window != null
