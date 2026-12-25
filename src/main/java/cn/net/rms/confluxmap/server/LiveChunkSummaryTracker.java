@@ -1,10 +1,6 @@
 package cn.net.rms.confluxmap.server;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
-import cn.net.rms.confluxmap.core.net.MapViewReqC2S;
-import cn.net.rms.confluxmap.core.net.MapRegionViewReqC2S;
-import cn.net.rms.confluxmap.core.net.MapRegionSyncSubscribeC2S;
-import cn.net.rms.confluxmap.core.net.MapSyncSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.SummaryCodec;
 import cn.net.rms.confluxmap.core.util.ChunkRegionSlice;
 import java.io.IOException;
@@ -18,8 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.WorldSavePath;
@@ -35,10 +29,10 @@ final class LiveChunkSummaryTracker {
      * this many ticks, the same bound the Paper companion's {@code PendingLiveRemovals} applies.
      */
     private static final long PENDING_UNLOAD_DEADLINE_TICKS = 600L;
-    private static final long LIVE_DEMAND_TTL_NANOS = 2_000_000_000L;
 
     private final ServerConfig config;
     private final ChunkSummarizer summarizer;
+    private final LiveDemandTracker demand;
     private final RegionChangeListener regionChanges;
     private final LiveChunkSummaryCache summaries = new LiveChunkSummaryCache();
     private final Map<LoadedKey, WorldChunk> loadedChunks = new HashMap<>();
@@ -47,9 +41,6 @@ final class LiveChunkSummaryTracker {
     private final LiveDirtyQueue<LoadedKey> dirtyChunks = new LiveDirtyQueue<>();
     private final Set<LiveKey> activeChunks = new HashSet<>();
     private final Map<PendingRegionKey, Map<Integer, PendingChunk>> pendingRegions = new LinkedHashMap<>();
-    private final ConcurrentLinkedQueue<LiveDemand> incomingDemands = new ConcurrentLinkedQueue<>();
-    private final List<LiveDemand> activeDemands = new ArrayList<>();
-    private final Map<UUID, LiveDemand> watchedDemands = new HashMap<>();
     private final Map<ServerWorld, Integer> dimensionIndices = new HashMap<>();
     private long tickCounter;
 
@@ -72,21 +63,6 @@ final class LiveChunkSummaryTracker {
     ) {
     }
 
-    private record LiveDemand(
-        int dimensionIndex,
-        int minChunkX,
-        int minChunkZ,
-        int maxChunkX,
-        int maxChunkZ,
-        long expiresAtNanos
-    ) {
-        boolean contains(final int index, final int chunkX, final int chunkZ, final long nowNanos) {
-            return dimensionIndex == index && nowNanos < expiresAtNanos
-                && chunkX >= minChunkX && chunkX <= maxChunkX
-                && chunkZ >= minChunkZ && chunkZ <= maxChunkZ;
-        }
-    }
-
     @FunctionalInterface
     interface RegionChangeListener {
         void onChanged(String dimension, int regionX, int regionZ);
@@ -97,8 +73,18 @@ final class LiveChunkSummaryTracker {
         final ChunkSummarizer summarizer,
         final RegionChangeListener regionChanges
     ) {
+        this(config, summarizer, new LiveDemandTracker(), regionChanges);
+    }
+
+    LiveChunkSummaryTracker(
+        final ServerConfig config,
+        final ChunkSummarizer summarizer,
+        final LiveDemandTracker demand,
+        final RegionChangeListener regionChanges
+    ) {
         this.config = config;
         this.summarizer = summarizer;
+        this.demand = demand;
         this.regionChanges = regionChanges;
     }
 
@@ -128,76 +114,6 @@ final class LiveChunkSummaryTracker {
         if (summary != null) {
             queuePersistence(world, dimension, chunkX, chunkZ, summary, chunk.needsSaving());
         }
-    }
-
-    void nominate(final MapViewReqC2S request, final long nowNanos) {
-        final long chunksPerTile = 16L << request.lod();
-        final long expiresAt = nowNanos + LIVE_DEMAND_TTL_NANOS;
-        for (final MapViewReqC2S.TileReq tile : request.tiles()) {
-            final long minX = (long) tile.tileX() * chunksPerTile;
-            final long minZ = (long) tile.tileZ() * chunksPerTile;
-            final long maxX = minX + chunksPerTile - 1L;
-            final long maxZ = minZ + chunksPerTile - 1L;
-            if (minX < Integer.MIN_VALUE || maxX > Integer.MAX_VALUE
-                || minZ < Integer.MIN_VALUE || maxZ > Integer.MAX_VALUE) {
-                continue;
-            }
-            incomingDemands.add(new LiveDemand(
-                request.dimIndex(), (int) minX, (int) minZ, (int) maxX, (int) maxZ, expiresAt
-            ));
-        }
-    }
-
-    void nominate(final MapRegionViewReqC2S request, final long nowNanos) {
-        final long expiresAt = nowNanos + LIVE_DEMAND_TTL_NANOS;
-        for (final MapRegionViewReqC2S.RegionReq region : request.regions()) {
-            final cn.net.rms.confluxmap.core.util.ChunkRegionSlice slice = region.slice();
-            incomingDemands.add(new LiveDemand(
-                request.dimIndex(),
-                slice.minChunkX(), slice.minChunkZ(),
-                slice.minChunkX() + slice.width() - 1,
-                slice.minChunkZ() + slice.height() - 1,
-                expiresAt
-            ));
-        }
-    }
-
-    boolean watch(final UUID player, final MapSyncSubscribeC2S request) {
-        if (!request.active()) {
-            watchedDemands.remove(player);
-            return true;
-        }
-        final long chunksPerTile = 16L << request.lod();
-        final long minX = (long) request.minTileX() * chunksPerTile;
-        final long minZ = (long) request.minTileZ() * chunksPerTile;
-        final long maxX = ((long) request.maxTileX() + 1L) * chunksPerTile - 1L;
-        final long maxZ = ((long) request.maxTileZ() + 1L) * chunksPerTile - 1L;
-        if (minX < Integer.MIN_VALUE || maxX > Integer.MAX_VALUE
-            || minZ < Integer.MIN_VALUE || maxZ > Integer.MAX_VALUE) {
-            return false;
-        }
-        watchedDemands.put(player, new LiveDemand(
-            request.dimIndex(), (int) minX, (int) minZ, (int) maxX, (int) maxZ, Long.MAX_VALUE
-        ));
-        return true;
-    }
-
-    boolean watch(final UUID player, final MapRegionSyncSubscribeC2S request) {
-        if (!request.active()) {
-            watchedDemands.remove(player);
-            return true;
-        }
-        watchedDemands.put(player, new LiveDemand(
-            request.dimIndex(),
-            request.minChunkX(), request.minChunkZ(),
-            request.maxChunkX(), request.maxChunkZ(),
-            Long.MAX_VALUE
-        ));
-        return true;
-    }
-
-    void unwatch(final UUID player) {
-        watchedDemands.remove(player);
     }
 
     void tick(final MinecraftServer server, final SummaryDiskCache disk) {
@@ -247,20 +163,14 @@ final class LiveChunkSummaryTracker {
         dirtyChunks.clear();
         activeChunks.clear();
         pendingRegions.clear();
-        incomingDemands.clear();
-        activeDemands.clear();
-        watchedDemands.clear();
         dimensionIndices.clear();
         summaries.clear();
+        demand.clear();
     }
 
     private void refreshLoadedChunks(final long nowNanos) {
-        LiveDemand incoming;
-        while ((incoming = incomingDemands.poll()) != null) {
-            activeDemands.add(incoming);
-        }
-        activeDemands.removeIf(demand -> nowNanos >= demand.expiresAtNanos());
-        if (activeDemands.isEmpty() && watchedDemands.isEmpty()) {
+        demand.tick(nowNanos);
+        if (demand.isEmpty()) {
             return;
         }
         final int available = refreshQueue.size();
@@ -346,17 +256,7 @@ final class LiveChunkSummaryTracker {
         final int chunkZ,
         final long nowNanos
     ) {
-        for (final LiveDemand demand : activeDemands) {
-            if (demand.contains(dimensionIndex, chunkX, chunkZ, nowNanos)) {
-                return true;
-            }
-        }
-        for (final LiveDemand demand : watchedDemands.values()) {
-            if (demand.contains(dimensionIndex, chunkX, chunkZ, nowNanos)) {
-                return true;
-            }
-        }
-        return false;
+        return demand.contains(dimensionIndex, chunkX, chunkZ, nowNanos);
     }
 
     private void capture(final ServerWorld world, final WorldChunk chunk) {
