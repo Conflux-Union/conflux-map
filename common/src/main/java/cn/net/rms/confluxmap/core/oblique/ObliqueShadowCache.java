@@ -376,7 +376,7 @@ public final class ObliqueShadowCache {
                 // Smoothly deduct shadow under artificial blockLight (0..15)
                 final float lightNorm = bl / 15.0f;
                 final float lightDeduct = 1.0f - 0.88f * lightNorm;
-                final float effShadowA = Math.min(0.65f,
+                final float effShadowA = Math.min(0.72f,
                     (pcfShadow * maxShadowA + ao * aoStrength) * lightDeduct);
 
                 final float glow = glowField != null ? glowField[idx] : 0.0f;

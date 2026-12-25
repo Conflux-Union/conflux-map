@@ -1168,4 +1168,228 @@ final class ObliqueTileServiceTest {
             executors.shutdown(5000);
         }
     }
+
+    @Test
+    void coarseK1FloatingPlatformOverOceanDoesNotExtrudeSolidPillar() {
+        final CompositeColumnView view = new CompositeColumnView();
+        final CompositeColumnView.K1Column ocean = new CompositeColumnView.K1Column(
+            true, false, (short) 63, 0xFF2058B8, 0xFF1A4898, true, 12, 51, 0xFF3A4A58, 0
+        );
+        final CompositeColumnView.K1Column platform = new CompositeColumnView.K1Column(
+            true, false, (short) 180, 0xFFF4F4F4, 0xFF909090, false, 0, 180, 0xFF909090, 0
+        );
+        for (int cz = -20; cz <= 16; cz++) {
+            for (int cx = 0; cx <= 2; cx++) {
+                final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        final int wx = (cx << 4) + lx;
+                        final int wz = (cz << 4) + lz;
+                        final boolean onPlatform = wx >= 16 && wx < 28 && wz >= 64 && wz < 76;
+                        cols[(lz << 4) | lx] = onPlatform ? platform : ocean;
+                    }
+                }
+                view.putK1Chunk(cx, cz, cols);
+            }
+        }
+        final ObliqueProjection proj = ObliqueProjection.liteDefault(CardinalYaw.NORTH);
+        // LOD 2 spans 256 blocks (1 block/px). Tile (0, -1) covers u=[0, 256), v=[-256, 0).
+        // Platform at wz=64..75, y=180 projects near v = (70 - 181)*0.75 = -83 (py ~ 173).
+        final ObliqueTileKey key = new ObliqueTileKey(
+            WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, -1
+        );
+        final ObliqueTileRasterizer.BaseTileResult res = ObliqueTileRasterizer.rasterizeBaseTile(
+            key, proj, view, new ObliqueTileRasterizer.Scratch()
+        );
+        final int px = 22;
+        int whiteTopPixels = 0;
+        int greyWallPixels = 0;
+        int blueOceanBelowPixels = 0;
+        int lowestPlatformPy = -1;
+        for (int py = 0; py < ObliqueTileRasterizer.BASE_SIZE; py++) {
+            final int argb = res.basePixels256()[py * ObliqueTileRasterizer.BASE_SIZE + px];
+            final int r = (argb >>> 16) & 0xFF;
+            final int g = (argb >>> 8) & 0xFF;
+            final int b = argb & 0xFF;
+            assertTrue(argb != 0xFF141822, "Must not leave void gap below floating platform at py=" + py);
+            if (r > 220 && g > 220 && b > 220) {
+                whiteTopPixels++;
+                lowestPlatformPy = Math.max(lowestPlatformPy, py);
+            } else if (Math.abs(r - g) < 8 && Math.abs(g - b) < 8 && r >= 70 && r <= 170) {
+                greyWallPixels++;
+                lowestPlatformPy = Math.max(lowestPlatformPy, py);
+            } else if (lowestPlatformPy >= 0 && b > r + 25 && b > g) {
+                blueOceanBelowPixels++;
+            }
+        }
+        assertTrue(whiteTopPixels >= 6, "Platform top must be visible: " + whiteTopPixels);
+        assertTrue(greyWallPixels <= 8,
+            "Floating K=1 platform must not extrude a tall grey pillar (got " + greyWallPixels + " px)");
+        assertTrue(blueOceanBelowPixels >= 50,
+            "Ocean beneath the floating platform must remain visible (got " + blueOceanBelowPixels + " px)");
+    }
+
+    @Test
+    void coarseResidentShellFloatingPlatformShowsOceanDirectlyBelow() {
+        final CompositeColumnView view = new CompositeColumnView();
+        final CompositeColumnView.K1Column ocean = new CompositeColumnView.K1Column(
+            true, false, (short) 63, 0xFF2058B8, 0xFF1A4898, true, 12, 51, 0xFF3A4A58, 0
+        );
+        final CompositeColumnView.K1Column platform = new CompositeColumnView.K1Column(
+            true, false, (short) 180, 0xFFF4F4F4, 0xFF909090, false, 0, 180, 0xFF909090, 0
+        );
+        for (int cz = -20; cz <= 16; cz++) {
+            for (int cx = 0; cx <= 2; cx++) {
+                final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+                final ChunkShell.Builder shellBuilder = (cx == 1 && cz == 4)
+                    ? new ChunkShell.Builder(ChunkShell.QualityTier.STANDARD, SampleSource.REAL_LIVE, 1L)
+                    : null;
+                if (shellBuilder != null) {
+                    shellBuilder.chunkWaterArgb(0xFF2058B8);
+                }
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        final int wx = (cx << 4) + lx;
+                        final int wz = (cz << 4) + lz;
+                        final boolean onPlatform = wx >= 16 && wx < 28 && wz >= 64 && wz < 76;
+                        cols[(lz << 4) | lx] = onPlatform ? platform : ocean;
+                        if (shellBuilder != null) {
+                            if (onPlatform) {
+                                // 2-block-thick floating deck at Y=180..179 above ocean Y=63
+                                shellBuilder.addSegment(lx, lz, 180, 2, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                                    0xFFF4F4F4, 0xFF909090, 15, 0, 16);
+                            }
+                            shellBuilder.addSegment(lx, lz, 63, 1, ShellShape.FLUID_SURFACE, (short) 0,
+                                (byte) (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT),
+                                0xFF2058B8, 0xFF1A4898, 15, 0, 16);
+                            shellBuilder.addSegment(lx, lz, 51, 2, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                                0xFF3A4A58, 0xFF2A3642, 0, 0, 16);
+                        }
+                    }
+                }
+                view.putK1Chunk(cx, cz, cols);
+                if (shellBuilder != null) {
+                    view.putChunkShell(cx, cz, shellBuilder.build());
+                }
+            }
+        }
+        final ObliqueProjection proj = ObliqueProjection.liteDefault(CardinalYaw.NORTH);
+        final ObliqueTileKey key = new ObliqueTileKey(
+            WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, -1
+        );
+        final ObliqueTileRasterizer.BaseTileResult res = ObliqueTileRasterizer.rasterizeBaseTile(
+            key, proj, view, new ObliqueTileRasterizer.Scratch()
+        );
+        final int px = 22;
+        int greyWallPixels = 0;
+        int blueOceanBelowPixels = 0;
+        int lowestPlatformPy = -1;
+        for (int py = 0; py < ObliqueTileRasterizer.BASE_SIZE; py++) {
+            final int argb = res.basePixels256()[py * ObliqueTileRasterizer.BASE_SIZE + px];
+            final int r = (argb >>> 16) & 0xFF;
+            final int g = (argb >>> 8) & 0xFF;
+            final int b = argb & 0xFF;
+            assertTrue(argb != 0xFF141822, "Must not leave void gap below resident shell platform at py=" + py);
+            if (r > 220 && g > 220 && b > 220) {
+                lowestPlatformPy = Math.max(lowestPlatformPy, py);
+            } else if (Math.abs(r - g) < 8 && Math.abs(g - b) < 8 && r >= 70 && r <= 170) {
+                greyWallPixels++;
+                lowestPlatformPy = Math.max(lowestPlatformPy, py);
+            } else if (lowestPlatformPy >= 0 && b > r + 25 && b > g) {
+                blueOceanBelowPixels++;
+            }
+        }
+        assertTrue(greyWallPixels <= 4,
+            "Resident ChunkShell floating deck must keep its exact thin side wall (got " + greyWallPixels + " px)");
+        assertTrue(blueOceanBelowPixels >= 50,
+            "Ocean directly below the resident shell deck must be visible (got " + blueOceanBelowPixels + " px)");
+    }
+
+    @Test
+    void coarseHillshadeRespondsToBothDepthAndLateralSlopes() {
+        final CompositeColumnView view = new CompositeColumnView();
+        // Flat baseline on x in [0, 32), lateral ridge rising left->right on x in [40, 52),
+        // and falling left->right on x in [60, 72) at y=64..76.
+        for (int cz = -2; cz <= 16; cz++) {
+            for (int cx = 0; cx <= 5; cx++) {
+                final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        final int wx = (cx << 4) + lx;
+                        int y = 64;
+                        if (wx >= 40 && wx < 52) {
+                            y = 64 + (wx - 40); // rising +X => sun-shadowed side (dU > 0)
+                        } else if (wx >= 60 && wx < 72) {
+                            y = 76 - (wx - 60); // falling +X => sun-facing side (dU < 0)
+                        }
+                        cols[(lz << 4) | lx] = new CompositeColumnView.K1Column(
+                            true, false, (short) y, 0xFF80A040, 0xFF607830, false, 0, y, 0xFF607830, 0
+                        );
+                    }
+                }
+                view.putK1Chunk(cx, cz, cols);
+            }
+        }
+        final ObliqueProjection proj = ObliqueProjection.liteDefault(CardinalYaw.NORTH);
+        final ObliqueTileKey key = new ObliqueTileKey(
+            WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, 0
+        );
+        final ObliqueTileRasterizer.BaseTileResult res = ObliqueTileRasterizer.rasterizeBaseTile(
+            key, proj, view, new ObliqueTileRasterizer.Scratch()
+        );
+        final int py = 60;
+        final int flatGreen = (res.basePixels256()[py * ObliqueTileRasterizer.BASE_SIZE + 16] >>> 8) & 0xFF;
+        final int shadowSlopeGreen = (res.basePixels256()[py * ObliqueTileRasterizer.BASE_SIZE + 46] >>> 8) & 0xFF;
+        final int sunSlopeGreen = (res.basePixels256()[py * ObliqueTileRasterizer.BASE_SIZE + 66] >>> 8) & 0xFF;
+        assertEquals(0xA0, flatGreen, "Flat terrain must keep exact unshaded base color");
+        assertTrue(sunSlopeGreen > flatGreen + 4,
+            "Sun-facing lateral slope must be brighter than flat (" + sunSlopeGreen + " vs " + flatGreen + ")");
+        assertTrue(shadowSlopeGreen < flatGreen - 6,
+            "Shadow-facing lateral slope must be darker than flat (" + shadowSlopeGreen + " vs " + flatGreen + ")");
+    }
+
+    @Test
+    void coarseK1SteepCoastalCliffOverWaterStaysWatertight() {
+        final CompositeColumnView view = new CompositeColumnView();
+        final CompositeColumnView.K1Column ocean = new CompositeColumnView.K1Column(
+            true, false, (short) 63, 0xFF2058B8, 0xFF1A4898, true, 12, 51, 0xFF3A4A58, 0
+        );
+        // 40-block sheer coastal plateau rising straight from ocean and never dropping back to water.
+        final CompositeColumnView.K1Column cliff = new CompositeColumnView.K1Column(
+            true, false, (short) 103, 0xFFB85C28, 0xFF7A3A1E, false, 0, 103, 0xFF7A3A1E, 0
+        );
+        for (int cz = -20; cz <= 16; cz++) {
+            for (int cx = 0; cx <= 2; cx++) {
+                final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        final int wz = (cz << 4) + lz;
+                        cols[(lz << 4) | lx] = wz < 40 ? cliff : ocean;
+                    }
+                }
+                view.putK1Chunk(cx, cz, cols);
+            }
+        }
+        final ObliqueProjection proj = ObliqueProjection.liteDefault(CardinalYaw.NORTH);
+        final ObliqueTileKey key = new ObliqueTileKey(
+            WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, -1
+        );
+        final ObliqueTileRasterizer.BaseTileResult res = ObliqueTileRasterizer.rasterizeBaseTile(
+            key, proj, view, new ObliqueTileRasterizer.Scratch(), true
+        );
+        final int px = 22;
+        int cliffFrontHits = 0;
+        for (int py = 0; py < ObliqueTileRasterizer.BASE_SIZE; py++) {
+            final int argb = res.basePixels256()[py * ObliqueTileRasterizer.BASE_SIZE + px];
+            assertTrue(argb != 0xFF141822, "Steep coastal cliff must never leak void at py=" + py);
+            if ((py & 1) == 0) {
+                final byte flags = res.hitBuffer().surfaceFlags[(py >>> 1) * ObliqueTileRasterizer.SHADOW_SIZE + (px >>> 1)];
+                if ((flags & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_FRONT_FACE) != 0) {
+                    cliffFrontHits++;
+                }
+            }
+        }
+        assertTrue(cliffFrontHits >= 10,
+            "Steep coastal cliff must record solid front-face shadow hits (got " + cliffFrontHits + ")");
+    }
 }
