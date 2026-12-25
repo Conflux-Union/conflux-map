@@ -205,7 +205,7 @@ final class MapInfoLabels {
             text = screen.loadStateOverlay.chunkLoadStateCursorText(
                 mouseX, mouseY, frame, screen.config, screen.chunkLoadStates
             );
-        } else if (frame.projection().isOblique()) {
+        } else if (FullscreenMapScreen.isDrapedProjection(frame.projection())) {
             final ObliqueProjection.PickHit hit = screen.cursorPickHit(mouseX, mouseY);
             if (hit != null) {
                 final String biomeName = cursorBiomeName(hit.blockX(), hit.blockZ(), frame.lod());
@@ -278,7 +278,7 @@ final class MapInfoLabels {
 
     /** Top-centre notice while tick acceleration pins the 2.5D daylight to 14:00; drops a row below another banner. */
     void drawObliqueTickLockNotice(final GuiDraw draw, final MapFrameContext frame, final boolean topCenterOccupied) {
-        if (!frame.projection().isOblique()) {
+        if (!FullscreenMapScreen.isDrapedProjection(frame.projection())) {
             return;
         }
         final CpuObliqueBackend.FrameStats stats = screen.obliqueFrameStats();

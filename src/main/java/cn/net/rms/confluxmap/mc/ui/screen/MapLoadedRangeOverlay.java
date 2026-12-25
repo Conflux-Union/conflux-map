@@ -9,6 +9,8 @@ import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.core.util.TileViewport;
+import cn.net.rms.confluxmap.core.annotation.AnnotationProjection;
+import cn.net.rms.confluxmap.mc.ui.AnnotationRenderer;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.render.GuiShapes.ColoredRect;
 import net.minecraft.client.util.math.MatrixStack;
@@ -42,7 +44,7 @@ final class MapLoadedRangeOverlay {
     }
 
     private static ChunkLoadCoverage.Window window(final MapFrameContext frame) {
-        if (frame.projection().isOblique()) {
+        if (FullscreenMapScreen.isDrapedProjection(frame.projection())) {
             int stride = 1;
             while (stride * 16 < frame.scale()) {
                 stride *= 2;
@@ -83,7 +85,7 @@ final class MapLoadedRangeOverlay {
             final int maxTileX;
             final int minTileZ;
             final int maxTileZ;
-            if (frame.projection().isOblique()) {
+            if (FullscreenMapScreen.isDrapedProjection(frame.projection())) {
                 final MapProjection.WorldBlockBounds wb =
                     frame.projection().visibleWorldBlockBounds(-64, 320);
                 minTileX = TileMath.blockToTile(wb.minX(), lod);
@@ -146,7 +148,7 @@ final class MapLoadedRangeOverlay {
             refresh(window, frame, predictionTiles);
         }
         final MapProjection projection = frame.projection();
-        if (projection.isOblique()) {
+        if (FullscreenMapScreen.isDrapedProjection(projection)) {
             drawOblique(matrices, frame, window, config);
             return;
         }
@@ -201,13 +203,21 @@ final class MapLoadedRangeOverlay {
                     }
                     final double wx0 = (window.x() + runStart) * (double) cellBlocks;
                     final double wx1 = (window.x() + col) * (double) cellBlocks;
-                    final float[] r = proj.projectWorldRectAtY(wx0, wz0, wx1, wz1, refY);
+                    final float[] r = FullscreenMapScreen.projectWorldRectBoundsAtY(
+                        proj, wx0, wz0, wx1, wz1, refY
+                    );
                     final float left = Math.max(0f, r[0]);
                     final float top = Math.max(0f, r[1]);
                     final float right = Math.min(width, r[2]);
                     final float bottom = Math.min(height, r[3]);
                     if (right > left && bottom > top) {
-                        rects.add(new ColoredRect(left, top, right - left, bottom - top, color));
+                        if (proj.isFreeOrbit3d()) {
+                            FullscreenMapScreen.drawProjectedWorldQuad(
+                                matrices, proj, wx0, wz0, wx1, wz1, refY, color, 0, 0f
+                            );
+                        } else {
+                            rects.add(new ColoredRect(left, top, right - left, bottom - top, color));
+                        }
                     }
                 }
             }
@@ -215,6 +225,42 @@ final class MapLoadedRangeOverlay {
         if (config.fullscreenLoadedRangeStyle == LoadedRangeStyle.DASHED) {
             if (edges == null) {
                 edges = coverage.outline();
+            }
+            if (proj.isFreeOrbit3d()) {
+                if (!rects.isEmpty()) {
+                    GuiShapes.fillRects(matrices, rects);
+                }
+                for (final var edge : edges) {
+                    final double wx0;
+                    final double wz0;
+                    final double wx1;
+                    final double wz1;
+                    if (edge.horizontal()) {
+                        wz0 = (window.z() + edge.axis()) * (double) cellBlocks;
+                        wz1 = wz0;
+                        wx0 = (window.x() + edge.start()) * (double) cellBlocks;
+                        wx1 = (window.x() + edge.end()) * (double) cellBlocks;
+                    } else {
+                        wx0 = (window.x() + edge.axis()) * (double) cellBlocks;
+                        wx1 = wx0;
+                        wz0 = (window.z() + edge.start()) * (double) cellBlocks;
+                        wz1 = (window.z() + edge.end()) * (double) cellBlocks;
+                    }
+                    final MapProjection.ScreenPoint a = proj.project(wx0, refY, wz0);
+                    final MapProjection.ScreenPoint b = proj.project(wx1, refY, wz1);
+                    final double[] clipped = MapNavigationOverlay.clipSegment(
+                        a.x(), a.y(), b.x(), b.y(), 0.0, 0.0, width, height
+                    );
+                    if (clipped != null) {
+                        AnnotationRenderer.stroke(
+                            matrices,
+                            new AnnotationProjection.ScreenPoint(clipped[0], clipped[1]),
+                            new AnnotationProjection.ScreenPoint(clipped[2], clipped[3]),
+                            1f, WHITE
+                        );
+                    }
+                }
+                return;
             }
             final Projection view = new Projection(0, 0, 1, width, height);
             final boolean swapped = proj.yaw() == CardinalYaw.EAST || proj.yaw() == CardinalYaw.WEST;

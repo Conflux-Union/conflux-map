@@ -37,6 +37,10 @@ title: 配置参考
 | --- | --- | --- |
 | 2.5D 昼夜跟随世界 | `confluxmap.config.map.25d_auto_daylight` | 2.5D 地图的光照随世界时间变化；关闭后使用固定的「2.5D 光照时刻」。 |
 | 2.5D 光照时刻 | `confluxmap.config.map.25d_daylight_hour` | 「2.5D 昼夜跟随世界」关闭时，2.5D 地图固定使用的时刻。 |
+| 完整 3D 自由视角模式 | `confluxmap.config.map.25d_full3d` | 在 2.5D 视图下启用 GPU 自由视角 3D 渲染（右键拖动可 360° 旋转与调整俯仰角）。若无可用 GPU 后端则自动回退到轻量 2.5D。 |
+| 完整 3D 远景自动切 2D | `confluxmap.config.map.25d_full3d_auto_2d` | 在完整 3D 模式下随缩放拉远连续自动抬平回北，并在达到切换阈值时无缝淡入 2D 瓦片金字塔；关闭后将在所有缩放级别下保持 GPU 高度场 3D 渲染。 |
+| 完整 3D 切 2D 缩放阈值 | `confluxmap.config.map.25d_full3d_auto_2d_threshold` | 完整 3D 模式下完全切入 2D 瓦片的缩放比例（格/像素）。地图会从该阈值的 25% 起随滚轮缩放连续抬平回北，调大阈值可在更广范围内保持 3D 视图。 |
+| 记录手动旋转 3D 视角 | `confluxmap.config.map.25d_full3d_remember_orbit` | 开启时，缩小进 2D 再放大回 3D 或重新打开地图会恢复上次手动旋转的偏航与俯仰角；关闭后，每次缩小进 2D 再放大回 3D 均会回到默认 3D 观察视角。 |
 | 未探索区 2.5D 衔接 | `confluxmap.config.map.25d_prediction` | — |
 | 2.5D 地形细节 | `confluxmap.config.map.25d_quality` | 2.5D 视图每个区块保留的地表层层数。档位越高，保留的上下叠层越多（如洞穴地面、树冠下的地面），向下读取的深度也越大。修改后重新读取已加载的区块。 |
 | 2.5D 阴影 | `confluxmap.config.map.25d_shadows` | 2.5D 地图上的柔边阴影、AO 暗角与夜间暖光晕。 |
