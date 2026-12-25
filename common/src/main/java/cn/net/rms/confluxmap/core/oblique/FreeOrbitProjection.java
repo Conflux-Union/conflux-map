@@ -137,7 +137,7 @@ public final class FreeOrbitProjection {
      * stays bounded. This is larger than the default depth window floor plus its viewport margin
      * so normal views remain fully conservative.
      */
-    public static final double MAX_VISIBLE_HORIZON_BLOCKS = 5120.0;
+    public static final double MAX_VISIBLE_HORIZON_BLOCKS = 7936.0;
 
     private final FreeOrbitCamera camera;
 
@@ -283,8 +283,8 @@ public final class FreeOrbitProjection {
             }
         }
 
-        // Cap the horizontal extent around the camera center (visible horizon cap) so low-pitch
-        // ground-plane intersections at extreme zoom-out never explode chunk enumeration.
+        // Cap horizontal extent to MAX_VISIBLE_HORIZON_BLOCKS (7936 blocks: covers 1080p Full-3D
+        // up to bpp=8 while bounding worst-case chunk enumeration under 1M chunks).
         final double horizon = MAX_VISIBLE_HORIZON_BLOCKS;
         final double minX = Math.max(acc.minX, cx - horizon);
         final double maxX = Math.min(acc.maxX, cx + horizon);
@@ -429,9 +429,6 @@ public final class FreeOrbitProjection {
         oy += dy * tStart;
         oz += dz * tStart;
 
-        final float fox = (float) ox;
-        final float foy = (float) oy;
-        final float foz = (float) oz;
         final float fdx = (float) dx;
         final float fdy = (float) dy;
         final float fdz = (float) dz;
@@ -512,9 +509,9 @@ public final class FreeOrbitProjection {
                             final byte sId = shell.nodeShapeId(i);
                             final byte flags = shell.nodeFlags(i);
                             if (sId == 0 && (flags & ChunkShell.FLAG_WATERLOGGED) == 0) {
-                                final float t = rayAabb(
-                                    fox, foy, foz, fdx, fdy, fdz,
-                                    bx, nBot, bz, bx + 1.0f, nTop + 1.0f, bz + 1.0f
+                                final double t = rayAabb(
+                                    ox, oy, oz, dx, dy, dz,
+                                    bx, nBot, bz, bx + 1.0, nTop + 1.0, bz + 1.0
                                 );
                                 if (t < bestT) {
                                     bestT = t;
@@ -522,7 +519,7 @@ public final class FreeOrbitProjection {
                                     final double hy = oy + t * dy;
                                     final double hz = oz + t * dz;
                                     final int hitY = Math.max(
-                                        nBot, Math.min(nTop, (int) Math.floor((float) hy - 1e-4f))
+                                        nBot, Math.min(nTop, (int) Math.floor(hy - 1e-4))
                                     );
                                     bestHit = new PickHit(
                                         bx, hitY, bz, i, ShellShape.FULL_CUBE,
@@ -531,22 +528,27 @@ public final class FreeOrbitProjection {
                                 }
                                 continue;
                             }
+                            // Expand sub-block geometry in block-local coordinates relative to (bx, by, bz)
+                            // so single-precision SubBox/Quad intersection remains exact even at +/-30M.
+                            final float localOx = (float) (ox - bx);
+                            final float localOy = (float) (oy - by);
+                            final float localOz = (float) (oz - bz);
                             final ShellShape shape = ShellShape.byId(sId & 0xFF);
                             final ShellShapeGeometry.ShapeGeometry geom = ShellShapeGeometry.expand(
                                 shape, shell.nodeMeta(i),
-                                bx, nBot, nTop, bz,
+                                0, nBot - by, nTop - by, 0,
                                 shell.nodeTopArgb(i), shell.nodeSideArgb(i),
                                 flags, shell.chunkWaterArgb()
                             );
                             for (final ShellShapeGeometry.SubBox box : geom.boxes()) {
-                                final float t = box.rayIntersect(fox, foy, foz, fdx, fdy, fdz);
+                                final float t = box.rayIntersect(localOx, localOy, localOz, fdx, fdy, fdz);
                                 if (t < bestT) {
                                     bestT = t;
                                     final double hx = ox + t * dx;
                                     final double hy = oy + t * dy;
                                     final double hz = oz + t * dz;
                                     final int hitY = Math.max(
-                                        nBot, Math.min(nTop, (int) Math.floor((float) hy - 1e-4f))
+                                        nBot, Math.min(nTop, (int) Math.floor(hy - 1e-4))
                                     );
                                     bestHit = new PickHit(
                                         bx, hitY, bz, i, shape,
@@ -555,7 +557,7 @@ public final class FreeOrbitProjection {
                                 }
                             }
                             for (final ShellShapeGeometry.Quad quad : geom.quads()) {
-                                final float t = quad.rayIntersect(fox, foy, foz, fdx, fdy, fdz);
+                                final float t = quad.rayIntersect(localOx, localOy, localOz, fdx, fdy, fdz);
                                 if (t < bestT) {
                                     bestT = t;
                                     final double hx = ox + t * dx;
@@ -578,9 +580,7 @@ public final class FreeOrbitProjection {
                         final CompositeColumnView.K1Column col = lastK1Col;
                         if (col != null && col.valid() && !col.voidColumn()) {
                             final int sy = col.surfaceY();
-                            final boolean predTree = !col.water()
-                                && col.floorY() < sy
-                                && sy - col.floorY() >= 2;
+                            final boolean predTree = isPredictedTreeColumn(col);
                             if (predTree) {
                                 final int groundY = col.floorY();
                                 final int treeHeight = sy - groundY;
@@ -589,9 +589,9 @@ public final class FreeOrbitProjection {
                                     sy, Math.max(groundY + 2, sy - canopyThickness + 1)
                                 );
                                 if (by >= canopyBot && by <= sy) {
-                                    final float t = rayAabb(
-                                        fox, foy, foz, fdx, fdy, fdz,
-                                        bx, canopyBot, bz, bx + 1.0f, sy + 1.0f, bz + 1.0f
+                                    final double t = rayAabb(
+                                        ox, oy, oz, dx, dy, dz,
+                                        bx, canopyBot, bz, bx + 1.0, sy + 1.0, bz + 1.0
                                     );
                                     if (t < bestT) {
                                         bestT = t;
@@ -599,7 +599,7 @@ public final class FreeOrbitProjection {
                                         final double hy = oy + t * dy;
                                         final double hz = oz + t * dz;
                                         final int hitY = Math.max(
-                                            canopyBot, Math.min(sy, (int) Math.floor((float) hy))
+                                            canopyBot, Math.min(sy, (int) Math.floor(hy))
                                         );
                                         bestHit = new PickHit(
                                             bx, hitY, bz, -1, ShellShape.FULL_CUBE,
@@ -607,11 +607,33 @@ public final class FreeOrbitProjection {
                                         );
                                     }
                                 }
-                                final float groundBot = groundY - 16.0f;
+                                // Match ChunkShellMesher's 1x1 wooden trunk beneath canopy centers / sparse anchors.
+                                final int trunkBot = groundY + 1;
+                                if (canopyBot > trunkBot && by >= trunkBot && by < canopyBot
+                                    && isPredictedTrunkColumn(view, bx, bz, sy)) {
+                                    final double t = rayAabb(
+                                        ox, oy, oz, dx, dy, dz,
+                                        bx, trunkBot, bz, bx + 1.0, canopyBot, bz + 1.0
+                                    );
+                                    if (t < bestT) {
+                                        bestT = t;
+                                        final double hx = ox + t * dx;
+                                        final double hy = oy + t * dy;
+                                        final double hz = oz + t * dz;
+                                        final int hitY = Math.max(
+                                            trunkBot, Math.min(canopyBot - 1, (int) Math.floor(hy))
+                                        );
+                                        bestHit = new PickHit(
+                                            bx, hitY, bz, -1, ShellShape.FULL_CUBE,
+                                            (float) hx, (float) hy, (float) hz, false
+                                        );
+                                    }
+                                }
+                                final double groundBot = groundY - 16.0;
                                 if (by >= Math.floor(groundBot) && by <= groundY) {
-                                    final float t = rayAabb(
-                                        fox, foy, foz, fdx, fdy, fdz,
-                                        bx, groundBot, bz, bx + 1.0f, groundY + 1.0f, bz + 1.0f
+                                    final double t = rayAabb(
+                                        ox, oy, oz, dx, dy, dz,
+                                        bx, groundBot, bz, bx + 1.0, groundY + 1.0, bz + 1.0
                                     );
                                     if (t < bestT) {
                                         bestT = t;
@@ -619,7 +641,7 @@ public final class FreeOrbitProjection {
                                         final double hy = oy + t * dy;
                                         final double hz = oz + t * dz;
                                         final int hitY = Math.min(
-                                            groundY, (int) Math.floor((float) hy)
+                                            groundY, (int) Math.floor(hy)
                                         );
                                         bestHit = new PickHit(
                                             bx, hitY, bz, -1, ShellShape.FULL_CUBE,
@@ -628,19 +650,19 @@ public final class FreeOrbitProjection {
                                     }
                                 }
                             } else {
-                                final float boxTop = sy + (col.water() ? 14.0f / 16.0f : 1.0f);
-                                final float boxBot = sy - 16.0f;
+                                final double boxTop = sy + (col.water() ? 14.0 / 16.0 : 1.0);
+                                final double boxBot = sy - 16.0;
                                 if (by >= Math.floor(boxBot) && by <= sy) {
-                                    final float t = rayAabb(
-                                        fox, foy, foz, fdx, fdy, fdz,
-                                        bx, boxBot, bz, bx + 1.0f, boxTop, bz + 1.0f
+                                    final double t = rayAabb(
+                                        ox, oy, oz, dx, dy, dz,
+                                        bx, boxBot, bz, bx + 1.0, boxTop, bz + 1.0
                                     );
                                     if (t < bestT) {
                                         bestT = t;
                                         final double hx = ox + t * dx;
                                         final double hy = oy + t * dy;
                                         final double hz = oz + t * dz;
-                                        final int hitY = Math.min(sy, (int) Math.floor((float) hy));
+                                        final int hitY = Math.min(sy, (int) Math.floor(hy));
                                         bestHit = new PickHit(
                                             bx, hitY, bz, -1,
                                             col.water()
@@ -682,47 +704,87 @@ public final class FreeOrbitProjection {
         return bestHit;
     }
 
-    /** Zero-allocation slab ray-AABB intersection matching {@link ObliqueProjection}'s helper. */
-    private static float rayAabb(
-        final float ox, final float oy, final float oz,
-        final float dx, final float dy, final float dz,
-        final float x0, final float y0, final float z0,
-        final float x1, final float y1, final float z1
+    private static boolean isPredictedTreeColumn(final CompositeColumnView.K1Column col) {
+        return col != null
+            && col.valid()
+            && !col.voidColumn()
+            && !col.water()
+            && col.floorY() < col.surfaceY()
+            && col.surfaceY() - col.floorY() >= 2;
+    }
+
+    private static boolean isPredictedTrunkColumn(
+        final ObliqueColumnSource view,
+        final int wx,
+        final int wz,
+        final int canopyTopY
     ) {
-        float tMin = 0.0f;
-        float tMax = Float.POSITIVE_INFINITY;
-        if (Math.abs(dx) < 1e-7f) {
-            if (ox < x0 || ox > x1) return Float.POSITIVE_INFINITY;
-        } else {
-            final float inv = 1.0f / dx;
-            float t1 = (x0 - ox) * inv;
-            float t2 = (x1 - ox) * inv;
-            if (t1 > t2) { final float tmp = t1; t1 = t2; t2 = tmp; }
-            if (t1 > tMin) tMin = t1;
-            if (t2 < tMax) tMax = t2;
-            if (tMin > tMax) return Float.POSITIVE_INFINITY;
+        boolean allNeighborsFoliage = true;
+        boolean strictPeak = true;
+        for (int d = 0; d < 4; d++) {
+            final int ndx = d == 0 ? 1 : (d == 1 ? -1 : 0);
+            final int ndz = d == 2 ? 1 : (d == 3 ? -1 : 0);
+            final CompositeColumnView.K1Column nb = view.sampleK1(wx + ndx, wz + ndz);
+            if (!isPredictedTreeColumn(nb)) {
+                allNeighborsFoliage = false;
+                continue;
+            }
+            if (nb.surfaceY() > canopyTopY) {
+                return false;
+            }
+            if (nb.surfaceY() == canopyTopY) {
+                strictPeak = false;
+            }
         }
-        if (Math.abs(dy) < 1e-7f) {
-            if (oy < y0 || oy > y1) return Float.POSITIVE_INFINITY;
-        } else {
-            final float inv = 1.0f / dy;
-            float t1 = (y0 - oy) * inv;
-            float t2 = (y1 - oy) * inv;
-            if (t1 > t2) { final float tmp = t1; t1 = t2; t2 = tmp; }
-            if (t1 > tMin) tMin = t1;
-            if (t2 < tMax) tMax = t2;
-            if (tMin > tMax) return Float.POSITIVE_INFINITY;
+        if (strictPeak) {
+            return true;
         }
-        if (Math.abs(dz) < 1e-7f) {
-            if (oz < z0 || oz > z1) return Float.POSITIVE_INFINITY;
+        return allNeighborsFoliage
+            && Math.floorMod(wx, 3) == 1
+            && Math.floorMod(wz, 3) == 1;
+    }
+
+    /** Double-precision slab ray-AABB intersection (exact even near +/-30M world border). */
+    private static double rayAabb(
+        final double ox, final double oy, final double oz,
+        final double dx, final double dy, final double dz,
+        final double x0, final double y0, final double z0,
+        final double x1, final double y1, final double z1
+    ) {
+        double tMin = 0.0;
+        double tMax = Double.POSITIVE_INFINITY;
+        if (Math.abs(dx) < 1e-9) {
+            if (ox < x0 || ox > x1) return Double.POSITIVE_INFINITY;
         } else {
-            final float inv = 1.0f / dz;
-            float t1 = (z0 - oz) * inv;
-            float t2 = (z1 - oz) * inv;
-            if (t1 > t2) { final float tmp = t1; t1 = t2; t2 = tmp; }
+            final double inv = 1.0 / dx;
+            double t1 = (x0 - ox) * inv;
+            double t2 = (x1 - ox) * inv;
+            if (t1 > t2) { final double tmp = t1; t1 = t2; t2 = tmp; }
             if (t1 > tMin) tMin = t1;
             if (t2 < tMax) tMax = t2;
-            if (tMin > tMax) return Float.POSITIVE_INFINITY;
+            if (tMin > tMax) return Double.POSITIVE_INFINITY;
+        }
+        if (Math.abs(dy) < 1e-9) {
+            if (oy < y0 || oy > y1) return Double.POSITIVE_INFINITY;
+        } else {
+            final double inv = 1.0 / dy;
+            double t1 = (y0 - oy) * inv;
+            double t2 = (y1 - oy) * inv;
+            if (t1 > t2) { final double tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) return Double.POSITIVE_INFINITY;
+        }
+        if (Math.abs(dz) < 1e-9) {
+            if (oz < z0 || oz > z1) return Double.POSITIVE_INFINITY;
+        } else {
+            final double inv = 1.0 / dz;
+            double t1 = (z0 - oz) * inv;
+            double t2 = (z1 - oz) * inv;
+            if (t1 > t2) { final double tmp = t1; t1 = t2; t2 = tmp; }
+            if (t1 > tMin) tMin = t1;
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) return Double.POSITIVE_INFINITY;
         }
         return tMin;
     }

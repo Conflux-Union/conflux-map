@@ -509,6 +509,8 @@
   "confluxmap.config.map.unloaded_brightness.tooltip": "100% 为原亮度，0% 为全暗。真实地形保持原亮度。",
   "confluxmap.config.map.25d_full3d": "完整 3D 自由视角模式：%s",
   "confluxmap.config.map.25d_full3d.tooltip": "在 2.5D 视图下启用 GPU 自由视角 3D 渲染（右键拖动可 360° 旋转与调整俯仰角）。若无可用 GPU 后端则自动回退到轻量 2.5D。",
+  "confluxmap.config.map.25d_full3d_auto_2d": "完整 3D 远景自动切 2D：%s",
+  "confluxmap.config.map.25d_full3d_auto_2d.tooltip": "在完整 3D 模式下视角拉远至 8 格/像素以上时，自动平滑抬平并淡入 2D 瓦片金字塔；关闭后将在所有缩放级别下保持 GPU 高度场 3D 渲染。",
   "confluxmap.config.map.25d_quality": "2.5D 地形细节：%s",
   "confluxmap.config.map.25d_quality.tooltip": "2.5D 视图每个区块保留的地表层层数。档位越高，保留的上下叠层越多（如洞穴地面、树冠下的地面），向下读取的深度也越大。修改后重新读取已加载的区块。",
   "confluxmap.config.map.25d_shadows": "2.5D 阴影：%s",

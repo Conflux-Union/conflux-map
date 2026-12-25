@@ -211,7 +211,13 @@ final class MapLoadedRangeOverlay {
                     final float right = Math.min(width, r[2]);
                     final float bottom = Math.min(height, r[3]);
                     if (right > left && bottom > top) {
-                        rects.add(new ColoredRect(left, top, right - left, bottom - top, color));
+                        if (proj.isFreeOrbit3d()) {
+                            FullscreenMapScreen.drawProjectedWorldQuad(
+                                matrices, proj, wx0, wz0, wx1, wz1, refY, color, 0, 0f
+                            );
+                        } else {
+                            rects.add(new ColoredRect(left, top, right - left, bottom - top, color));
+                        }
                     }
                 }
             }
@@ -221,7 +227,9 @@ final class MapLoadedRangeOverlay {
                 edges = coverage.outline();
             }
             if (proj.isFreeOrbit3d()) {
-                GuiShapes.fillRects(matrices, rects);
+                if (!rects.isEmpty()) {
+                    GuiShapes.fillRects(matrices, rects);
+                }
                 for (final var edge : edges) {
                     final double wx0;
                     final double wz0;

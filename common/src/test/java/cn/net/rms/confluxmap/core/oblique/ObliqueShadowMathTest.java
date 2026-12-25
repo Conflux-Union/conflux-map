@@ -286,4 +286,39 @@ class ObliqueShadowMathTest {
             "World-space bias stays ~0.38 blocks instead of multi-block Peter-Panning");
         assertEquals(0.001f, ObliqueShadowMath.shadowBiasForDepthSpan(0.0f), 1e-6f);
     }
+
+    @Test
+    void stableSceneShadowMatrixCoversAllFourViewportGroundCornersAcrossPitches() {
+        final float sx = 0.58f;
+        final float sy = 0.72f;
+        final float sz = 0.38f;
+        final double groundY = 64.0;
+        final double[] pitches = { 15.0, 25.0, 45.0, 89.0 };
+        final double[] bpps = { 0.25, 0.5, 1.0 };
+        final double[][] corners = {
+            { 0.0, 0.0 }, { 1280.0, 0.0 }, { 0.0, 720.0 }, { 1280.0, 720.0 }
+        };
+        for (final double pitch : pitches) {
+            for (final double bpp : bpps) {
+                final FreeOrbitCamera cam = FreeOrbitCamera.of(
+                    240.0, groundY, -180.0, 33.0, pitch, 1280.0, 720.0, bpp
+                );
+                final FreeOrbitProjection proj = new FreeOrbitProjection(cam);
+                final float[] m = ObliqueShadowMath.computeStableSceneShadowMatrix(
+                    cam, -64.0, 320.0, sx, sy, sz, 2048, null
+                );
+                for (final double[] corner : corners) {
+                    final FreeOrbitProjection.WorldXZ w =
+                        proj.screenToWorldAtY(corner[0], corner[1], groundY);
+                    final double[] c = clip(m, w.x(), groundY, w.z());
+                    assertTrue(
+                        Math.abs(c[0]) <= 1.0 && Math.abs(c[1]) <= 1.0 && Math.abs(c[2]) <= 1.0,
+                        "Corner (" + corner[0] + "," + corner[1] + ") at pitch=" + pitch
+                            + ", bpp=" + bpp + " fell outside shadow frustum: "
+                            + c[0] + "," + c[1] + "," + c[2]
+                    );
+                }
+            }
+        }
+    }
 }

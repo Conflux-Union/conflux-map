@@ -430,13 +430,14 @@ public final class MapProjection {
         final double maxWx, final double maxWz,
         final double y
     ) {
-        final ScreenPoint a = project(minWx, y, minWz);
-        final ScreenPoint b = project(maxWx, y, maxWz);
-        return new float[] {
-            Math.min(a.x(), b.x()),
-            Math.min(a.y(), b.y()),
-            Math.max(a.x(), b.x()),
-            Math.max(a.y(), b.y())
-        };
+        final ScreenPoint p00 = project(minWx, y, minWz);
+        final ScreenPoint p10 = project(maxWx, y, minWz);
+        final ScreenPoint p11 = project(maxWx, y, maxWz);
+        final ScreenPoint p01 = project(minWx, y, maxWz);
+        final float minX = Math.min(Math.min(p00.x(), p10.x()), Math.min(p11.x(), p01.x()));
+        final float minY = Math.min(Math.min(p00.y(), p10.y()), Math.min(p11.y(), p01.y()));
+        final float maxX = Math.max(Math.max(p00.x(), p10.x()), Math.max(p11.x(), p01.x()));
+        final float maxY = Math.max(Math.max(p00.y(), p10.y()), Math.max(p11.y(), p01.y()));
+        return new float[] { minX, minY, maxX, maxY };
     }
 }

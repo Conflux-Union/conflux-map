@@ -534,6 +534,11 @@ public final class ConfluxConfig {
     public boolean obliqueTerrainDiff;
     /** Opt-in Full 3D free-orbit mode on top of 2.5D; off keeps Lite Mode as the default view. */
     public boolean obliqueFull3dMode = false;
+    /**
+     * Automatically tilt to top-down and cross-fade into the 2D tile pyramid when zoomed far out
+     * in Full 3D mode ({@code bpp >= 8.0}); off keeps GPU Heightfield DDA active at all zoom levels.
+     */
+    public boolean obliqueFull3dAuto2d = true;
 
     public ConfluxConfig copy() {
         final ConfluxConfig c = new ConfluxConfig();
@@ -677,6 +682,7 @@ public final class ConfluxConfig {
         c.obliqueManualHour = obliqueManualHour;
         c.obliqueTerrainDiff = obliqueTerrainDiff;
         c.obliqueFull3dMode = obliqueFull3dMode;
+        c.obliqueFull3dAuto2d = obliqueFull3dAuto2d;
         return c;
     }
 

@@ -356,15 +356,17 @@ public final class ObliqueShadowMath {
         final double focusX = camera.centerX() + fwd.x() * tFocus;
         final double focusZ = camera.centerZ() + fwd.z() * tFocus;
 
-        // Quantized horizontal shadow radius: covers the foreground/midground viewport crisply
-        // (capped at 768 blocks -> <= 0.75 blocks/texel on a 2048^2 shadow map) and stays constant
-        // across continuous yaw rotation and minor pitch adjustments.
-        final double sinPitch = Math.max(0.38, Math.sin(Math.toRadians(camera.pitchDeg())));
-        final double rawHoriz = Math.hypot(
+        // Quantized horizontal shadow radius: covers all 4 screen corners even at low pitch (15-25°)
+        // and stays constant across continuous yaw rotation and minor pitch adjustments.
+        final double pitchRad = Math.toRadians(camera.pitchDeg());
+        final double sinPitch = Math.max(0.25, Math.sin(pitchRad));
+        final double cotPitch = Math.cos(pitchRad) / sinPitch;
+        final double reliefDrift = Math.min(halfVert, Math.max(Math.abs(hiY - clampedRefY), Math.abs(clampedRefY - loY))) * cotPitch * 0.35;
+        final double rawHoriz = (Math.hypot(
             camera.halfWidthBlocks(),
             camera.halfHeightBlocks() / sinPitch
-        ) * 1.18;
-        final double clampedHoriz = Math.max(48.0, Math.min(768.0, rawHoriz));
+        ) + reliefDrift) * 1.18;
+        final double clampedHoriz = Math.max(48.0, Math.min(2048.0, rawHoriz));
         // Quantize to quarter-octave steps (2^(k/4)) so radius only steps on meaningful zoom jumps.
         final double quarterOctave = Math.ceil(Math.log(clampedHoriz) / Math.log(2.0) * 4.0) / 4.0;
         final double quantizedHoriz = Math.pow(2.0, quarterOctave);
@@ -409,9 +411,11 @@ public final class ObliqueShadowMath {
         final double nuy = uLen > 1e-9 ? uy / uLen : 1.0;
         final double nuz = uLen > 1e-9 ? uz / uLen : 0.0;
 
-        final double centerLx = rx * focusX + ry * midY + rz * focusZ;
-        final double centerLy = nux * focusX + nuy * midY + nuz * focusZ;
-        final double centerLz = fx * focusX + fy * midY + fz * focusZ;
+        // Center vertically on the visible ground focus (clampedRefY) rather than midY so ground
+        // corners stay symmetrically inside the light frustum even when centerY != (loY+hiY)/2.
+        final double centerLx = rx * focusX + ry * clampedRefY + rz * focusZ;
+        final double centerLy = nux * focusX + nuy * clampedRefY + nuz * focusZ;
+        final double centerLz = fx * focusX + fy * clampedRefY + fz * focusZ;
 
         final double paddedHalfXY = sphereRadius * (1.0 + 2.0 / shadowMapSize);
         final double texelXY = 2.0 * paddedHalfXY / shadowMapSize;

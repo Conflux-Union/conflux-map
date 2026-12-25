@@ -79,14 +79,18 @@ class ContinuousSunTest {
             assertEquals(prev.fogB(), cur.fogB(), 0.02f, msg + " fogB jump");
             prev = cur;
         }
-        // Wrap back to hour 0 is seamless too.
-        final ContinuousSun.State hour24 = ContinuousSun.atHour(24.0);
-        assertStateInRange(hour24, "hour=24");
-        assertTrue(dirDelta(prev, hour24) < 0.03, "midnight wrap direction jump");
-        assertEquals(ContinuousSun.atHour(0.0).dirX(), hour24.dirX(), 0.0f);
-        assertEquals(ContinuousSun.atHour(0.0).dirY(), hour24.dirY(), 0.0f);
-        assertEquals(ContinuousSun.atHour(0.0).dirZ(), hour24.dirZ(), 0.0f);
-        assertEquals(ContinuousSun.atHour(0.0).shadowStrength(), hour24.shadowStrength(), 0.0f);
+        // Wrap across midnight (23.999 -> 0.001 and tick 23999 -> tick 0) is continuous.
+        final ContinuousSun.State beforeMidnight = ContinuousSun.atHour(23.999);
+        final ContinuousSun.State afterMidnight = ContinuousSun.atHour(0.001);
+        assertStateInRange(beforeMidnight, "hour=23.999");
+        assertStateInRange(afterMidnight, "hour=0.001");
+        assertTrue(dirDelta(beforeMidnight, afterMidnight) < 0.01, "midnight wrap direction jump");
+        assertEquals(beforeMidnight.shadowStrength(), afterMidnight.shadowStrength(), 0.01f);
+        assertEquals(beforeMidnight.nightFactor(), afterMidnight.nightFactor(), 0.01f);
+        assertTrue(
+            dirDelta(ContinuousSun.atTicks(23999L), ContinuousSun.atTicks(0L)) < 0.01,
+            "tick wrap across 24000"
+        );
 
         // Explicit twilight boundaries (sunrise 06:00, sunset 18:00) have no visible jump.
         for (final double boundary : new double[] { 6.0, 18.0 }) {

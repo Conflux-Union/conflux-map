@@ -117,6 +117,7 @@ public final class ObliqueUniforms {
         }
 
         final ByteBuffer b = dst.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        b.clear();
 
         // 0..63: mat4 uViewProj
         int off = OFFSET_VIEW_PROJ;
@@ -202,6 +203,7 @@ public final class ObliqueUniforms {
             );
         }
         final ByteBuffer b = dst.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        b.clear();
         b.putFloat(OFFSET_CHUNK_ORIGIN, originX);
         b.putFloat(OFFSET_CHUNK_ORIGIN + 4, originY);
         b.putFloat(OFFSET_CHUNK_ORIGIN + 8, originZ);

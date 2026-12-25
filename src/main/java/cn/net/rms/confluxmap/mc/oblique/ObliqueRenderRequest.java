@@ -34,8 +34,34 @@ public record ObliqueRenderRequest(
     boolean updateViewport,
     int viewportWidth,
     int viewportHeight,
-    int backgroundColorArgb
+    int backgroundColorArgb,
+    float compositeOpacity
 ) {
+    /** Compatibility constructor defaulting {@code compositeOpacity} to {@code 1.0f}. */
+    public ObliqueRenderRequest(
+        final MatrixStack matrices,
+        final MapProjection projection,
+        final FreeOrbitProjection freeOrbit,
+        final MapProjection cpuFallbackProjection,
+        final SessionGuard.Session session,
+        final MapLayer baseLayer,
+        final ConfluxConfig config,
+        final ObliqueTileService obliqueService,
+        final TileTextureManager textures,
+        final ObliqueShadowTexturePool shadowPool,
+        final ObliqueMeshFeed meshFeed,
+        final boolean updateViewport,
+        final int viewportWidth,
+        final int viewportHeight,
+        final int backgroundColorArgb
+    ) {
+        this(
+            matrices, projection, freeOrbit, cpuFallbackProjection,
+            session, baseLayer, config, obliqueService, textures, shadowPool, meshFeed,
+            updateViewport, viewportWidth, viewportHeight, backgroundColorArgb, 1.0f
+        );
+    }
+
     /** True when the frame is eligible for a Full-3D GPU backend. */
     public boolean full3d() {
         return freeOrbit != null && meshFeed != null;
@@ -48,7 +74,7 @@ public record ObliqueRenderRequest(
         return new ObliqueRenderRequest(
             matrices, cpuProjection, null, cpuProjection,
             session, baseLayer, config, obliqueService, textures, shadowPool, null,
-            updateViewport, viewportWidth, viewportHeight, backgroundColorArgb
+            updateViewport, viewportWidth, viewportHeight, backgroundColorArgb, compositeOpacity
         );
     }
 }

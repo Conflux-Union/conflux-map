@@ -295,6 +295,7 @@ final class MapLoadStateOverlay {
         record LevelLabel(String text, float x, float y) {
         }
         final List<LevelLabel> labels = style.drawLevelLabel() ? new ArrayList<>() : null;
+        final boolean freeOrbit = proj.isFreeOrbit3d();
         for (final LoadStateDeltaS2C.Entry entry : chunkLoadStates.snapshot().entries()) {
             if (entry.chunkX() < minChunkX || entry.chunkX() > maxChunkX
                 || entry.chunkZ() < minChunkZ || entry.chunkZ() > maxChunkZ) {
@@ -304,35 +305,58 @@ final class MapLoadStateOverlay {
             final float screenY;
             final float cellW;
             final float cellH;
-            if (FullscreenMapScreen.isDrapedProjection(proj)) {
+            if (freeOrbit) {
+                final double wx0 = entry.chunkX() * 16.0;
+                final double wz0 = entry.chunkZ() * 16.0;
+                final double wx1 = wx0 + 16.0;
+                final double wz1 = wz0 + 16.0;
                 final float[] r = FullscreenMapScreen.projectWorldRectBoundsAtY(
-                    proj,
-                    entry.chunkX() * 16.0, entry.chunkZ() * 16.0,
-                    (entry.chunkX() + 1) * 16.0, (entry.chunkZ() + 1) * 16.0,
-                    refY
+                    proj, wx0, wz0, wx1, wz1, refY
+                );
+                if (r[2] <= 0f || r[3] <= 0f || r[0] >= frame.viewportWidth() || r[1] >= frame.viewportHeight()) {
+                    continue;
+                }
+                FullscreenMapScreen.drawProjectedWorldQuad(
+                    matrices, proj, wx0, wz0, wx1, wz1, refY,
+                    loadStateColor(entry.band()),
+                    style.drawOutline() ? LOAD_STATE_OUTLINE_COLOR : 0,
+                    1f
                 );
                 screenX = r[0];
                 screenY = r[1];
                 cellW = r[2] - r[0];
                 cellH = r[3] - r[1];
             } else {
-                final ChunkScreenRect rect = ChunkScreenRect.forChunk(
-                    entry.chunkX(), entry.chunkZ(), frame.centerX(), frame.centerZ(),
-                    frame.viewportWidth(), frame.viewportHeight(), frame.scale()
-                );
-                screenX = (float) rect.x();
-                screenY = (float) rect.y();
-                cellW = chunkSize;
-                cellH = chunkSize;
-            }
-            batchedRects.add(new GuiShapes.ColoredRect(
-                screenX, screenY, cellW, cellH, loadStateColor(entry.band())
-            ));
-            if (style.drawOutline()) {
-                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
-                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY + cellH - 1f, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
-                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
-                batchedRects.add(new GuiShapes.ColoredRect(screenX + cellW - 1f, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
+                if (FullscreenMapScreen.isDrapedProjection(proj)) {
+                    final float[] r = FullscreenMapScreen.projectWorldRectBoundsAtY(
+                        proj,
+                        entry.chunkX() * 16.0, entry.chunkZ() * 16.0,
+                        (entry.chunkX() + 1) * 16.0, (entry.chunkZ() + 1) * 16.0,
+                        refY
+                    );
+                    screenX = r[0];
+                    screenY = r[1];
+                    cellW = r[2] - r[0];
+                    cellH = r[3] - r[1];
+                } else {
+                    final ChunkScreenRect rect = ChunkScreenRect.forChunk(
+                        entry.chunkX(), entry.chunkZ(), frame.centerX(), frame.centerZ(),
+                        frame.viewportWidth(), frame.viewportHeight(), frame.scale()
+                    );
+                    screenX = (float) rect.x();
+                    screenY = (float) rect.y();
+                    cellW = chunkSize;
+                    cellH = chunkSize;
+                }
+                batchedRects.add(new GuiShapes.ColoredRect(
+                    screenX, screenY, cellW, cellH, loadStateColor(entry.band())
+                ));
+                if (style.drawOutline()) {
+                    batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
+                    batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY + cellH - 1f, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
+                    batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
+                    batchedRects.add(new GuiShapes.ColoredRect(screenX + cellW - 1f, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
+                }
             }
             if (labels != null) {
                 final String level = "L" + entry.level();

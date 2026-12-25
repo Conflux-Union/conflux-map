@@ -65,6 +65,70 @@ public interface ObliqueMeshFeed {
     );
 
     /**
+     * Collects visible meshes restricted to chunks within Chebyshev distance {@code maxChunkRadius}
+     * of the viewport focus chunk (or unbounded when {@code maxChunkRadius <= 0}). Used by hybrid
+     * near-mesh + far-heightfield-DDA rendering to keep LOD0 chunk work strictly near-field.
+     */
+    default void collectVisible(
+        final DimensionId dimension,
+        final MapLayer.Type layerType,
+        final FreeOrbitProjection projection,
+        final int lod,
+        final int minY,
+        final int maxY,
+        final long contentEpoch,
+        final int maxChunkRadius,
+        final Consumer<MeshEntry> sink
+    ) {
+        collectVisible(dimension, layerType, projection, lod, minY, maxY, contentEpoch, sink);
+    }
+
+    /**
+     * Optional underlying {@link ObliqueColumnSource} feeding this mesh feed, used by GPU
+     * heightfield DDA renderers to sample K=1 region terrain without creating a duplicate view.
+     */
+    default ObliqueColumnSource columnSource() {
+        return null;
+    }
+
+    /**
+     * Softly pauses background async mesh building (cancels queued/in-flight work) while
+     * keeping warm cached meshes resident for instant return (e.g. during auto-2D transitions).
+     */
+    default void pauseAsyncBuilds() {
+    }
+
+    /** Focus chunk X of the most recent radius-bounded {@link #collectVisible} call. */
+    default int lastNearFocusChunkX() {
+        return 0;
+    }
+
+    /** Focus chunk Z of the most recent radius-bounded {@link #collectVisible} call. */
+    default int lastNearFocusChunkZ() {
+        return 0;
+    }
+
+    /**
+     * Largest Chebyshev chunk radius around {@code (lastNearFocusChunkX, lastNearFocusChunkZ)}
+     * whose non-empty chunks are completely present in the most recent radius-bounded
+     * {@link #collectVisible} call, or {@code -1} when no ring is complete.
+     */
+    default int lastNearReadyChunkRadius() {
+        return -1;
+    }
+
+    /**
+     * Propagates region invalidations recorded since {@code cursor} into {@code heightfield} and
+     * returns the updated cursor.
+     */
+    default long syncHeightfieldInvalidations(
+        final long cursor,
+        final ObliqueHeightfieldField heightfield
+    ) {
+        return cursor;
+    }
+
+    /**
      * Drops cached/known mesh state for chunks in region {@code (regionX, regionZ)} (16x16
      * chunks per region) belonging to {@code dimension} and {@code layerType}.
      */
@@ -90,15 +154,16 @@ public interface ObliqueMeshFeed {
         if (chunks == null || chunks.isEmpty()) {
             return;
         }
+        final java.util.HashSet<Long> visitedRegions = new java.util.HashSet<>();
         for (final ChunkDelta c : chunks) {
             for (int dz = -1; dz <= 1; dz++) {
                 for (int dx = -1; dx <= 1; dx++) {
-                    invalidateRegion(
-                        dimension,
-                        layerType,
-                        Math.floorDiv(c.chunkX() + dx, 16),
-                        Math.floorDiv(c.chunkZ() + dz, 16)
-                    );
+                    final int rx = Math.floorDiv(c.chunkX() + dx, 16);
+                    final int rz = Math.floorDiv(c.chunkZ() + dz, 16);
+                    final long packed = (((long) rx) << 32) | (rz & 0xFFFFFFFFL);
+                    if (visitedRegions.add(packed)) {
+                        invalidateRegion(dimension, layerType, rx, rz);
+                    }
                 }
             }
         }

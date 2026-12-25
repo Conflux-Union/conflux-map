@@ -149,7 +149,7 @@ public final class ChunkShellMesher {
                             topArgb, sideArgb, flags, blockLight
                         );
                     } else if (shape == ShellShape.FLUID_SURFACE) {
-                        final float y0 = shell.nodeYBottom(i);
+                        final float y0 = fluidNodeBottomY(shell, start, end, i);
                         final float h = ((meta & 0xF) + 1) * INV16;
                         final float y1 = shell.nodeYTop(i) + h;
                         final byte fluidFlags = (byte) (flags
@@ -318,6 +318,46 @@ public final class ChunkShellMesher {
         return (col.water() || isPredictedTreeColumn(col))
             ? col.floorY() + 1.0f
             : col.surfaceY() + 1.0f;
+    }
+
+    /**
+     * Derives the true bottom Y of a {@link ShellShape#FLUID_SURFACE} node. Production shell
+     * extractors compress an entire water column into a {@code thickness = 1} surface node and
+     * encode the depth in {@link ShellShape#fluidDepthBucket(int)} while placing the seafloor as
+     * the next node {@code nodeIndex + 1} in the column. Extending {@code y0} down to the seafloor
+     * (bounded by the bucket when {@code bucket < 15} so floating puddles above deep caves never
+     * stretch through air) keeps LOD0 rivers/oceans solid all the way to the riverbed.
+     */
+    static float fluidNodeBottomY(
+        final ChunkShell shell,
+        final int colStart,
+        final int colEnd,
+        final int nodeIndex
+    ) {
+        final int nodeTop = shell.nodeYTop(nodeIndex);
+        final int nodeBot = shell.nodeYBottom(nodeIndex);
+        final int bucket = ShellShape.fluidDepthBucket(shell.nodeMeta(nodeIndex));
+        int bottom = nodeBot;
+        if (nodeIndex + 1 < colEnd) {
+            final int belowFloor = shell.nodeYTop(nodeIndex + 1) + 1;
+            if (belowFloor < bottom) {
+                if (bucket >= 15) {
+                    bottom = belowFloor;
+                } else {
+                    final int maxDepth = bucket <= 0 ? 1 : (bucket * 2 + 1);
+                    final int minBucketBot = nodeTop + 1 - maxDepth;
+                    if (belowFloor >= minBucketBot) {
+                        bottom = belowFloor;
+                    } else if (bucket > 0) {
+                        bottom = Math.min(bottom, minBucketBot);
+                    }
+                }
+            }
+        } else if (bucket > 0) {
+            final int estBot = nodeTop + 1 - Math.max(1, bucket * 2);
+            bottom = Math.min(bottom, estBot);
+        }
+        return bottom;
     }
 
     // ------------------------------------------------------------------------------------
@@ -576,13 +616,14 @@ public final class ChunkShellMesher {
                 case MeshVertexFormat.FACE_POS_Z: nAxis = 2; nSign = 1; plane = maxZ; break;
                 default: nAxis = 2; nSign = -1; plane = minZ; break;
             }
-            final int baseN;
-            if (nSign > 0) {
-                baseN = isIntegerBoundary(plane) ? Math.round(plane) - 1 : (int) Math.floor(plane);
+            final int outN;
+            if (isIntegerBoundary(plane)) {
+                outN = nSign > 0 ? Math.round(plane) : (Math.round(plane) - 1);
             } else {
-                baseN = isIntegerBoundary(plane) ? Math.round(plane) : (int) Math.floor(plane);
+                // Partial-height faces (slabs, snow layers, stairs, fluid surfaces) sit inside
+                // voxel floor(plane), so adjacent occluders live in that same voxel slice.
+                outN = (int) Math.floor(plane);
             }
-            final int outN = baseN + nSign;
 
             final float v1;
             final float v2;
@@ -664,6 +705,29 @@ public final class ChunkShellMesher {
             return isSolidCoarse(wx, wy, wz);
         }
 
+        private static boolean isK1ColumnSolidAt(
+            final CompositeColumnView.K1Column col,
+            final int wy
+        ) {
+            if (col == null || !col.valid() || col.voidColumn()) {
+                return false;
+            }
+            if (wy <= Math.floor(k1SolidTopY(col) - 1.0f + EPS)) {
+                return true;
+            }
+            if (isPredictedTreeColumn(col)) {
+                final int canopyTopY = col.surfaceY();
+                final int treeHeight = canopyTopY - col.floorY();
+                final int canopyThickness = treeHeight >= 5 ? 3 : 2;
+                final int canopyBottomY = Math.min(
+                    Math.max(col.floorY() + 2, canopyTopY - canopyThickness + 1),
+                    canopyTopY
+                );
+                return wy >= canopyBottomY && wy <= canopyTopY;
+            }
+            return false;
+        }
+
         private boolean isSolidShell(final int wx, final int wy, final int wz) {
             final int cx = Math.floorDiv(wx, 16);
             final int cz = Math.floorDiv(wz, 16);
@@ -672,9 +736,7 @@ public final class ChunkShellMesher {
                 if (cx == chunkX && cz == chunkZ) {
                     return false;
                 }
-                final CompositeColumnView.K1Column col = sampleNeighborK1(wx, wz);
-                return col != null && col.valid() && !col.voidColumn()
-                    && wy <= Math.floor(k1SolidTopY(col) - 1.0f + EPS);
+                return isK1ColumnSolidAt(sampleNeighborK1(wx, wz), wy);
             }
             if (shell.isEmpty()) {
                 return false;
@@ -693,9 +755,7 @@ public final class ChunkShellMesher {
         }
 
         private boolean isSolidK1(final int wx, final int wy, final int wz) {
-            final CompositeColumnView.K1Column col = sampleNeighborK1(wx, wz);
-            return col != null && col.valid() && !col.voidColumn()
-                && wy <= Math.floor(k1SolidTopY(col) - 1.0f + EPS);
+            return isK1ColumnSolidAt(sampleNeighborK1(wx, wz), wy);
         }
 
         private boolean isSolidCoarse(final int wx, final int wy, final int wz) {
@@ -787,18 +847,40 @@ public final class ChunkShellMesher {
 
         // ---- Shell emission ------------------------------------------------------------
 
-        private static int attrFlagsForShellFlags(final byte flags) {
+        private static final int TRANSLUCENT_ALPHA_THRESHOLD = 250;
+
+        private static int attrFlagsForShellFlags(final byte flags, final int argb) {
             int attrFlags = 0;
-            if ((flags & ChunkShell.FLAG_TRANSLUCENT) != 0) {
+            final boolean isFluid = (flags & ChunkShell.FLAG_FLUID) != 0;
+            if (isFluid) {
+                attrFlags |= MeshVertexFormat.ATTR_FLUID | MeshVertexFormat.ATTR_TRANSLUCENT;
+            } else if ((flags & ChunkShell.FLAG_TRANSLUCENT) != 0
+                && ((argb >>> 24) & 0xFF) < TRANSLUCENT_ALPHA_THRESHOLD) {
+                // Only genuinely semi-transparent blocks (water, stained glass, ice with alpha < 250)
+                // belong in the depth-read-only translucent pass; opaque-alpha leaves stay opaque.
                 attrFlags |= MeshVertexFormat.ATTR_TRANSLUCENT;
-            }
-            if ((flags & ChunkShell.FLAG_FLUID) != 0) {
-                attrFlags |= MeshVertexFormat.ATTR_FLUID;
             }
             if ((flags & ChunkShell.FLAG_EMISSIVE) != 0) {
                 attrFlags |= MeshVertexFormat.ATTR_EMISSIVE;
             }
             return attrFlags;
+        }
+
+        private static boolean isSameNonFluidTranslucentFullCube(
+            final ChunkShell shell,
+            final int nodeIndex,
+            final boolean selfBlendedTranslucent
+        ) {
+            if (shell.nodeShape(nodeIndex) != ShellShape.FULL_CUBE) {
+                return false;
+            }
+            final byte nf = shell.nodeFlags(nodeIndex);
+            if ((nf & ChunkShell.FLAG_FLUID) != 0 || (nf & ChunkShell.FLAG_TRANSLUCENT) == 0) {
+                return false;
+            }
+            final boolean neighborBlended =
+                ((shell.nodeTopArgb(nodeIndex) >>> 24) & 0xFF) < TRANSLUCENT_ALPHA_THRESHOLD;
+            return neighborBlended == selfBlendedTranslucent;
         }
 
         void emitShellFullCube(
@@ -819,25 +901,29 @@ public final class ChunkShellMesher {
             final float z1 = wz + 1.0f;
             final int y0 = shell.nodeYBottom(nodeIndex);
             final int y1 = shell.nodeYTop(nodeIndex) + 1;
-            final int attrFlags = attrFlagsForShellFlags(nodeFlags);
+            final int attrFlags = attrFlagsForShellFlags(nodeFlags, topArgb);
             final boolean opaque = (nodeFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) == 0;
+            final boolean selfBlendedTranslucent =
+                (attrFlags & MeshVertexFormat.ATTR_TRANSLUCENT) != 0;
 
             boolean cullTop = false;
             boolean cullBottom = false;
-            if (opaque) {
-                if (nodeIndex > colStart) {
-                    final int above = nodeIndex - 1;
-                    if (shell.nodeYBottom(above) == shell.nodeYTop(nodeIndex) + 1
-                        && isOpaqueFullCubeNode(shell, above)) {
-                        cullTop = true;
-                    }
+            if (nodeIndex > colStart) {
+                final int above = nodeIndex - 1;
+                if (shell.nodeYBottom(above) == shell.nodeYTop(nodeIndex) + 1
+                    && (isOpaqueFullCubeNode(shell, above)
+                        || (!opaque && isSameNonFluidTranslucentFullCube(
+                            shell, above, selfBlendedTranslucent)))) {
+                    cullTop = true;
                 }
-                if (nodeIndex + 1 < colEnd) {
-                    final int below = nodeIndex + 1;
-                    if (shell.nodeYTop(below) == shell.nodeYBottom(nodeIndex) - 1
-                        && isOpaqueFullCubeNode(shell, below)) {
-                        cullBottom = true;
-                    }
+            }
+            if (nodeIndex + 1 < colEnd) {
+                final int below = nodeIndex + 1;
+                if (shell.nodeYTop(below) == shell.nodeYBottom(nodeIndex) - 1
+                    && (isOpaqueFullCubeNode(shell, below)
+                        || (!opaque && isSameNonFluidTranslucentFullCube(
+                            shell, below, selfBlendedTranslucent)))) {
+                    cullBottom = true;
                 }
             }
             if (!cullTop) {
@@ -859,10 +945,6 @@ public final class ChunkShellMesher {
                     case 2: dx = 0; dz = 1; faceDir = MeshVertexFormat.FACE_POS_Z; break;
                     default: dx = 0; dz = -1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
                 }
-                if (!opaque) {
-                    emitFace(faceDir, x0, y0, z0, x1, y1, z1, topArgb, sideArgb, blockLight, attrFlags);
-                    continue;
-                }
                 final int nwx = wx + dx;
                 final int nwz = wz + dz;
                 final ChunkShell nShell = shellFor(Math.floorDiv(nwx, 16), Math.floorDiv(nwz, 16));
@@ -875,7 +957,10 @@ public final class ChunkShellMesher {
                         final int ns = nShell.columnStart(nCol);
                         final int ne = nShell.columnEnd(nCol);
                         for (int j = ns; j < ne && coverCount < coverA.length; j++) {
-                            if (!isOpaqueFullCubeNode(nShell, j)) {
+                            final boolean covers = isOpaqueFullCubeNode(nShell, j)
+                                || (!opaque && isSameNonFluidTranslucentFullCube(
+                                    nShell, j, selfBlendedTranslucent));
+                            if (!covers) {
                                 continue;
                             }
                             final int a = Math.max(y0, nShell.nodeYBottom(j));
@@ -943,7 +1028,7 @@ public final class ChunkShellMesher {
             emitShellFluidVolume(
                 shell, colStart, colEnd, nodeIndex, wx, wz,
                 y0, y1, topArgb, sideArgb, fluidFlags, blockLight,
-                false, false
+                false, false, false
             );
         }
 
@@ -961,7 +1046,8 @@ public final class ChunkShellMesher {
             final byte fluidFlags,
             final int blockLight,
             final boolean forceCullTop,
-            final boolean forceCullBottom
+            final boolean forceCullBottom,
+            final boolean skipSides
         ) {
             if (y1 <= y0 + EPS) {
                 return;
@@ -970,8 +1056,7 @@ public final class ChunkShellMesher {
             final float x1 = wx + 1.0f;
             final float z0 = wz;
             final float z1 = wz + 1.0f;
-            final int attrFlags = attrFlagsForShellFlags(fluidFlags);
-            final int nodeBot = shell.nodeYBottom(nodeIndex);
+            final int attrFlags = attrFlagsForShellFlags(fluidFlags, topArgb);
             final int nodeTop = shell.nodeYTop(nodeIndex);
             final boolean reachesFullTop = y1 >= nodeTop + 1.0f - EPS;
 
@@ -985,9 +1070,9 @@ public final class ChunkShellMesher {
                 }
             }
             boolean cullBottom = forceCullBottom;
-            if (!cullBottom && Math.abs(y0 - nodeBot) < EPS && nodeIndex + 1 < colEnd) {
+            if (!cullBottom && nodeIndex + 1 < colEnd) {
                 final int below = nodeIndex + 1;
-                if (shell.nodeYTop(below) + 1 == nodeBot
+                if (Math.abs((shell.nodeYTop(below) + 1.0f) - y0) < EPS
                     && (isOpaqueFullCubeNode(shell, below)
                         || isFluidOrWaterloggedNode(shell, below))) {
                     cullBottom = true;
@@ -1003,6 +1088,9 @@ public final class ChunkShellMesher {
                     topArgb, sideArgb, blockLight, attrFlags);
             }
 
+            if (skipSides) {
+                return;
+            }
             for (int d = 0; d < 4; d++) {
                 final int dx;
                 final int dz;
@@ -1023,7 +1111,7 @@ public final class ChunkShellMesher {
 
         /**
          * Emits the waterlogged fluid volume for a non-fluid host block without creating faces
-         * coplanar with the host block's own full-width slabs/steps or neighboring water/solids.
+         * coplanar with the host block's own full-width slabs/steps/cubes or neighboring water/solids.
          */
         void emitWaterloggedFluidVolume(
             final ChunkShell shell,
@@ -1041,7 +1129,13 @@ public final class ChunkShellMesher {
             float fy1 = waterBox.y1();
             boolean cullHostTop = false;
             boolean cullHostBottom = false;
-            if (hostShape == ShellShape.SLAB_BOTTOM || hostShape == ShellShape.SNOW_LAYER) {
+            boolean skipSides = false;
+            if (hostShape == ShellShape.FULL_CUBE) {
+                // Host cube occupies the full 1x1x1 bounds; skip coplanar bottom and side faces
+                // so waterlogged roots/leaves do not Z-fight with the host shell.
+                cullHostBottom = true;
+                skipSides = true;
+            } else if (hostShape == ShellShape.SLAB_BOTTOM || hostShape == ShellShape.SNOW_LAYER) {
                 final float h = ((hostMeta & 0xF) + 1) * INV16;
                 final float slabTop = yTopFloat(wx, fy0, shell.nodeYTop(nodeIndex)) + h;
                 if (slabTop >= fy0 - EPS) {
@@ -1076,7 +1170,7 @@ public final class ChunkShellMesher {
             emitShellFluidVolume(
                 shell, colStart, colEnd, nodeIndex, wx, wz,
                 fy0, fy1, waterBox.topArgb(), waterBox.sideArgb(), waterBox.flags(), blockLight,
-                cullHostTop, cullHostBottom
+                cullHostTop, cullHostBottom, skipSides
             );
         }
 
@@ -1108,7 +1202,7 @@ public final class ChunkShellMesher {
                             na = nShell.nodeYBottom(j);
                             nb = nShell.nodeYTop(j) + 1.0f;
                         } else if (nShape == ShellShape.FLUID_SURFACE) {
-                            na = nShell.nodeYBottom(j);
+                            na = fluidNodeBottomY(nShell, ns, ne, j);
                             nb = nShell.nodeYTop(j) + ((nShell.nodeMeta(j) & 0xF) + 1) * INV16;
                         } else if ((nFlags & ChunkShell.FLAG_WATERLOGGED) != 0) {
                             na = nShell.nodeYTop(j);
@@ -1175,25 +1269,23 @@ public final class ChunkShellMesher {
             final float x1 = wx + 1.0f;
             final float z0 = wz;
             final float z1 = wz + 1.0f;
-            final int attrFlags = attrFlagsForShellFlags(nodeFlags);
+            final int attrFlags = attrFlagsForShellFlags(nodeFlags, topArgb);
             final boolean opaque = (nodeFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) == 0;
 
             boolean cullTop = false;
             boolean cullBottom = false;
-            if (opaque) {
-                if (nodeIndex > colStart) {
-                    final int above = nodeIndex - 1;
-                    if (Math.abs(shell.nodeYBottom(above) - y1) < EPS
-                        && isOpaqueFullCubeNode(shell, above)) {
-                        cullTop = true;
-                    }
+            if (nodeIndex > colStart) {
+                final int above = nodeIndex - 1;
+                if (Math.abs(shell.nodeYBottom(above) - y1) < EPS
+                    && isOpaqueFullCubeNode(shell, above)) {
+                    cullTop = true;
                 }
-                if (nodeIndex + 1 < colEnd) {
-                    final int below = nodeIndex + 1;
-                    if (Math.abs((shell.nodeYTop(below) + 1.0f) - y0) < EPS
-                        && isOpaqueFullCubeNode(shell, below)) {
-                        cullBottom = true;
-                    }
+            }
+            if (nodeIndex + 1 < colEnd) {
+                final int below = nodeIndex + 1;
+                if (Math.abs((shell.nodeYTop(below) + 1.0f) - y0) < EPS
+                    && isOpaqueFullCubeNode(shell, below)) {
+                    cullBottom = true;
                 }
             }
             if (!cullTop) {
@@ -1215,11 +1307,7 @@ public final class ChunkShellMesher {
                     case 2: dx = 0; dz = 1; faceDir = MeshVertexFormat.FACE_POS_Z; break;
                     default: dx = 0; dz = -1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
                 }
-                if (!opaque) {
-                    emitFace(faceDir, x0, y0, z0, x1, y1, z1, topArgb, sideArgb, blockLight, attrFlags);
-                    continue;
-                }
-                final int count = collectOpaqueSlabSideCovers(wx + dx, wz + dz, y0, y1);
+                final int count = collectOpaqueSlabSideCovers(wx + dx, wz + dz, y0, y1, opaque);
                 emitUncoveredSideIntervals(
                     faceDir, x0, z0, x1, z1, y0, y1, count,
                     topArgb, sideArgb, blockLight, attrFlags
@@ -1231,7 +1319,8 @@ public final class ChunkShellMesher {
             final int nwx,
             final int nwz,
             final float y0,
-            final float y1
+            final float y1,
+            final boolean includeNeighborSlabs
         ) {
             final ChunkShell nShell = shellFor(Math.floorDiv(nwx, 16), Math.floorDiv(nwz, 16));
             int count = 0;
@@ -1253,9 +1342,10 @@ public final class ChunkShellMesher {
                         if (nShape == ShellShape.FULL_CUBE) {
                             na = nShell.nodeYBottom(j);
                             nb = nShell.nodeYTop(j) + 1.0f;
-                        } else if (nShape == ShellShape.SLAB_BOTTOM
-                            || nShape == ShellShape.SNOW_LAYER
-                            || nShape == ShellShape.SLAB_TOP) {
+                        } else if (includeNeighborSlabs
+                            && (nShape == ShellShape.SLAB_BOTTOM
+                                || nShape == ShellShape.SNOW_LAYER
+                                || nShape == ShellShape.SLAB_TOP)) {
                             final float h = ((nShell.nodeMeta(j) & 0xF) + 1) * INV16;
                             na = nShape == ShellShape.SLAB_TOP
                                 ? (nShell.nodeYTop(j) + 1.0f - h)
@@ -1362,8 +1452,7 @@ public final class ChunkShellMesher {
             final ShellShapeGeometry.SubBox box,
             final int blockLight
         ) {
-            final int attrFlags = attrFlagsForShellFlags(box.flags());
-            final boolean opaque = (box.flags() & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) == 0;
+            final int attrFlags = attrFlagsForShellFlags(box.flags(), box.topArgb());
             final int top = box.topArgb();
             final int side = box.sideArgb();
             final float x0 = box.x0();
@@ -1378,7 +1467,7 @@ public final class ChunkShellMesher {
                 && Math.abs(z1 - (wz + 1.0f)) < EPS;
 
             for (int faceDir = 0; faceDir < 6; faceDir++) {
-                if (opaque && isSubBoxFaceCoveredByOpaqueNeighbor(
+                if (isSubBoxFaceCoveredByOpaqueNeighbor(
                     shell, colStart, colEnd, nodeIndex, wx, wz,
                     faceDir, x0, y0, z0, x1, y1, z1, fullXZ
                 )) {
@@ -1494,9 +1583,11 @@ public final class ChunkShellMesher {
             final byte qFlags,
             final int blockLight
         ) {
+            // Cutout plants belong in the depth-writing opaque+cutout pass (never translucent)
+            // so they cast shadows and are not overwritten by water.
             int attrFlags = MeshVertexFormat.ATTR_DOUBLE_SIDED | MeshVertexFormat.ATTR_CUTOUT
-                | attrFlagsForShellFlags(qFlags);
-            final boolean translucent = (attrFlags & MeshVertexFormat.ATTR_TRANSLUCENT) != 0;
+                | (attrFlagsForShellFlags(qFlags, argb) & ~MeshVertexFormat.ATTR_TRANSLUCENT);
+            final boolean translucent = false;
             final int light = Math.max(0, Math.min(15, blockLight));
 
             final int frontColor = MeshVertexFormat.shadeArgbForFace(argb, frontDir);
@@ -1537,12 +1628,13 @@ public final class ChunkShellMesher {
             if (dir < 0) {
                 dir = MeshVertexFormat.FACE_DIAG_NEG_X_POS_Z;
             }
-            int attrFlags = attrFlagsForShellFlags(quad.flags());
+            int attrFlags = attrFlagsForShellFlags(quad.flags(), quad.argb());
             if (quad.doubleSided()) {
                 attrFlags |= MeshVertexFormat.ATTR_DOUBLE_SIDED;
             }
             if (quad.cutout()) {
                 attrFlags |= MeshVertexFormat.ATTR_CUTOUT;
+                attrFlags &= ~MeshVertexFormat.ATTR_TRANSLUCENT;
             }
             final boolean translucent = (attrFlags & MeshVertexFormat.ATTR_TRANSLUCENT) != 0;
             final int light = Math.max(0, Math.min(15, blockLight));

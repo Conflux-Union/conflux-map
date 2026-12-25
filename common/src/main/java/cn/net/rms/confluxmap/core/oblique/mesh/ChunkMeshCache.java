@@ -105,24 +105,46 @@ public final class ChunkMeshCache {
             }
         }
         if (residentBytes > maxBytes && !entries.isEmpty()) {
-            final Iterator<Map.Entry<ChunkMeshKey, ChunkMeshData>> it =
-                entries.entrySet().iterator();
-            while (residentBytes > maxBytes && it.hasNext()) {
-                final Map.Entry<ChunkMeshKey, ChunkMeshData> candidate = it.next();
-                final ChunkMeshKey candidateKey = candidate.getKey();
-                if (candidateKey.equals(key)
-                    || (pinned != null && pinned.contains(candidateKey))) {
-                    continue;
-                }
-                it.remove();
-                residentBytes -= candidate.getValue().estimatedHeapBytes();
-                evictions++;
-                if (onEvicted != null) {
-                    onEvicted.accept(candidateKey);
-                }
-            }
+            evictExcessLocked(key, pinned, onEvicted);
         }
         return previous;
+    }
+
+    /**
+     * Evicts unpinned least-recently-used entries until {@link #residentBytes()} is within
+     * {@link #maxBytes()}. Call after a frame finishes collecting hits so temporary over-budget
+     * pinning recovers as soon as the camera moves.
+     */
+    public synchronized void trimRetaining(
+        final Set<ChunkMeshKey> pinned,
+        final java.util.function.Consumer<ChunkMeshKey> onEvicted
+    ) {
+        if (residentBytes > maxBytes && !entries.isEmpty()) {
+            evictExcessLocked(null, pinned, onEvicted);
+        }
+    }
+
+    private void evictExcessLocked(
+        final ChunkMeshKey justInserted,
+        final Set<ChunkMeshKey> pinned,
+        final java.util.function.Consumer<ChunkMeshKey> onEvicted
+    ) {
+        final Iterator<Map.Entry<ChunkMeshKey, ChunkMeshData>> it =
+            entries.entrySet().iterator();
+        while (residentBytes > maxBytes && it.hasNext()) {
+            final Map.Entry<ChunkMeshKey, ChunkMeshData> candidate = it.next();
+            final ChunkMeshKey candidateKey = candidate.getKey();
+            if ((justInserted != null && candidateKey.equals(justInserted))
+                || (pinned != null && pinned.contains(candidateKey))) {
+                continue;
+            }
+            it.remove();
+            residentBytes -= candidate.getValue().estimatedHeapBytes();
+            evictions++;
+            if (onEvicted != null) {
+                onEvicted.accept(candidateKey);
+            }
+        }
     }
 
     /** Removes exactly {@code key}; returns the removed mesh or {@code null}. */

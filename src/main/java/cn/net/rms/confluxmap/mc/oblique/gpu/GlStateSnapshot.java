@@ -45,10 +45,12 @@ public final class GlStateSnapshot {
     private int uniformBindingPoint0;
     private int uniformBindingPoint1;
     private int renderbufferBinding;
+    private static final int SAVED_TEXTURE_UNITS = 4;
+
     private int activeTexture;
-    private int unit0TextureBinding;
+    private final int[] unitTextureBindings = new int[SAVED_TEXTURE_UNITS];
+    private final int[] unitSamplerBindings = new int[SAVED_TEXTURE_UNITS];
     private int activeUnitTextureBinding;
-    private int unit0SamplerBinding;
     private int activeUnitSamplerBinding;
     private boolean samplerObjectsSupported;
     private boolean depthTest;
@@ -94,22 +96,26 @@ public final class GlStateSnapshot {
         final GLCapabilities caps = GL.getCapabilities();
         samplerObjectsSupported = caps != null && (caps.OpenGL33 || caps.GL_ARB_sampler_objects);
         activeTexture = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
-        GL13.glActiveTexture(GL13.GL_TEXTURE0);
-        unit0TextureBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        unit0SamplerBinding = samplerObjectsSupported ? GL11.glGetInteger(GL33.GL_SAMPLER_BINDING) : 0;
-        if (activeTexture != GL13.GL_TEXTURE0) {
+        for (int u = 0; u < SAVED_TEXTURE_UNITS; u++) {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0 + u);
+            unitTextureBindings[u] = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+            unitSamplerBindings[u] =
+                samplerObjectsSupported ? GL11.glGetInteger(GL33.GL_SAMPLER_BINDING) : 0;
+            // Sampler objects override texture filter/wrap parameters; our raw passes sample
+            // shadow and heightfield textures with their own texture parameters.
+            if (samplerObjectsSupported) {
+                GL33.glBindSampler(u, 0);
+            }
+        }
+        final int activeUnitIdx = activeTexture - GL13.GL_TEXTURE0;
+        if (activeUnitIdx < 0 || activeUnitIdx >= SAVED_TEXTURE_UNITS) {
             GL13.glActiveTexture(activeTexture);
             activeUnitTextureBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
             activeUnitSamplerBinding =
                 samplerObjectsSupported ? GL11.glGetInteger(GL33.GL_SAMPLER_BINDING) : 0;
         } else {
-            activeUnitTextureBinding = unit0TextureBinding;
-            activeUnitSamplerBinding = unit0SamplerBinding;
-        }
-        // Sampler objects override texture filter/wrap parameters; unit 0 must sample the shadow
-        // depth texture with the parameters set on the texture itself.
-        if (samplerObjectsSupported) {
-            GL33.glBindSampler(0, 0);
+            activeUnitTextureBinding = unitTextureBindings[activeUnitIdx];
+            activeUnitSamplerBinding = unitSamplerBindings[activeUnitIdx];
         }
 
         depthTest = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
@@ -144,25 +150,22 @@ public final class GlStateSnapshot {
         setEnabled(GL11.GL_SCISSOR_TEST, scissorTest);
         GL20.glUseProgram(currentProgram);
 
-        if (activeTexture != GL13.GL_TEXTURE0) {
+        final int activeUnitIdx = activeTexture - GL13.GL_TEXTURE0;
+        if (activeUnitIdx < 0 || activeUnitIdx >= SAVED_TEXTURE_UNITS) {
             GL13.glActiveTexture(activeTexture);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, activeUnitTextureBinding);
             if (samplerObjectsSupported) {
-                GL33.glBindSampler(activeTexture - GL13.GL_TEXTURE0, activeUnitSamplerBinding);
-            }
-            GL13.glActiveTexture(GL13.GL_TEXTURE0);
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, unit0TextureBinding);
-            if (samplerObjectsSupported) {
-                GL33.glBindSampler(0, unit0SamplerBinding);
-            }
-            GL13.glActiveTexture(activeTexture);
-        } else {
-            GL13.glActiveTexture(GL13.GL_TEXTURE0);
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, unit0TextureBinding);
-            if (samplerObjectsSupported) {
-                GL33.glBindSampler(0, unit0SamplerBinding);
+                GL33.glBindSampler(activeUnitIdx, activeUnitSamplerBinding);
             }
         }
+        for (int u = SAVED_TEXTURE_UNITS - 1; u >= 0; u--) {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0 + u);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, unitTextureBindings[u]);
+            if (samplerObjectsSupported) {
+                GL33.glBindSampler(u, unitSamplerBindings[u]);
+            }
+        }
+        GL13.glActiveTexture(activeTexture);
 
         GL30.glBindVertexArray(vertexArrayBinding);
         GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, uniformBindingPoint0);
@@ -222,7 +225,7 @@ public final class GlStateSnapshot {
     }
 
     int unit0TextureBinding() {
-        return unit0TextureBinding;
+        return unitTextureBindings[0];
     }
 
     int activeUnitTextureBinding() {

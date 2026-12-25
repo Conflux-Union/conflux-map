@@ -492,6 +492,11 @@ final class ConfigRows {
                     v -> config.obliqueFull3dMode = v,
                     true, null, "confluxmap.config.map.25d_full3d.tooltip"
                 );
+                y = addToggleRow(
+                    y, "confluxmap.config.map.25d_full3d_auto_2d", () -> config.obliqueFull3dAuto2d,
+                    v -> config.obliqueFull3dAuto2d = v,
+                    true, null, "confluxmap.config.map.25d_full3d_auto_2d.tooltip"
+                );
                 y = addEnumRow(
                     y, "confluxmap.config.map.25d_quality", ChunkShell.QualityTier.values(),
                     () -> config.obliqueQualityTier,

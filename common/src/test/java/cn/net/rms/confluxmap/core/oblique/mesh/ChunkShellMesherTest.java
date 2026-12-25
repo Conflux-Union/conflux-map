@@ -270,7 +270,7 @@ class ChunkShellMesherTest {
                             (byte) 0, GROUND_TOP, GROUND_SIDE, 15, 0, 16);
                     } else {
                         b.addSegment(lx, lz, 0, 1, ShellShape.CROSS_PLANT,
-                            ShellShape.crossPlantMeta(12, false), (byte) 0,
+                            ShellShape.crossPlantMeta(12, false), ChunkShell.FLAG_TRANSLUCENT,
                             0xFF3C8A2E, 0xFF2E6B22, 15, 0, 16);
                     }
                 } else if (lz <= 7) {
@@ -376,7 +376,7 @@ class ChunkShellMesherTest {
 
     @Test
     void k1FallbackAndPredictedColumnsMeshWithWaterAndCoarseLodReduction() {
-        // Explored K=1 chunk: varied terrain + a 2-layer water patch with riverbed.
+        // Explored K=1 chunk: varied plain terrain (floorY == surfaceY) + a 2-layer water patch.
         final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
@@ -390,7 +390,7 @@ class ChunkShellMesherTest {
                     final short sy = (short) (20 + ((lx * 7 + lz * 3) % 9));
                     cols[idx] = new CompositeColumnView.K1Column(
                         true, false, sy, GROUND_TOP, GROUND_SIDE,
-                        false, 0, 0, 0, (lx + lz) & 0xF
+                        false, 0, sy, 0, (lx + lz) & 0xF
                     );
                 }
             }
@@ -404,14 +404,14 @@ class ChunkShellMesherTest {
         assertTrue(k1Mesh.translucentIndexCount() > 0, "Water surface + riverbed 2-layer split");
         assertTrue(k1Mesh.maxY() >= 62, "Water surface reaches surfaceY");
 
-        // Predicted-only unexplored chunk (no explored data at all).
+        // Predicted-only unexplored chunk (plain solid terrain with floorY == surfaceY).
         final CompositeColumnView predictedView = new CompositeColumnView();
         predictedView.setPredictedSource(new CompositeColumnView.PredictedSource() {
             @Override
             public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
                 return new CompositeColumnView.K1Column(
                     true, false, (short) 30, GROUND_TOP, GROUND_SIDE,
-                    false, 0, 0, 0, 0
+                    false, 0, 30, 0, 0
                 );
             }
 
@@ -495,14 +495,15 @@ class ChunkShellMesherTest {
 
     @Test
     void fluidOceanAndWaterloggedSlabsCullInternalAndCoplanarFaces() {
+        // Realistic extractor output: thickness=1 FLUID_SURFACE with depth bucket over seafloor at y=54.
         final ChunkShell.Builder oceanBuilder = newBuilder();
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
-                oceanBuilder.addSegment(lx, lz, 62, 2, ShellShape.FLUID_SURFACE,
-                    ShellShape.fluidSurfaceMeta(14, false, 3),
+                oceanBuilder.addSegment(lx, lz, 62, 1, ShellShape.FLUID_SURFACE,
+                    ShellShape.fluidSurfaceMeta(14, false, 8),
                     (byte) (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT),
                     WATER_TOP, WATER_SIDE, 15, 0, 16);
-                oceanBuilder.addSegment(lx, lz, 60, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                oceanBuilder.addSegment(lx, lz, 54, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
                     GROUND_TOP, GROUND_SIDE, 12, 0, 0);
             }
         }
@@ -520,6 +521,7 @@ class ChunkShellMesherTest {
         int waterBottom = 0;
         int waterPosXOnSharedBorder = 0;
         int waterOtherOuterBorder = 0;
+        float minSideY = Float.POSITIVE_INFINITY;
         for (final QuadInfo q : decodeQuads(oceanMesh)) {
             if (!q.translucentRange) {
                 continue;
@@ -532,6 +534,7 @@ class ChunkShellMesherTest {
                 waterPosXOnSharedBorder++;
             } else {
                 waterOtherOuterBorder++;
+                minSideY = Math.min(minSideY, q.minY());
             }
         }
         assertEquals(256, waterTop, "Every ocean column keeps its translucent water surface");
@@ -541,6 +544,53 @@ class ChunkShellMesherTest {
             "Internal and cross-chunk +X water curtains must be culled against neighbor ocean");
         assertEquals(3 * 16, waterOtherOuterBorder,
             "Only the three unbordered chunk edges (-X, +Z, -Z) emit water perimeter walls");
+        assertEquals(55.0f, minSideY, 1e-4f,
+            "Thickness=1 FLUID_SURFACE must extend down to seafloor top (54 + 1 = 55)");
+
+        // Adjacent semi-transparent glass (alpha < 250) culls shared interior faces.
+        final ChunkShell.Builder glassBuilder = newBuilder();
+        glassBuilder.addSegment(4, 4, 10, 1, ShellShape.FULL_CUBE, (short) 0,
+            ChunkShell.FLAG_TRANSLUCENT, 0x8090C0FF, 0x8090C0FF, 15, 0, 0);
+        glassBuilder.addSegment(5, 4, 10, 1, ShellShape.FULL_CUBE, (short) 0,
+            ChunkShell.FLAG_TRANSLUCENT, 0x8090C0FF, 0x8090C0FF, 15, 0, 0);
+        final ChunkMeshData glassMesh = ChunkShellMesher.meshChunk(
+            singleChunkView(glassBuilder.build()), 0, 0, 0
+        );
+        assertValidMesh(glassMesh);
+        assertEquals(0, glassMesh.opaqueIndexCount());
+        // Two adjacent glass cubes share 1 interior face pair -> 12 - 2 = 10 translucent quads.
+        assertEquals(10 * 6, glassMesh.translucentIndexCount(),
+            "Adjacent semi-transparent glass blocks must cull their shared interior faces");
+
+        // Adjacent opaque-alpha leaves (FLAG_TRANSLUCENT with alpha=255) stay in opaque pass and cull interior faces.
+        final ChunkShell.Builder leafBuilder = newBuilder();
+        leafBuilder.addSegment(4, 4, 12, 1, ShellShape.FULL_CUBE, (short) 0,
+            ChunkShell.FLAG_TRANSLUCENT, 0xFF3A7D28, 0xFF2E6620, 15, 0, 0);
+        leafBuilder.addSegment(5, 4, 12, 1, ShellShape.FULL_CUBE, (short) 0,
+            ChunkShell.FLAG_TRANSLUCENT, 0xFF3A7D28, 0xFF2E6620, 15, 0, 0);
+        final ChunkMeshData leafMesh = ChunkShellMesher.meshChunk(
+            singleChunkView(leafBuilder.build()), 0, 0, 0
+        );
+        assertValidMesh(leafMesh);
+        assertEquals(0, leafMesh.translucentIndexCount(),
+            "Opaque-alpha leaves must not enter the translucent depth-off pass");
+        assertEquals(10 * 6, leafMesh.opaqueIndexCount(),
+            "Adjacent leaves must cull their shared interior faces");
+
+        // Waterlogged FULL_CUBE (e.g. mangrove roots) must not emit coplanar water side/bottom faces.
+        final ChunkShell.Builder rootBuilder = newBuilder();
+        rootBuilder.addSegment(2, 2, 5, 1, ShellShape.FULL_CUBE, (short) 0,
+            ChunkShell.FLAG_WATERLOGGED, 0xFF6B5030, 0xFF5A4024, 15, 0, 16);
+        final ChunkMeshData rootMesh = ChunkShellMesher.meshChunk(
+            singleChunkView(rootBuilder.build()), 0, 0, 0
+        );
+        assertValidMesh(rootMesh);
+        for (final QuadInfo q : decodeQuads(rootMesh)) {
+            if (q.translucentRange) {
+                assertEquals(MeshVertexFormat.FACE_POS_Y, q.faceDir,
+                    "Waterlogged FULL_CUBE must not emit coplanar side or bottom water faces");
+            }
+        }
 
         // Waterlogged bottom slabs (8/16 tall): water volume must sit strictly above slab top (y >= 0.5).
         final ChunkShell.Builder wlBuilder = newBuilder();

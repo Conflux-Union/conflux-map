@@ -214,4 +214,41 @@ final class MapCameraStateFreeOrbitTest {
         assertFalse(flatProjection.isOblique());
         assertNull(flat.buildFreeOrbitProjection(VIEWPORT_WIDTH, VIEWPORT_HEIGHT));
     }
+
+    @Test
+    void orbitYawHelpersGpuFallbackAndAuto2dToggleBehaveConsistently() {
+        final MapCameraState camera = liteCamera(CardinalYaw.NORTH);
+        camera.setFull3dMode(true);
+        camera.rotateOrbitYawByDegrees(30.0);
+        assertEquals(30.0, camera.orbitYawDeg(), 1e-9);
+        assertEquals(CardinalYaw.NORTH, camera.persistedObliqueYaw());
+        camera.rotateOrbitYawByDegrees(60.0);
+        assertEquals(90.0, camera.orbitYawDeg(), 1e-9);
+        assertEquals(CardinalYaw.EAST, camera.persistedObliqueYaw());
+        camera.resetOrbitYawNorth();
+        assertEquals(0.0, camera.orbitYawDeg(), 1e-9);
+
+        // GPU fallback forces projection() to Lite 2.5D and disables buildFreeOrbitProjection().
+        camera.rotateOrbitYawByDegrees(100.0);
+        camera.setGpuFallbackActive(true);
+        assertNull(camera.buildFreeOrbitProjection(VIEWPORT_WIDTH, VIEWPORT_HEIGHT));
+        final MapProjection fallbackProj = camera.projection(VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
+        assertEquals(MapProjection.Mode.OBLIQUE_25D, fallbackProj.mode());
+        assertEquals(CardinalYaw.EAST, fallbackProj.yaw());
+
+        // Clear GPU fallback and verify Auto-2D toggle gates far-view 2D transition.
+        camera.setGpuFallbackActive(false);
+        camera.setScale(12.0);
+        camera.setFull3dAuto2dEnabled(true);
+        camera.updateAuto2dTransition(true, 1_000_000L);
+        assertTrue(camera.isAuto2dSettled());
+        assertEquals(MapProjection.Mode.WORLD_2D, camera.projection(VIEWPORT_WIDTH, VIEWPORT_HEIGHT).mode());
+
+        // Turning Auto-2D off immediately restores Full-3D free-orbit even at bpp=12.
+        camera.setFull3dAuto2dEnabled(false);
+        camera.updateAuto2dTransition(true, 2_000_000L);
+        assertFalse(camera.isAuto2dSettled());
+        assertNotNull(camera.buildFreeOrbitProjection(VIEWPORT_WIDTH, VIEWPORT_HEIGHT));
+        assertEquals(MapProjection.Mode.FREE_ORBIT_3D, camera.projection(VIEWPORT_WIDTH, VIEWPORT_HEIGHT).mode());
+    }
 }

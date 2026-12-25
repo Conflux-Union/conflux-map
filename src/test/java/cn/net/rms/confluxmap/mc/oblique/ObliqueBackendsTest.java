@@ -253,6 +253,23 @@ final class ObliqueBackendsTest {
 
         router.close();
         assertEquals(1, gpu.closeCalls);
+        assertFalse(router.isGpuDisabled(), "Intentional close must not permanently disable GPU");
+
+        // Re-opening after an intentional close re-probes the GPU backend cleanly.
+        router.render(request);
+        assertEquals(2, gpu.requests.size());
+        assertEquals("gl33", router.id());
+    }
+
+    @Test
+    void virtualMachineErrorIsRethrownInsteadOfSwallowed() {
+        final RecordingBackend cpu = new RecordingBackend("cpu");
+        final ObliqueBackends router = new ObliqueBackends(cpu, () -> {
+            throw new OutOfMemoryError("simulated OOM");
+        });
+        org.junit.jupiter.api.Assertions.assertThrows(
+            OutOfMemoryError.class, () -> router.render(request(true))
+        );
     }
 
     @Test

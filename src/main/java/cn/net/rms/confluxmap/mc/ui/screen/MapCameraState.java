@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
 import cn.net.rms.confluxmap.core.oblique.FreeOrbitCamera;
 import cn.net.rms.confluxmap.core.oblique.FreeOrbitProjection;
+import cn.net.rms.confluxmap.core.oblique.Full3dAuto2dTransition;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.oblique.ObliqueProjection;
 import java.util.function.DoubleUnaryOperator;
@@ -27,8 +28,10 @@ final class MapCameraState {
     private boolean obliqueMode;
     private CardinalYaw obliqueYaw = CardinalYaw.NORTH;
     private boolean full3dMode;
+    private boolean gpuFallbackActive;
     private double orbitYawDeg = CardinalYaw.NORTH.screenRotationDegrees();
     private double orbitPitchDeg = FreeOrbitCamera.DEFAULT_PITCH_DEG;
+    private final Full3dAuto2dTransition auto2dTransition = new Full3dAuto2dTransition();
     private boolean pickCacheValid;
     private int pickCacheMouseX = Integer.MIN_VALUE;
     private int pickCacheMouseY = Integer.MIN_VALUE;
@@ -92,11 +95,19 @@ final class MapCameraState {
 
     void setObliqueMode(final boolean obliqueMode) {
         this.obliqueMode = obliqueMode;
+        if (!obliqueMode) {
+            auto2dTransition.reset();
+        }
         invalidatePickCache();
     }
 
     CardinalYaw obliqueYaw() {
         return obliqueYaw;
+    }
+
+    /** Cardinal yaw to persist on screen close, syncing from live Full-3D orbit yaw when active. */
+    CardinalYaw persistedObliqueYaw() {
+        return full3dMode ? nearestCardinalYaw(orbitYawDeg) : obliqueYaw;
     }
 
     void setObliqueYaw(final CardinalYaw obliqueYaw) {
@@ -108,14 +119,91 @@ final class MapCameraState {
         return full3dMode;
     }
 
-    /** Normalized free-orbit yaw in {@code [0, 360)} degrees. */
+    boolean gpuFallbackActive() {
+        return gpuFallbackActive;
+    }
+
+    void setGpuFallbackActive(final boolean fallback) {
+        if (this.gpuFallbackActive == fallback) {
+            return;
+        }
+        this.gpuFallbackActive = fallback;
+        if (fallback) {
+            auto2dTransition.reset();
+        }
+        invalidatePickCache();
+    }
+
+    private boolean full3dAuto2dEnabled = true;
+
+    boolean full3dAuto2dEnabled() {
+        return full3dAuto2dEnabled;
+    }
+
+    void setFull3dAuto2dEnabled(final boolean enabled) {
+        if (this.full3dAuto2dEnabled == enabled) {
+            return;
+        }
+        this.full3dAuto2dEnabled = enabled;
+        if (!enabled) {
+            auto2dTransition.reset();
+            invalidatePickCache();
+        }
+    }
+
+    /** Advances far-view automatic 3D <-> 2D hysteresis and tilt/cross-fade animation. */
+    void updateAuto2dTransition(final boolean full3dEligible, final long nowNanos) {
+        final double prevBlend = auto2dTransition.blend();
+        auto2dTransition.update(
+            full3dAuto2dEnabled && full3dEligible && !gpuFallbackActive, scale, nowNanos
+        );
+        if (Math.abs(auto2dTransition.blend() - prevBlend) > 1e-6) {
+            invalidatePickCache();
+        }
+    }
+
+    void resetAuto2dTransition() {
+        auto2dTransition.reset();
+    }
+
+    boolean isAuto2dSettled() {
+        return obliqueMode && full3dMode && !gpuFallbackActive && auto2dTransition.isFully2d();
+    }
+
+    boolean isAuto2dTransitioning() {
+        return obliqueMode && full3dMode && !gpuFallbackActive && auto2dTransition.isTransitioning();
+    }
+
+    boolean shouldDraw2dForAuto2d() {
+        return obliqueMode && full3dMode && !gpuFallbackActive && auto2dTransition.shouldDraw2dTiles();
+    }
+
+    float full3dCompositeOpacity() {
+        return auto2dTransition.threeDOpacity();
+    }
+
+    double auto2dBlend() {
+        return auto2dTransition.blend();
+    }
+
+    /** Normalized user free-orbit yaw in {@code [0, 360)} degrees. */
     double orbitYawDeg() {
         return orbitYawDeg;
     }
 
-    /** Free-orbit pitch clamped to {@code [15, 89]} degrees. */
+    /** User free-orbit pitch clamped to {@code [15, 89]} degrees. */
     double orbitPitchDeg() {
         return orbitPitchDeg;
+    }
+
+    /** Effective yaw for the current frame (rotates smoothly to North during auto-2D transition). */
+    double effectiveOrbitYawDeg() {
+        return auto2dTransition.effectiveYawDeg(orbitYawDeg);
+    }
+
+    /** Effective pitch for the current frame (tilts smoothly to top-down during auto-2D transition). */
+    double effectiveOrbitPitchDeg() {
+        return auto2dTransition.effectivePitchDeg(orbitPitchDeg);
     }
 
     /**
@@ -128,6 +216,7 @@ final class MapCameraState {
             return;
         }
         full3dMode = enabled;
+        auto2dTransition.reset();
         if (enabled) {
             orbitYawDeg = FreeOrbitCamera.normalizeYawDeg(obliqueYaw.screenRotationDegrees());
             orbitPitchDeg = FreeOrbitCamera.DEFAULT_PITCH_DEG;
@@ -170,14 +259,27 @@ final class MapCameraState {
     }
 
     /**
-     * Full Mode free-orbit projection for this camera, or {@code null} unless both 2.5D and
-     * Full 3D mode are enabled and the viewport is usable.
+     * Full Mode free-orbit projection for this camera, or {@code null} when 2.5D/Full 3D is off,
+     * GPU fallback pinned the session to CPU 2.5D, far-view auto-2D has settled in 2D, or the
+     * viewport is unusable.
      */
     FreeOrbitProjection buildFreeOrbitProjection(final int viewportWidth, final int viewportHeight) {
-        if (!obliqueMode || !full3dMode || viewportWidth <= 0 || viewportHeight <= 0) {
+        return buildFreeOrbitProjection(centerX, centerZ, viewportWidth, viewportHeight);
+    }
+
+    FreeOrbitProjection buildFreeOrbitProjection(
+        final double renderCenterX,
+        final double renderCenterZ,
+        final int viewportWidth,
+        final int viewportHeight
+    ) {
+        if (!obliqueMode || !full3dMode || gpuFallbackActive || auto2dTransition.isFully2d()
+            || viewportWidth <= 0 || viewportHeight <= 0) {
             return null;
         }
-        return new FreeOrbitProjection(buildFreeOrbitCamera(viewportWidth, viewportHeight));
+        return new FreeOrbitProjection(
+            buildFreeOrbitCamera(renderCenterX, renderCenterZ, viewportWidth, viewportHeight)
+        );
     }
 
     /**
@@ -186,10 +288,20 @@ final class MapCameraState {
      * regular projection when Full 3D is not active.
      */
     MapProjection buildCpuFallbackProjection(final int viewportWidth, final int viewportHeight) {
+        return buildCpuFallbackProjection(centerX, centerZ, viewportWidth, viewportHeight);
+    }
+
+    MapProjection buildCpuFallbackProjection(
+        final double renderCenterX,
+        final double renderCenterZ,
+        final int viewportWidth,
+        final int viewportHeight
+    ) {
         if (obliqueMode && full3dMode && viewportWidth > 0 && viewportHeight > 0) {
-            return buildFreeOrbitCamera(viewportWidth, viewportHeight).toLiteProjection();
+            return buildFreeOrbitCamera(renderCenterX, renderCenterZ, viewportWidth, viewportHeight)
+                .toLiteProjection();
         }
-        return projection(viewportWidth, viewportHeight);
+        return projection(obliqueMode, renderCenterX, renderCenterZ, viewportWidth, viewportHeight);
     }
 
     private FreeOrbitCamera buildFreeOrbitCamera(final int viewportWidth, final int viewportHeight) {
@@ -204,7 +316,7 @@ final class MapCameraState {
     ) {
         return FreeOrbitCamera.of(
             renderCenterX, obliqueCenterY, renderCenterZ,
-            orbitYawDeg, orbitPitchDeg,
+            effectiveOrbitYawDeg(), effectiveOrbitPitchDeg(),
             viewportWidth, viewportHeight, scale
         );
     }
@@ -256,8 +368,8 @@ final class MapCameraState {
 
     /**
      * Projection for a render pass, choosing 2.5D only when the stored oblique preference is on
-     * and the pass allows it. Embedded split-map panes, read-only browse/timeline snapshots and
-     * biome mode stay 2D without clearing the user's 2.5D preference.
+     * and the pass allows it. Embedded split-map panes, read-only browse/timeline snapshots,
+     * biome mode, and settled far-view auto-2D stay 2D without clearing the user's preference.
      */
     MapProjection projection(
         final boolean obliqueActive,
@@ -268,6 +380,16 @@ final class MapCameraState {
     ) {
         if (obliqueActive && obliqueMode) {
             if (full3dMode && viewportWidth > 0 && viewportHeight > 0) {
+                if (gpuFallbackActive) {
+                    return buildCpuFallbackProjection(
+                        renderCenterX, renderCenterZ, viewportWidth, viewportHeight
+                    );
+                }
+                if (auto2dTransition.isFully2d()) {
+                    return MapProjection.world2d(
+                        renderCenterX, renderCenterZ, viewportWidth, viewportHeight, scale
+                    );
+                }
                 return MapProjection.freeOrbit3d(
                     buildFreeOrbitCamera(renderCenterX, renderCenterZ, viewportWidth, viewportHeight)
                 );

@@ -65,6 +65,9 @@ public final class ObliqueBackends implements ObliqueRenderBackend {
                     disableGpu("probe returned unavailable", null);
                 }
             } catch (final Throwable error) {
+                if (error instanceof VirtualMachineError vmError) {
+                    throw vmError;
+                }
                 disableGpu(describe(error), error);
             }
         }
@@ -74,6 +77,9 @@ public final class ObliqueBackends implements ObliqueRenderBackend {
                 lastStats = gpu.lastStats();
                 return;
             } catch (final Throwable error) {
+                if (error instanceof VirtualMachineError vmError) {
+                    throw vmError;
+                }
                 // Never crash the game on a GPU/GL/pipeline failure: release and permanently use CPU this session.
                 disableGpu(describe(error), error);
             }
@@ -163,6 +169,9 @@ public final class ObliqueBackends implements ObliqueRenderBackend {
             try {
                 gpu.resetPlanners();
             } catch (final Throwable error) {
+                if (error instanceof VirtualMachineError vmError) {
+                    throw vmError;
+                }
                 disableGpu(describe(error), error);
             }
         }
@@ -176,6 +185,11 @@ public final class ObliqueBackends implements ObliqueRenderBackend {
             } catch (final Throwable ignored) {
             }
             gpu = null;
+        }
+        // An explicit close (e.g. disabling Full 3D or closing the screen) frees GPU resources
+        // cleanly without permanently pinning the router to CPU fallback.
+        if (!gpuDisabled) {
+            gpuAttempted = false;
         }
     }
 }

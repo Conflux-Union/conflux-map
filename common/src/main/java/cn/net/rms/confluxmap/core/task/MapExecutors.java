@@ -28,7 +28,9 @@ public final class MapExecutors {
     private final ExecutorService scans;
     private final ExecutorService io;
     private final ExecutorService snapshots;
+    private final ExecutorService obliqueMesh;
     private final int threadsPerPool;
+    private final int obliqueMeshThreads;
 
     /**
      * Pool sized by the AUTO worker-thread policy; the production wiring passes the
@@ -49,11 +51,15 @@ public final class MapExecutors {
      */
     public MapExecutors(final int threadsPerPool) {
         this.threadsPerPool = Math.max(1, threadsPerPool);
+        this.obliqueMeshThreads = Math.max(1, Math.min(4, this.threadsPerPool));
         tiles = Executors.newFixedThreadPool(this.threadsPerPool, factory("ConfluxMap-Tile"));
         side = Executors.newFixedThreadPool(this.threadsPerPool, factory("ConfluxMap-Side"));
         scans = Executors.newFixedThreadPool(SCAN_THREADS, factory("ConfluxMap-Scan"));
         io = Executors.newSingleThreadExecutor(factory("ConfluxMap-IO"));
         snapshots = Executors.newSingleThreadExecutor(factory("ConfluxMap-Snapshot"));
+        obliqueMesh = Executors.newFixedThreadPool(
+            this.obliqueMeshThreads, factory("ConfluxMap-ObliqueMesh")
+        );
     }
 
     private static ThreadFactory factory(final String prefix) {
@@ -86,12 +92,24 @@ public final class MapExecutors {
         return snapshots;
     }
 
+    /**
+     * Dedicated bounded pool for Full-3D oblique chunk meshing and heightfield tile preparation
+     * so interactive 2D tile loading and live chunk captures on {@link #tiles()} are never starved.
+     */
+    public ExecutorService obliqueMesh() {
+        return obliqueMesh;
+    }
+
     public int tileThreads() {
         return threadsPerPool;
     }
 
     public int sideThreads() {
         return threadsPerPool;
+    }
+
+    public int obliqueMeshThreads() {
+        return obliqueMeshThreads;
     }
 
     /**
@@ -102,6 +120,12 @@ public final class MapExecutors {
     public void shutdown(final long timeoutMs) {
         final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
         boolean interrupted = false;
+        obliqueMesh.shutdown();
+        try {
+            obliqueMesh.awaitTermination(remainingNanos(deadline), TimeUnit.NANOSECONDS);
+        } catch (final InterruptedException e) {
+            interrupted = true;
+        }
         tiles.shutdown();
         try {
             tiles.awaitTermination(remainingNanos(deadline), TimeUnit.NANOSECONDS);

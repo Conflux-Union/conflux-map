@@ -220,7 +220,7 @@ class ObliqueShaderSourcesTest {
         for (final String fragment : Arrays.asList(
             ObliqueShaderSources.GL_FRAGMENT, nativeFragment
         )) {
-            assertTrue(fragment.contains("vColor.a < 0.1"), "cutout alpha discard");
+        assertTrue(fragment.contains("vColor.a < 0.1"), "cutout alpha discard");
             assertTrue(fragment.contains("plantCutoutOpaque(vQuadUv)"), "botanical cutout silhouette discard");
             assertTrue(fragment.contains("smoothstep(0.0, 0.08, edgeDist)"), "shadow frustum edge fade");
             assertTrue(fragment.contains("discard;"));
@@ -237,6 +237,57 @@ class ObliqueShaderSourcesTest {
             assertTrue(fragment.contains("uGlowFogEnd.w"), "fog end");
             assertTrue(fragment.contains("uCameraPosPitch.xyz"), "camera position");
             assertTrue(fragment.contains("uCameraPosPitch.w"), "camera pitch");
+            assertTrue(
+                fragment.contains("vFlags.y > 0.5 ? vColor.a : 1.0"),
+                "opaque/cutout fragments must clamp alpha to 1.0"
+            );
+            assertTrue(
+                fragment.contains("dot(vWorldPos - uCameraPosPitch.xyz, camForward)"),
+                "fog distance must project along camera forward axis"
+            );
+        }
+    }
+
+    @Test
+    void heightfieldDdaShadersMatchUniformAndOutputContract() throws IOException {
+        final String glVert = ObliqueShaderSources.GL_HEIGHTFIELD_VERTEX;
+        final String glFrag = ObliqueShaderSources.GL_HEIGHTFIELD_FRAGMENT;
+        final String nativeVert = readResource("assets/confluxmap/shaders/core/oblique_heightfield.vsh");
+        final String nativeFrag = readResource("assets/confluxmap/shaders/core/oblique_heightfield.fsh");
+
+        assertTrue(glVert.startsWith("#version 150 core\n"));
+        assertTrue(glFrag.startsWith("#version 150 core\n"));
+        assertFalse(glVert.contains("layout(location ="));
+        assertFalse(glFrag.contains("layout(location ="));
+
+        assertTrue(nativeVert.startsWith("#version 450\n"));
+        assertTrue(nativeFrag.startsWith("#version 450\n"));
+        assertFalse(nativeVert.contains("#include"));
+        assertFalse(nativeVert.contains("#moj_import"));
+        assertFalse(nativeFrag.contains("#include"));
+        assertFalse(nativeFrag.contains("#moj_import"));
+
+        final Pattern outPattern = Pattern.compile("layout\\(location = (\\d+)\\) out (\\w+) (\\w+);");
+        final Pattern inPattern = Pattern.compile("layout\\(location = (\\d+)\\) in (\\w+) (\\w+);");
+        assertEquals(collect(outPattern, nativeVert), collect(inPattern, nativeFrag));
+
+        final List<String> expectedHfMembers = Arrays.asList(
+            "mat4 uInvViewProj",
+            "vec4 uGridOriginStride",
+            "vec4 uHeightParams",
+            "vec4 uNearParams",
+            "vec4 uReservedHf"
+        );
+        for (final String frag : Arrays.asList(glFrag, nativeFrag)) {
+            assertEquals(FRAME_MEMBERS, blockMembers(frag, "ObliqueFrame"));
+            final List<String> hfMembers = blockMembers(frag, "ObliqueHeightfield");
+            assertEquals(expectedHfMembers, hfMembers);
+            assertEquals(128, std140Size(hfMembers), "ObliqueHeightfield must be 128 bytes");
+            assertTrue(frag.contains("uniform sampler2D HeightTex;"));
+            assertTrue(frag.contains("uniform sampler2D ColorTex;"));
+            assertTrue(frag.contains("gl_FragDepth ="));
+            assertTrue(frag.contains("traceHeightfieldShadow("));
+            assertTrue(frag.contains("fragColor = vec4(color, 1.0);"));
         }
     }
 

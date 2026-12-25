@@ -670,6 +670,148 @@ class ObliqueM2MeshFeedTest {
         assertEquals(69, entries.get(0).data().maxY());
     }
 
+    @Test
+    void asyncWorkerExceptionDoesNotPoisonKnownEmptyAndRetainsExistingMesh() {
+        final CompositeColumnView backing = new CompositeColumnView();
+        backing.putChunkShell(0, 0, patchShell(64));
+        final boolean[] shouldFail = { true };
+        final ObliqueColumnSource flaky = new ObliqueColumnSource() {
+            @Override
+            public ObliqueColumnSource freshReader() {
+                return this;
+            }
+
+            @Override
+            public boolean regionYBounds(final int rx, final int rz, final int[] out) {
+                return backing.regionYBounds(rx, rz, out);
+            }
+
+            @Override
+            public boolean chunkYBounds(final int cx, final int cz, final int[] out) {
+                return backing.chunkYBounds(cx, cz, out);
+            }
+
+            @Override
+            public ChunkShell getShell(final int cx, final int cz) {
+                if (shouldFail[0]) {
+                    throw new IllegalStateException("simulated transient read failure");
+                }
+                return backing.getShell(cx, cz);
+            }
+
+            @Override
+            public boolean isChunkExplored(final int cx, final int cz) {
+                return backing.isChunkExplored(cx, cz);
+            }
+
+            @Override
+            public CompositeColumnView.K1Column sampleK1(final int wx, final int wz) {
+                return backing.sampleK1(wx, wz);
+            }
+
+            @Override
+            public boolean isShadowOccluder(final int wx, final float wy, final int wz) {
+                return backing.isShadowOccluder(wx, wy, wz);
+            }
+
+            @Override
+            public CompositeColumnView.PredictedSource predictedSource() {
+                return backing.predictedSource();
+            }
+
+            @Override
+            public int overheadClearance(final int wx, final int wy, final int wz) {
+                return backing.overheadClearance(wx, wy, wz);
+            }
+
+            @Override
+            public int globalMinY() {
+                return backing.globalMinY();
+            }
+
+            @Override
+            public int globalMaxY() {
+                return backing.globalMaxY();
+            }
+
+            @Override
+            public int neighborSurfaceY(final int wx, final int wz, final int refY) {
+                return backing.neighborSurfaceY(wx, wz, refY);
+            }
+        };
+
+        final ManualQueueExecutor queue = new ManualQueueExecutor();
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(
+            flaky, new ChunkMeshCache(), 0, queue, 1
+        );
+        final FreeOrbitProjection proj = visibleProjection();
+
+        // First collect schedules async build which throws -> must NOT mark chunk knownEmpty.
+        collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, EPOCH);
+        queue.runAll();
+        final List<ObliqueMeshFeed.MeshEntry> afterFailure = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, EPOCH
+        );
+        assertEquals(0, afterFailure.size());
+        assertEquals(0, feed.knownEmptyCount(), "Worker failure must not poison knownEmpty");
+        assertTrue(feed.asyncFailureCount() >= 1L);
+
+        // Once source recovers, the chunk builds cleanly on retry.
+        shouldFail[0] = false;
+        queue.runAll();
+        final List<ObliqueMeshFeed.MeshEntry> recovered = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, EPOCH
+        );
+        assertEquals(1, recovered.size(), "Chunk must succeed once transient error clears");
+    }
+
+    @Test
+    void multiThreadedAsyncBuildAndNearRadiusAndHeightfieldSyncWorkCleanly() throws Exception {
+        final CompositeColumnView view = new CompositeColumnView();
+        for (int cz = -2; cz <= 2; cz++) {
+            for (int cx = -2; cx <= 2; cx++) {
+                view.putChunkShell(cx, cz, patchShell(64));
+            }
+        }
+        final java.util.concurrent.ExecutorService pool =
+            java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(
+                view, new ChunkMeshCache(), 0, pool, 2
+            );
+            final FreeOrbitCamera cam = FreeOrbitCamera.of(8.0, 64.0, 8.0, 0.0, 45.0, 640.0, 480.0, 0.5);
+            final FreeOrbitProjection proj = new FreeOrbitProjection(cam);
+
+            // Radius-bounded collection with maxChunkRadius = 1 -> at most 3x3 = 9 chunks.
+            final List<ObliqueMeshFeed.MeshEntry> collected = new ArrayList<>();
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (System.nanoTime() < deadline) {
+                collected.clear();
+                feed.collectVisible(
+                    DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, -64, 320, EPOCH, 1,
+                    collected::add
+                );
+                if (collected.size() == 9 && feed.lastNearReadyChunkRadius() == 1) {
+                    break;
+                }
+                Thread.sleep(5L);
+            }
+            assertEquals(9, collected.size(), "maxChunkRadius=1 must limit to 3x3 near chunks");
+            assertEquals(1, feed.lastNearReadyChunkRadius(), "Complete 3x3 ring reports readyRadius=1");
+
+            // Heightfield invalidation sync tracks region invalidations cleanly.
+            final ObliqueHeightfieldField hf = new ObliqueHeightfieldField();
+            long cursor = feed.syncHeightfieldInvalidations(-1L, hf);
+            feed.invalidateRegion(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, 0);
+            final long nextCursor = feed.syncHeightfieldInvalidations(cursor, hf);
+            assertTrue(nextCursor > cursor);
+
+            feed.pauseAsyncBuilds();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     private static ChunkMeshData meshOf(
         final List<ObliqueMeshFeed.MeshEntry> entries,
         final ChunkMeshKey key

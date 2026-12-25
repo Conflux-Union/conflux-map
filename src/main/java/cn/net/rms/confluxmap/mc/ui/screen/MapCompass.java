@@ -51,6 +51,40 @@ final class MapCompass {
     }
 
     /**
+     * Draws the compass rotated to an arbitrary continuous screen angle (clockwise degrees from
+     * straight up), used in Free-Orbit 3D mode so the arrow reflects actual yaw + pitch projection.
+     */
+    static void draw(
+        final MapCompassLayout layout,
+        final float northAngleDegrees,
+        final MinecraftClient client,
+        final GuiDraw draw,
+        final TextRenderer font
+    ) {
+        final String letter = CardinalYaw.NORTH.shortLabel();
+        final MatrixStack matrices = draw.matrices();
+        final float half = MapCompassLayout.ARROW / 2f;
+        draw.flushGui();
+        matrices.push();
+        try {
+            matrices.translate(layout.centerX(), layout.centerY(), 0f);
+            GuiShapes.rotateZ(matrices, northAngleDegrees);
+            TextureBinds.beginTexturedQuads();
+            TextureBinds.bindTexture(client, ARROW_TEXTURE);
+            GuiShapes.drawQuad(
+                matrices, -half, -half, MapCompassLayout.ARROW, MapCompassLayout.ARROW, 0f, 0f, 1f, 1f
+            );
+        } finally {
+            matrices.pop();
+        }
+        final double rad = Math.toRadians(northAngleDegrees);
+        final float radial = MapCompassLayout.TIP + MapCompassLayout.LETTER_GAP + MapCompassLayout.LETTER_HEIGHT * 0.5f;
+        final float lx = layout.centerX() + (float) Math.sin(rad) * radial - layout.letterWidth() * 0.5f;
+        final float ly = layout.centerY() - (float) Math.cos(rad) * radial - MapCompassLayout.LETTER_HEIGHT * 0.5f;
+        draw.drawTextWithShadow(font, letter, Math.round(lx), Math.round(ly), NORTH);
+    }
+
+    /**
      * Moves the origin to the compass's centre and turns it a quarter round clockwise per yaw step,
      * the way the map is turned, so that what is drawn pointing up points north.
      */

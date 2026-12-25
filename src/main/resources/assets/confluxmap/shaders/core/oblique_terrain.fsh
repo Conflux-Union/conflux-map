@@ -115,8 +115,12 @@ void main() {
     }
     vec3 color = vColor.rgb * lighting;
 
-    // Low-pitch distance fog toward the horizon color.
-    float viewDistance = length(vWorldPos - uCameraPosPitch.xyz);
+    // Low-pitch distance fog toward the horizon color, measured along the camera forward axis
+    // so foreground terrain in front of the orbit target never fogs.
+    vec3 fwdRow = vec3(uViewProj[0][2], uViewProj[1][2], uViewProj[2][2]);
+    float fwdLen = length(fwdRow);
+    vec3 camForward = fwdLen > 1e-7 ? fwdRow / fwdLen : vec3(0.0, -1.0, 0.0);
+    float viewDistance = max(0.0, dot(vWorldPos - uCameraPosPitch.xyz, camForward));
     float fogStart = uClipParams.w;
     float fogEnd = max(uGlowFogEnd.w, fogStart + 1e-3);
     float fogRange = clamp((viewDistance - fogStart) / (fogEnd - fogStart), 0.0, 1.0);
@@ -129,5 +133,6 @@ void main() {
     );
     color = mix(color, uFogColorDensity.rgb, fogAmount);
 
-    fragColor = vec4(color, vColor.a);
+    float outAlpha = vFlags.y > 0.5 ? vColor.a : 1.0;
+    fragColor = vec4(color, outAlpha);
 }
