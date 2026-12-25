@@ -50,34 +50,37 @@ jobs:
           # (8 shards + Get-Versions + Paper + Api per run).
           SHARDS=$(echo "$VERSIONS" | jq -R -s -c 'split("\n") | map(select(length > 0)) as $v | reduce range(0; ($v|length)) as $i ([[],[],[],[]]; .[$i % 4] += [$v[$i]])')
           echo "shards=$SHARDS" >> $GITHUB_OUTPUT
-  # Runs only when the probe found no complete entry: one job downloads each
-  # missing dependency once, instead of ten consumers racing for the same files.
+  # The steps run only when the probe found no complete entry: one job downloads
+  # each missing dependency once, instead of ten consumers racing for the same
+  # files. Gated per step, not per job: a skipped job takes every later job of
+  # its dependency chain with it.
   Warm-Deps:
     runs-on: ubuntu-24.04
     needs: Get-Versions
-    if: needs.Get-Versions.outputs.warm-needed == 'true'
     steps:
       - name: Checkout repository
+        if: needs.Get-Versions.outputs.warm-needed == 'true'
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: Validate Gradle wrapper
+        if: needs.Get-Versions.outputs.warm-needed == 'true'
         uses: gradle/actions/wrapper-validation@v5
       - name: Setup JDK
+        if: needs.Get-Versions.outputs.warm-needed == 'true'
         uses: actions/setup-java@v5
         with:
           java-version: '25'
           distribution: 'temurin'
       - name: Resolve every dependency and publish the Gradle home
+        if: needs.Get-Versions.outputs.warm-needed == 'true'
         uses: ./.github/actions/gradle-cache-warm
         with:
           gradle-hash: ${{ needs.Get-Versions.outputs.gradle-hash }}
-  # A skipped Warm-Deps means the cache was already complete; a failed one
-  # stops the run instead of letting the consumers run cold.
+  # A failed Warm-Deps stops the run instead of letting the consumers run cold.
   Build-Matrix:
     runs-on: ubuntu-24.04
     needs: [Get-Versions, Warm-Deps]
-    if: needs.Get-Versions.result == 'success' && needs.Warm-Deps.result != 'failure' && !cancelled()
     name: Check (${{ join(matrix.shard, ', ') }})
     strategy:
       fail-fast: true
@@ -328,7 +331,6 @@ jobs:
   GameTest-Matrix:
     runs-on: ubuntu-24.04
     needs: [Get-Versions, Warm-Deps]
-    if: needs.Get-Versions.result == 'success' && needs.Warm-Deps.result != 'failure' && !cancelled()
     name: Gametest (${{ join(matrix.shard, ', ') }})
     strategy:
       fail-fast: true
@@ -498,7 +500,6 @@ jobs:
   Build-Paper:
     runs-on: ubuntu-24.04
     needs: [Get-Versions, Warm-Deps]
-    if: needs.Get-Versions.result == 'success' && needs.Warm-Deps.result != 'failure' && !cancelled()
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -535,7 +536,6 @@ jobs:
   Check-Api:
     runs-on: ubuntu-24.04
     needs: [Get-Versions, Warm-Deps]
-    if: needs.Get-Versions.result == 'success' && needs.Warm-Deps.result != 'failure' && !cancelled()
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
