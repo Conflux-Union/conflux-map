@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.core.cache;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,7 +27,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -35,7 +36,11 @@ import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Issue #248: session-end flush failures and rejections must propagate to callers. */
+/**
+ * Issue #248: session-end flush failures and rejections must propagate to callers without
+ * stopping the namespace move that follows, which would strand everything the ended session
+ * had already persisted.
+ */
 class RegionCacheSessionFlushTest {
     private static final Logger LOGGER = LogManager.getLogger("RegionCacheSessionFlushTest");
 
@@ -170,7 +175,7 @@ class RegionCacheSessionFlushTest {
     }
 
     @Test
-    void namespaceAdoptionFailsWhenEndingSessionFlushFailsAndLeavesLegacyNamespace()
+    void namespaceAdoptionProceedsWhenEndingSessionFlushFailsAndKeepsTheFailureVisible()
         throws Exception {
         final WorldIdentity oldWorld = new WorldIdentity("play.example.net", "old-world");
         final WorldIdentity newWorld = new WorldIdentity("play.example.net", "new-world");
@@ -186,15 +191,8 @@ class RegionCacheSessionFlushTest {
             );
             cache.onSessionChanged(oldSession);
             putChunk(mapWorlds, oldSession.token(), 0, 0, (short) 64);
-
-            final Path oldDir = tempDir.resolve(oldWorld.serverId()).resolve(oldWorld.worldId());
-            Files.createDirectories(oldDir.resolve(DimensionId.OVERWORLD.fileName()));
-            Files.writeString(oldDir.resolve("marker"), "legacy");
-            // Block the surface layer directory so the dirty region cannot be written.
-            Files.writeString(
-                oldDir.resolve(DimensionId.OVERWORLD.fileName()).resolve(MapLayer.SURFACE.cacheId()),
-                "not a directory"
-            );
+            final Path oldDir = seedLegacyWorld(tempDir, oldWorld);
+            final Path newDir = tempDir.resolve(newWorld.serverId()).resolve(newWorld.worldId());
 
             cache.onSessionChanged(newSession);
             final CompletableFuture<Void> adoption = cache.adoptNamespace(
@@ -202,29 +200,111 @@ class RegionCacheSessionFlushTest {
                 List.of(new NamespaceAdoption.Store(tempDir, "")), LOGGER
             );
 
-            final ExecutionException error = assertThrows(
-                ExecutionException.class, () -> adoption.get(5, TimeUnit.SECONDS)
-            );
-            final RegionDiskCache.RegionFlushException flushError =
-                findCause(error, RegionDiskCache.RegionFlushException.class);
-            assertNotNull(flushError, () -> "expected flush failure in " + error);
-            assertTrue(flushError.getMessage().contains("r.0.0.cfr"), flushError.getMessage());
-
-            assertTrue(Files.isRegularFile(oldDir.resolve("marker")),
-                "a failed ending flush must not let namespace adoption proceed");
-            assertFalse(Files.exists(tempDir.resolve(newWorld.serverId()).resolve(newWorld.worldId())
-                .resolve("marker")));
-            final CompletionException sessionFlushError = assertThrows(
-                CompletionException.class, () -> cache.lastSessionEndFlush().join()
-            );
-            assertNotNull(findCause(sessionFlushError, RegionDiskCache.RegionFlushException.class));
+            assertNull(adoption.get(5, TimeUnit.SECONDS),
+                "a failed ending flush must not skip namespace adoption");
+            assertTrue(Files.isRegularFile(newDir.resolve("marker")),
+                "everything the ending session had already persisted must follow the namespace");
+            assertFalse(Files.exists(oldDir), "the old namespace must not survive the move");
+            assertSessionEndFlushFailed(cache);
         } finally {
             executors.shutdown(2_000L);
         }
     }
 
     @Test
-    void rapidSessionSwitchKeepsEarlierFailedFlushVisibleToNamespaceAdoption() throws Exception {
+    void namespaceAdoptionWaitsForAnEndingFlushStillInFlightEvenThoughItWillFail()
+        throws Exception {
+        final WorldIdentity oldWorld = new WorldIdentity("play.example.net", "old-in-flight");
+        final WorldIdentity newWorld = new WorldIdentity("play.example.net", "new-in-flight");
+        final SessionGuard.Session oldSession =
+            new SessionGuard.Session(31L, oldWorld, DimensionId.OVERWORLD);
+        final SessionGuard.Session newSession =
+            new SessionGuard.Session(32L, newWorld, DimensionId.OVERWORLD);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final RegionCacheService cache = new RegionCacheService(
+                tempDir, mapWorlds, executors, null, null, LOGGER
+            );
+            cache.onSessionChanged(oldSession);
+            putChunk(mapWorlds, oldSession.token(), 0, 0, (short) 64);
+            final Path oldDir = seedLegacyWorld(tempDir, oldWorld);
+            final Path newDir = tempDir.resolve(newWorld.serverId()).resolve(newWorld.worldId());
+
+            // Park the IO thread so the ending session's doomed flush stays queued behind it.
+            final CountDownLatch blocked = new CountDownLatch(1);
+            final CountDownLatch release = new CountDownLatch(1);
+            executors.io().execute(() -> {
+                blocked.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(blocked.await(5, TimeUnit.SECONDS));
+
+            cache.onSessionChanged(newSession);
+            final CompletableFuture<Void> adoption = cache.adoptNamespace(
+                newWorld, oldWorld.worldId(),
+                List.of(new NamespaceAdoption.Store(tempDir, "")), LOGGER
+            );
+
+            assertFalse(cache.lastSessionEndFlush().isDone(), "the doomed flush is still queued");
+            assertFalse(adoption.isDone(), "adoption must wait while the ending flush is queued");
+            assertTrue(Files.isRegularFile(oldDir.resolve("marker")),
+                "nothing may move while old-namespace IO is still queued");
+
+            release.countDown();
+            assertNull(adoption.get(5, TimeUnit.SECONDS));
+            assertTrue(Files.isRegularFile(newDir.resolve("marker")),
+                "adoption must run once the ending flush has failed");
+            assertFalse(Files.exists(oldDir));
+            assertSessionEndFlushFailed(cache);
+        } finally {
+            executors.shutdown(2_000L);
+        }
+    }
+
+    @Test
+    void singleplayerNamespaceMigrationProceedsWhenEndingSessionFlushFails() throws Exception {
+        final Path saveRoot = tempDir.resolve("saves").resolve("Renamed World");
+        Files.createDirectories(saveRoot);
+        Files.writeString(saveRoot.resolve("level.dat"), "test save");
+        final WorldIdentity modern = WorldIdentity.singleplayerSave(saveRoot);
+        final WorldIdentity legacy = new WorldIdentity("local", modern.legacyStorageIds().get(0));
+        final SessionGuard.Session legacySession =
+            new SessionGuard.Session(41L, legacy, DimensionId.OVERWORLD);
+        final SessionGuard.Session modernSession =
+            new SessionGuard.Session(42L, modern, DimensionId.OVERWORLD);
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final RegionCacheService cache = new RegionCacheService(
+                tempDir, mapWorlds, executors, null, null, LOGGER
+            );
+            cache.onSessionChanged(legacySession);
+            putChunk(mapWorlds, legacySession.token(), 0, 0, (short) 64);
+            final Path legacyDir = seedLegacyWorld(tempDir, legacy);
+            final Path modernDir = tempDir.resolve("local").resolve(modern.worldId());
+
+            // The rotated identity lists the ending session's namespace as legacy storage, so the
+            // move waits for that session's flush instead of running inline.
+            cache.onSessionChanged(modernSession);
+            // Draining IO waits for the move: the IO thread queues behind the migration's join().
+            executors.io().submit(() -> { }).get(5, TimeUnit.SECONDS);
+
+            assertTrue(Files.isRegularFile(modernDir.resolve("marker")),
+                "a failed ending flush must not skip the legacy storage move");
+            assertFalse(Files.exists(legacyDir), "the legacy namespace must not survive the move");
+            assertSessionEndFlushFailed(cache);
+        } finally {
+            executors.shutdown(2_000L);
+        }
+    }
+
+    @Test
+    void rapidSessionSwitchKeepsEarlierFailedFlushVisibleWhileAdoptionProceeds() throws Exception {
         final WorldIdentity oldWorld = new WorldIdentity("play.example.net", "old-rapid");
         final WorldIdentity midWorld = new WorldIdentity("play.example.net", "mid-rapid");
         final WorldIdentity newWorld = new WorldIdentity("play.example.net", "new-rapid");
@@ -242,14 +322,8 @@ class RegionCacheSessionFlushTest {
             );
             cache.onSessionChanged(oldSession);
             putChunk(mapWorlds, oldSession.token(), 0, 0, (short) 64);
-
-            final Path oldDir = tempDir.resolve(oldWorld.serverId()).resolve(oldWorld.worldId());
-            Files.createDirectories(oldDir.resolve(DimensionId.OVERWORLD.fileName()));
-            Files.writeString(oldDir.resolve("marker"), "legacy");
-            Files.writeString(
-                oldDir.resolve(DimensionId.OVERWORLD.fileName()).resolve(MapLayer.SURFACE.cacheId()),
-                "not a directory"
-            );
+            final Path oldDir = seedLegacyWorld(tempDir, oldWorld);
+            final Path newDir = tempDir.resolve(newWorld.serverId()).resolve(newWorld.worldId());
 
             // Session A's flush fails, then session B switches quickly before adoption so its
             // own flush succeeds and would overwrite the last-flush slot without cumulative chaining.
@@ -261,25 +335,44 @@ class RegionCacheSessionFlushTest {
                 List.of(new NamespaceAdoption.Store(tempDir, "")), LOGGER
             );
 
-            final ExecutionException error = assertThrows(
-                ExecutionException.class, () -> adoption.get(5, TimeUnit.SECONDS)
-            );
-            final RegionDiskCache.RegionFlushException flushError =
-                findCause(error, RegionDiskCache.RegionFlushException.class);
-            assertNotNull(flushError, () -> "expected earlier flush failure in " + error);
-            assertTrue(flushError.getMessage().contains("r.0.0.cfr"), flushError.getMessage());
-
-            assertTrue(Files.isRegularFile(oldDir.resolve("marker")),
-                "a failed ending flush must still block namespace adoption after rapid switching");
-            assertFalse(Files.exists(tempDir.resolve(newWorld.serverId()).resolve(newWorld.worldId())
-                .resolve("marker")));
-            final CompletionException sessionFlushError = assertThrows(
-                CompletionException.class, () -> cache.lastSessionEndFlush().join()
-            );
-            assertNotNull(findCause(sessionFlushError, RegionDiskCache.RegionFlushException.class));
+            assertNull(adoption.get(5, TimeUnit.SECONDS),
+                "the earlier failed flush must not skip namespace adoption");
+            assertTrue(Files.isRegularFile(newDir.resolve("marker")),
+                "everything the ending session had already persisted must follow the namespace");
+            assertFalse(Files.exists(oldDir), "the old namespace must not survive the move");
+            assertSessionEndFlushFailed(cache);
         } finally {
             executors.shutdown(2_000L);
         }
+    }
+
+    /**
+     * Seeds {@code <root>/<serverId>/<worldId>} with a marker and blocks the surface layer
+     * directory so a dirty surface region cannot be written.
+     */
+    private static Path seedLegacyWorld(
+        final Path root,
+        final WorldIdentity world
+    ) throws IOException {
+        final Path worldDir = root.resolve(world.serverId()).resolve(world.worldId());
+        Files.createDirectories(worldDir.resolve(DimensionId.OVERWORLD.fileName()));
+        Files.writeString(worldDir.resolve("marker"), "legacy");
+        Files.writeString(
+            worldDir.resolve(DimensionId.OVERWORLD.fileName()).resolve(MapLayer.SURFACE.cacheId()),
+            "not a directory"
+        );
+        return worldDir;
+    }
+
+    /** The failure stays observable after the namespace moved: #248's other half. */
+    private static void assertSessionEndFlushFailed(final RegionCacheService cache) {
+        final CompletionException error = assertThrows(
+            CompletionException.class, () -> cache.lastSessionEndFlush().join()
+        );
+        final RegionDiskCache.RegionFlushException flushError =
+            findCause(error, RegionDiskCache.RegionFlushException.class);
+        assertNotNull(flushError, () -> "expected flush failure in " + error);
+        assertTrue(flushError.getMessage().contains("r.0.0.cfr"), flushError.getMessage());
     }
 
     private static SessionGuard.Session session(final long token, final String worldId) {
