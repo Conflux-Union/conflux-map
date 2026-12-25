@@ -39,7 +39,7 @@ title: 配置参考
 | 2.5D 光照时刻 | `confluxmap.config.map.25d_daylight_hour` | 「2.5D 昼夜跟随世界」关闭时，2.5D 地图固定使用的时刻。 |
 | 未探索区 2.5D 衔接 | `confluxmap.config.map.25d_prediction` | — |
 | 2.5D 地形细节 | `confluxmap.config.map.25d_quality` | 2.5D 视图每个区块保留的地表层层数。档位越高，保留的上下叠层越多（如洞穴地面、树冠下的地面），向下读取的深度也越大。修改后重新读取已加载的区块。 |
-| 2.5D 阴影 | `confluxmap.config.map.25d_shadows` | 2.5D 地图上的柔边阴影、AO 暗角与夜间暖光晕。 |
+| 2.5D 阴影 | `confluxmap.config.map.25d_shadows` | 2.5D 地图上的柔边阴影、AO 暗角、夜间暖光晕与水面波光。 |
 | 显示下界顶层基岩厚度 | `confluxmap.config.map.bedrock_thickness_shading` | — |
 | 地图颜色风格 | `confluxmap.config.map.color_style` | — |
 | 切换维度按键 | `confluxmap.config.map.dimension_key` | 点击后按下按键，即可在世界地图中循环切换维度。按 Esc 解绑。 |

@@ -510,7 +510,7 @@
   "confluxmap.config.map.25d_quality": "2.5D Terrain Detail: %s",
   "confluxmap.config.map.25d_quality.tooltip": "Surface layers kept per chunk for the 2.5D view. Deeper tiers keep more stacked surfaces such as cave floors and the ground under trees, and read further below the surface. Changing the tier re-reads the loaded chunks.",
   "confluxmap.config.map.25d_shadows": "2.5D Shadows: %s",
-  "confluxmap.config.map.25d_shadows.tooltip": "Soft shadows, ambient occlusion and warm night glow on the 2.5D map.",
+  "confluxmap.config.map.25d_shadows.tooltip": "Soft shadows, ambient occlusion, warm night glow and light glinting off water on the 2.5D map.",
   "confluxmap.config.map.25d_prediction": "Unexplored 2.5D Terrain: %s",
   "confluxmap.config.map.25d_auto_daylight": "2.5D Daylight Follows World: %s",
   "confluxmap.config.map.25d_auto_daylight.tooltip": "Light the 2.5D map by the world's time of day. Off uses the fixed 2.5D Daylight Hour.",

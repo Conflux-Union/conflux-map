@@ -510,7 +510,7 @@
   "confluxmap.config.map.25d_quality": "2.5D 地形细节：%s",
   "confluxmap.config.map.25d_quality.tooltip": "2.5D 视图每个区块保留的地表层层数。档位越高，保留的上下叠层越多（如洞穴地面、树冠下的地面），向下读取的深度也越大。修改后重新读取已加载的区块。",
   "confluxmap.config.map.25d_shadows": "2.5D 阴影：%s",
-  "confluxmap.config.map.25d_shadows.tooltip": "2.5D 地图上的柔边阴影、AO 暗角与夜间暖光晕。",
+  "confluxmap.config.map.25d_shadows.tooltip": "2.5D 地图上的柔边阴影、AO 暗角、夜间暖光晕与水面波光。",
   "confluxmap.config.map.25d_prediction": "未探索区 2.5D 衔接：%s",
   "confluxmap.config.map.25d_auto_daylight": "2.5D 昼夜跟随世界：%s",
   "confluxmap.config.map.25d_auto_daylight.tooltip": "2.5D 地图的光照随世界时间变化；关闭后使用固定的「2.5D 光照时刻」。",
