@@ -30,10 +30,6 @@ public final class ObliqueTileRasterizer {
     public static final int SHADOW_PIXELS = SHADOW_SIZE * SHADOW_SIZE;
     /** Maximum vertical skirt depth for K=1 cliffs, shared with shadow apron picking. */
     public static final int MAX_K1_SKIRT_DEPTH = 32;
-    /** Vertical rise above open water in K=1 coarse mode treated as a floating deck rather than a cliff. */
-    private static final int FLOATING_WATER_JUMP_THRESHOLD = 24;
-    /** Max coarse steps to look behind a water-to-high jump to confirm it returns to water. */
-    private static final int MAX_FLOATING_LOOKAHEAD_STEPS = 48;
     private static final double REL_HIT_THRESHOLD = 16384.0;
 
     private static final float TOP_SHADE = 1.00f;
@@ -887,6 +883,10 @@ public final class ObliqueTileRasterizer {
      * sweep using K=1 columns with slope relief and global tint. Never triggers Frame 2 lazy loading,
      * never allocates shadow buffers, never skips rows when {@code vScale < 1}, never leaks cliff
      * void gaps, and stays rotation-invariant across all 4 cardinal yaws with zero cross-tile seams.
+     *
+     * <p>A K=1 column only knows its top surface, so it is drawn solid down to the foreground
+     * horizon: without thickness data a deck over water and a sheer island are the same column.
+     * Only a resident chunk shell gives a floating structure its true thickness here.
      */
     private static BaseTileResult rasterizeCoarseK1Tile(
         final ObliqueTileKey key,
@@ -969,10 +969,7 @@ public final class ObliqueTileRasterizer {
             Arrays.fill(colPainted, false);
             int horizonPy = BASE_SIZE;
             boolean prevValid = false;
-            boolean prevWater = false;
             int prevTopY = Integer.MIN_VALUE;
-            boolean onFloatingDeck = false;
-            int floatingDeckFloorY = Integer.MIN_VALUE;
             int cachedCx = Integer.MIN_VALUE;
             int cachedCz = Integer.MIN_VALUE;
             ChunkShell cachedShell = null;
@@ -991,9 +988,7 @@ public final class ObliqueTileRasterizer {
                 if (!col.valid() || col.voidColumn()) {
                     prevColTopY[rowIdx] = Integer.MIN_VALUE;
                     prevValid = false;
-                    prevWater = false;
                     prevTopY = Integer.MIN_VALUE;
-                    onFloatingDeck = false;
                     continue;
                 }
 
@@ -1058,7 +1053,9 @@ public final class ObliqueTileRasterizer {
                                     topColor = shadeWaterOverFloor(floorArgb, wArgb, depth);
                                     sideColor = Argb.scale(topColor, 0.84f);
                                 } else {
-                                    final float slopeMul = (i == groundIdx)
+                                    // Hillshade follows the column's top surface at the height K=1
+                                    // would report for it, so resident shells shade like K=1 columns.
+                                    final float slopeMul = (i == start)
                                         ? coarseSlopeMultiplier(nTop, prevTopY, leftTopY, step, prevValid)
                                         : 1.0f;
                                     topColor = Argb.scale(cachedShell.nodeTopArgb(i), slopeMul);
@@ -1077,12 +1074,9 @@ public final class ObliqueTileRasterizer {
                             while (horizonPy > 0 && colPainted[horizonPy - 1]) {
                                 horizonPy--;
                             }
-                            final int groundTop = cachedShell.nodeYTop(groundIdx);
-                            prevColTopY[rowIdx] = groundTop;
-                            prevTopY = groundTop;
-                            prevWater = (cachedShell.nodeFlags(groundIdx) & ChunkShell.FLAG_FLUID) != 0;
+                            prevColTopY[rowIdx] = topNodeTop;
+                            prevTopY = topNodeTop;
                             prevValid = true;
-                            onFloatingDeck = false;
                             continue;
                         }
                     }
@@ -1098,38 +1092,20 @@ public final class ObliqueTileRasterizer {
                 if (pyTop >= horizonPy) {
                     // Completely occluded behind closer foreground terrain
                     prevValid = true;
-                    prevWater = col.water();
                     prevTopY = topY;
                     continue;
                 }
 
-                // Confirm via bounded lookahead that an elevated K=1 jump above open water actually
-                // returns to water/low ground behind it; otherwise treat it as a solid coastal cliff
-                // immediately so cliffs keep exact shadow hit buffers and zero void gaps.
-                final boolean floatingJump = !onFloatingDeck && prevValid && prevWater && !col.water()
-                    && (topY - prevTopY) > FLOATING_WATER_JUMP_THRESHOLD
-                    && isFloatingOverWater(view, fixedCoord, rzi, rzStart, step, uIsX, rzNegated, prevTopY);
-                if (floatingJump) {
-                    onFloatingDeck = true;
-                    floatingDeckFloorY = prevTopY;
-                }
-                final boolean steppedDownFromFloating = onFloatingDeck
-                    && (col.water() || topY <= floatingDeckFloorY + 8);
-                if (steppedDownFromFloating) {
-                    onFloatingDeck = false;
-                }
-
                 final int drawStart = Math.max(0, pyTop);
                 final int drawEnd;
-                if (onFloatingDeck || !prevValid) {
-                    // Clean bounded skirt at unloaded/void borders or across a confirmed floating deck
-                    final int skirtBlocks = onFloatingDeck ? Math.max(4, step * 2) : Math.max(6, step * 2);
-                    final double vSkirt = (rzi + step - (topY - skirtBlocks)) * vScaleD;
-                    final int pySkirt = (int) Math.floor((vSkirt - originV) * invUpp);
-                    drawEnd = Math.min(horizonPy, Math.max(drawStart + 1, pySkirt));
-                } else {
+                if (prevValid) {
                     // Watertight cliff down to the foreground column's horizon (0 void gaps)
                     drawEnd = horizonPy;
+                } else {
+                    // Clean bounded skirt at unloaded/void border
+                    final double vSkirt = (rzi + step - (topY - Math.max(6, step * 2))) * vScaleD;
+                    final int pySkirt = (int) Math.floor((vSkirt - originV) * invUpp);
+                    drawEnd = Math.min(horizonPy, Math.max(drawStart + 1, pySkirt));
                 }
 
                 if (drawStart < drawEnd) {
@@ -1140,25 +1116,16 @@ public final class ObliqueTileRasterizer {
                         topColor = shadeWaterOverFloor(col.floorArgb(), topColor, depth);
                         sideColor = Argb.scale(topColor, 0.84f);
                     } else {
-                        final float slopeMul = coarseSlopeMultiplier(
-                            topY, prevTopY, leftTopY, step,
-                            prevValid && !floatingJump && !steppedDownFromFloating
-                        );
+                        final float slopeMul = coarseSlopeMultiplier(topY, prevTopY, leftTopY, step, prevValid);
                         topColor = Argb.scale(topColor, slopeMul);
                     }
 
-                    final int effTopEnd;
-                    if (steppedDownFromFloating) {
-                        // Fill newly revealed lower terrain/ocean beneath a floating deck as flat surface
-                        effTopEnd = drawEnd;
-                    } else {
-                        final int topEnd = Math.max(drawStart, Math.min(drawEnd, pyFrontStart));
-                        // Always give at least 1 pixel of top surface if this row newly breaks the horizon
-                        // on non-vertical terrain so thin 0.75-px top faces never turn into pure cliff stripes
-                        effTopEnd = (topEnd == drawStart && (!prevValid || topY <= prevTopY))
-                            ? Math.min(drawEnd, drawStart + 1)
-                            : topEnd;
-                    }
+                    final int topEnd = Math.max(drawStart, Math.min(drawEnd, pyFrontStart));
+                    // Always give at least 1 pixel of top surface if this row newly breaks the horizon
+                    // on non-vertical terrain so thin 0.75-px top faces never turn into pure cliff stripes
+                    final int effTopEnd = (topEnd == drawStart && (!prevValid || topY <= prevTopY))
+                        ? Math.min(drawEnd, drawStart + 1)
+                        : topEnd;
 
                     final double topHitY = col.water() ? (topY + 14.0 / 16.0) : (topY + 1.0);
                     paintCoarseSpan(
@@ -1172,43 +1139,10 @@ public final class ObliqueTileRasterizer {
                     horizonPy--;
                 }
                 prevValid = true;
-                prevWater = col.water();
                 prevTopY = topY;
             }
         }
         return new BaseTileResult(key, out, hits, 0);
-    }
-
-    /**
-     * Bounded lookahead behind a steep water-to-elevated K=1 jump: returns {@code true} only when
-     * the elevated span returns to water or near-water level within {@link #MAX_FLOATING_LOOKAHEAD_STEPS}
-     * without hitting an unloaded/void boundary.
-     */
-    private static boolean isFloatingOverWater(
-        final ObliqueColumnSource view,
-        final int fixedCoord,
-        final int startRzi,
-        final int rzStart,
-        final int step,
-        final boolean uIsX,
-        final boolean rzNegated,
-        final int waterFloorY
-    ) {
-        final int minRzi = Math.max(rzStart, startRzi - step * MAX_FLOATING_LOOKAHEAD_STEPS);
-        for (int lookRzi = startRzi - step; lookRzi >= minRzi; lookRzi -= step) {
-            final double rzCenter = lookRzi + step * 0.5;
-            final int varyingCoord = (int) Math.floor(rzNegated ? -rzCenter : rzCenter);
-            final int wx = uIsX ? fixedCoord : varyingCoord;
-            final int wz = uIsX ? varyingCoord : fixedCoord;
-            final CompositeColumnView.K1Column ahead = view.sampleK1(wx, wz);
-            if (!ahead.valid() || ahead.voidColumn()) {
-                return false;
-            }
-            if (ahead.water() || ahead.surfaceY() <= waterFloorY + 8) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static int fixedCoordForU(final CardinalYaw yaw, final double uCenter) {

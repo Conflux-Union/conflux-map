@@ -53,6 +53,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -1170,63 +1171,73 @@ final class ObliqueTileServiceTest {
     }
 
     @Test
-    void coarseK1FloatingPlatformOverOceanDoesNotExtrudeSolidPillar() {
+    void coarseK1PlatformWithoutResidentShellStaysSolid() {
+        // K=1 columns carry no thickness, so a deck 117 blocks above the ocean is indistinguishable
+        // from a tower and must stay watertight down to the foreground horizon like any other cliff.
+        final CompositeColumnView view = k1OceanWorld(
+            0, 2, -20, 16, DECK_K1, (wx, wz) -> wx >= 16 && wx < 28 && wz >= 64 && wz < 76
+        );
+        assertEquals("W:0-168 P:168-256", coarseColumnRuns(coarseNorthTile(2, view), 22));
+    }
+
+    @Test
+    void coarseK1SteepIslandReturningToWaterStaysSolid() {
+        // LOD 2 (1 block/px): a 30-block island with 40-block sheer shores. The ocean behind it
+        // projects under the island, so a non-solid cliff shows water above the shoreline at py 238.
+        final CompositeColumnView lod2 = k1OceanWorld(
+            0, 2, -20, 16, CLIFF_K1, (wx, wz) -> wz >= 10 && wz < 40
+        );
+        assertEquals("W:0-185 L:185-238 W:238-256", coarseColumnRuns(coarseNorthTile(2, lod2), 22));
+
+        // LOD 4 (4 blocks/px): the same island scaled up must not change shape with the sample step.
+        final CompositeColumnView lod4 = k1OceanWorld(
+            4, 6, -20, 16, CLIFF_K1, (wx, wz) -> wz >= -200 && wz < -50
+        );
+        final String runs = coarseColumnRuns(coarseNorthTile(4, lod4), 22);
+        assertTrue(runs.endsWith("W:184-199 L:199-234 W:234-256"),
+            "LOD 4 island must be solid down to the shoreline at py 234 (got \"" + runs + "\")");
+    }
+
+    @Test
+    void coarseResidentShellColumnsMatchTheHillshadeSeedAtTheTileEdge() {
+        // Uniform forest: a 4-block canopy at Y=80..77 over ground at Y=64, K=1 surface at the canopy
+        // top. Every pixel column must render identically, including px=0, whose left neighbour is
+        // the K=1 seed rather than the shell sweep of the previous pixel column.
         final CompositeColumnView view = new CompositeColumnView();
-        final CompositeColumnView.K1Column ocean = new CompositeColumnView.K1Column(
-            true, false, (short) 63, 0xFF2058B8, 0xFF1A4898, true, 12, 51, 0xFF3A4A58, 0
+        final CompositeColumnView.K1Column canopy = new CompositeColumnView.K1Column(
+            true, false, (short) 80, 0xFF2E7D32, 0xFF1B4D1E, false, 0, 80, 0xFF1B4D1E, 0
         );
-        final CompositeColumnView.K1Column platform = new CompositeColumnView.K1Column(
-            true, false, (short) 180, 0xFFF4F4F4, 0xFF909090, false, 0, 180, 0xFF909090, 0
-        );
-        for (int cz = -20; cz <= 16; cz++) {
-            for (int cx = 0; cx <= 2; cx++) {
+        for (int cz = -26; cz <= 24; cz++) {
+            for (int cx = -1; cx <= 16; cx++) {
                 final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+                final ChunkShell.Builder shell = new ChunkShell.Builder(
+                    ChunkShell.QualityTier.STANDARD, SampleSource.REAL_LIVE, 1L
+                );
                 for (int lz = 0; lz < 16; lz++) {
                     for (int lx = 0; lx < 16; lx++) {
-                        final int wx = (cx << 4) + lx;
-                        final int wz = (cz << 4) + lz;
-                        final boolean onPlatform = wx >= 16 && wx < 28 && wz >= 64 && wz < 76;
-                        cols[(lz << 4) | lx] = onPlatform ? platform : ocean;
+                        cols[(lz << 4) | lx] = canopy;
+                        shell.addSegment(lx, lz, 80, 4, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                            0xFF2E7D32, 0xFF1B4D1E, 15, 0, 16);
+                        shell.addSegment(lx, lz, 64, 60, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                            0xFF6B8E3F, 0xFF4E6B2C, 15, 0, 12);
                     }
                 }
                 view.putK1Chunk(cx, cz, cols);
+                view.putChunkShell(cx, cz, shell.build());
             }
         }
-        final ObliqueProjection proj = ObliqueProjection.liteDefault(CardinalYaw.NORTH);
-        // LOD 2 spans 256 blocks (1 block/px). Tile (0, -1) covers u=[0, 256), v=[-256, 0).
-        // Platform at wz=64..75, y=180 projects near v = (70 - 181)*0.75 = -83 (py ~ 173).
         final ObliqueTileKey key = new ObliqueTileKey(
-            WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, -1
+            WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, 0
         );
         final ObliqueTileRasterizer.BaseTileResult res = ObliqueTileRasterizer.rasterizeBaseTile(
-            key, proj, view, new ObliqueTileRasterizer.Scratch()
+            key, ObliqueProjection.liteDefault(CardinalYaw.NORTH), view, new ObliqueTileRasterizer.Scratch()
         );
-        final int px = 22;
-        int whiteTopPixels = 0;
-        int greyWallPixels = 0;
-        int blueOceanBelowPixels = 0;
-        int lowestPlatformPy = -1;
-        for (int py = 0; py < ObliqueTileRasterizer.BASE_SIZE; py++) {
-            final int argb = res.basePixels256()[py * ObliqueTileRasterizer.BASE_SIZE + px];
-            final int r = (argb >>> 16) & 0xFF;
-            final int g = (argb >>> 8) & 0xFF;
-            final int b = argb & 0xFF;
-            assertTrue(argb != 0xFF141822, "Must not leave void gap below floating platform at py=" + py);
-            if (r > 220 && g > 220 && b > 220) {
-                whiteTopPixels++;
-                lowestPlatformPy = Math.max(lowestPlatformPy, py);
-            } else if (Math.abs(r - g) < 8 && Math.abs(g - b) < 8 && r >= 70 && r <= 170) {
-                greyWallPixels++;
-                lowestPlatformPy = Math.max(lowestPlatformPy, py);
-            } else if (lowestPlatformPy >= 0 && b > r + 25 && b > g) {
-                blueOceanBelowPixels++;
-            }
-        }
-        assertTrue(whiteTopPixels >= 6, "Platform top must be visible: " + whiteTopPixels);
-        assertTrue(greyWallPixels <= 8,
-            "Floating K=1 platform must not extrude a tall grey pillar (got " + greyWallPixels + " px)");
-        assertTrue(blueOceanBelowPixels >= 50,
-            "Ocean beneath the floating platform must remain visible (got " + blueOceanBelowPixels + " px)");
+        final int[] px0 = coarsePixelColumn(res, 0);
+        final int[] px1 = coarsePixelColumn(res, 1);
+        final int differingPy = Arrays.mismatch(px0, px1);
+        assertTrue(differingPy < 0, () -> "px=0 (seeded from K=1) must match px=1 (seeded from the shell sweep),"
+            + " but py=" + differingPy + " differs: " + Integer.toHexString(px0[differingPy])
+            + " vs " + Integer.toHexString(px1[differingPy]));
     }
 
     @Test
@@ -1484,5 +1495,210 @@ final class ObliqueTileServiceTest {
         final int openOceanA = (overlay[1] >>> 24) & 0xFF;
         assertTrue(shoreA > openOceanA + 4,
             "Water next to raised pier/shoreline must receive contact AO (" + shoreA + " vs " + openOceanA + ")");
+    }
+
+    @Test
+    void shellEventsInvalidateCoarseTilesThatReadResidentShells() throws Exception {
+        final MapWorldService worlds = new MapWorldService();
+        final MapExecutors executors = new MapExecutors(2);
+        final ConfluxConfig config = new ConfluxConfig();
+        config.predictionEnabled = false;
+        final ViewportPinRegistry pins = new ViewportPinRegistry();
+        final TileUploadBus uploadBus = new TileUploadBus();
+        final WorldMutationBus mutations = new WorldMutationBus();
+        try {
+            final SessionGuard.Session session = new SessionGuard.Session(90L, WORLD, DimensionId.OVERWORLD);
+            worlds.switchSession(session);
+            final MapWorld world = worlds.current();
+            // K=1 columns only: the LOD 2 tile composes before the chunk's shell exists.
+            world.put(MapLayer.SURFACE, makeK1Snapshot(0, 0, 90L, (short) 64, null, 1L), SampleSource.REAL_LIVE);
+            final ObliqueTileService oblique = new ObliqueTileService(
+                worlds, executors, config, uploadBus, pins, () -> null,
+                new PredictionState(), () -> false
+            );
+            mutations.subscribe(oblique);
+            final ObliqueTileKey lod2 = new ObliqueTileKey(
+                WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, -1
+            );
+            oblique.requestTile(lod2);
+            assertTrue(awaitUpload(uploadBus, lod2, new HashSet<>()));
+            assertTrue(awaitTrue(oblique::isIdleForTest, 5000));
+
+            // Live shell capture lands after the K=1 columns.
+            assertTrue(world.putChunkShell(
+                MapLayer.SURFACE, 90L, 0, 0, makeFlatShell(64, 0xFF66AA44, 2L), new int[4]
+            ));
+            mutations.fireShellsChanged(
+                90L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(new ChunkDelta(0, 0, 64, 68))
+            );
+            assertTrue(awaitUpload(uploadBus, lod2, new HashSet<>()),
+                "A landed shell must invalidate and recompose the LOD 2 tiles that read it");
+            assertTrue(awaitTrue(oblique::isIdleForTest, 5000));
+
+            // Frame 2 hydration from disk is announced per region.
+            mutations.fireRegionShellsHydrated(90L, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, 0);
+            assertTrue(awaitUpload(uploadBus, lod2, new HashSet<>()),
+                "Region shell hydration must invalidate and recompose coarse tiles");
+            assertTrue(awaitTrue(oblique::isIdleForTest, 5000));
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    @Test
+    void coarseHillshadeIsSeamlessAcrossTileBoundaryForEveryYaw() {
+        // A 1:1 ramp along the view's u axis crosses the seam between tiles (0, 0) and (1, 0). px=255
+        // of the left tile and px=0 of the right one sit on the same slope, so the K=1 seed standing
+        // in for px=-1 must hand px=0 the ramp height instead of leaving it unshaded like flat ground.
+        final int flat = 0xFF80A040;
+        for (final CardinalYaw yaw : CardinalYaw.values()) {
+            final CompositeColumnView view = new CompositeColumnView();
+            int minWx = Integer.MAX_VALUE;
+            int maxWx = Integer.MIN_VALUE;
+            int minWz = Integer.MAX_VALUE;
+            int maxWz = Integer.MIN_VALUE;
+            // View-space footprint of both tiles: u in [-1, 512), rz in [-410, 390).
+            for (final double[] corner : new double[][] {{-1, -410}, {512, -410}, {-1, 390}, {512, 390}}) {
+                final int wx = (int) Math.floor(yaw.viewToWorldX(corner[0], corner[1]));
+                final int wz = (int) Math.floor(yaw.viewToWorldZ(corner[0], corner[1]));
+                minWx = Math.min(minWx, wx);
+                maxWx = Math.max(maxWx, wx);
+                minWz = Math.min(minWz, wz);
+                maxWz = Math.max(maxWz, wz);
+            }
+            for (int cz = minWz >> 4; cz <= maxWz >> 4; cz++) {
+                for (int cx = minWx >> 4; cx <= maxWx >> 4; cx++) {
+                    final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+                    for (int lz = 0; lz < 16; lz++) {
+                        for (int lx = 0; lx < 16; lx++) {
+                            final int wx = (cx << 4) + lx;
+                            final int wz = (cz << 4) + lz;
+                            final int rise = Math.max(0, Math.min(64, (int) yaw.worldToRx(wx, wz) - 224));
+                            cols[(lz << 4) | lx] = new CompositeColumnView.K1Column(
+                                true, false, (short) (64 + rise), flat, 0xFF607830, false, 0, 64 + rise,
+                                0xFF607830, 0
+                            );
+                        }
+                    }
+                    view.putK1Chunk(cx, cz, cols);
+                }
+            }
+            final ObliqueProjection proj = ObliqueProjection.liteDefault(yaw);
+            final ObliqueTileRasterizer.Scratch scratch = new ObliqueTileRasterizer.Scratch();
+            final ObliqueTileRasterizer.BaseTileResult left = ObliqueTileRasterizer.rasterizeBaseTile(
+                new ObliqueTileKey(WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, yaw, 2, 0, 0),
+                proj, view, scratch
+            );
+            final ObliqueTileRasterizer.BaseTileResult right = ObliqueTileRasterizer.rasterizeBaseTile(
+                new ObliqueTileKey(WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, yaw, 2, 1, 0),
+                proj, view, scratch
+            );
+            final int leftEdge = coarseTopPixel(left, 255);
+            final int rightEdge = coarseTopPixel(right, 0);
+            assertTrue(leftEdge != flat, yaw + ": the ramp must be shaded away from flat ground");
+            assertEquals(leftEdge, rightEdge, yaw + ": hillshade must continue across the tile seam");
+            assertEquals(rightEdge, coarseTopPixel(right, 1),
+                yaw + ": px=0 must match its interior neighbour");
+        }
+    }
+
+    private static final int COARSE_VOID_ARGB = 0xFF141822;
+    private static final CompositeColumnView.K1Column OCEAN_K1 = new CompositeColumnView.K1Column(
+        true, false, (short) 63, 0xFF2058B8, 0xFF1A4898, true, 12, 51, 0xFF3A4A58, 0
+    );
+    private static final CompositeColumnView.K1Column CLIFF_K1 = new CompositeColumnView.K1Column(
+        true, false, (short) 103, 0xFFB85C28, 0xFF7A3A1E, false, 0, 103, 0xFF7A3A1E, 0
+    );
+    private static final CompositeColumnView.K1Column DECK_K1 = new CompositeColumnView.K1Column(
+        true, false, (short) 180, 0xFFF4F4F4, 0xFF909090, false, 0, 180, 0xFF909090, 0
+    );
+
+    /** K=1-only ocean world with {@code land} columns where {@code landAt} holds; no shells. */
+    private static CompositeColumnView k1OceanWorld(
+        final int minCx, final int maxCx, final int minCz, final int maxCz,
+        final CompositeColumnView.K1Column land, final BiPredicate<Integer, Integer> landAt
+    ) {
+        final CompositeColumnView view = new CompositeColumnView();
+        for (int cz = minCz; cz <= maxCz; cz++) {
+            for (int cx = minCx; cx <= maxCx; cx++) {
+                final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        cols[(lz << 4) | lx] = landAt.test((cx << 4) + lx, (cz << 4) + lz) ? land : OCEAN_K1;
+                    }
+                }
+                view.putK1Chunk(cx, cz, cols);
+            }
+        }
+        return view;
+    }
+
+    /** Rasterizes north-facing tile {@code (0, -1)} at {@code lod} from {@code view}. */
+    private static ObliqueTileRasterizer.BaseTileResult coarseNorthTile(
+        final int lod, final CompositeColumnView view
+    ) {
+        return ObliqueTileRasterizer.rasterizeBaseTile(
+            new ObliqueTileKey(WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, lod, 0, -1),
+            ObliqueProjection.liteDefault(CardinalYaw.NORTH), view, new ObliqueTileRasterizer.Scratch()
+        );
+    }
+
+    /** The 256 base pixels of column {@code px}, top row first. */
+    private static int[] coarsePixelColumn(final ObliqueTileRasterizer.BaseTileResult res, final int px) {
+        final int[] column = new int[ObliqueTileRasterizer.BASE_SIZE];
+        for (int py = 0; py < column.length; py++) {
+            column[py] = res.basePixels256()[py * ObliqueTileRasterizer.BASE_SIZE + px];
+        }
+        return column;
+    }
+
+    /**
+     * Run-length summary of column {@code px}: {@code V} void, {@code W} water, {@code L} warm land,
+     * {@code P} neutral grey, for example {@code "W:0-185 L:185-238 W:238-256"}.
+     */
+    private static String coarseColumnRuns(final ObliqueTileRasterizer.BaseTileResult res, final int px) {
+        final int[] column = coarsePixelColumn(res, px);
+        final StringBuilder runs = new StringBuilder();
+        char kind = 0;
+        int start = 0;
+        for (int py = 0; py <= column.length; py++) {
+            final char next = py == column.length ? 0 : coarsePixelKind(column[py]);
+            if (next != kind) {
+                if (kind != 0) {
+                    runs.append(kind).append(':').append(start).append('-').append(py).append(' ');
+                }
+                kind = next;
+                start = py;
+            }
+        }
+        return runs.toString().trim();
+    }
+
+    private static int coarseTopPixel(final ObliqueTileRasterizer.BaseTileResult res, final int px) {
+        for (final int argb : coarsePixelColumn(res, px)) {
+            if (argb != COARSE_VOID_ARGB) {
+                return argb;
+            }
+        }
+        return COARSE_VOID_ARGB;
+    }
+
+    private static char coarsePixelKind(final int argb) {
+        final int r = (argb >>> 16) & 0xFF;
+        final int g = (argb >>> 8) & 0xFF;
+        final int b = argb & 0xFF;
+        if (argb == COARSE_VOID_ARGB) {
+            return 'V';
+        }
+        if (b > r + 25 && b > g) {
+            return 'W';
+        }
+        if (r > g && r > b + 30) {
+            return 'L';
+        }
+        if (Math.abs(r - g) < 8 && Math.abs(g - b) < 8) {
+            return 'P';
+        }
+        return '?';
     }
 }

@@ -12,7 +12,7 @@ package cn.net.rms.confluxmap.core.oblique;
 public final class DaylightAtmosphere {
     public static final int SHADOW_SLOT_COUNT = 5;
     public static final int HOUR_PRESET_COUNT = 12;
-    /** Tick-acceleration fallback lock preset: 14:00 (West 60°), slot index 3. */
+    /** Tick-acceleration fallback lock preset: 14:00 (West 48°), slot index 3. */
     public static final int LOCKED_HOUR_INDEX = 7; // hour = 14:00
     public static final int LOCKED_SHADOW_SLOT = 3;
 
