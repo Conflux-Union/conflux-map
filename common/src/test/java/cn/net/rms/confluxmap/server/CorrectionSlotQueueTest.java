@@ -193,6 +193,35 @@ class CorrectionSlotQueueTest {
         assertEquals(2L, sent.get(0).tileRevision(), "the rebuilt generation is what gets delivered");
     }
 
+    @Test
+    void clearCancelsQueuedDeliveriesAndRestartLeavesUnrelatedSlotsAlone() {
+        final CorrectionSlotQueue<Integer> queue = new CorrectionSlotQueue<>(16, Runnable::run);
+        queue.enqueue(1, () -> response(1, 0, 1L, 8));
+        queue.enqueue(2, () -> response(2, 0, 1L, 8));
+        queue.clear();
+        assertEquals(0, queue.size());
+
+        final List<MapPatchS2C> sent = new ArrayList<>();
+        queue.drain(new PlayerBudget(1 << 20, 0), collecting(sent), new SyncPerformanceMonitor(), T0);
+        assertTrue(sent.isEmpty(), "a cleared request must not be delivered later");
+
+        final AtomicInteger builds = new AtomicInteger();
+        queue.enqueue(3, () -> {
+            builds.incrementAndGet();
+            return response(3, 0, builds.get(), 8);
+        });
+        queue.enqueue(4, () -> {
+            builds.incrementAndGet();
+            return response(4, 0, builds.get(), 8);
+        });
+        final int beforeRestart = builds.get();
+        queue.restartMatching(key -> key == 3);
+        assertEquals(beforeRestart + 1, builds.get(), "only the matching slot restarts");
+        queue.drain(new PlayerBudget(1 << 20, 0), collecting(sent), new SyncPerformanceMonitor(), T0);
+        assertEquals(2, sent.size());
+        assertEquals(4, sent.get(1).tileX());
+    }
+
     private static CorrectionSlotQueue.Sender collecting(final List<MapPatchS2C> sent) {
         return (message, payload) -> sent.add((MapPatchS2C) message);
     }

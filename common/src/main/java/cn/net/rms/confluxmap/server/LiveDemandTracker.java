@@ -1,4 +1,4 @@
-package cn.net.rms.confluxmap.paper;
+package cn.net.rms.confluxmap.server;
 
 import cn.net.rms.confluxmap.core.net.MapRegionSyncSubscribeC2S;
 import cn.net.rms.confluxmap.core.net.MapRegionViewReqC2S;
@@ -11,9 +11,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** Tracks the same short-lived request and persistent viewport demand as Fabric live summaries. */
-final class PaperLiveDemandTracker {
-    private static final long REQUEST_TTL_NANOS = 2_000_000_000L;
+/**
+ * Tracks the short-lived request demand and persistent viewport watches used to gate live chunk
+ * summary capture on both the Fabric and Paper companions. Tile requests expire after a two-second
+ * window; active viewport subscriptions survive until unsubscribed.
+ */
+public final class LiveDemandTracker {
+    public static final long REQUEST_TTL_NANOS = 2_000_000_000L;
 
     private record Demand(
         int dimensionIndex,
@@ -38,7 +42,7 @@ final class PaperLiveDemandTracker {
     private final List<Demand> requests = new ArrayList<>();
     private final Map<UUID, Demand> watched = new HashMap<>();
 
-    void nominate(final MapViewReqC2S request, final long nowNanos) {
+    public synchronized void nominate(final MapViewReqC2S request, final long nowNanos) {
         final long chunksPerTile = 16L << request.lod();
         final long expiresAt = nowNanos + REQUEST_TTL_NANOS;
         for (final MapViewReqC2S.TileReq tile : request.tiles()) {
@@ -56,24 +60,29 @@ final class PaperLiveDemandTracker {
         }
     }
 
-    void nominate(final MapRegionViewReqC2S request, final long nowNanos) {
+    public synchronized void nominate(final MapRegionViewReqC2S request, final long nowNanos) {
         final long expiresAt = nowNanos + REQUEST_TTL_NANOS;
         for (final MapRegionViewReqC2S.RegionReq region : request.regions()) {
             final ChunkRegionSlice slice = region.slice();
+            final long baseX = (long) slice.regionX() * ChunkRegionSlice.REGION_CHUNKS;
+            final long baseZ = (long) slice.regionZ() * ChunkRegionSlice.REGION_CHUNKS;
+            final long minX = baseX + slice.minLocalChunkX();
+            final long minZ = baseZ + slice.minLocalChunkZ();
+            final long maxX = baseX + slice.maxLocalChunkX();
+            final long maxZ = baseZ + slice.maxLocalChunkZ();
+            if (!insideInt(minX, maxX) || !insideInt(minZ, maxZ)) {
+                continue;
+            }
             requests.add(new Demand(
-                request.dimIndex(),
-                slice.minChunkX(),
-                slice.minChunkZ(),
-                slice.minChunkX() + slice.width() - 1,
-                slice.minChunkZ() + slice.height() - 1,
+                request.dimIndex(), (int) minX, (int) minZ, (int) maxX, (int) maxZ,
                 expiresAt
             ));
         }
     }
 
-    boolean watch(final UUID playerId, final MapSyncSubscribeC2S request) {
+    public synchronized boolean watch(final UUID player, final MapSyncSubscribeC2S request) {
         if (!request.active()) {
-            watched.remove(playerId);
+            watched.remove(player);
             return true;
         }
         final long chunksPerTile = 16L << request.lod();
@@ -84,19 +93,19 @@ final class PaperLiveDemandTracker {
         if (!insideInt(minX, maxX) || !insideInt(minZ, maxZ)) {
             return false;
         }
-        watched.put(playerId, new Demand(
+        watched.put(player, new Demand(
             request.dimIndex(), (int) minX, (int) minZ, (int) maxX, (int) maxZ,
             Long.MAX_VALUE
         ));
         return true;
     }
 
-    boolean watch(final UUID playerId, final MapRegionSyncSubscribeC2S request) {
+    public synchronized boolean watch(final UUID player, final MapRegionSyncSubscribeC2S request) {
         if (!request.active()) {
-            watched.remove(playerId);
+            watched.remove(player);
             return true;
         }
-        watched.put(playerId, new Demand(
+        watched.put(player, new Demand(
             request.dimIndex(),
             request.minChunkX(),
             request.minChunkZ(),
@@ -107,13 +116,12 @@ final class PaperLiveDemandTracker {
         return true;
     }
 
-    boolean contains(
+    public synchronized boolean contains(
         final int dimension,
         final int chunkX,
         final int chunkZ,
         final long nowNanos
     ) {
-        requests.removeIf(demand -> nowNanos >= demand.expiresAtNanos());
         for (final Demand demand : requests) {
             if (demand.contains(dimension, chunkX, chunkZ, nowNanos)) {
                 return true;
@@ -127,19 +135,24 @@ final class PaperLiveDemandTracker {
         return false;
     }
 
-    void tick(final long nowNanos) {
+    /** Drops expired request demands; persistent viewport watches stay until removed. */
+    public synchronized void tick(final long nowNanos) {
         requests.removeIf(demand -> nowNanos >= demand.expiresAtNanos());
     }
 
-    int pendingRequests() {
+    public synchronized boolean isEmpty() {
+        return requests.isEmpty() && watched.isEmpty();
+    }
+
+    public synchronized int pendingRequests() {
         return requests.size();
     }
 
-    void remove(final UUID playerId) {
+    public synchronized void remove(final UUID playerId) {
         watched.remove(playerId);
     }
 
-    void clear() {
+    public synchronized void clear() {
         requests.clear();
         watched.clear();
     }

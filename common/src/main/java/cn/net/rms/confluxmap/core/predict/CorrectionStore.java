@@ -20,19 +20,31 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-/** Session-scoped correction store with optional persistent tile files. */
+/**
+ * Session-scoped correction store with optional persistent tile files.
+ *
+ * <p>The in-memory tables are published through {@link ConcurrentHashMap}s so the render-thread
+ * {@link #lookupResident} probe never takes a monitor. Disk probing and reads run outside the
+ * state monitor with a generation guard that rejects results loaded for a cleared namespace;
+ * disk writes in {@link #flush} snapshot under the monitor and write outside it. Writer
+ * operations and namespace transitions are serialized by a separate lifecycle lock, which the
+ * render-thread probe never acquires.
+ */
 public final class CorrectionStore {
     private static final Logger LOGGER = LogManager.getLogger("ConfluxMap/CorrectionStore");
     public static final long CORRECTION_REUSE_TTL_MS = 30L * 60L * 1_000L;
@@ -47,15 +59,22 @@ public final class CorrectionStore {
     private final Path root;
     private final Predicate<Path> tileFileExists;
     private final LongSupplier nanoClock;
-    private WorldIdentity world = new WorldIdentity("local", "world");
-    private Path worldRoot;
-    private final Map<Key, CorrectionTile> tiles = new HashMap<>();
-    private final Map<Key, Long> missingTiles = new LinkedHashMap<>();
+    /** Guards in-memory map updates, dirty tracking, and journal state; never held across disk I/O. */
+    private final Object lock = new Object();
+    /** Serializes writer operations, flushes, and namespace transitions without blocking lookups. */
+    private final ReentrantLock lifecycleLock = new ReentrantLock();
+    private volatile WorldIdentity world = new WorldIdentity("local", "world");
+    private volatile Path worldRoot;
+    private final Map<Key, CorrectionTile> tiles = new ConcurrentHashMap<>();
+    private final Map<Key, Long> missingTiles = new ConcurrentHashMap<>();
     private final Map<Key, Boolean> dirty = new HashMap<>();
     private final Map<Key, Long> invalidations = new HashMap<>();
+    /** Bumped whenever resident state is cleared so in-flight disk loads cannot republish stale data. */
+    private long generation;
     /** Conservative floor when capacity evicts a still-reusable invalidation entry. */
     private long invalidationFloorMillis;
     private boolean invalidationJournalDirty;
+    private long journalVersion;
     private long lastFlushMillis;
 
     public CorrectionStore(final Path root) {
@@ -70,68 +89,174 @@ public final class CorrectionStore {
         loadInvalidations();
     }
 
-    public synchronized CorrectionTile get(final DimensionId dimension, final int lod, final int tileX, final int tileZ) {
+    public CorrectionTile get(final DimensionId dimension, final int lod, final int tileX, final int tileZ) {
         return get(new Key(dimension.toString(), lod, tileX, tileZ));
     }
 
     /** Reads resident synchronized coverage without opening a file or creating an empty tile. */
-    public synchronized byte[] loadedCoverage(final WorldIdentity identity, final DimensionId dimension,
-                                       final int lod, final int x, final int z) {
-        if (!world.equals(identity)) {
-            return null;
+    public byte[] loadedCoverage(final WorldIdentity identity, final DimensionId dimension,
+                                 final int lod, final int x, final int z) {
+        final CorrectionTile tile;
+        synchronized (lock) {
+            if (!world.equals(identity)) {
+                return null;
+            }
+            tile = tiles.get(new Key(dimension.toString(), lod, x, z));
         }
-        final CorrectionTile tile = tiles.get(new Key(dimension.toString(), lod, x, z));
         return tile == null ? null : tile.copyEvaluated();
     }
 
-    public synchronized CorrectionTile get(final Key key) {
-        final CorrectionTile resident = tiles.get(key);
-        if (resident != null) {
-            return resident;
+    public CorrectionTile get(final Key key) {
+        return ensureResident(key);
+    }
+
+    /**
+     * Returns the resident tile for {@code key}, loading a persisted one outside the monitor and
+     * creating an empty tile on a miss. The generation check rejects loads that raced with a
+     * namespace clear; a concurrent loader that published first wins.
+     */
+    private CorrectionTile ensureResident(final Key key) {
+        for (;;) {
+            final CorrectionTile resident = tiles.get(key);
+            if (resident != null) {
+                return resident;
+            }
+            final long expectedGeneration;
+            final Path rootSnapshot;
+            synchronized (lock) {
+                final CorrectionTile recheck = tiles.get(key);
+                if (recheck != null) {
+                    missingTiles.remove(key);
+                    return recheck;
+                }
+                expectedGeneration = generation;
+                rootSnapshot = worldRoot;
+            }
+            final CorrectionTile loaded = loadPersisted(key, rootSnapshot);
+            synchronized (lock) {
+                if (generation != expectedGeneration) {
+                    continue;
+                }
+                final CorrectionTile recheck = tiles.get(key);
+                if (recheck != null) {
+                    missingTiles.remove(key);
+                    return recheck;
+                }
+                final CorrectionTile tile = loaded == null ? new CorrectionTile(key.lod()) : loaded;
+                if (loaded != null && invalidatedAfter(key, loaded.newestValidatedAtMillis())) {
+                    loaded.invalidateValidation();
+                }
+                tiles.put(key, tile);
+                missingTiles.remove(key);
+                return tile;
+            }
         }
-        // A writer must recover any snapshot that appeared since the last read miss.
-        final CorrectionTile persisted = loadPersisted(key);
-        final CorrectionTile tile = persisted == null ? new CorrectionTile(key.lod()) : persisted;
-        missingTiles.remove(key);
-        tiles.put(key, tile);
-        return tile;
     }
 
     /** Loads an existing tile, including progressive state, without creating a tile on a miss. */
-    public synchronized CorrectionTile residentOrPersisted(
+    public CorrectionTile residentOrPersisted(
         final DimensionId dimension, final int lod, final int tileX, final int tileZ
     ) {
         return residentOrPersisted(new Key(dimension.toString(), lod, tileX, tileZ));
     }
 
-    private CorrectionTile residentOrPersisted(final Key key) {
-        final CorrectionTile resident = tiles.get(key);
-        if (resident != null) {
-            return resident;
+    /**
+     * What the strictly in-memory {@link #lookupResident} could say about one key. A
+     * {@code KNOWN_MISSING} answer is a still-live negative record from an earlier full
+     * lookup; {@code UNKNOWN} means the key has not been resolved or that record expired, so
+     * only the disk-probing {@link #residentOrPersisted} path can answer it.
+     */
+    public enum MemoryState { RESIDENT, KNOWN_MISSING, UNKNOWN }
+
+    /** One {@link #lookupResident} answer: the resident tile, or the memory state without one. */
+    public record MemoryLookup(MemoryState state, CorrectionTile tile) {
+        public boolean known() {
+            return state != MemoryState.UNKNOWN;
         }
-        final long now = nanoClock.getAsLong();
-        final Long retryAt = missingTiles.get(key);
-        if (retryAt != null && now - retryAt < 0L) {
-            return null;
-        }
-        missingTiles.remove(key);
-        final CorrectionTile persisted = loadPersisted(key);
-        if (persisted != null) {
-            tiles.put(key, persisted);
-            return persisted;
-        }
-        // Expiry lets files published outside this store become visible without probing each frame.
-        if (missingTiles.size() >= MAX_MISSING_TILES) {
-            final var oldest = missingTiles.keySet().iterator();
-            oldest.next();
-            oldest.remove();
-        }
-        missingTiles.put(key, now + MISSING_TILE_RETRY_NANOS);
-        return null;
     }
 
-    private CorrectionTile loadPersisted(final Key key) {
-        final Path path = pathFor(key);
+    /**
+     * Render-thread-safe correction lookup: reads only this store's in-memory tables, never
+     * probes or reads a tile file, never allocates a tile, and never acquires the store
+     * monitor or lifecycle lock. A caller that gets {@link MemoryState#UNKNOWN} must fall back
+     * to the worker-thread path instead of discarding the tile's possible persisted committed
+     * state.
+     */
+    public MemoryLookup lookupResident(
+        final DimensionId dimension, final int lod, final int tileX, final int tileZ
+    ) {
+        final Key key = new Key(dimension.toString(), lod, tileX, tileZ);
+        final CorrectionTile resident = tiles.get(key);
+        if (resident != null) {
+            return new MemoryLookup(MemoryState.RESIDENT, resident);
+        }
+        final Long retryAt = missingTiles.get(key);
+        if (retryAt != null && nanoClock.getAsLong() - retryAt < 0L) {
+            return new MemoryLookup(MemoryState.KNOWN_MISSING, null);
+        }
+        return new MemoryLookup(MemoryState.UNKNOWN, null);
+    }
+
+    private CorrectionTile residentOrPersisted(final Key key) {
+        for (;;) {
+            final CorrectionTile resident = tiles.get(key);
+            if (resident != null) {
+                return resident;
+            }
+            final long now = nanoClock.getAsLong();
+            final Long retryAt = missingTiles.get(key);
+            if (retryAt != null && now - retryAt < 0L) {
+                return null;
+            }
+            final long expectedGeneration;
+            final Path rootSnapshot;
+            synchronized (lock) {
+                final CorrectionTile recheck = tiles.get(key);
+                if (recheck != null) {
+                    return recheck;
+                }
+                final long lockedNow = nanoClock.getAsLong();
+                final Long lockedRetryAt = missingTiles.get(key);
+                if (lockedRetryAt != null && lockedNow - lockedRetryAt < 0L) {
+                    return null;
+                }
+                expectedGeneration = generation;
+                rootSnapshot = worldRoot;
+                missingTiles.remove(key);
+            }
+            final CorrectionTile loaded = loadPersisted(key, rootSnapshot);
+            synchronized (lock) {
+                if (generation != expectedGeneration) {
+                    continue;
+                }
+                final CorrectionTile recheck = tiles.get(key);
+                if (recheck != null) {
+                    return recheck;
+                }
+                if (loaded != null) {
+                    if (invalidatedAfter(key, loaded.newestValidatedAtMillis())) {
+                        loaded.invalidateValidation();
+                    }
+                    tiles.put(key, loaded);
+                    return loaded;
+                }
+                // Expiry lets files published outside this store become visible without probing each frame.
+                if (missingTiles.size() >= MAX_MISSING_TILES) {
+                    final Iterator<Key> oldest = missingTiles.keySet().iterator();
+                    if (oldest.hasNext()) {
+                        oldest.next();
+                        oldest.remove();
+                    }
+                }
+                missingTiles.put(key, now + MISSING_TILE_RETRY_NANOS);
+                return null;
+            }
+        }
+    }
+
+    /** Runs filesystem probes and tile decoding without holding the state monitor. */
+    private CorrectionTile loadPersisted(final Key key, final Path rootSnapshot) {
+        final Path path = pathFor(rootSnapshot, key);
         if (!tileFileExists.test(path)) {
             return null;
         }
@@ -149,9 +274,6 @@ public final class CorrectionStore {
                     data.generatedChunks(), data.chunkRevisions(), data.chunkValidatedAtMillis()
                 );
             }
-            if (invalidatedAfter(key, tile.newestValidatedAtMillis())) {
-                tile.invalidateValidation();
-            }
             return tile;
         } catch (final IOException | ProtoException e) {
             quarantine(path);
@@ -159,13 +281,13 @@ public final class CorrectionStore {
         }
     }
 
-    public synchronized boolean apply(
+    public boolean apply(
         final Key key, final long revision, final byte[] presence, final PatchCodec.Patch patch
     ) {
         return apply(key, revision, presence, patch, 0L);
     }
 
-    public synchronized boolean apply(
+    public boolean apply(
         final Key key,
         final long revision,
         final byte[] presence,
@@ -180,7 +302,7 @@ public final class CorrectionStore {
         );
     }
 
-    public synchronized boolean apply(
+    public boolean apply(
         final Key key,
         final long revision,
         final byte[] presence,
@@ -195,7 +317,7 @@ public final class CorrectionStore {
         );
     }
 
-    public synchronized boolean apply(
+    public boolean apply(
         final Key key,
         final long revision,
         final byte[] presence,
@@ -205,18 +327,25 @@ public final class CorrectionStore {
         final long validatedAtMillis,
         final CorrectionProfile correctionProfile
     ) {
-        final CorrectionTile tile = get(key);
-        final boolean changed = tile.applyPatch(
-            revision, presence, patch, patchMode, baselineProfile, validatedAtMillis,
-            correctionProfile
-        );
-        if (changed) {
-            dirty.put(key, Boolean.TRUE);
+        lifecycleLock.lock();
+        try {
+            final CorrectionTile tile = ensureResident(key);
+            synchronized (lock) {
+                final boolean changed = tile.applyPatch(
+                    revision, presence, patch, patchMode, baselineProfile, validatedAtMillis,
+                    correctionProfile
+                );
+                if (changed) {
+                    dirty.put(key, Boolean.TRUE);
+                }
+                return changed;
+            }
+        } finally {
+            lifecycleLock.unlock();
         }
-        return changed;
     }
 
-    public synchronized boolean applyRegionSlice(
+    public boolean applyRegionSlice(
         final String dimension,
         final int lod,
         final ChunkRegionSlice slice,
@@ -231,7 +360,7 @@ public final class CorrectionStore {
         );
     }
 
-    public synchronized boolean applyRegionSlice(
+    public boolean applyRegionSlice(
         final String dimension,
         final int lod,
         final ChunkRegionSlice slice,
@@ -246,7 +375,7 @@ public final class CorrectionStore {
         );
     }
 
-    public synchronized boolean applyRegionSlice(
+    public boolean applyRegionSlice(
         final String dimension,
         final int lod,
         final ChunkRegionSlice slice,
@@ -256,19 +385,26 @@ public final class CorrectionStore {
         final long validatedAtMillis,
         final CorrectionProfile correctionProfile
     ) {
-        final RegionTarget target = regionTarget(dimension, lod, slice);
-        final CorrectionTile tile = get(target.key());
-        final boolean changed = tile.applyRegionSlice(
-            target.minTileChunkX(), target.minTileChunkZ(), patch,
-            patchMode, baselineProfile, validatedAtMillis, correctionProfile
-        );
-        if (changed) {
-            dirty.put(target.key(), Boolean.TRUE);
+        lifecycleLock.lock();
+        try {
+            final RegionTarget target = regionTarget(dimension, lod, slice);
+            final CorrectionTile tile = ensureResident(target.key());
+            synchronized (lock) {
+                final boolean changed = tile.applyRegionSlice(
+                    target.minTileChunkX(), target.minTileChunkZ(), patch,
+                    patchMode, baselineProfile, validatedAtMillis, correctionProfile
+                );
+                if (changed) {
+                    dirty.put(target.key(), Boolean.TRUE);
+                }
+                return changed;
+            }
+        } finally {
+            lifecycleLock.unlock();
         }
-        return changed;
     }
 
-    public synchronized boolean validateRegionSlice(
+    public boolean validateRegionSlice(
         final String dimension,
         final int lod,
         final ChunkRegionSlice slice,
@@ -281,7 +417,7 @@ public final class CorrectionStore {
         );
     }
 
-    public synchronized boolean validateRegionSlice(
+    public boolean validateRegionSlice(
         final String dimension,
         final int lod,
         final ChunkRegionSlice slice,
@@ -289,23 +425,30 @@ public final class CorrectionStore {
         final long validatedAtMillis,
         final CorrectionProfile correctionProfile
     ) {
-        final RegionTarget target = regionTarget(dimension, lod, slice);
-        final CorrectionTile tile = residentOrPersisted(target.key());
-        if (tile == null || tile.correctionProfile() != correctionProfile) {
-            return false;
+        lifecycleLock.lock();
+        try {
+            final RegionTarget target = regionTarget(dimension, lod, slice);
+            final CorrectionTile tile = residentOrPersisted(target.key());
+            synchronized (lock) {
+                if (tile == null || tile.correctionProfile() != correctionProfile) {
+                    return false;
+                }
+                final boolean changed = tile.validateRegionSlice(
+                    target.minTileChunkX(), target.minTileChunkZ(),
+                    slice.width(), slice.height(), revision, validatedAtMillis,
+                    slice.regionX(), slice.regionZ(), slice.minLocalChunkX(), slice.minLocalChunkZ()
+                );
+                if (changed) {
+                    dirty.put(target.key(), Boolean.TRUE);
+                }
+                return changed;
+            }
+        } finally {
+            lifecycleLock.unlock();
         }
-        final boolean changed = tile.validateRegionSlice(
-            target.minTileChunkX(), target.minTileChunkZ(),
-            slice.width(), slice.height(), revision, validatedAtMillis,
-            slice.regionX(), slice.regionZ(), slice.minLocalChunkX(), slice.minLocalChunkZ()
-        );
-        if (changed) {
-            dirty.put(target.key(), Boolean.TRUE);
-        }
-        return changed;
     }
 
-    public synchronized long regionSliceRevision(
+    public long regionSliceRevision(
         final String dimension, final int lod, final ChunkRegionSlice slice
     ) {
         final RegionTarget target = regionTarget(dimension, lod, slice);
@@ -315,7 +458,7 @@ public final class CorrectionStore {
         );
     }
 
-    public synchronized long regionSliceRevision(
+    public long regionSliceRevision(
         final String dimension,
         final int lod,
         final ChunkRegionSlice slice,
@@ -328,7 +471,7 @@ public final class CorrectionStore {
         );
     }
 
-    public synchronized long regionSliceRevision(
+    public long regionSliceRevision(
         final String dimension,
         final int lod,
         final ChunkRegionSlice slice,
@@ -348,7 +491,7 @@ public final class CorrectionStore {
         );
     }
 
-    public synchronized boolean regionSliceFreshAt(
+    public boolean regionSliceFreshAt(
         final String dimension,
         final int lod,
         final ChunkRegionSlice slice,
@@ -364,7 +507,7 @@ public final class CorrectionStore {
         );
     }
 
-    public synchronized boolean regionSliceFreshAt(
+    public boolean regionSliceFreshAt(
         final String dimension,
         final int lod,
         final ChunkRegionSlice slice,
@@ -379,7 +522,7 @@ public final class CorrectionStore {
         );
     }
 
-    public synchronized boolean regionSliceFreshAt(
+    public boolean regionSliceFreshAt(
         final String dimension,
         final int lod,
         final ChunkRegionSlice slice,
@@ -403,7 +546,7 @@ public final class CorrectionStore {
      * Crops fresh outer borders from {@code slice} when its tile matches the active sync source.
      * Returns {@code null} when every chunk in {@code slice} is already fresh.
      */
-    public synchronized ChunkRegionSlice trimFreshRegionSlice(
+    public ChunkRegionSlice trimFreshRegionSlice(
         final String dimension,
         final int lod,
         final ChunkRegionSlice slice,
@@ -427,22 +570,22 @@ public final class CorrectionStore {
      * Invalidates the world region slice at every loaded LOD without allocating missing tiles,
      * and records a persistent invalidation so unloaded persisted tiles are stale when reopened.
      */
-    public synchronized boolean invalidateRegionSlice(
+    public boolean invalidateRegionSlice(
         final String dimension, final int lod, final ChunkRegionSlice slice
     ) {
         return invalidateRegionSlices(dimension, lod, List.of(slice));
     }
 
     /** Invalidates one network invalidation batch with a single journal rewrite. */
-    public synchronized boolean invalidateRegionSlices(
-        final String dimension, final int lod, final java.util.Collection<ChunkRegionSlice> slices
+    public boolean invalidateRegionSlices(
+        final String dimension, final int lod, final Collection<ChunkRegionSlice> slices
     ) {
         return invalidateRegionBatch(dimension, lod, slices, true);
     }
 
     /** Batch transient invalidation; journal persistence is deferred to the periodic flush. */
-    public synchronized boolean invalidateRegionSliceTransientBatch(
-        final String dimension, final int lod, final java.util.Collection<ChunkRegionSlice> slices
+    public boolean invalidateRegionSliceTransientBatch(
+        final String dimension, final int lod, final Collection<ChunkRegionSlice> slices
     ) {
         return invalidateRegionBatch(dimension, lod, slices, false);
     }
@@ -456,7 +599,7 @@ public final class CorrectionStore {
         if (slices == null || slices.isEmpty()) {
             return false;
         }
-        final List<ChunkRegionSlice> valid = new java.util.ArrayList<>(slices.size());
+        final List<ChunkRegionSlice> valid = new ArrayList<>(slices.size());
         for (final ChunkRegionSlice slice : slices) {
             if (slice != null) {
                 regionTarget(dimension, lod, slice);
@@ -466,27 +609,37 @@ public final class CorrectionStore {
         if (valid.isEmpty()) {
             return false;
         }
-        final long now = System.currentTimeMillis();
-        final boolean changed = invalidateResidentRegionSlices(dimension, valid);
-        for (final ChunkRegionSlice slice : valid) {
-            recordRegionInvalidationAreas(dimension, slice, now);
+        lifecycleLock.lock();
+        try {
+            final long now = System.currentTimeMillis();
+            final boolean changed;
+            synchronized (lock) {
+                changed = invalidateResidentRegionSlices(dimension, valid);
+                for (final ChunkRegionSlice slice : valid) {
+                    recordRegionInvalidationAreas(dimension, slice, now);
+                }
+                journalVersion++;
+                if (!persistNow) {
+                    invalidationJournalDirty = true;
+                }
+            }
+            if (persistNow) {
+                persistInvalidations();
+            }
+            return changed;
+        } finally {
+            lifecycleLock.unlock();
         }
-        if (persistNow) {
-            persistInvalidations();
-        } else {
-            invalidationJournalDirty = true;
-        }
-        return changed;
     }
 
     /** One pass over resident tiles for a whole network invalidation batch. */
     private boolean invalidateResidentRegionSlices(
-        final String dimension, final java.util.Collection<ChunkRegionSlice> slices
+        final String dimension, final Collection<ChunkRegionSlice> slices
     ) {
-        final Map<Long, java.util.List<ChunkRegionSlice>> byRegion = new java.util.HashMap<>();
+        final Map<Long, List<ChunkRegionSlice>> byRegion = new HashMap<>();
         for (final ChunkRegionSlice slice : slices) {
             byRegion.computeIfAbsent(regionKey(slice.regionX(), slice.regionZ()),
-                ignored -> new java.util.ArrayList<>()).add(slice);
+                ignored -> new ArrayList<>()).add(slice);
         }
         if (byRegion.isEmpty()) {
             return false;
@@ -508,7 +661,7 @@ public final class CorrectionStore {
             final int maxRegionZ = (int) Math.floorDiv(tileMaxZ, ChunkRegionSlice.REGION_CHUNKS);
             for (int regionZ = minRegionZ; regionZ <= maxRegionZ; regionZ++) {
                 for (int regionX = minRegionX; regionX <= maxRegionX; regionX++) {
-                    final java.util.List<ChunkRegionSlice> candidates =
+                    final List<ChunkRegionSlice> candidates =
                         byRegion.get(regionKey(regionX, regionZ));
                     if (candidates == null) {
                         continue;
@@ -562,7 +715,7 @@ public final class CorrectionStore {
     }
 
     /** Refreshes an unchanged committed snapshot without treating an empty body as replacement. */
-    public synchronized boolean validate(
+    public boolean validate(
         final Key key,
         final long revision,
         final byte[] presence,
@@ -574,132 +727,222 @@ public final class CorrectionStore {
         );
     }
 
-    public synchronized boolean validate(
+    public boolean validate(
         final Key key,
         final long revision,
         final byte[] presence,
         final long validatedAtMillis,
         final CorrectionProfile correctionProfile
     ) {
-        final CorrectionTile tile = residentOrPersisted(key);
-        if (tile == null || tile.correctionProfile() != correctionProfile) {
-            return false;
+        lifecycleLock.lock();
+        try {
+            final CorrectionTile tile = residentOrPersisted(key);
+            synchronized (lock) {
+                if (tile == null || tile.correctionProfile() != correctionProfile) {
+                    return false;
+                }
+                final boolean changed = tile.validate(revision, presence, validatedAtMillis);
+                if (changed) {
+                    dirty.put(key, Boolean.TRUE);
+                }
+                return changed;
+            }
+        } finally {
+            lifecycleLock.unlock();
         }
-        final boolean changed = tile.validate(revision, presence, validatedAtMillis);
-        if (changed) {
-            dirty.put(key, Boolean.TRUE);
-        }
-        return changed;
     }
 
     /** Applies an ephemeral progressive scan overlay; it is intentionally not persisted. */
-    public synchronized boolean applyPartial(
+    public boolean applyPartial(
         final Key key, final byte[] presence, final PatchCodec.Patch patch
     ) {
-        return get(key).applyPartial(presence, patch);
+        lifecycleLock.lock();
+        try {
+            final CorrectionTile tile = ensureResident(key);
+            synchronized (lock) {
+                return tile.applyPartial(presence, patch);
+            }
+        } finally {
+            lifecycleLock.unlock();
+        }
     }
 
     /** Invalidates every loaded correction overlapping an invalidated tile at any LOD. */
-    public synchronized boolean invalidateCoverage(final Key area) {
+    public boolean invalidateCoverage(final Key area) {
         return invalidateCoverages(List.of(area));
     }
 
     /** Applies one bounded server invalidation batch and persists its journal once. */
-    public synchronized boolean invalidateCoverages(final Collection<Key> areas) {
+    public boolean invalidateCoverages(final Collection<Key> areas) {
         if (areas == null || areas.isEmpty()) {
             return false;
         }
-        for (final Map.Entry<Key, CorrectionTile> entry : tiles.entrySet()) {
-            if (overlapsAny(areas, entry.getKey()) && entry.getValue().invalidateValidation()) {
-                dirty.put(entry.getKey(), Boolean.TRUE);
-            }
-        }
-        final long now = System.currentTimeMillis();
-        final java.util.List<Key> valid = new java.util.ArrayList<>();
-        for (final Key area : areas) {
-            if (area != null) {
-                valid.add(area);
-            }
-        }
-        if (valid.isEmpty()) {
-            return false;
-        }
-        invalidations.entrySet().removeIf(entry -> {
-            if (entry.getValue() > now) {
-                return false;
-            }
-            for (final Key area : valid) {
-                if (covers(area, entry.getKey())) {
-                    return true;
+        lifecycleLock.lock();
+        try {
+            final long now = System.currentTimeMillis();
+            final List<Key> valid = new ArrayList<>();
+            for (final Key area : areas) {
+                if (area != null) {
+                    valid.add(area);
                 }
             }
-            return false;
-        });
-        for (final Key area : valid) {
-            invalidations.put(area, now);
-        }
-        persistInvalidations();
-        return true;
-    }
-
-    public synchronized void flush() {
-        for (final Key key : dirty.keySet().toArray(new Key[0])) {
-            final CorrectionTile tile = tiles.get(key);
-            try {
-                PredictionTileCodec.writeAtomic(pathFor(key), new PredictionTileCodec.FileData(
-                    key.lod(), key.tileX(), key.tileZ(), tile.storedRevision(), tile.validatedAtMillis(),
-                    tile.presence(), tile.copyPatch(), tile.copyGeneratedChunkMask(),
-                    tile.copyChunkRevisions(), tile.copyChunkValidatedAtMillis(),
-                    tile.patchMode(), tile.baselineProfile(), tile.correctionProfile()
-                ));
-                dirty.remove(key);
-            } catch (final IOException e) {
-                // Keep it dirty; a later session-end flush can retry.
+            if (valid.isEmpty()) {
+                return false;
             }
-        }
-        if (invalidationJournalDirty) {
+            synchronized (lock) {
+                for (final Map.Entry<Key, CorrectionTile> entry : tiles.entrySet()) {
+                    if (overlapsAny(valid, entry.getKey()) && entry.getValue().invalidateValidation()) {
+                        dirty.put(entry.getKey(), Boolean.TRUE);
+                    }
+                }
+                invalidations.entrySet().removeIf(entry -> {
+                    if (entry.getValue() > now) {
+                        return false;
+                    }
+                    for (final Key area : valid) {
+                        if (covers(area, entry.getKey())) {
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+                for (final Key area : valid) {
+                    invalidations.put(area, now);
+                }
+                journalVersion++;
+            }
             persistInvalidations();
+            return true;
+        } finally {
+            lifecycleLock.unlock();
         }
-        lastFlushMillis = System.currentTimeMillis();
     }
 
-    public synchronized void flushIfDue(final long nowMillis) {
-        if ((!dirty.isEmpty() || invalidationJournalDirty)
-            && (lastFlushMillis == 0L || nowMillis - lastFlushMillis >= 30_000L)) {
+    public void flush() {
+        lifecycleLock.lock();
+        try {
+            final List<Key> pendingKeys = new ArrayList<>();
+            final List<CorrectionTile> pendingTiles = new ArrayList<>();
+            final List<Path> pendingPaths = new ArrayList<>();
+            synchronized (lock) {
+                for (final Key key : dirty.keySet()) {
+                    final CorrectionTile tile = tiles.get(key);
+                    if (tile == null) {
+                        continue;
+                    }
+                    pendingKeys.add(key);
+                    pendingTiles.add(tile);
+                    pendingPaths.add(pathFor(worldRoot, key));
+                }
+            }
+            for (int index = 0; index < pendingKeys.size(); index++) {
+                final Key key = pendingKeys.get(index);
+                final CorrectionTile tile = pendingTiles.get(index);
+                try {
+                    PredictionTileCodec.writeAtomic(pendingPaths.get(index), new PredictionTileCodec.FileData(
+                        key.lod(), key.tileX(), key.tileZ(), tile.storedRevision(), tile.validatedAtMillis(),
+                        tile.presence(), tile.copyPatch(), tile.copyGeneratedChunkMask(),
+                        tile.copyChunkRevisions(), tile.copyChunkValidatedAtMillis(),
+                        tile.patchMode(), tile.baselineProfile(), tile.correctionProfile()
+                    ));
+                    synchronized (lock) {
+                        // Mutations are excluded by the lifecycle lock during the write.
+                        dirty.remove(key);
+                    }
+                } catch (final IOException e) {
+                    // Keep it dirty; a later session-end flush can retry.
+                }
+            }
+            final boolean journalDirty;
+            synchronized (lock) {
+                journalDirty = invalidationJournalDirty;
+            }
+            if (journalDirty) {
+                persistInvalidations();
+            }
+            synchronized (lock) {
+                lastFlushMillis = System.currentTimeMillis();
+            }
+        } finally {
+            lifecycleLock.unlock();
+        }
+    }
+
+    public void flushIfDue(final long nowMillis) {
+        final boolean due;
+        synchronized (lock) {
+            due = (!dirty.isEmpty() || invalidationJournalDirty)
+                && (lastFlushMillis == 0L || nowMillis - lastFlushMillis >= 30_000L);
+        }
+        if (due) {
             flush();
         }
     }
 
-    public synchronized void clear() {
-        tiles.clear();
-        missingTiles.clear();
-        dirty.clear();
+    public void clear() {
+        lifecycleLock.lock();
+        try {
+            synchronized (lock) {
+                tiles.clear();
+                missingTiles.clear();
+                dirty.clear();
+                generation++;
+            }
+        } finally {
+            lifecycleLock.unlock();
+        }
     }
 
     /** Main thread, from the session tracker: binds corrections to the same identity as all other world storage. */
-    public synchronized void onSessionChanged(final SessionGuard.Session session) {
-        if (!session.active()) {
+    public void onSessionChanged(final SessionGuard.Session session) {
+        lifecycleLock.lock();
+        try {
+            if (!session.active()) {
+                flush();
+                clear();
+                return;
+            }
+            synchronized (lock) {
+                missingTiles.clear();
+            }
+            setNamespace(session.world());
+        } finally {
+            lifecycleLock.unlock();
+        }
+    }
+
+    public void setNamespace(final WorldIdentity world) {
+        lifecycleLock.lock();
+        try {
+            synchronized (lock) {
+                if (this.world.equals(world)) {
+                    return;
+                }
+            }
             flush();
-            clear();
-            return;
+            final Path nextRoot = WorldStorageMigration.directory(root, world, LOGGER);
+            final Invalidations loaded = readInvalidations(nextRoot);
+            synchronized (lock) {
+                tiles.clear();
+                missingTiles.clear();
+                dirty.clear();
+                generation++;
+                this.world = world;
+                this.worldRoot = nextRoot;
+                invalidations.clear();
+                invalidations.putAll(loaded.entries());
+                invalidationFloorMillis = loaded.floor();
+                pruneInvalidations(System.currentTimeMillis());
+                invalidationJournalDirty = false;
+                journalVersion++;
+            }
+        } finally {
+            lifecycleLock.unlock();
         }
-        missingTiles.clear();
-        setNamespace(session.world());
     }
 
-    public synchronized void setNamespace(final WorldIdentity world) {
-        if (this.world.equals(world)) {
-            return;
-        }
-        flush();
-        clear();
-        this.world = world;
-        this.worldRoot = WorldStorageMigration.directory(root, world, LOGGER);
-        loadInvalidations();
-    }
-
-    private Path pathFor(final Key key) {
-        return worldRoot.resolve(sanitize(key.dimension())).resolve("pred").resolve(Integer.toString(key.lod()))
+    private Path pathFor(final Path rootSnapshot, final Key key) {
+        return rootSnapshot.resolve(sanitize(key.dimension())).resolve("pred").resolve(Integer.toString(key.lod()))
             .resolve("t." + key.tileX() + "." + key.tileZ() + ".cfp");
     }
 
@@ -719,6 +962,7 @@ public final class CorrectionStore {
         return false;
     }
 
+    /** Caller holds {@link #lock}. */
     private boolean invalidatedAfter(final Key key, final long validatedAtMillis) {
         if (validatedAtMillis <= 0L) {
             return false;
@@ -740,6 +984,7 @@ public final class CorrectionStore {
             && overlaps(area, candidate);
     }
 
+    /** Caller holds {@link #lock}. */
     private void pruneInvalidations(final long nowMillis) {
         final long oldestUseful = nowMillis - CORRECTION_REUSE_TTL_MS;
         invalidations.entrySet().removeIf(entry -> entry.getValue() < oldestUseful);
@@ -757,17 +1002,29 @@ public final class CorrectionStore {
         invalidations.entrySet().removeIf(entry -> entry.getValue() <= cutoff);
     }
 
-    private Path invalidationPath() {
-        return worldRoot.resolve("correction-invalidations.cfi");
+    private void loadInvalidations() {
+        final Path rootSnapshot;
+        synchronized (lock) {
+            rootSnapshot = worldRoot;
+        }
+        final Invalidations loaded = readInvalidations(rootSnapshot);
+        synchronized (lock) {
+            invalidations.clear();
+            invalidations.putAll(loaded.entries());
+            invalidationFloorMillis = loaded.floor();
+            pruneInvalidations(System.currentTimeMillis());
+            invalidationJournalDirty = false;
+            journalVersion++;
+        }
     }
 
-    private void loadInvalidations() {
-        invalidations.clear();
-        invalidationFloorMillis = 0L;
-        invalidationJournalDirty = false;
-        final Path path = invalidationPath();
+    /** Reads the invalidation journal from disk without holding the state monitor. */
+    private Invalidations readInvalidations(final Path rootSnapshot) {
+        final Map<Key, Long> entries = new HashMap<>();
+        long floor = 0L;
+        final Path path = rootSnapshot.resolve("correction-invalidations.cfi");
         if (!Files.isRegularFile(path)) {
-            return;
+            return new Invalidations(floor, entries);
         }
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
             final int magic = in.readInt();
@@ -775,7 +1032,7 @@ public final class CorrectionStore {
             if (magic != 0x43464956 || (version != 1 && version != INVALIDATION_FORMAT_VERSION)) {
                 throw new IOException("invalid correction invalidation header");
             }
-            invalidationFloorMillis = version >= 2 ? in.readLong() : 0L;
+            floor = version >= 2 ? in.readLong() : 0L;
             final int count = in.readInt();
             if (count < 0 || count > MAX_INVALIDATIONS) {
                 throw new IOException("invalid correction invalidation count " + count);
@@ -785,27 +1042,39 @@ public final class CorrectionStore {
                 if (key.lod() < 0 || key.lod() > TileMath.MAX_LOD) {
                     throw new IOException("invalid correction invalidation LOD " + key.lod());
                 }
-                invalidations.put(key, in.readLong());
+                entries.put(key, in.readLong());
             }
-            pruneInvalidations(System.currentTimeMillis());
         } catch (final IOException e) {
             quarantine(path);
-            invalidations.clear();
+            entries.clear();
+            floor = 0L;
         }
+        return new Invalidations(floor, entries);
     }
 
     private void persistInvalidations() {
-        final Path path = invalidationPath();
-        final Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
-        try {
+        final long version;
+        final long floor;
+        final List<Map.Entry<Key, Long>> entries;
+        final Path rootSnapshot;
+        synchronized (lock) {
             pruneInvalidations(System.currentTimeMillis());
+            version = journalVersion;
+            floor = invalidationFloorMillis;
+            rootSnapshot = worldRoot;
+            entries = new ArrayList<>(invalidations.entrySet());
+        }
+        final Path path = rootSnapshot.resolve("correction-invalidations.cfi");
+        final Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
+        boolean written = false;
+        try {
             Files.createDirectories(path.getParent());
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
                 out.writeInt(0x43464956);
                 out.writeByte(INVALIDATION_FORMAT_VERSION);
-                out.writeLong(invalidationFloorMillis);
-                out.writeInt(invalidations.size());
-                for (final Map.Entry<Key, Long> entry : invalidations.entrySet()) {
+                out.writeLong(floor);
+                out.writeInt(entries.size());
+                for (final Map.Entry<Key, Long> entry : entries) {
                     out.writeUTF(entry.getKey().dimension());
                     out.writeByte(entry.getKey().lod());
                     out.writeInt(entry.getKey().tileX());
@@ -818,13 +1087,21 @@ public final class CorrectionStore {
             } catch (final java.nio.file.AtomicMoveNotSupportedException e) {
                 Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
             }
-            invalidationJournalDirty = false;
+            written = true;
         } catch (final IOException e) {
-            invalidationJournalDirty = true;
             try {
                 Files.deleteIfExists(tmp);
             } catch (final IOException ignored) {
                 // Best effort cleanup; a stale temp file is never read as authoritative state.
+            }
+        }
+        synchronized (lock) {
+            if (written) {
+                if (journalVersion == version) {
+                    invalidationJournalDirty = false;
+                }
+            } else {
+                invalidationJournalDirty = true;
             }
         }
     }
@@ -835,6 +1112,9 @@ public final class CorrectionStore {
     }
 
     private record RegionTarget(Key key, int minTileChunkX, int minTileChunkZ) {
+    }
+
+    private record Invalidations(long floor, Map<Key, Long> entries) {
     }
 
     private static RegionTarget regionTarget(

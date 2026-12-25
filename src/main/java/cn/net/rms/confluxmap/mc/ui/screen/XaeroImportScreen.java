@@ -212,28 +212,8 @@ final class XaeroImportScreen extends ConfluxScreen {
     }
 
     private String statusText(final Progress progress) {
-        return switch (progress.state()) {
-            case IDLE -> null;
-            case RUNNING -> Texts.translatable(
-                "confluxmap.screen.map_import.progress",
-                progress.dimension().toString(),
-                progress.processedRegions(),
-                progress.totalRegions(),
-                progress.importedChunks()
-            ).getString();
-            case DONE -> Texts.translatable(
-                "confluxmap.screen.map_import.result",
-                progress.importedChunks()
-            ).getString();
-            case CANCELLED -> Texts.translatable(
-                "confluxmap.screen.map_import.cancelled",
-                progress.importedChunks()
-            ).getString();
-            case FAILED -> Texts.translatable(
-                "confluxmap.screen.map_import.failed",
-                progress.message() == null ? "" : progress.message()
-            ).getString();
-        };
+        final XaeroImportStatus.Line line = XaeroImportStatus.line(progress);
+        return line == null ? null : Texts.translatable(line.key(), line.args()).getString();
     }
 
     private void drawCentered(final GuiDraw draw, final String value, final int y, final int color) {
