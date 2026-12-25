@@ -49,6 +49,7 @@ public final class ObliqueShadowTexturePool {
 
     private final LinkedHashMap<ObliqueTileKey, Entry> entries = new LinkedHashMap<>(64, 0.75f, true);
     private final ArrayDeque<MutableTexture> freeTextures = new ArrayDeque<>(32);
+    private final int[] unpackScratch = new int[SHADOW_SIZE * SHADOW_SIZE];
     private Set<ObliqueTileKey> drawnThisFrame = new HashSet<>();
     private Set<ObliqueTileKey> drawnLastFrame = new HashSet<>();
     private int uploadsThisFrame;
@@ -90,7 +91,7 @@ public final class ObliqueShadowTexturePool {
                 || entry.uploadedRevision != rev;
 
             if (needsUpload && uploadsThisFrame < MAX_UPLOADS_PER_FRAME) {
-                final int[] rgba = service.unpackShadowOverlay(key, atmospherePreset, displaySlot);
+                final int[] rgba = service.unpackShadowOverlay(key, atmospherePreset, displaySlot, unpackScratch);
                 if (rgba != null) {
                     if (entry == null) {
                         entry = new Entry(acquireTexture());

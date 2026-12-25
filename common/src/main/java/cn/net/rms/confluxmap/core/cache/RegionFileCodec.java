@@ -11,6 +11,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UTFDataFormatException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -20,6 +21,7 @@ import java.util.zip.Deflater;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
+import java.util.zip.ZipException;
 
 /**
  * Binary format for {@code r.<rx>.<rz>.cfr} region cache files (Schema v3–v8).
@@ -576,10 +578,10 @@ public final class RegionFileCodec {
             } catch (final EOFException e) {
                 if (dictBound.remaining() == 0) {
                     throw new RegionFileException(
-                        "biome dictionary exceeds " + MAX_BIOME_DICTIONARY_RAW_BYTES + " bytes"
+                        "biome dictionary exceeds " + MAX_BIOME_DICTIONARY_RAW_BYTES + " bytes", e
                     );
                 }
-                throw e;
+                throw new RegionFileException("truncated Frame 1 biome dictionary: " + e.getMessage(), e);
             }
 
             final DataInputStream columns = new DataInputStream(infIn);
@@ -636,6 +638,12 @@ public final class RegionFileCodec {
                     throw new RegionFileException("trailing bytes after Frame 1 EOF");
                 }
             }
+        } catch (final EOFException e) {
+            throw new RegionFileException("truncated Frame 1 column body: " + e.getMessage(), e);
+        } catch (final ZipException e) {
+            throw new RegionFileException("corrupt Frame 1 Deflate stream: " + e.getMessage(), e);
+        } catch (final UTFDataFormatException e) {
+            throw new RegionFileException("corrupt Frame 1 biome UTF string: " + e.getMessage(), e);
         } finally {
             inflater.end();
         }

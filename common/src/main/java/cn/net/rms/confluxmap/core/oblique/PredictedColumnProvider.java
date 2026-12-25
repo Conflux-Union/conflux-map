@@ -316,25 +316,67 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         );
     }
 
+    private static final class LastTileSlot {
+        PredictedColumnProvider owner;
+        int lod;
+        int tx;
+        int tz;
+        CachedTile tile;
+    }
+
+    /** Per-thread 1-slot fast cache eliminating global cacheLock contention and TileCacheCoord allocs. */
+    private static final ThreadLocal<LastTileSlot> THREAD_LAST_TILE =
+        ThreadLocal.withInitial(LastTileSlot::new);
+
     private CachedTile getCachedTile(final int lod, final int tx, final int tz) {
-        final TileCacheCoord key = new TileCacheCoord(lod, tx, tz);
-        synchronized (cacheLock) {
-            return tileCache.get(key);
+        final LastTileSlot slot = THREAD_LAST_TILE.get();
+        if (slot.owner == this && slot.lod == lod && slot.tx == tx && slot.tz == tz && slot.tile != null) {
+            return slot.tile;
         }
+        final TileCacheCoord key = new TileCacheCoord(lod, tx, tz);
+        final CachedTile hit;
+        synchronized (cacheLock) {
+            hit = tileCache.get(key);
+        }
+        if (hit != null) {
+            slot.owner = this;
+            slot.lod = lod;
+            slot.tx = tx;
+            slot.tz = tz;
+            slot.tile = hit;
+        }
+        return hit;
     }
 
     private CachedTile getOrSampleTile(final int lod, final int tx, final int tz) {
+        final LastTileSlot slot = THREAD_LAST_TILE.get();
+        if (slot.owner == this && slot.lod == lod && slot.tx == tx && slot.tz == tz && slot.tile != null) {
+            return slot.tile;
+        }
         final TileCacheCoord key = new TileCacheCoord(lod, tx, tz);
         synchronized (cacheLock) {
             final CachedTile hit = tileCache.get(key);
             if (hit != null) {
+                slot.owner = this;
+                slot.lod = lod;
+                slot.tx = tx;
+                slot.tz = tz;
+                slot.tile = hit;
                 return hit;
             }
         }
         final CompletableFuture<CachedTile> mine = new CompletableFuture<>();
         final CompletableFuture<CachedTile> existing = inFlight.putIfAbsent(key, mine);
         if (existing != null) {
-            return existing.join();
+            final CachedTile joined = existing.join();
+            if (joined != null) {
+                slot.owner = this;
+                slot.lod = lod;
+                slot.tx = tx;
+                slot.tz = tz;
+                slot.tile = joined;
+            }
+            return joined;
         }
         try {
             final int tileSpan = 256 << lod;
@@ -351,12 +393,17 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
             synchronized (cacheLock) {
                 tileCache.put(key, created);
             }
+            slot.owner = this;
+            slot.lod = lod;
+            slot.tx = tx;
+            slot.tz = tz;
+            slot.tile = created;
             mine.complete(created);
             return created;
-        } catch (final RuntimeException e) {
-            mine.complete(null);
-            throw e;
         } finally {
+            if (!mine.isDone()) {
+                mine.complete(null);
+            }
             inFlight.remove(key, mine);
         }
     }

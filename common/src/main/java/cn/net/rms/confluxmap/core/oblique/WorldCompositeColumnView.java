@@ -40,6 +40,27 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
     private final int predictedSampleLod;
     private final int defaultMinY;
     private final int defaultMaxY;
+    /** Single-threaded 1-slot region locality cache avoiding repeated ConcurrentHashMap.get + Long boxing. */
+    private int cachedRx = Integer.MIN_VALUE;
+    private int cachedRz = Integer.MIN_VALUE;
+    private RegionColumns cachedRegion;
+    private boolean globalYBoundsCached;
+    private int cachedGlobalMinY;
+    private int cachedGlobalMaxY;
+
+    private RegionColumns regionAt(final int rx, final int rz) {
+        if (store == null) {
+            return null;
+        }
+        if (rx == cachedRx && rz == cachedRz) {
+            return cachedRegion;
+        }
+        final RegionColumns reg = store.region(rx, rz);
+        cachedRx = rx;
+        cachedRz = rz;
+        cachedRegion = reg;
+        return reg;
+    }
 
     public WorldCompositeColumnView(
         final ColumnStore store,
@@ -88,11 +109,16 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
     }
 
     @Override
+    public int predictedSampleLod() {
+        return predictedSampleLod;
+    }
+
+    @Override
     public void onRegionVisitedForDetail(final int regionX, final int regionZ) {
         if (regionLoads == null || !layerType.persistent()) {
             return;
         }
-        final RegionColumns reg = store == null ? null : store.region(regionX, regionZ);
+        final RegionColumns reg = regionAt(regionX, regionZ);
         if (reg == null) {
             regionLoads.ensureRegionLoaded(layerType, regionX, regionZ);
             return;
@@ -115,7 +141,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
 
     @Override
     public boolean regionYBounds(final int regionX, final int regionZ, final int[] outMinMax) {
-        final RegionColumns reg = store == null ? null : store.region(regionX, regionZ);
+        final RegionColumns reg = regionAt(regionX, regionZ);
         if (reg != null && reg.regionYBounds(outMinMax)) {
             if (predictedSource != null) {
                 outMinMax[0] = Math.min(outMinMax[0], predictedSource.defaultMinY());
@@ -133,7 +159,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
 
     @Override
     public boolean chunkYBounds(final int chunkX, final int chunkZ, final int[] outMinMax) {
-        final RegionColumns reg = store == null ? null : store.region(chunkX >> 4, chunkZ >> 4);
+        final RegionColumns reg = regionAt(chunkX >> 4, chunkZ >> 4);
         if (reg != null) {
             final int lx = chunkX & 15;
             final int lz = chunkZ & 15;
@@ -155,7 +181,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
             // In Terrain Diff mode, route through K=1 diff coloring for crisp elevation-delta clarity
             return null;
         }
-        final RegionColumns reg = store.region(chunkX >> 4, chunkZ >> 4);
+        final RegionColumns reg = regionAt(chunkX >> 4, chunkZ >> 4);
         return reg == null ? null : reg.chunkShell(chunkX & 15, chunkZ & 15);
     }
 
@@ -164,14 +190,14 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
         if (store == null) {
             return false;
         }
-        final RegionColumns reg = store.region(chunkX >> 4, chunkZ >> 4);
+        final RegionColumns reg = regionAt(chunkX >> 4, chunkZ >> 4);
         return reg != null && reg.isChunkExplored(chunkX & 15, chunkZ & 15);
     }
 
     @Override
     public CompositeColumnView.K1Column sampleK1(final int wx, final int wz) {
         if (store != null) {
-            final RegionColumns reg = store.region(wx >> 8, wz >> 8);
+            final RegionColumns reg = regionAt(wx >> 8, wz >> 8);
             if (reg != null) {
                 final int lx = wx & 255;
                 final int lz = wz & 255;
@@ -202,7 +228,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
     @Override
     public boolean isShadowOccluder(final int wx, final float wy, final int wz) {
         if (store != null) {
-            final RegionColumns reg = store.region(wx >> 8, wz >> 8);
+            final RegionColumns reg = regionAt(wx >> 8, wz >> 8);
             if (reg != null) {
                 final int cx = (wx >> 4) & 15;
                 final int cz = (wz >> 4) & 15;
@@ -227,38 +253,42 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
         return false;
     }
 
-    @Override
-    public int globalMinY() {
-        int min = predictedSource != null ? predictedSource.defaultMinY() : defaultMinY;
-        if (store != null) {
-            final int[] tmp = new int[2];
-            for (final RegionColumns reg : store.allRegions()) {
-                if (reg.regionYBounds(tmp) && tmp[0] < min) {
-                    min = tmp[0];
-                }
-            }
+    private void ensureGlobalYBounds() {
+        if (globalYBoundsCached) {
+            return;
         }
-        return min;
-    }
-
-    @Override
-    public int globalMaxY() {
+        int min = predictedSource != null ? predictedSource.defaultMinY() : defaultMinY;
         int max = predictedSource != null ? predictedSource.defaultMaxY() : defaultMaxY;
         if (store != null) {
             final int[] tmp = new int[2];
             for (final RegionColumns reg : store.allRegions()) {
-                if (reg.regionYBounds(tmp) && tmp[1] > max) {
-                    max = tmp[1];
+                if (reg.regionYBounds(tmp)) {
+                    if (tmp[0] < min) min = tmp[0];
+                    if (tmp[1] > max) max = tmp[1];
                 }
             }
         }
-        return max;
+        cachedGlobalMinY = min;
+        cachedGlobalMaxY = max;
+        globalYBoundsCached = true;
+    }
+
+    @Override
+    public int globalMinY() {
+        ensureGlobalYBounds();
+        return cachedGlobalMinY;
+    }
+
+    @Override
+    public int globalMaxY() {
+        ensureGlobalYBounds();
+        return cachedGlobalMaxY;
     }
 
     @Override
     public int neighborSurfaceY(final int wx, final int wz, final int refY) {
         if (store != null) {
-            final RegionColumns reg = store.region(wx >> 8, wz >> 8);
+            final RegionColumns reg = regionAt(wx >> 8, wz >> 8);
             if (reg != null) {
                 final ChunkShell shell = reg.chunkShell((wx >> 4) & 15, (wz >> 4) & 15);
                 if (shell != null) {
@@ -266,8 +296,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
                     final int start = shell.columnStart(colIdx);
                     final int end = shell.columnEnd(colIdx);
                     for (int i = start; i < end; i++) {
-                        final byte sId = shell.nodeShapeId(i);
-                        if (sId == 7 || sId == 8 || sId == 9 || sId == 10) {
+                        if (CompositeColumnView.isNonOccludingAoShape(shell.nodeShape(i))) {
                             continue;
                         }
                         final int y = shell.nodeYTop(i);
@@ -306,8 +335,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
         for (int i = start; i < end; i++) {
             final int bot = shell.nodeYBottom(i);
             if (bot > wy) {
-                final byte sId = shell.nodeShapeId(i);
-                if (sId == 7 || sId == 8 || sId == 9 || sId == 10) {
+                if (CompositeColumnView.isNonOccludingAoShape(shell.nodeShape(i))) {
                     continue;
                 }
                 final int gap = bot - wy;
@@ -476,14 +504,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
             if (wy > top + 1.0f) {
                 return false;
             }
-            if (wy >= bot) {
-                final byte sId = shell.nodeShapeId(i);
-                if (sId == 7 || sId == 8 || sId == 9 || sId == 10) {
-                    continue;
-                }
-                if ((shell.nodeFlags(i) & ChunkShell.FLAG_FLUID) != 0) {
-                    continue;
-                }
+            if (wy >= bot && CompositeColumnView.isShellNodeShadowOccluder(shell, i, wy)) {
                 return true;
             }
         }

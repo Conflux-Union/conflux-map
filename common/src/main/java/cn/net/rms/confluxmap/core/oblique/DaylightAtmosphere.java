@@ -45,29 +45,29 @@ public final class DaylightAtmosphere {
 
     private static final HourPreset[] HOUR_PRESETS = {
         // 00:00 Midnight (reuses slot 2)
-        new HourPreset(0,  0, "00:00 午夜", 2, 0xFF56689A, 0xFF0A0F20, 0.34f, 0.26f, 1.00f, true),
+        new HourPreset(0,  0, "00:00 Midnight", 2, 0xFF56689A, 0xFF070B18, 0.36f, 0.28f, 1.00f, true),
         // 02:00 Deep Night (reuses slot 3)
-        new HourPreset(1,  2, "02:00 深夜", 3, 0xFF5A6CA0, 0xFF0A0F22, 0.34f, 0.26f, 0.96f, true),
+        new HourPreset(1,  2, "02:00 Deep Night", 3, 0xFF5A6CA0, 0xFF070B1A, 0.36f, 0.28f, 0.96f, true),
         // 04:00 Pre-dawn (reuses slot 4)
-        new HourPreset(2,  4, "04:00 拂晓", 4, 0xFF7D8BB8, 0xFF121830, 0.36f, 0.26f, 0.72f, true),
+        new HourPreset(2,  4, "04:00 Pre-dawn", 4, 0xFF7D8BB8, 0xFF0D1326, 0.38f, 0.28f, 0.72f, true),
         // 06:00 Sunrise (reuses slot 0 E 30° + warm peach sunrise glow)
-        new HourPreset(3,  6, "06:00 日出", 0, 0xFFFFCCB0, 0xFF281C3E, 0.44f, 0.24f, 0.32f, false),
+        new HourPreset(3,  6, "06:00 Sunrise", 0, 0xFFFFD4B8, 0xFF1E1432, 0.45f, 0.28f, 0.32f, false),
         // 08:00 Morning (slot 0)
-        new HourPreset(4,  8, "08:00 清晨", 0, 0xFFFFF3E4, 0xFF162240, 0.42f, 0.22f, 0.05f, false),
+        new HourPreset(4,  8, "08:00 Morning", 0, 0xFFFFF5E8, 0xFF0E1832, 0.44f, 0.28f, 0.05f, false),
         // 10:00 Late Morning (slot 1)
-        new HourPreset(5, 10, "10:00 上午", 1, 0xFFFFFFFF, 0xFF14203C, 0.40f, 0.22f, 0.00f, false),
+        new HourPreset(5, 10, "10:00 Late Morning", 1, 0xFFFFFFFF, 0xFF0C152B, 0.44f, 0.28f, 0.00f, false),
         // 12:00 Noon (slot 2)
-        new HourPreset(6, 12, "12:00 正午", 2, 0xFFFFFFFF, 0xFF142038, 0.36f, 0.24f, 0.00f, false),
+        new HourPreset(6, 12, "12:00 Noon", 2, 0xFFFFFFFF, 0xFF0C1528, 0.40f, 0.30f, 0.00f, false),
         // 14:00 Afternoon (slot 3 - default & tick-acceleration lock)
-        new HourPreset(7, 14, "14:00 午后", 3, 0xFFFFFFFF, 0xFF14203C, 0.40f, 0.22f, 0.00f, false),
+        new HourPreset(7, 14, "14:00 Afternoon", 3, 0xFFFFFFFF, 0xFF0C152B, 0.44f, 0.28f, 0.00f, false),
         // 16:00 Late Afternoon (slot 4)
-        new HourPreset(8, 16, "16:00 傍晚", 4, 0xFFFFEDD6, 0xFF1B1F42, 0.43f, 0.23f, 0.08f, false),
-        // 18:00 Sunset (reuses slot 4 W 30° + warm orange sunset glow)
-        new HourPreset(9, 18, "18:00 日落", 4, 0xFFFFAE80, 0xFF2C183C, 0.46f, 0.25f, 0.45f, false),
+        new HourPreset(8, 16, "16:00 Late Afternoon", 4, 0xFFFFF0DC, 0xFF141836, 0.46f, 0.28f, 0.08f, false),
+        // 18:00 Sunset (reuses slot 4 W 30° + warm golden-orange sunset glow)
+        new HourPreset(9, 18, "18:00 Sunset", 4, 0xFFFFBC8E, 0xFF201334, 0.46f, 0.28f, 0.45f, false),
         // 20:00 Dusk (reuses slot 0)
-        new HourPreset(10, 20, "20:00 黄昏", 0, 0xFF7B8AB8, 0xFF121830, 0.36f, 0.26f, 0.78f, true),
+        new HourPreset(10, 20, "20:00 Dusk", 0, 0xFF7B8AB8, 0xFF0D1326, 0.38f, 0.28f, 0.78f, true),
         // 22:00 Moonlit Night (reuses slot 1)
-        new HourPreset(11, 22, "22:00 月夜", 1, 0xFF5C6FA4, 0xFF0B1024, 0.34f, 0.26f, 0.96f, true)
+        new HourPreset(11, 22, "22:00 Moonlit Night", 1, 0xFF5C6FA4, 0xFF080C1C, 0.36f, 0.28f, 0.96f, true)
     };
 
     private DaylightAtmosphere() {
@@ -109,11 +109,14 @@ public final class DaylightAtmosphere {
     public static final class TickAccelerationGuard {
         private static final double RATE_THRESHOLD_TICKS_PER_SEC = 25.0;
         private static final long UNLOCK_STABLE_MILLIS = 3000L;
+        private static final long MAX_NON_JUMP_DELTA_TICKS = 2000L;
 
-        private long lastSampleMs = -1L;
-        private long lastDayTime = -1L;
+        private boolean hasLastSample;
+        private long lastSampleMs;
+        private long lastDayTime;
         private boolean locked;
-        private long normalSinceMs = -1L;
+        private boolean hasNormalSince;
+        private long normalSinceMs;
 
         public boolean update(
             final long nowMs,
@@ -122,31 +125,51 @@ public final class DaylightAtmosphere {
             final boolean tickSprinting
         ) {
             boolean accelerated = tickSprinting || reportedTickRate > 21.0f;
-            if (!accelerated && lastSampleMs >= 0L) {
+            if (!hasLastSample) {
+                hasLastSample = true;
+                lastSampleMs = nowMs;
+                lastDayTime = dayTime;
+            } else {
                 final long dtMs = nowMs - lastSampleMs;
+                if (dtMs < 0L) {
+                    // Clock rollback: reset sample baseline and unlock timer.
+                    lastSampleMs = nowMs;
+                    lastDayTime = dayTime;
+                    locked = accelerated;
+                    hasNormalSince = false;
+                    normalSinceMs = 0L;
+                    return locked;
+                }
                 if (dtMs >= 1000L) {
-                    final long dTicks = Math.abs(dayTime - lastDayTime);
-                    final double rate = dTicks * 1000.0 / dtMs;
-                    if (rate > RATE_THRESHOLD_TICKS_PER_SEC) {
-                        accelerated = true;
+                    if (!accelerated) {
+                        long dTicks = dayTime - lastDayTime;
+                        if (dTicks < -12_000L && dTicks >= -24_000L) {
+                            // Handle 24000-tick day-cycle wrap (23999 -> 0) cleanly.
+                            dTicks += 24_000L;
+                        }
+                        // Ignore backwards steps and huge one-shot /time set jumps.
+                        if (dTicks >= 0L && dTicks < MAX_NON_JUMP_DELTA_TICKS) {
+                            final double rate = dTicks * 1000.0 / dtMs;
+                            if (rate > RATE_THRESHOLD_TICKS_PER_SEC) {
+                                accelerated = true;
+                            }
+                        }
                     }
                     lastSampleMs = nowMs;
                     lastDayTime = dayTime;
                 }
-            } else if (lastSampleMs < 0L) {
-                lastSampleMs = nowMs;
-                lastDayTime = dayTime;
             }
 
             if (accelerated) {
                 locked = true;
-                normalSinceMs = -1L;
+                hasNormalSince = false;
             } else if (locked) {
-                if (normalSinceMs < 0L) {
+                if (!hasNormalSince) {
+                    hasNormalSince = true;
                     normalSinceMs = nowMs;
                 } else if (nowMs - normalSinceMs >= UNLOCK_STABLE_MILLIS) {
                     locked = false;
-                    normalSinceMs = -1L;
+                    hasNormalSince = false;
                 }
             }
             return locked;

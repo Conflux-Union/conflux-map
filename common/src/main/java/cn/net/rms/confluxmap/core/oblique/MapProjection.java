@@ -75,6 +75,9 @@ public final class MapProjection {
         if (!Double.isFinite(blocksPerPixel) || blocksPerPixel <= 0.0) {
             throw new IllegalArgumentException("blocksPerPixel must be finite and positive");
         }
+        if (!Double.isFinite(verticalScale) || verticalScale <= 0.0) {
+            throw new IllegalArgumentException("verticalScale must be finite and positive");
+        }
         this.mode = mode;
         this.centerX = centerX;
         this.centerY = centerY;

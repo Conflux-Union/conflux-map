@@ -30,15 +30,19 @@ public final class TickAccelerationLock {
     private int sampleHead;
 
     private boolean locked;
-    private long normalSinceMs = -1L;
-    private long lastSampleMs = -1L;
+    private boolean hasNormalSince;
+    private long normalSinceMs;
+    private boolean hasLastSample;
+    private long lastSampleMs;
 
     public synchronized void reset() {
         sampleCount = 0;
         sampleHead = 0;
         locked = false;
-        normalSinceMs = -1L;
-        lastSampleMs = -1L;
+        hasNormalSince = false;
+        normalSinceMs = 0L;
+        hasLastSample = false;
+        lastSampleMs = 0L;
     }
 
     /**
@@ -57,30 +61,32 @@ public final class TickAccelerationLock {
     ) {
         final boolean directAccel = sprinting || tickRate > TICK_RATE_THRESHOLD;
 
-        if (lastSampleMs >= 0L && nowMs < lastSampleMs) {
+        if (hasLastSample && nowMs < lastSampleMs) {
             reset();
         }
         // Record sliding window sample at ~100ms cadence so 16 entries span >= 1.5s cleanly
-        if (lastSampleMs < 0L || nowMs - lastSampleMs >= 100L) {
+        if (!hasLastSample || nowMs - lastSampleMs >= 100L) {
             sampleTimeMs[sampleHead] = nowMs;
             sampleDayTime[sampleHead] = dayTime;
             sampleHead = (sampleHead + 1) % RING_SIZE;
             if (sampleCount < RING_SIZE) {
                 sampleCount++;
             }
+            hasLastSample = true;
             lastSampleMs = nowMs;
         }
 
         final boolean windowAccel = measureWindowAccelerated(nowMs);
         if (directAccel || windowAccel) {
             locked = true;
-            normalSinceMs = -1L;
+            hasNormalSince = false;
         } else if (locked) {
-            if (normalSinceMs < 0L) {
+            if (!hasNormalSince) {
+                hasNormalSince = true;
                 normalSinceMs = nowMs;
             } else if (nowMs - normalSinceMs >= UNLOCK_STABLE_MS) {
                 locked = false;
-                normalSinceMs = -1L;
+                hasNormalSince = false;
             }
         }
         return locked;
@@ -100,7 +106,8 @@ public final class TickAccelerationLock {
         int fastIntervals = 0;
         long totalDt = 0L;
         long totalDd = 0L;
-        long prevMs = -1L;
+        boolean hasPrev = false;
+        long prevMs = 0L;
         long prevDay = 0L;
         for (int i = 0; i < sampleCount; i++) {
             final int idx = (oldestIdx + i) % RING_SIZE;
@@ -109,7 +116,7 @@ public final class TickAccelerationLock {
                 continue;
             }
             final long d = sampleDayTime[idx];
-            if (prevMs >= 0L) {
+            if (hasPrev) {
                 final long dtMs = t - prevMs;
                 long dd = d - prevDay;
                 if (dd < -12_000L && dd >= -24_000L) {
@@ -120,14 +127,17 @@ public final class TickAccelerationLock {
                 if (dtMs > 0L && dd >= 0L && dd < 2000L) {
                     totalDt += dtMs;
                     totalDd += dd;
-                    if (dd > 0L) {
-                        final double ticksPerSec = (dd * 1000.0) / dtMs;
-                        if (ticksPerSec > DAY_TIME_RATE_THRESHOLD) {
-                            fastIntervals++;
-                        }
+                    final double ticksPerSec = (dd * 1000.0) / dtMs;
+                    if (ticksPerSec > DAY_TIME_RATE_THRESHOLD) {
+                        fastIntervals++;
+                    } else {
+                        fastIntervals = 0;
                     }
+                } else {
+                    fastIntervals = 0;
                 }
             }
+            hasPrev = true;
             prevMs = t;
             prevDay = d;
         }

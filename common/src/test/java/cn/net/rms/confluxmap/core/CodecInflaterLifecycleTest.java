@@ -110,7 +110,7 @@ final class CodecInflaterLifecycleProbe {
                 if (corrupt) {
                     throw new AssertionError("corrupt region unexpectedly decoded");
                 }
-            } catch (final IOException expected) {
+            } catch (final IOException | RegionFileCodec.RegionFileException expected) {
                 if (!corrupt) {
                     throw expected;
                 }

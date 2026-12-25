@@ -21,7 +21,7 @@ public final class BoundedTaskCache<K, R> {
     /** One cached future plus the nano-timestamp of the newest request that selected it. */
     public static class Task<R> {
         private final CompletableFuture<R> future;
-        private long lastRequestedAtNanos;
+        private volatile long lastRequestedAtNanos;
 
         public Task(final CompletableFuture<R> future, final long lastRequestedAtNanos) {
             this.future = future;
@@ -77,14 +77,12 @@ public final class BoundedTaskCache<K, R> {
         return created;
     }
 
-    /** Drops every expired entry and completed entries above capacity, oldest access first. */
+    /** Drops every expired entry, oldest access first. */
     public synchronized void evict(final long nowNanos) {
         final Iterator<Map.Entry<K, Task<R>>> iterator = tasks.entrySet().iterator();
         while (iterator.hasNext()) {
             final Task<R> task = iterator.next().getValue();
-            final boolean expired = expired(task, nowNanos);
-            final boolean overLimit = tasks.size() > capacity && task.future.isDone();
-            if (expired || overLimit) {
+            if (expired(task, nowNanos)) {
                 task.future.cancel(false);
                 iterator.remove();
             }
@@ -105,7 +103,7 @@ public final class BoundedTaskCache<K, R> {
         final Task<R> expected,
         final Task<R> replacement
     ) {
-        if (tasks.get(key) != expected) {
+        if (expected == null || tasks.get(key) != expected) {
             return false;
         }
         tasks.put(key, replacement);

@@ -192,6 +192,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
     private MapAppearanceController appearance;
     private MapExportService mapExportService;
     private XaeroImportService xaeroImportService;
+    private McaSnapshotBaker mcaSnapshotBaker;
     private McaBackfillService mcaBackfillService;
     private PredictionBootstrap predictionBootstrap;
     private ManualSeedService manualSeedService;
@@ -502,12 +503,15 @@ public final class ConfluxMapClient implements ClientModInitializer {
         xaeroImportService = new XaeroImportService(
             mapWorlds, regionCache, mutations, cacheRoot, new XaeroSnapshotBaker(client), ConfluxMapMod.LOGGER
         );
+        mcaSnapshotBaker = new McaSnapshotBaker(client, spriteColorSampler);
         mcaBackfillService = new McaBackfillService(
             mapWorlds, regionCache, mutations, executors, config,
-            new ClientMcaRegionScanner(client), new McaSnapshotBaker(client),
+            new ClientMcaRegionScanner(client), mcaSnapshotBaker,
             id -> CubiomesBiomeIds.nameForId(id).map(name -> "minecraft:" + name).orElse(null),
             ConfluxMapMod.LOGGER
         );
+        // 2.5D shell capture & backfill stay dormant until the player switches the world map into 2.5D view.
+        mcaBackfillService.setShellBackfillActive(false);
         clientNetworking.bindMapSync(mapSyncClient);
         clientNetworking.bindChunkLoadStates(chunkLoadStateClient);
         clientNetworking.bindChunkTimings(chunkTimingClient);
@@ -647,14 +651,17 @@ public final class ConfluxMapClient implements ClientModInitializer {
             .addPersistStep(waypointLibraryService::onSessionChanged)
             .addPersistStep(portalService::onSessionChanged)
             .addPersistStep(annotationService::onSessionChanged)
+            .addResetStep(fullscreenMapViewState::onSessionChanged)
             .addResetStep(chunkCapture::onSessionChanged)
             .addResetStep(tileService::onSessionChanged)
             .addResetStep(obliqueTileService::onSessionChanged)
             .addResetStep(mcaBackfillService::onSessionChanged)
+            .addResetStep(session -> mcaBackfillService.setShellBackfillActive(
+                chunkCapture.isShellCaptureActive()
+            ))
             .addResetStep(radarScanner::onSessionChanged)
             .addResetStep(serverPlayerRadar::onSessionChanged)
             .addResetStep(playerTrailTracker::onSessionChanged)
-            .addResetStep(fullscreenMapViewState::onSessionChanged)
             .addResetStep(navigation::onSessionChanged)
             .addResetStep(portalScanService::onSessionChanged)
             .addResetStep(session -> crossWorldWaypoints.update(
@@ -696,6 +703,9 @@ public final class ConfluxMapClient implements ClientModInitializer {
         groundTeleportService.register();
         ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(
             new ColorReloadListener(client, spriteColorSampler, () -> {
+                if (mcaSnapshotBaker != null) {
+                    mcaSnapshotBaker.clearCache();
+                }
                 appearance.onClientResourcesReloaded();
                 chunkCapture.recaptureShellsInView();
                 obliqueTileService.invalidateAllBaseTiles();
@@ -786,6 +796,9 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
     private void shutdown() {
         // Quitting mid-world fires no session tick, so close the complete session lifecycle here.
+        if (mcaSnapshotBaker != null) {
+            mcaSnapshotBaker.beginShutdown();
+        }
         sessionTracker.endSession();
         mapExportService.close();
         correctionStore.flush();
@@ -952,6 +965,21 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
     public FullscreenMapViewState fullscreenMapViewState() {
         return fullscreenMapViewState;
+    }
+
+    /**
+     * Enables or disables live 2.5D {@code ChunkShell} extraction and singleplayer MCA shell
+     * backfill together. Activated when the player switches the fullscreen map into 2.5D view,
+     * kept active when closing the fullscreen map from 2.5D view, and deactivated when returning
+     * to the fullscreen map and switching to another view mode (or leaving the world).
+     */
+    public void setObliqueCaptureActive(final boolean active) {
+        if (chunkCapture != null) {
+            chunkCapture.setShellCaptureActive(active);
+        }
+        if (mcaBackfillService != null) {
+            mcaBackfillService.setShellBackfillActive(active);
+        }
     }
 
     public LayerSelector layerSelector() {

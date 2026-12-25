@@ -77,8 +77,10 @@ import org.apache.logging.log4j.Logger;
 public final class RegionDiskCache implements RegionLoadAccess {
     private static final long FLUSH_INTERVAL_MS = 30_000L;
     private static final long READ_ONLY_SWEEP_INTERVAL_MS = 2_000L;
+    private static final long SHELL_BUDGET_CHECK_INTERVAL_MS = 2_000L;
     private static final int EVICT_DISTANCE_REGIONS = 6;
     static final int MAX_PENDING_REGION_LOADS = 64;
+    static final int MAX_PENDING_SHELL_LOADS = 64;
     /** Decoded regions per tile-invalidation flush: first tiles compose while the batch tail still decodes. */
     static final int INVALIDATE_FLUSH_REGIONS = 8;
 
@@ -240,6 +242,8 @@ public final class RegionDiskCache implements RegionLoadAccess {
     private final Map<RegionSlot, CompletableFuture<Void>> regionLoadCompletions = new ConcurrentHashMap<>();
     /** Deduplication and in-flight tracking for 2.5D lazy Frame 2 shell hydration. */
     private final Map<RegionSlot, CompletableFuture<Void>> shellLoadCompletions = new ConcurrentHashMap<>();
+    /** Bounds queued Frame 2 shell-hydration tasks during wide panning. */
+    private final AtomicInteger pendingShellLoads = new AtomicInteger();
     /**
      * Guarded by {@code this}: FIFO waiters for callers parked because the load queue was full.
      * Insertion order is the promotion order; a cancelled waiter is pruned so it never holds a slot.
@@ -247,8 +251,6 @@ public final class RegionDiskCache implements RegionLoadAccess {
     private final LinkedHashMap<RegionSlot, CompletableFuture<Void>> regionLoadWaiters = new LinkedHashMap<>();
     /** Regions whose last read failed with an ordinary IO error; cleared once a sweep allows retry. */
     private final Set<RegionSlot> regionLoadFailures = ConcurrentHashMap.newKeySet();
-    /** Details of the last read failure per slot so strict snapshot/export waits can report it. */
-    private final Map<RegionSlot, RegionReadException> regionReadFailures = new ConcurrentHashMap<>();
     /** Bounds queued disk reads when a wide coarse viewport covers hundreds of LOD-0 regions. */
     private final AtomicInteger pendingRegionLoads = new AtomicInteger();
     /** Guarded by {@code this}: accepted reads waiting for the single IO drain. */
@@ -260,6 +262,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
     /** Increments whenever {@link #sweep} evicts at least one loaded region back to disk. */
     private final AtomicLong evictionEpoch = new AtomicLong();
     private volatile long lastSweepAtMs = System.currentTimeMillis();
+    private volatile long lastShellBudgetCheckAtMs = System.currentTimeMillis();
 
     public RegionDiskCache(
         final Path root,
@@ -411,17 +414,30 @@ public final class RegionDiskCache implements RegionLoadAccess {
             return CompletableFuture.completedFuture(null);
         }
         final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
+        final CompletableFuture<Void> already = shellLoadCompletions.get(slot);
+        if (already != null) {
+            return already;
+        }
+        if (pendingShellLoads.incrementAndGet() > MAX_PENDING_SHELL_LOADS) {
+            pendingShellLoads.decrementAndGet();
+            return CompletableFuture.completedFuture(null);
+        }
         final CompletableFuture<Void> created = new CompletableFuture<>();
         final CompletableFuture<Void> existing = shellLoadCompletions.putIfAbsent(slot, created);
         if (existing != null) {
+            pendingShellLoads.decrementAndGet();
             return existing;
         }
         try {
             io.execute(() -> loadShellsForRegion(slot, created));
             return created;
-        } catch (final RejectedExecutionException e) {
+        } catch (final RuntimeException | Error e) {
             shellLoadCompletions.remove(slot, created);
+            pendingShellLoads.decrementAndGet();
             created.completeExceptionally(e);
+            if (e instanceof Error err) {
+                throw err;
+            }
             return created;
         }
     }
@@ -461,10 +477,17 @@ public final class RegionDiskCache implements RegionLoadAccess {
                         in, slot.regionX, slot.regionZ, slot.layer.ordinal()
                     );
                 } catch (final RegionFileCodec.RegionFileException e) {
-                    logger.warn(
-                        "cache: Frame 2 shell data in {} corrupt ({}), falling back to K=1 and scheduling repair rewrite",
-                        file, e.toString()
-                    );
+                    if (readOnly) {
+                        logger.warn(
+                            "cache: Frame 2 shell data in {} corrupt ({}), falling back to K=1 (read-only cache)",
+                            file, e.toString()
+                        );
+                    } else {
+                        logger.warn(
+                            "cache: Frame 2 shell data in {} corrupt ({}), falling back to K=1 and scheduling repair rewrite",
+                            file, e.toString()
+                        );
+                    }
                     region.markShellCorruptFallback();
                     return;
                 } catch (final IOException e) {
@@ -493,6 +516,7 @@ public final class RegionDiskCache implements RegionLoadAccess {
             throw e;
         } finally {
             shellLoadCompletions.remove(slot, completion);
+            pendingShellLoads.decrementAndGet();
             if (failure == null) {
                 completion.complete(null);
             } else {
@@ -862,9 +886,8 @@ public final class RegionDiskCache implements RegionLoadAccess {
                     final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
                     final RegionReadException readFailure = readFailureOf(step);
                     if (readFailure != null) {
-                        if (readFailure.retryable()
-                            && attemptAtAwait + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
-                            && discardRecordedReadFailure(slot, step, readFailure)) {
+                        if (readFailure.retryable() && attemptAtAwait + 1 < SNAPSHOT_READ_MAX_ATTEMPTS) {
+                            discardRecordedReadFailure(slot, step);
                             awaitNextRegion(
                                 layerType, baseRegionX, baseRegionZ, regionsPerSide,
                                 nextIndex, attemptAtAwait + 1, result
@@ -888,9 +911,8 @@ public final class RegionDiskCache implements RegionLoadAccess {
             final RegionSlot slot = new RegionSlot(layerType, regionX, regionZ);
             final RegionReadException readFailure = readFailureOf(step);
             if (readFailure != null) {
-                if (readFailure.retryable()
-                    && attempt + 1 < SNAPSHOT_READ_MAX_ATTEMPTS
-                    && discardRecordedReadFailure(slot, step, readFailure)) {
+                if (readFailure.retryable() && attempt + 1 < SNAPSHOT_READ_MAX_ATTEMPTS) {
+                    discardRecordedReadFailure(slot, step);
                     attempt++;
                     continue;
                 }
@@ -905,29 +927,23 @@ public final class RegionDiskCache implements RegionLoadAccess {
 
     /**
      * Clears a failed read slot so a strict snapshot/export wait can retry it immediately instead
-     * of waiting for the next periodic sweep. Returns true if either this caller cleared the failed
-     * completion or another caller/sweep already moved the slot past that failed completion.
+     * of waiting for the next periodic sweep.
      */
-    private synchronized boolean discardRecordedReadFailure(
+    private synchronized void discardRecordedReadFailure(
         final RegionSlot slot,
-        final CompletableFuture<Void> failedStep,
-        final RegionReadException failure
+        final CompletableFuture<Void> failedStep
     ) {
         final CompletableFuture<Void> current = regionLoadCompletions.get(slot);
         if (current != null && !current.isDone()) {
             // A fresh retry is already in flight; awaiting again will attach to it.
-            return true;
+            return;
         }
         if (current == failedStep || current == null || readFailureOf(current) != null) {
-            regionReadFailures.remove(slot, failure);
             regionLoadFailures.remove(slot);
             if (current != null) {
                 regionLoadCompletions.remove(slot, current);
             }
-            return true;
         }
-        // Slot already transitioned to a newer completed load; re-awaiting will observe it.
-        return true;
     }
 
     private static RegionReadException readFailureOf(final CompletableFuture<Void> step) {
@@ -960,7 +976,6 @@ public final class RegionDiskCache implements RegionLoadAccess {
         final RegionFileCodec.ColumnsDecodeResult decoded;
         synchronized (RegionFileWriter.lockFor(file)) {
             regionLoadFailures.remove(slot);
-            regionReadFailures.remove(slot);
             // Distinguish a missing cache file (legitimate empty/unexplored region) from a file
             // that exists but cannot be stat'ed/opened (permission error, lock, or IO failure).
             try {
@@ -1076,7 +1091,6 @@ public final class RegionDiskCache implements RegionLoadAccess {
             completion.readFailure = failure;
         }
         regionLoadFailures.add(slot);
-        regionReadFailures.put(slot, failure);
         logger.warn(
             "cache: region file {} could not be read ({}), recording {} read failure for strict waits",
             file, cause.toString(), retryable ? "retryable" : "permanent"
@@ -1133,14 +1147,47 @@ public final class RegionDiskCache implements RegionLoadAccess {
     public void tick(final int playerRegionX, final int playerRegionZ) {
         final long now = System.currentTimeMillis();
         final long interval = readOnly ? READ_ONLY_SWEEP_INTERVAL_MS : FLUSH_INTERVAL_MS;
-        if (now - lastSweepAtMs < interval) {
+        if (now - lastSweepAtMs >= interval) {
+            lastSweepAtMs = now;
+            lastShellBudgetCheckAtMs = now;
+            try {
+                io.execute(() -> sweep(playerRegionX, playerRegionZ));
+            } catch (final RejectedExecutionException ignored) {
+                // IO executor is shutting down; skip the periodic sweep without crashing the tick.
+            }
             return;
         }
-        lastSweepAtMs = now;
-        try {
-            io.execute(() -> sweep(playerRegionX, playerRegionZ));
-        } catch (final RejectedExecutionException ignored) {
-            // IO executor is shutting down; skip the periodic sweep without crashing the tick.
+        // In read-write mode, enforce the 96 MiB ChunkShell heap cap on a 2s cadence so rapid
+        // 2.5D panning cannot accumulate unbounded shell heap during the 30s flush window.
+        if (!readOnly && now - lastShellBudgetCheckAtMs >= SHELL_BUDGET_CHECK_INTERVAL_MS) {
+            lastShellBudgetCheckAtMs = now;
+            try {
+                io.execute(() -> enforceShellBudgetOnly(playerRegionX, playerRegionZ));
+            } catch (final RejectedExecutionException ignored) {
+                // IO executor is shutting down.
+            }
+        }
+    }
+
+    private void enforceShellBudgetOnly(final int playerRegionX, final int playerRegionZ) {
+        final MapWorld world = mapWorlds.ifCurrent(token);
+        if (world == null) {
+            return;
+        }
+        final int evicted = shellHeapBudgetMonitor.enforceBudget(
+            world,
+            PERSISTENT_LAYER_TYPES,
+            playerRegionX,
+            playerRegionZ,
+            viewportPins::isPinned,
+            (layer, store, region) -> {
+                final FlushResult res = flushIfDirty(region, layer);
+                return tryEvictRegionSerialized(layer, store, region, res.diskVersion());
+            }
+        );
+        if (evicted > 0) {
+            evictionEpoch.incrementAndGet();
+            logger.info("cache: evicted {} regions to enforce ChunkShell heap budget", evicted);
         }
     }
 
@@ -1180,17 +1227,23 @@ public final class RegionDiskCache implements RegionLoadAccess {
         final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
         final Path file = regionFile(type, region.regionX, region.regionZ);
         synchronized (RegionFileWriter.lockFor(file)) {
-            if (hasInFlightLoads(slot)
-                || viewportPins.isPinned(type, region.regionX, region.regionZ)) {
-                return false;
+            synchronized (this) {
+                if (hasInFlightLoads(slot)
+                    || viewportPins.isPinned(type, region.regionX, region.regionZ)) {
+                    return false;
+                }
+                final CompletableFuture<Void> removedCol =
+                    removeCompletedFuture(regionLoadCompletions, slot);
+                if (!store.evictIfUnchanged(region, diskVersion)) {
+                    if (removedCol != null) {
+                        regionLoadCompletions.putIfAbsent(slot, removedCol);
+                    }
+                    return false;
+                }
+                flushedVersion.remove(slot);
+                regionMergedFromDisk.remove(slot);
+                removeCompletedFuture(shellLoadCompletions, slot);
             }
-            if (!store.evictIfUnchanged(region, diskVersion)) {
-                return false;
-            }
-            flushedVersion.remove(slot);
-            regionMergedFromDisk.remove(slot);
-            removeCompletedFuture(regionLoadCompletions, slot);
-            removeCompletedFuture(shellLoadCompletions, slot);
         }
         mutations.fireRegionEvicted(token, dimension, type, region.regionX, region.regionZ);
         return true;
@@ -1204,29 +1257,36 @@ public final class RegionDiskCache implements RegionLoadAccess {
         final RegionSlot slot = new RegionSlot(type, region.regionX, region.regionZ);
         final Path file = regionFile(type, region.regionX, region.regionZ);
         synchronized (RegionFileWriter.lockFor(file)) {
-            if (hasInFlightLoads(slot)
-                || viewportPins.isPinned(type, region.regionX, region.regionZ)) {
-                return false;
+            synchronized (this) {
+                if (hasInFlightLoads(slot)
+                    || viewportPins.isPinned(type, region.regionX, region.regionZ)) {
+                    return false;
+                }
+                final CompletableFuture<Void> removedCol =
+                    removeCompletedFuture(regionLoadCompletions, slot);
+                if (!store.evictIfUnchanged(region, region.version())) {
+                    if (removedCol != null) {
+                        regionLoadCompletions.putIfAbsent(slot, removedCol);
+                    }
+                    return false;
+                }
+                regionMergedFromDisk.remove(slot);
+                removeCompletedFuture(shellLoadCompletions, slot);
             }
-            if (!store.evictIfUnchanged(region, region.version())) {
-                return false;
-            }
-            regionMergedFromDisk.remove(slot);
-            removeCompletedFuture(regionLoadCompletions, slot);
-            removeCompletedFuture(shellLoadCompletions, slot);
         }
         mutations.fireRegionEvicted(token, dimension, type, region.regionX, region.regionZ);
         return true;
     }
 
-    private static void removeCompletedFuture(
+    private static CompletableFuture<Void> removeCompletedFuture(
         final Map<RegionSlot, CompletableFuture<Void>> map,
         final RegionSlot slot
     ) {
         final CompletableFuture<Void> completion = map.get(slot);
-        if (completion != null && completion.isDone()) {
-            map.remove(slot, completion);
+        if (completion != null && completion.isDone() && map.remove(slot, completion)) {
+            return completion;
         }
+        return null;
     }
 
     private void sweep(final int playerRegionX, final int playerRegionZ) {
@@ -1235,7 +1295,6 @@ public final class RegionDiskCache implements RegionLoadAccess {
             final List<RegionSlot> failed = new ArrayList<>(regionLoadFailures);
             regionLoadFailures.removeAll(failed);
             for (final RegionSlot slot : failed) {
-                regionReadFailures.remove(slot);
                 final CompletableFuture<Void> completion = regionLoadCompletions.get(slot);
                 if (completion != null && completion.isDone()) {
                     regionLoadCompletions.remove(slot, completion);
@@ -1349,10 +1408,9 @@ public final class RegionDiskCache implements RegionLoadAccess {
             }
             final FlushResult result = flushIfDirty(region, layerType);
             if (result.diskVersion() < 0) {
-                final String reason = result.failure() == null ? "unknown write failure" : result.failure();
                 done.completeExceptionally(regionFlushFailure(
                     layerType, regionX, regionZ, regionFile(layerType, regionX, regionZ),
-                    new IOException(reason)
+                    new IOException(result.failure())
                 ));
                 return;
             }
@@ -1434,13 +1492,6 @@ public final class RegionDiskCache implements RegionLoadAccess {
      */
     CompletableFuture<Void> flushAllOnSessionEnd(final MapWorld world) {
         final CompletableFuture<Void> done = new CompletableFuture<>();
-        if (world == null) {
-            final String message = "Session-end region cache flush failed: no world supplied for "
-                + baseDir;
-            logger.error("cache: {}", message);
-            done.completeExceptionally(new RegionFlushException(message, List.of(), null));
-            return done;
-        }
         try {
             io.execute(() -> runSessionEndFlush(world, done));
         } catch (final RejectedExecutionException rejected) {
@@ -1647,16 +1698,18 @@ public final class RegionDiskCache implements RegionLoadAccess {
                         final ChunkShell preservedLiveShell =
                             target.chunkShells() != null ? target.chunkShells()[chunkIndex] : null;
                         RegionFileCodec.copyChunkColumns(disk, target, chunkLocalX, chunkLocalZ);
-                        if (preservedLiveShell != null && target.chunkShells() != null) {
-                            target.chunkShells()[chunkIndex] = preservedLiveShell;
+                        if (target.chunkShells() != null) {
+                            if (preservedLiveShell != null) {
+                                target.chunkShells()[chunkIndex] = preservedLiveShell;
+                                if (diskShell != null && mergeOneDiskShellIntoFlushTarget(target, chunkIndex, diskShell)) {
+                                    mergedDiskShells = true;
+                                }
+                            } else if (diskShell != null) {
+                                mergedDiskShells = true;
+                            }
                         }
-                        if (diskShell != null) {
-                            mergeOneDiskShellIntoFlushTarget(target, chunkIndex, diskShell);
-                            mergedDiskShells = true;
-                        }
-                    } else if (diskShell != null) {
+                    } else if (diskShell != null && mergeOneDiskShellIntoFlushTarget(target, chunkIndex, diskShell)) {
                         // Preserve higher-priority / non-superseded disk shell even if live wrote K=1
-                        mergeOneDiskShellIntoFlushTarget(target, chunkIndex, diskShell);
                         mergedDiskShells = true;
                     }
                 }
@@ -1754,29 +1807,31 @@ public final class RegionDiskCache implements RegionLoadAccess {
         }
     }
 
-    private static void mergeOneDiskShellIntoFlushTarget(
+    private static boolean mergeOneDiskShellIntoFlushTarget(
         final RegionFileCodec.RegionData target,
         final int chunkIndex,
         final ChunkShell diskShell
     ) {
         final ChunkShell[] targetShells = target.chunkShells();
         if (targetShells == null) {
-            return;
+            return false;
         }
         final ChunkShell liveShell = targetShells[chunkIndex];
         if (liveShell != null) {
             if (RegionColumns.shouldShellReplace(liveShell, diskShell.shellSource(), diskShell.shellRevision())) {
                 targetShells[chunkIndex] = diskShell;
+                return true;
             }
-            return;
+            return false;
         }
         // Live chunk has no shell: preserve disk shell unless superseded by higher-priority or newer same-source live K=1 chunk
         final SampleSource liveSource = SampleSource.byOrdinal(target.chunkSourceOrdinal()[chunkIndex]);
         final long liveRev = target.chunkSourceRevision()[chunkIndex];
         if (RegionColumns.shouldClearExistingShell(diskShell, liveSource, liveRev)) {
-            return;
+            return false;
         }
         targetShells[chunkIndex] = diskShell;
+        return true;
     }
 
     private String regionMergeFailed(final Path file, final Exception error) {

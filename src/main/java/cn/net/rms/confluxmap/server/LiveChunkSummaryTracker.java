@@ -165,6 +165,7 @@ final class LiveChunkSummaryTracker {
         pendingRegions.clear();
         dimensionIndices.clear();
         summaries.clear();
+        demand.clear();
     }
 
     private void refreshLoadedChunks(final long nowNanos) {

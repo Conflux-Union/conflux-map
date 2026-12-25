@@ -138,4 +138,140 @@ final class MapProjectionTest {
             () -> valid.zoomAnchoredCenter(50, 50, 50, 50, 0)
         );
     }
+
+    @Test
+    void obliqueProjectionRejectsNonFiniteVerticalScale() {
+        assertThrows(IllegalArgumentException.class, () -> new ObliqueProjection(CardinalYaw.NORTH, Float.NaN));
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new ObliqueProjection(CardinalYaw.NORTH, Float.POSITIVE_INFINITY)
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new ObliqueProjection(CardinalYaw.NORTH, Float.NEGATIVE_INFINITY)
+        );
+        assertThrows(IllegalArgumentException.class, () -> new ObliqueProjection(CardinalYaw.NORTH, 0.0f));
+        assertThrows(IllegalArgumentException.class, () -> new ObliqueProjection(CardinalYaw.NORTH, -0.5f));
+    }
+
+    @Test
+    void obliqueProjectionPickBlockMatches32BlockK1Skirt() {
+        final ObliqueProjection proj = ObliqueProjection.liteDefault(CardinalYaw.NORTH);
+        final int targetWx = 5;
+        final int targetWz = 5;
+        final int sy = 80;
+        final ObliqueColumnSource k1View = new ObliqueColumnSource() {
+            @Override
+            public boolean regionYBounds(final int regionX, final int regionZ, final int[] outMinMax) {
+                outMinMax[0] = 0;
+                outMinMax[1] = 128;
+                return regionX == 0 && regionZ == 0;
+            }
+
+            @Override
+            public boolean chunkYBounds(final int chunkX, final int chunkZ, final int[] outMinMax) {
+                outMinMax[0] = 0;
+                outMinMax[1] = 128;
+                return chunkX == 0 && chunkZ == 0;
+            }
+
+            @Override
+            public cn.net.rms.confluxmap.core.model.ChunkShell getShell(final int chunkX, final int chunkZ) {
+                return null;
+            }
+
+            @Override
+            public boolean isChunkExplored(final int chunkX, final int chunkZ) {
+                return chunkX == 0 && chunkZ == 0;
+            }
+
+            @Override
+            public CompositeColumnView.K1Column sampleK1(final int wx, final int wz) {
+                if (wx != targetWx || wz != targetWz) {
+                    return CompositeColumnView.K1Column.UNKNOWN;
+                }
+                return new CompositeColumnView.K1Column(
+                    true, false, (short) sy, 0xFF5FA83C, 0xFF447722, false, 0, sy, 0xFF5FA83C, 0
+                );
+            }
+
+            @Override
+            public boolean isShadowOccluder(final int wx, final float wy, final int wz) {
+                return false;
+            }
+
+            @Override
+            public int globalMinY() {
+                return 0;
+            }
+
+            @Override
+            public int globalMaxY() {
+                return 128;
+            }
+
+            @Override
+            public int neighborSurfaceY(final int wx, final int wz, final int refY) {
+                return sy;
+            }
+
+            @Override
+            public int overheadClearance(final int wx, final int wy, final int wz) {
+                return Integer.MAX_VALUE;
+            }
+
+            @Override
+            public CompositeColumnView.PredictedSource predictedSource() {
+                return null;
+            }
+        };
+
+        // 24 blocks below surfaceY sits inside the 32-block skirt (below the old 16-block limit).
+        final float u = proj.projectU(targetWx + 0.5f, targetWz + 1.0f);
+        final float vInsideSkirt = proj.projectV(targetWx + 0.5f, sy - 24.0f, targetWz + 1.0f);
+        final ObliqueProjection.PickHit hit = proj.pickBlock(u, vInsideSkirt, k1View);
+        assertTrue(hit != null, "Ray hitting K=1 skirt at sy - 24 must register a hit");
+        assertEquals(targetWx, hit.blockX());
+        assertEquals(targetWz, hit.blockZ());
+        assertEquals(sy - 24, hit.blockY());
+
+        // 33 blocks below surfaceY sits strictly outside the 32-block skirt.
+        final float vBelowSkirt = proj.projectV(targetWx + 0.5f, sy - 33.0f, targetWz + 1.0f);
+        assertEquals(null, proj.pickBlock(u, vBelowSkirt, k1View));
+    }
+
+    @Test
+    void obliqueAdmissionPrefersFinerLodOnDistanceTie() {
+        final ObliqueAdmission admission = new ObliqueAdmission();
+        final cn.net.rms.confluxmap.core.model.WorldIdentity world =
+            new cn.net.rms.confluxmap.core.model.WorldIdentity("local", "admission-test");
+        final ObliqueTileKey lod0 = new ObliqueTileKey(
+            world,
+            cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD,
+            cn.net.rms.confluxmap.core.model.MapLayer.SURFACE,
+            CardinalYaw.NORTH,
+            0, 0, 0
+        );
+        final ObliqueTileKey lod1 = new ObliqueTileKey(
+            world,
+            cn.net.rms.confluxmap.core.model.DimensionId.OVERWORLD,
+            cn.net.rms.confluxmap.core.model.MapLayer.SURFACE,
+            CardinalYaw.NORTH,
+            1, 0, 0
+        );
+        final float c0u = lod0.originU() + lod0.spanUnits() * 0.5f;
+        final float c0v = lod0.originV() + lod0.spanUnits() * 0.5f;
+        final float c1u = lod1.originU() + lod1.spanUnits() * 0.5f;
+        final float c1v = lod1.originV() + lod1.spanUnits() * 0.5f;
+        admission.setViewportCenter((c0u + c1u) * 0.5f, (c0v + c1v) * 0.5f);
+
+        final cn.net.rms.confluxmap.core.pyramid.TileNode<ObliqueTileKey> n0 =
+            new cn.net.rms.confluxmap.core.pyramid.TileNode<>(lod0);
+        final cn.net.rms.confluxmap.core.pyramid.TileNode<ObliqueTileKey> n1 =
+            new cn.net.rms.confluxmap.core.pyramid.TileNode<>(lod1);
+        n0.demand = cn.net.rms.confluxmap.core.pyramid.DemandRegistry.VIEWPORT;
+        n1.demand = cn.net.rms.confluxmap.core.pyramid.DemandRegistry.VIEWPORT;
+
+        assertTrue(admission.compare(n0, n1) < 0, "Finer LOD must sort before coarser LOD on distance tie");
+    }
 }

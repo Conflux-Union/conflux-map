@@ -278,6 +278,9 @@ final class MapInfoLabels {
 
     /** Top-centre notice while tick acceleration pins the 2.5D daylight to 14:00; drops a row below another banner. */
     void drawObliqueTickLockNotice(final GuiDraw draw, final MapFrameContext frame, final boolean topCenterOccupied) {
+        if (!FullscreenMapScreen.isDrapedProjection(frame.projection())) {
+            return;
+        }
         final CpuObliqueBackend.FrameStats stats = screen.obliqueFrameStats();
         if (!stats.tickAccelLocked() || !screen.config.obliqueAutoDaylight) {
             return;

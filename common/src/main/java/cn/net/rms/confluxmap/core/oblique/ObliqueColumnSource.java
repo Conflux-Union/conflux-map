@@ -44,6 +44,11 @@ public interface ObliqueColumnSource {
     /** Optional seed-predicted terrain source for unexplored columns. */
     CompositeColumnView.PredictedSource predictedSource();
 
+    /** LOD index used when sampling {@link #predictedSource()} (0 for LOD 0-1, 1..4 for coarse LODs). */
+    default int predictedSampleLod() {
+        return 0;
+    }
+
     /** Instrumentation hook invoked whenever a chunk passes Level 2 culling. */
     default void recordChunkFetched() {
     }

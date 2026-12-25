@@ -403,6 +403,28 @@ class MapAppearanceControllerTest {
     }
 
     @Test
+    void obliqueQualityTierCoalescesNullToStandard() {
+        assertEquals(ChunkShell.QualityTier.STANDARD, config.obliqueQualityTier);
+
+        controller.setObliqueQualityTier(null, true);
+        assertEquals(ChunkShell.QualityTier.STANDARD, config.obliqueQualityTier);
+        assertEquals(0, obliqueShellRecaptures);
+        assertEquals(0, obliqueBaseInvalidations);
+        assertEquals(0, saves);
+
+        controller.setObliqueQualityTier(ChunkShell.QualityTier.DEEP, false);
+        assertEquals(ChunkShell.QualityTier.DEEP, config.obliqueQualityTier);
+        assertEquals(1, obliqueShellRecaptures);
+        assertEquals(1, obliqueBaseInvalidations);
+
+        controller.setObliqueQualityTier(null, true);
+        assertEquals(ChunkShell.QualityTier.STANDARD, config.obliqueQualityTier);
+        assertEquals(2, obliqueShellRecaptures);
+        assertEquals(2, obliqueBaseInvalidations);
+        assertEquals(1, saves);
+    }
+
+    @Test
     void styleChangeIsRetriedWhenThePredictionPlaneApplyThrows() {
         failNextPredictionStyle = true;
         assertThrows(IllegalStateException.class,

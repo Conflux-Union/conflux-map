@@ -86,6 +86,12 @@ public final class McaBackfillService {
     private volatile SessionLedger ledger = new SessionLedger();
 
     private volatile SessionGuard.Session session = SessionGuard.Session.NONE;
+    /**
+     * Controls whether 2.5D Frame 2 hydration and {@link McaRegionScanner#scanRegionShells}
+     * run alongside 2D column backfill. Defaults to {@code true} for standalone core tests;
+     * the live client gates this on active 2.5D view state so 2D mode pays zero shell cost.
+     */
+    private volatile boolean shellBackfillActive = true;
     private ViewportRect viewport;
     /** Row-major position inside the current viewport's region expansion; reset on rect change. */
     private long cursor;
@@ -169,6 +175,33 @@ public final class McaBackfillService {
     /** View is gone (screen closed): keep state but stop offering until the next push. */
     public synchronized void clearViewport() {
         viewport = null;
+    }
+
+    public boolean isShellBackfillActive() {
+        return shellBackfillActive;
+    }
+
+    /**
+     * Enables or disables 2.5D {@link ChunkShell} hydration and MCA extraction. When transitioning
+     * from disabled to enabled, clears {@code doneRegions} and cooldown stamps so regions previously
+     * marked done with 2D columns only are immediately re-evaluated for 2.5D shells.
+     */
+    public synchronized void setShellBackfillActive(final boolean active) {
+        if (this.shellBackfillActive == active) {
+            return;
+        }
+        this.shellBackfillActive = active;
+        if (active) {
+            final SessionLedger currentLedger = ledger;
+            currentLedger.doneRegions.clear();
+            currentLedger.cooldownUntil.clear();
+            cursor = 0;
+            lastPatrolAtMs = 0L;
+        }
+    }
+
+    private boolean shouldScanShells(final MapLayer layer) {
+        return shellBackfillActive && layerNeedsShells(layer) && scanner.supportsShellScan();
     }
 
     /** Persistent map layer owned by the backfill for a dimension, or null when unsupported. */
@@ -274,7 +307,7 @@ public final class McaBackfillService {
         if (!columnsSatisfied(region, mtime)) {
             return false;
         }
-        if (layerNeedsShells(layer) && scanner.supportsShellScan()) {
+        if (shouldScanShells(layer)) {
             if (region.shellLoadState() == RegionColumns.ShellLoadState.NOT_LOADED) {
                 return false;
             }
@@ -318,7 +351,7 @@ public final class McaBackfillService {
         final MapLayer layer,
         final long mtime
     ) {
-        if (!layerNeedsShells(layer) || !scanner.supportsShellScan()) {
+        if (!shouldScanShells(layer)) {
             return null;
         }
         final boolean[] mask = new boolean[RegionColumns.CHUNKS * RegionColumns.CHUNKS];
@@ -351,7 +384,7 @@ public final class McaBackfillService {
         CompletableFuture<Void> load = disk != null
             ? disk.awaitRegionLoaded(layer.type(), slot.regionX(), slot.regionZ())
             : CompletableFuture.completedFuture(null);
-        if (disk != null && layerNeedsShells(layer) && scanner.supportsShellScan()) {
+        if (disk != null && shouldScanShells(layer)) {
             load = load.thenCompose(ignored ->
                 disk.ensureShellLoadedAsync(layer.type(), slot.regionX(), slot.regionZ())
             );
@@ -388,9 +421,21 @@ public final class McaBackfillService {
         final DimensionId dimension = session.dimension();
         final int regionX = slot.regionX();
         final int regionZ = slot.regionZ();
+        final boolean shellScanEnabled = shouldScanShells(layer);
         final RegionColumns existingRegion = initialWorld.store(layer).region(regionX, regionZ);
+        final boolean shellsNotHydrated = existingRegion != null
+            && existingRegion.shellLoadState() == RegionColumns.ShellLoadState.NOT_LOADED
+            && shellScanEnabled;
         final boolean needColumns = !columnsSatisfied(existingRegion, mtime);
-        final boolean[] needShellMask = buildNeedShellMask(existingRegion, layer, mtime);
+        final boolean[] needShellMask = shellsNotHydrated
+            ? null
+            : buildNeedShellMask(existingRegion, layer, mtime);
+        if (shellsNotHydrated && !needColumns) {
+            // ensureShellLoadedAsync hit queue-full or transient IO error; do not rescan .mca
+            // as if shells were missing, and cool down before retrying hydration.
+            currentLedger.cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
+            return;
+        }
         if (!needColumns && needShellMask == null) {
             currentLedger.doneRegions.put(slot, mtime);
             return; // the awaited disk load already brought fresh columns and shells
@@ -413,7 +458,7 @@ public final class McaBackfillService {
             scannedShells = scanner.scanRegionShells(
                 dimension, regionX, regionZ, mtime, needShellMask, baker
             );
-            if (scannedShells != null && scanner.mtimeMs(dimension, regionX, regionZ) != mtime) {
+            if (scannedShells == null || scanner.mtimeMs(dimension, regionX, regionZ) != mtime) {
                 currentLedger.cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
                 return;
             }
@@ -482,7 +527,12 @@ public final class McaBackfillService {
 
         // Contents fully absorbed (or declined by higher-priority sources); mark done only after
         // conversion and storage succeeded so a conversion failure never suppresses future retries.
-        currentLedger.doneRegions.put(slot, mtime);
+        // If 2.5D shell backfill was enabled mid-scan while this scan only collected 2D columns,
+        // leave the region unmarked/uncooled so the next patrol immediately backfills Frame 2 shells.
+        final boolean upgradedToShellsMidScan = !shellScanEnabled && shouldScanShells(layer);
+        if (!upgradedToShellsMidScan) {
+            currentLedger.doneRegions.put(slot, mtime);
+        }
         if (accepted > 0) {
             mutations.fireChunksChanged(session.token(), dimension, layer, deltas);
         }
@@ -497,6 +547,8 @@ public final class McaBackfillService {
         }
         // The cooldown runs from the scan start, not the write, so a slow tail
         // cannot stretch the throttle window.
-        currentLedger.cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
+        if (!upgradedToShellsMidScan) {
+            currentLedger.cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
+        }
     }
 }

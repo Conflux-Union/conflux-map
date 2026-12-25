@@ -30,9 +30,9 @@ The world map provides three layers — **map**, **biome**, and **load level** �
 
 ## 2.5D view
 
-Turn on **2.5D View** in **View** to draw the map layer as tilted, raised terrain instead of a flat top-down picture. The view applies to the **map** layer: turning it on while **Biomes** is selected switches back to **map**, and it comes back whenever you leave **Biomes**.
+Turn on **2.5D View** in **View** to draw the map layer as tilted, raised terrain instead of a flat top-down picture. The view applies to the **map** layer: turning it on while **Biomes** is selected switches back to **map**, and it comes back whenever you leave **Biomes**. 2.5D terrain layers begin capturing once you switch into 2.5D view and keep capturing after you close the world map until you return to the world map and switch to another view mode.
 
-A compass sits at the top right, under the scale, in both the flat map and the 2.5D view: a red arrow that always points north, with an `N` at its tip. It turns with the map, so it points up on the flat map and follows the terrain wherever 2.5D has turned it. In 2.5D, `Q` and `E` turn the terrain 90° counter-clockwise and clockwise. The look of the view is set in **Conflux Map Settings → Map → 2.5D** (see [Configuration](../config/index.md)):
+A compass sits at the top right, under the scale, in both the flat map and the 2.5D view: a red arrow that always points north, with an `N` at its tip. It turns with the map, so it points up on the flat map and follows the terrain wherever 2.5D has turned it. Press `V` to toggle 2.5D view; in 2.5D, `Q` and `E` turn the terrain 90° counter-clockwise and clockwise, and `Ctrl + R` resets it to face north. The look of the view is set in **Conflux Map Settings → Map → 2.5D** (see [Configuration](../config/index.md)):
 
 - **2.5D Terrain Detail**: how many surface layers each chunk keeps for the view
 - **2.5D Shadows**: soft shadows, ambient occlusion and warm night glow

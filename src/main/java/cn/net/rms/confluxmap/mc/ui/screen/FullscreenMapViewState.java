@@ -62,16 +62,20 @@ public final class FullscreenMapViewState {
         scalePerDimension.put(dimension, scale);
     }
 
-    /** Session listener: keep zoom levels across dimensions, but never across world identities. */
+    /** Session listener: keep zoom levels and 2.5D mode across dimensions, but never across world identities. */
     public void onSessionChanged(final SessionGuard.Session session) {
         if (!session.active()) {
             scalePerDimension.clear();
             currentWorld = null;
+            obliqueMode = false;
+            obliqueYaw = CardinalYaw.NORTH;
             return;
         }
         if (!Objects.equals(currentWorld, session.world())) {
             scalePerDimension.clear();
             currentWorld = session.world();
+            obliqueMode = false;
+            obliqueYaw = CardinalYaw.NORTH;
         }
     }
 }

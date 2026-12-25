@@ -5,11 +5,11 @@ import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
 import cn.net.rms.confluxmap.core.cache.RegionFileCodec;
 import cn.net.rms.confluxmap.core.cache.RegionFileWriter;
 import cn.net.rms.confluxmap.core.model.ChunkDelta;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
-import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.RegionColumns;
@@ -286,8 +286,6 @@ public final class XaeroImportService {
 
     private record PrefetchedRegion(int regionX, int regionZ, CompletableFuture<Void> load) {}
 
-    private record LivePrefetch(RegionDiskCache disk, List<PrefetchedRegion> regions) {}
-
     /** Returns true when the run should stop as cancelled/session-changed rather than completed. */
     private boolean importRegion(
         final XaeroRegionFile region,
@@ -301,7 +299,7 @@ public final class XaeroImportService {
         // tiles into per-cache-region buckets and then take the live or disk path.
         final RegionBuilder[] buckets = new RegionBuilder[4];
         final int[] importedByBucket = new int[4];
-        final LivePrefetch prefetch = liveDimension
+        final List<PrefetchedRegion> prefetched = liveDimension
             ? prefetchLiveRegions(plan, region, boundSession)
             : null;
         try (InputStream stream = region.open()) {
@@ -329,7 +327,7 @@ public final class XaeroImportService {
         if (cancelRequested || !isSessionCurrent(boundSession)) {
             return true;
         }
-        if (prefetch != null && !awaitLivePrefetch(prefetch, plan, boundSession)) {
+        if (prefetched != null && !awaitLivePrefetch(prefetched, plan, boundSession)) {
             return true;
         }
         final List<CompletableFuture<Void>> liveFlushes = new ArrayList<>();
@@ -346,10 +344,10 @@ public final class XaeroImportService {
             if (keptChunks < 0) {
                 return true;
             }
-            counters.kept += keptChunks;
             if (!awaitLiveFlushes(liveFlushes, plan, boundSession)) {
                 return true;
             }
+            counters.kept += keptChunks;
         }
         return false;
     }
@@ -368,7 +366,7 @@ public final class XaeroImportService {
     }
 
     /** Loads the disk copies of the cache regions this Xaero region feeds, before any import write. */
-    private LivePrefetch prefetchLiveRegions(
+    private List<PrefetchedRegion> prefetchLiveRegions(
         final DimensionPlan plan,
         final XaeroRegionFile region,
         final SessionGuard.Session boundSession
@@ -387,7 +385,7 @@ public final class XaeroImportService {
                 loads.add(new PrefetchedRegion(baseX + dx, baseZ + dz, load));
             }
         }
-        return new LivePrefetch(disk, loads);
+        return loads;
     }
 
     /**
@@ -399,11 +397,11 @@ public final class XaeroImportService {
      * error instead of merging on top of an unverified baseline.
      */
     private boolean awaitLivePrefetch(
-        final LivePrefetch prefetch,
+        final List<PrefetchedRegion> prefetched,
         final DimensionPlan plan,
         final SessionGuard.Session boundSession
     ) throws IOException {
-        for (final PrefetchedRegion region : prefetch.regions()) {
+        for (final PrefetchedRegion region : prefetched) {
             while (true) {
                 if (cancelRequested || !isSessionCurrent(boundSession)) {
                     return false;
@@ -527,9 +525,11 @@ public final class XaeroImportService {
                 RegionFileCodec.RegionData merged = null;
                 final byte[] existingSource = existing.chunkSourceOrdinal();
                 final byte[] incomingSource = imported.chunkSourceOrdinal();
+                final ChunkShell[] existingShells = existing.chunkShells();
                 for (int chunkIndex = 0; chunkIndex < existingSource.length; chunkIndex++) {
                     if (SampleSource.byOrdinal(existingSource[chunkIndex]).isExplored()
-                        || SampleSource.byOrdinal(incomingSource[chunkIndex]) != SampleSource.IMPORTED) {
+                        || SampleSource.byOrdinal(incomingSource[chunkIndex]) != SampleSource.IMPORTED
+                        || (existingShells != null && existingShells[chunkIndex] != null)) {
                         continue;
                     }
                     if (merged == null) {
@@ -575,7 +575,16 @@ public final class XaeroImportService {
         final Path file, final DimensionPlan plan, final RegionBuilder bucket
     ) throws IOException {
         try (InputStream in = new BufferedInputStream(Files.newInputStream(file))) {
-            return RegionFileCodec.decode(in, bucket.regionX(), bucket.regionZ(), plan.layer().type().ordinal());
+            final RegionFileCodec.IsolatedDecodeResult res = RegionFileCodec.decodeWithFrame2Isolation(
+                in, bucket.regionX(), bucket.regionZ(), plan.layer().type().ordinal()
+            );
+            if (res.frame2Corrupt()) {
+                logger.warn(
+                    "xaero-import: Frame 2 shell data in {} corrupt ({}), preserving Frame 1 columns only",
+                    file, res.frame2Error()
+                );
+            }
+            return res.data();
         } catch (final NoSuchFileException missing) {
             // Only a confirmed missing file may be created from scratch; all other IO or decode
             // failures must preserve the existing on-disk region and fail the import.
