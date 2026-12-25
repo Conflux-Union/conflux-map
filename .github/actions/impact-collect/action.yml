@@ -1,0 +1,32 @@
+name: Collect traced class loads
+description: >-
+  Filters the -Xlog:class+load logs that -PimpactTrace left behind down to the
+  classes a version was fingerprinted with, under <directory>/loads/<version>/,
+  ready for the Impact-Baseline job to fold into the next baseline. The
+  fingerprints come from the Decide affected scope action.
+inputs:
+  versions:
+    description: JSON array of the shard's Minecraft versions.
+    required: true
+  directory:
+    description: Directory that receives loads/<version>/<log name>.txt.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Collect the traced class loads
+      shell: bash
+      env:
+        VERSIONS: ${{ inputs.versions }}
+        TRACES: ${{ inputs.directory }}
+        PIECES: ${{ runner.temp }}/impact
+      run: |
+        for version in $(echo "$VERSIONS" | jq -r '.[]'); do
+          for log in "versions/$version/build/class-load-"*.log; do
+            [[ -f "$log" ]] || continue
+            kind="${log##*/class-load-}"
+            mkdir -p "$TRACES/loads/$version"
+            python3 tools/impact_fingerprint.py loads --fingerprint "$PIECES/fp-$version.json" \
+              < "$log" > "$TRACES/loads/$version/${kind%.log}.txt"
+          done
+        done

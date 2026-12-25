@@ -27,6 +27,9 @@ permissions:
   contents: read
 env:
   BUILD_VERSION: ${{ github.sha }}
+  # A default-branch run executes every lane and publishes the fingerprints and
+  # class-load traces that let pull requests skip lanes their changes cannot reach.
+  IMPACT_BASELINE: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 jobs:
   Get-Versions:
     runs-on: ubuntu-24.04
@@ -35,6 +38,7 @@ jobs:
       gradle-cache-key: ${{ steps.gradle-cache.outputs.cache-key }}
       warm-needed: ${{ steps.gradle-cache.outputs.warm-needed }}
       shards: ${{ steps.Get_Versions.outputs.shards }}
+      impact-baseline-key: ${{ steps.impact.outputs.baseline-key }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -50,6 +54,14 @@ jobs:
           # (8 shards + Get-Versions + Paper + Api per run).
           SHARDS=$(echo "$VERSIONS" | jq -R -s -c 'split("\n") | map(select(length > 0)) as $v | reduce range(0; ($v|length)) as $i ([[],[],[],[]]; .[$i % 4] += [$v[$i]])')
           echo "shards=$SHARDS" >> $GITHUB_OUTPUT
+      # On a pull request HEAD is the merge commit; its first parent is the commit
+      # the impact baseline is keyed by.
+      - name: Find the impact baseline of the base commit
+        id: impact
+        if: github.event_name == 'pull_request'
+        run: |
+          base=$(git cat-file commit HEAD | sed -n 's/^parent //p' | head -n 1)
+          echo "baseline-key=impact-baseline-v1-$base" >> "$GITHUB_OUTPUT"
   # The steps run only when the probe found no complete entry: one job downloads
   # each missing dependency once, instead of ten consumers racing for the same
   # files. Gated per step, not per job: a skipped job takes every later job of
@@ -135,16 +147,31 @@ jobs:
           # Gametest servers all bind the default port, so they cannot run as parallel
           # tasks inside one invocation; the GameTest-Matrix job runs them instead.
           ./gradlew -Pversion="$BUILD_VERSION" $tasks -x runGametest
+      # The fingerprints need the check's compiled classes; the smoke is the first
+      # lane they can skip.
+      - name: Decide which versions need the connection smoke
+        id: smoke-scope
+        uses: ./.github/actions/impact-decide
+        with:
+          lane: smoke
+          versions: ${{ env.SHARD_VERSIONS }}
+          baseline-key: ${{ needs.Get-Versions.outputs.impact-baseline-key }}
       - name: Connect client to server for shard
         timeout-minutes: 45
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
+          SKIP_VERSIONS: ${{ steps.smoke-scope.outputs.skipped }}
+          IMPACT_TRACE: ${{ env.IMPACT_BASELINE == 'true' && '-PimpactTrace' || '' }}
         run: |
           set -Eeuo pipefail
 
           for v in $(echo "$SHARD_VERSIONS" | jq -r '.[]'); do
             export MINECRAFT_VERSION="$v"
             echo "=== Connection check for $v ==="
+            if [[ "$SKIP_VERSIONS" == *"\"$v\""* ]]; then
+              echo "Skipping Minecraft $v: nothing the connection smoke runs has changed since the baseline"
+              continue
+            fi
             (
           set -Eeuo pipefail
 
@@ -158,18 +185,25 @@ jobs:
           minecraft_version_number=$((10#$major * 10000 + 10#$minor * 100 + 10#${patch:-0}))
 
           if (( minecraft_version_number >= 12104 )); then
+            # runClientGameTest reuses the daemon the check step left running. The
+            # client is a child of that daemon, outside this process group, so one
+            # that outlives the timeout has to be reaped by name.
+            client_gametest() {
+              local status=0
+              timeout --signal=TERM --kill-after=15s 360s \
+                xvfb-run -a -s '-screen 0 1280x720x24' \
+                ./gradlew ":$minecraft_version:runClientGameTest" "$@" \
+                --no-parallel --console=plain || status=$?
+              pkill -f -- '-Dfabric\.client\.gametest( |$)' || true
+              return "$status"
+            }
+
             echo "Running controlled client connection GameTest for Minecraft $minecraft_version"
-            timeout --signal=TERM --kill-after=15s 360s \
-              xvfb-run -a -s '-screen 0 1280x720x24' \
-              ./gradlew ":$minecraft_version:runClientGameTest" \
-              --no-daemon --no-parallel --console=plain
+            client_gametest $IMPACT_TRACE
             echo "Client-server connection GameTest passed for Minecraft $minecraft_version"
             if [[ "$minecraft_version" == "26.4.1" || "$minecraft_version" == "1.21.4" ]]; then
               echo "Running waypoint and map UI regression GameTest for Minecraft $minecraft_version"
-              timeout --signal=TERM --kill-after=15s 360s \
-                xvfb-run -a -s '-screen 0 1280x720x24' \
-                ./gradlew ":$minecraft_version:runClientGameTest" -PwaypointSmoke \
-                --no-daemon --no-parallel --console=plain
+              client_gametest -PwaypointSmoke $IMPACT_TRACE
             fi
             exit 0
           fi
@@ -267,11 +301,12 @@ jobs:
             'sync-chunk-writes=true' \
             'view-distance=2' > "$server_dir/server.properties"
 
-          ./gradlew ":$minecraft_version:configureClientLaunch" ":$minecraft_version:downloadAssets" \
-            --no-daemon --console=plain
+          # The server and client of this smoke keep single-use daemons: they are
+          # stopped by process group below, which would miss a child of the shared daemon.
+          ./gradlew ":$minecraft_version:configureClientLaunch" ":$minecraft_version:downloadAssets" --console=plain
 
           echo "Starting Minecraft $minecraft_version server"
-          setsid ./gradlew ":$minecraft_version:runServer" -PconnectionSmoke \
+          setsid ./gradlew ":$minecraft_version:runServer" -PconnectionSmoke $IMPACT_TRACE \
             --no-daemon --console=plain > "$server_output" 2>&1 &
           server_pid=$!
           wait_for_server
@@ -282,7 +317,7 @@ jobs:
             client_checks+=(-PlegacyWaypointSmoke)
           fi
           setsid xvfb-run -a -s '-screen 0 1280x720x24' \
-            ./gradlew ":$minecraft_version:runClient" -PconnectionSmoke -PautoServer \
+            ./gradlew ":$minecraft_version:runClient" -PconnectionSmoke -PautoServer $IMPACT_TRACE \
             "${client_checks[@]}" --no-daemon --console=plain > "$client_output" 2>&1 &
           client_pid=$!
           wait_for_client_login
@@ -303,6 +338,21 @@ jobs:
           fi
             )
           done
+      # Only the default branch traces its game processes (IMPACT_TRACE above).
+      - name: Collect the traced class loads
+        if: env.IMPACT_BASELINE == 'true'
+        uses: ./.github/actions/impact-collect
+        with:
+          versions: ${{ env.SHARD_VERSIONS }}
+          directory: ${{ runner.temp }}/impact
+      - name: Upload impact pieces for shard
+        if: env.IMPACT_BASELINE == 'true'
+        uses: actions/upload-artifact@v5
+        with:
+          name: impact-smoke-shard-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/impact/
+          if-no-files-found: error
+          retention-days: 1
       - name: Upload build for shard
         uses: actions/upload-artifact@v5
         with:
@@ -372,31 +422,75 @@ jobs:
             sleep 10
           done
           exit 1
+      # Compile first so the impact decision can read the shard's classes; the
+      # servers still run one at a time below.
+      - name: Compile gametest classes for shard
+        run: |
+          tasks=""
+          for v in $(echo "$SHARD_VERSIONS" | jq -r '.[]'); do
+            tasks="$tasks :$v:gametestClasses"
+          done
+          ./gradlew $tasks --console=plain
+      - name: Decide which versions need their gametests
+        id: gametest-scope
+        uses: ./.github/actions/impact-decide
+        with:
+          lane: gametest
+          versions: ${{ env.SHARD_VERSIONS }}
+          baseline-key: ${{ needs.Get-Versions.outputs.impact-baseline-key }}
       - name: Run gametests for shard
         id: gametest
+        env:
+          SKIP_VERSIONS: ${{ steps.gametest-scope.outputs.skipped }}
+          IMPACT_TRACE: ${{ env.IMPACT_BASELINE == 'true' && '-PimpactTrace' || '' }}
         run: |
           # Gametest servers all bind the default port, so the shard's versions must run
           # one at a time; separate shards still parallelize across jobs.
           for v in $(echo "$SHARD_VERSIONS" | jq -r '.[]'); do
+            if [[ "$SKIP_VERSIONS" == *"\"$v\""* ]]; then
+              echo "Skipping the gametest server for $v: nothing it loads has changed since the baseline"
+              continue
+            fi
             echo "::group::Gametest $v"
-            ./gradlew ":$v:runGametest" --console=plain
+            ./gradlew ":$v:runGametest" $IMPACT_TRACE --console=plain
             echo "::endgroup::"
           done
+      # Only the default branch traces its game processes (IMPACT_TRACE above).
+      - name: Collect the traced class loads
+        if: env.IMPACT_BASELINE == 'true'
+        uses: ./.github/actions/impact-collect
+        with:
+          versions: ${{ env.SHARD_VERSIONS }}
+          directory: ${{ runner.temp }}/impact-traces
+      - name: Upload traced class loads for shard
+        if: env.IMPACT_BASELINE == 'true'
+        uses: actions/upload-artifact@v5
+        with:
+          name: impact-gametest-shard-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/impact-traces/
+          if-no-files-found: error
+          retention-days: 1
       - name: Publish prediction quality summary
         if: always()
         env:
           ARTIFACT_NAME: prediction-quality-shard-${{ strategy.job-index }}
           CHECK_OUTCOME: ${{ steps.gametest.outcome }}
+          SKIP_VERSIONS: ${{ steps.gametest-scope.outputs.skipped }}
         run: |
           for v in $(echo "$SHARD_VERSIONS" | jq -r '.[]'); do
             export MINECRAFT_VERSION="$v"
             export REPORT_PATH="versions/$v/build/reports/prediction-quality/report.json"
 
-            if [[ ! -f "$REPORT_PATH" ]]; then
+            if [[ "$SKIP_VERSIONS" == *"\"$v\""* || ! -f "$REPORT_PATH" ]]; then
+              if [[ "$SKIP_VERSIONS" == *"\"$v\""* ]]; then
+                note="> Skipped by the affected-scope analysis: nothing this gametest server loads has changed since the baseline."
+              else
+                note="> The gametest finished with \`$CHECK_OUTCOME\`, but no prediction quality report was generated."
+              fi
               {
                 echo "## Prediction quality - Minecraft $v"
                 echo
-                echo "> The gametest finished with \`$CHECK_OUTCOME\`, but no prediction quality report was generated."
+                echo "$note"
               } >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
@@ -569,3 +663,40 @@ jobs:
       - name: Stop Gradle daemon
         if: always()
         run: ./gradlew --stop
+  # Folds what a green default-branch run compiled and traced into the baseline
+  # pull requests compare against. The only writer of that entry; runs no Gradle.
+  Impact-Baseline:
+    runs-on: ubuntu-24.04
+    needs: [Build-Matrix, GameTest-Matrix, Build-Paper, Check-Api]
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.Build-Matrix.result == 'success' && needs.GameTest-Matrix.result == 'success' &&
+      needs.Build-Paper.result == 'success' && needs.Check-Api.result == 'success'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+      - name: Download impact pieces
+        uses: actions/download-artifact@v5
+        with:
+          pattern: impact-*-shard-*
+          path: ${{ runner.temp }}/impact
+          merge-multiple: true
+      - name: Check for a baseline of this commit
+        id: published
+        uses: actions/cache/restore@v5
+        with:
+          key: impact-baseline-v1-${{ github.sha }}
+          path: ${{ runner.temp }}/impact-baseline
+          lookup-only: true
+      - name: Fold the pieces into a baseline
+        if: steps.published.outputs.cache-matched-key == ''
+        run: |
+          mkdir -p "$RUNNER_TEMP/impact-baseline"
+          python3 tools/impact_fingerprint.py baseline --pieces "$RUNNER_TEMP/impact" --versions-dir versions --sha "$GITHUB_SHA" > "$RUNNER_TEMP/impact-baseline/baseline.json"
+      - name: Publish the impact baseline
+        if: steps.published.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v5
+        with:
+          key: impact-baseline-v1-${{ github.sha }}
+          path: ${{ runner.temp }}/impact-baseline

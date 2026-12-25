@@ -83,7 +83,7 @@ Native integration tests skip themselves when the platform library can't initial
 
 - Reference the issue in the PR description (for example `Fixes #123`).
 - PR titles follow [Conventional Commits](https://www.conventionalcommits.org/) style, like the existing history, e.g. `fix(core): …`.
-- CI builds and tests the whole version matrix on every PR and must pass.
+- CI builds and unit-tests the whole version matrix on every PR and must pass. It also boots each version's game for the gametest and connection-smoke lanes, and skips a version's lane only when the PR cannot change what it runs; the job summary lists every skip and its reason.
 - PRs are squash-merged, so the commit history inside a PR branch doesn't need to be polished.
 
 ## Getting help

@@ -1,0 +1,73 @@
+name: Decide affected scope
+description: >-
+  Fingerprints the shard's versions and compares each with the impact baseline
+  that the default branch published after a full run. A version whose lane
+  cannot behave differently from that run is listed as skipped; anything
+  unknown runs. Never saves a cache.
+inputs:
+  lane:
+    description: Lane to judge, `smoke` or `gametest`.
+    required: true
+  versions:
+    description: JSON array of the shard's Minecraft versions.
+    required: true
+  baseline-key:
+    description: Cache key of the baseline for the pull request's base commit. Empty when there is none to restore.
+    required: true
+outputs:
+  skipped:
+    description: JSON array of the versions whose lane may be skipped.
+    value: ${{ steps.decide.outputs.skipped }}
+  ran:
+    description: JSON array of the versions whose lane has to run.
+    value: ${{ steps.decide.outputs.ran }}
+runs:
+  using: composite
+  steps:
+    # Computed even with no baseline to compare against: the default branch
+    # publishes them.
+    - name: Fingerprint the shard's versions
+      shell: bash
+      env:
+        VERSIONS: ${{ inputs.versions }}
+        PIECES: ${{ runner.temp }}/impact
+      run: |
+        mkdir -p "$PIECES"
+        for version in $(echo "$VERSIONS" | jq -r '.[]'); do
+          python3 tools/impact_fingerprint.py fingerprint "$version" > "$PIECES/fp-$version.json"
+        done
+    - name: Restore the impact baseline
+      if: inputs.baseline-key != ''
+      # Without a baseline every version runs, so a cache outage must not fail the job.
+      continue-on-error: true
+      uses: actions/cache/restore@v5
+      with:
+        key: ${{ inputs.baseline-key }}
+        # An older baseline is as good a reference point as the newest one: a
+        # run whose loaded classes all match it cannot behave differently either.
+        restore-keys: impact-baseline-v1-
+        path: ${{ runner.temp }}/impact-baseline
+    - name: Decide which versions run the lane
+      if: inputs.baseline-key != ''
+      id: decide
+      shell: bash
+      env:
+        LANE: ${{ inputs.lane }}
+        VERSIONS: ${{ inputs.versions }}
+        PIECES: ${{ runner.temp }}/impact
+        BASELINE: ${{ runner.temp }}/impact-baseline/baseline.json
+      run: |
+        args=()
+        if [[ -f "$BASELINE" ]]; then
+          args=(--baseline "$BASELINE")
+        else
+          echo "::notice::No impact baseline is published yet, so every version runs the $LANE lane"
+        fi
+        python3 tools/impact_fingerprint.py decide --lane "$LANE" \
+          --versions $(echo "$VERSIONS" | jq -r '.[]') --pieces "$PIECES" "${args[@]}" >> "$GITHUB_OUTPUT"
+    - name: Publish the decision summary
+      if: inputs.baseline-key != ''
+      env:
+        SUMMARY: ${{ steps.decide.outputs.summary }}
+      shell: bash
+      run: printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
