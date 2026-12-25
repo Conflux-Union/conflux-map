@@ -208,6 +208,23 @@ loom {
         }
     }
 }
+// -PimpactTrace makes every game process log the classes it loads, for CI's affected-scope
+// analysis (tools/impact_fingerprint.py). The log sits in the build directory, outside the run
+// directory that the next invocation's doFirst deletes, and a configuration with two modes gets
+// one log per mode so they cannot overwrite each other.
+if (project.hasProperty('impactTrace')) {
+    final Map<String, String> traces = [
+        server  : 'server',
+        gametest: 'gametest',
+        client  : project.hasProperty('legacyWaypointSmoke') ? 'client-legacy' : 'client-smoke',
+    ]
+    if (mcVersion >= 12104) {
+        traces.clientGameTest = project.hasProperty('waypointSmoke') ? 'client-waypoint' : 'client-gametest'
+    }
+    traces.each { run, log ->
+        loom.runs.getByName(run).vmArg "-Xlog:class+load=info:file=${project.buildDir}/class-load-${log}.log".replace('\\', '/')
+    }
+}
 JavaVersion javaCompatibility
 if (mcVersion < 11700) javaCompatibility = JavaVersion.VERSION_1_8 else if (mcVersion < 11800) javaCompatibility = JavaVersion.VERSION_16 else if (mcVersion < 12005) javaCompatibility = JavaVersion.VERSION_17 else if (mcVersion < 260100) javaCompatibility = JavaVersion.VERSION_21 else javaCompatibility = JavaVersion.VERSION_25
 final int javaToolchainVersion = Math.max(17, Integer.parseInt(javaCompatibility.getMajorVersion()))
