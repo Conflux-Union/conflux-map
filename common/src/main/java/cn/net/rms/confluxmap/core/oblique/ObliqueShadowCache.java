@@ -334,6 +334,46 @@ public final class ObliqueShadowCache {
         final float aoStrength = preset.aoStrength();
         final ChunkProbeCache aoProbe = view != null ? new ChunkProbeCache(view) : null;
 
+        // Time-of-day sky reflection sheen & sunlit ripple crest parameters for water surfaces
+        final int waterSheenR;
+        final int waterSheenG;
+        final int waterSheenB;
+        final float waterBaseSheen;
+        final float waterCrestSheen;
+        final int hour24 = preset.hour24();
+        if (preset.night()) {
+            waterSheenR = 168;
+            waterSheenG = 200;
+            waterSheenB = 242;
+            waterBaseSheen = 0.008f;
+            waterCrestSheen = 0.100f;
+        } else if (hour24 == 18) {
+            waterSheenR = 255;
+            waterSheenG = 208;
+            waterSheenB = 138;
+            waterBaseSheen = 0.022f;
+            waterCrestSheen = 0.260f;
+        } else if (hour24 == 6) {
+            waterSheenR = 255;
+            waterSheenG = 218;
+            waterSheenB = 168;
+            waterBaseSheen = 0.020f;
+            waterCrestSheen = 0.220f;
+        } else if (hour24 == 8 || hour24 == 16) {
+            waterSheenR = 252;
+            waterSheenG = 245;
+            waterSheenB = 224;
+            waterBaseSheen = 0.015f;
+            waterCrestSheen = 0.180f;
+        } else {
+            waterSheenR = 225;
+            waterSheenG = 246;
+            waterSheenB = 255;
+            waterBaseSheen = 0.012f;
+            waterCrestSheen = 0.160f;
+        }
+        boolean hasBrightOverlay = preset.nightGlowStrength() > 0.01f;
+
         for (int sy = 0; sy < SHADOW_SIZE; sy++) {
             final int ay = sy + 1; // interior [1..128] inside 130x130
             final int row = sy * SHADOW_SIZE;
@@ -359,24 +399,26 @@ public final class ObliqueShadowCache {
                     pcfShadow = acc * (1.0f / 8.0f);
                 }
 
-                // 2. ChunkShell local AO + blockLight deduction
+                // 2. ChunkShell local AO + blockLight deduction (softened contact AO on water edges)
                 float ao = 0.0f;
                 int bl = 0;
+                boolean isWater = false;
                 if (hits != null && (hits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID) != 0) {
                     bl = hits.blockLight[idx] & 0xF;
-                    final boolean isWater = (hits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER) != 0;
-                    if (!isWater && aoProbe != null) {
+                    isWater = (hits.surfaceFlags[idx] & ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER) != 0;
+                    if (aoProbe != null) {
                         final int bwx = (int) Math.floor(hits.hitWorldX(idx));
                         final int bwy = (int) Math.floor(hits.hitWy[idx] - 0.05f);
                         final int bwz = (int) Math.floor(hits.hitWorldZ(idx));
-                        ao = aoProbe.computeShellAo(bwx, bwy, bwz);
+                        final float rawAo = aoProbe.computeShellAo(bwx, bwy, bwz);
+                        ao = isWater ? rawAo * 0.55f : rawAo;
                     }
                 }
 
                 // Smoothly deduct shadow under artificial blockLight (0..15)
                 final float lightNorm = bl / 15.0f;
                 final float lightDeduct = 1.0f - 0.88f * lightNorm;
-                final float effShadowA = Math.min(0.65f,
+                final float effShadowA = Math.min(0.72f,
                     (pcfShadow * maxShadowA + ao * aoStrength) * lightDeduct);
 
                 final float glow = glowField != null ? glowField[idx] : 0.0f;
@@ -395,6 +437,31 @@ public final class ObliqueShadowCache {
                         final int b = clamp255(Math.round(WARM_GLOW_B * gw + sB * sw));
                         rgba[idx] = Argb.pack(clamp255(Math.round(totalA * 255.0f)), r, g, b);
                     }
+                } else if (isWater) {
+                    // Sunlit water sky sheen + world-locked ripple glint, attenuated by shadow & contact AO
+                    final float sunlit = Math.max(0.0f, 1.0f - pcfShadow * 1.25f)
+                        * (1.0f - Math.min(1.0f, ao * 1.5f));
+                    final float sheenA = sunlit > 0.01f
+                        ? (waterBaseSheen + waterCrestSheen * waterRippleFactor(hits.hitWorldX(idx), hits.hitWorldZ(idx))) * sunlit
+                        : 0.0f;
+                    if (sheenA > 0.004f) {
+                        hasBrightOverlay = true;
+                        if (effShadowA <= 0.004f) {
+                            rgba[idx] = Argb.pack(clamp255(Math.round(sheenA * 255.0f)), waterSheenR, waterSheenG, waterSheenB);
+                        } else {
+                            final float totalA = Math.max(sheenA, effShadowA);
+                            final float ww = sheenA / (sheenA + effShadowA + 1e-4f);
+                            final float sw = 1.0f - ww;
+                            final int r = clamp255(Math.round(waterSheenR * ww + sR * sw));
+                            final int g = clamp255(Math.round(waterSheenG * ww + sG * sw));
+                            final int b = clamp255(Math.round(waterSheenB * ww + sB * sw));
+                            rgba[idx] = Argb.pack(clamp255(Math.round(totalA * 255.0f)), r, g, b);
+                        }
+                    } else if (effShadowA > 0.004f) {
+                        rgba[idx] = Argb.pack(clamp255(Math.round(effShadowA * 255.0f)), sR, sG, sB);
+                    } else {
+                        rgba[idx] = (sR << 16) | (sG << 8) | sB;
+                    }
                 } else if (effShadowA > 0.004f) {
                     rgba[idx] = Argb.pack(clamp255(Math.round(effShadowA * 255.0f)), sR, sG, sB);
                 } else {
@@ -405,11 +472,23 @@ public final class ObliqueShadowCache {
         }
 
         // 5. Bleed-free transparent-edge RGB dilation (Section 5.2):
-        // Prevents hardware LINEAR sampling from interpolating (0,0,0,0) into warm glow halos.
-        if (preset.nightGlowStrength() > 0.01f) {
+        // Prevents hardware LINEAR sampling from interpolating dark shadowRgb into warm glow or water sheen.
+        if (hasBrightOverlay) {
             dilateTransparentRgb(rgba);
         }
         return rgba;
+    }
+
+    private static float waterRippleFactor(final double wx, final double wz) {
+        // Low-frequency organic phase warp breaks up regular grid/dot repetition
+        final double warp = Math.sin(wx * 0.045 + wz * 0.031) * 1.6
+            + Math.sin(wx * -0.029 + wz * 0.053 + 2.1) * 1.2;
+        // Elongated wave bands (~22-block crest spacing) with gentle cross-swell
+        final double w1 = Math.sin(wz * 0.28 + wx * 0.06 + warp);
+        final double w2 = Math.sin(wz * 0.19 - wx * 0.09 + warp * 0.65 + 1.7);
+        final double patch = 0.65 + 0.35 * Math.sin(wx * 0.038 - wz * 0.024 + 0.9);
+        final float crest = (float) Math.max(0.0, (w1 * 0.62 + w2 * 0.38) * 0.5 + 0.5);
+        return (float) (crest * crest * crest * patch);
     }
 
     private static float computeShellAo(

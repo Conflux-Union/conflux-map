@@ -39,7 +39,7 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | 2.5D Daylight Hour | `confluxmap.config.map.25d_daylight_hour` | Time of day the 2.5D map keeps while 2.5D Daylight Follows World is off. |
 | Unexplored 2.5D Terrain | `confluxmap.config.map.25d_prediction` | — |
 | 2.5D Terrain Detail | `confluxmap.config.map.25d_quality` | Surface layers kept per chunk for the 2.5D view. Deeper tiers keep more stacked surfaces such as cave floors and the ground under trees, and read further below the surface. Changing the tier re-reads the loaded chunks. |
-| 2.5D Shadows | `confluxmap.config.map.25d_shadows` | Soft shadows, ambient occlusion and warm night glow on the 2.5D map. |
+| 2.5D Shadows | `confluxmap.config.map.25d_shadows` | Soft shadows, ambient occlusion, warm night glow and light glinting off water on the 2.5D map. |
 | Show Nether Ceiling Bedrock Thickness | `confluxmap.config.map.bedrock_thickness_shading` | — |
 | Map Color Style | `confluxmap.config.map.color_style` | — |
 | Cycle Dimension Key | `confluxmap.config.map.dimension_key` | Click, then press a key to cycle dimensions while the world map is open. Press Esc to unbind. |

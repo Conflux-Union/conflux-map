@@ -35,6 +35,7 @@ public final class ObliqueTileRasterizer {
     private static final float TOP_SHADE = 1.00f;
     private static final float FRONT_SHADE_TOP = 0.78f;
     private static final float FRONT_SHADE_BOT = 0.70f;
+    private static final float COARSE_FRONT_SHADE_BOT = 0.66f;
     private static final float QUAD_SHADE = 0.93f;
     private static final int VOID_BG_ARGB = 0xFF141822;
 
@@ -121,6 +122,16 @@ public final class ObliqueTileRasterizer {
 
         final int[] glassColor = new int[BASE_PIXELS];
         final float[] glassDepth = new float[BASE_PIXELS];
+
+        final boolean[] coarsePainted = new boolean[BASE_SIZE];
+        int[] coarsePrevTopY = new int[512];
+
+        int[] ensureCoarsePrevTopY(final int rows) {
+            if (coarsePrevTopY.length < rows) {
+                coarsePrevTopY = new int[rows];
+            }
+            return coarsePrevTopY;
+        }
 
         void reset() {
             Arrays.fill(opaqueColor, Argb.TRANSPARENT);
@@ -872,6 +883,10 @@ public final class ObliqueTileRasterizer {
      * sweep using K=1 columns with slope relief and global tint. Never triggers Frame 2 lazy loading,
      * never allocates shadow buffers, never skips rows when {@code vScale < 1}, never leaks cliff
      * void gaps, and stays rotation-invariant across all 4 cardinal yaws with zero cross-tile seams.
+     *
+     * <p>A K=1 column only knows its top surface, so it is drawn solid down to the foreground
+     * horizon: without thickness data a deck over water and a sheer island are the same column.
+     * Only a resident chunk shell gives a floating structure its true thickness here.
      */
     private static BaseTileResult rasterizeCoarseK1Tile(
         final ObliqueTileKey key,
@@ -924,26 +939,45 @@ public final class ObliqueTileRasterizer {
             final double anchorRz = Math.floor(originV * invVScaleD);
             hits.configureAnchor(yaw.viewToWorldX(originU, anchorRz), yaw.viewToWorldZ(originU, anchorRz));
         }
+
+        final boolean uIsX = yaw == CardinalYaw.NORTH || yaw == CardinalYaw.SOUTH;
+        final boolean rzNegated = yaw == CardinalYaw.SOUTH || yaw == CardinalYaw.WEST;
+        final int rowCount = (rzEnd - rzStart) / step + 1;
+        final int[] prevColTopY = scratch.ensureCoarsePrevTopY(rowCount);
+        final boolean[] colPainted = scratch.coarsePainted;
+
+        // Seed left-neighbor heights from px = -1 (the right edge of the tile to the left) so
+        // 2D directional hillshade stays seamless across tile boundaries.
+        final double uSeed = originU - 0.5 * upp;
+        final int seedFixedCoord = fixedCoordForU(yaw, uSeed);
+        for (int rowIdx = 0, rzi = rzEnd; rzi >= rzStart; rzi -= step, rowIdx++) {
+            final double rzCenter = rzi + step * 0.5;
+            final int varyingCoord = (int) Math.floor(rzNegated ? -rzCenter : rzCenter);
+            final int wx = uIsX ? seedFixedCoord : varyingCoord;
+            final int wz = uIsX ? varyingCoord : seedFixedCoord;
+            final CompositeColumnView.K1Column seedCol = view.sampleK1(wx, wz);
+            prevColTopY[rowIdx] = (seedCol.valid() && !seedCol.voidColumn())
+                ? seedCol.surfaceY() : Integer.MIN_VALUE;
+        }
+
         for (int px = 0; px < BASE_SIZE; px++) {
             if (cancelled.getAsBoolean()) {
                 return null;
             }
             final double uCenter = originU + (px + 0.5) * upp;
-            final int fixedCoord = switch (yaw) {
-                case NORTH -> (int) Math.floor(uCenter);
-                case SOUTH -> (int) Math.floor(-uCenter);
-                case EAST -> (int) Math.floor(-uCenter);
-                case WEST -> (int) Math.floor(uCenter);
-            };
-            final boolean uIsX = yaw == CardinalYaw.NORTH || yaw == CardinalYaw.SOUTH;
-            final boolean rzNegated = yaw == CardinalYaw.SOUTH || yaw == CardinalYaw.WEST;
+            final int fixedCoord = fixedCoordForU(yaw, uCenter);
+            Arrays.fill(colPainted, false);
             int horizonPy = BASE_SIZE;
             boolean prevValid = false;
             int prevTopY = Integer.MIN_VALUE;
+            int cachedCx = Integer.MIN_VALUE;
+            int cachedCz = Integer.MIN_VALUE;
+            ChunkShell cachedShell = null;
 
-            // Front-to-back sweep: closest columns (largest rz) paint first and raise horizonPy
-            for (int rzi = rzEnd; rzi >= rzStart; rzi -= step) {
+            // Front-to-back sweep: closest columns (largest rz) paint first and advance horizonPy
+            for (int rowIdx = 0, rzi = rzEnd; rzi >= rzStart; rzi -= step, rowIdx++) {
                 if (horizonPy <= 0) {
+                    Arrays.fill(prevColTopY, rowIdx, rowCount, Integer.MIN_VALUE);
                     break;
                 }
                 final double rzCenter = rzi + step * 0.5;
@@ -952,12 +986,104 @@ public final class ObliqueTileRasterizer {
                 final int wz = uIsX ? varyingCoord : fixedCoord;
                 final CompositeColumnView.K1Column col = view.sampleK1(wx, wz);
                 if (!col.valid() || col.voidColumn()) {
+                    prevColTopY[rowIdx] = Integer.MIN_VALUE;
                     prevValid = false;
                     prevTopY = Integer.MIN_VALUE;
                     continue;
                 }
 
+                final int leftTopY = prevColTopY[rowIdx];
+
+                // Zero-IO resident ChunkShell check: never triggers Frame 2 lazy loading, but when
+                // a multi-layer or floating shell is already in memory, use its exact vertical
+                // bounds so elevated platforms/bridges never extrude into solid pillars down to ground.
+                final int cx = wx >> 4;
+                final int cz = wz >> 4;
+                if (cx != cachedCx || cz != cachedCz) {
+                    cachedCx = cx;
+                    cachedCz = cz;
+                    cachedShell = view.getShell(cx, cz);
+                }
+                if (cachedShell != null && !cachedShell.isEmpty()) {
+                    final int colIdx = ((wz & 15) << 4) | (wx & 15);
+                    final int start = cachedShell.columnStart(colIdx);
+                    final int end = cachedShell.columnEnd(colIdx);
+                    if (start < end) {
+                        final int topNodeTop = cachedShell.nodeYTop(start);
+                        final int topNodeBot = cachedShell.nodeYBottom(start);
+                        final boolean multiOrFloating = (end - start > 1)
+                            || (prevValid && topNodeBot > prevTopY + 1 && topNodeTop - prevTopY > 2);
+                        if (multiOrFloating) {
+                            final int groundIdx = end - 1;
+                            final int chunkWater = cachedShell.chunkWaterArgb();
+                            for (int i = start; i < end; i++) {
+                                final int nTop = cachedShell.nodeYTop(i);
+                                final int nBot = cachedShell.nodeYBottom(i);
+                                final byte flags = cachedShell.nodeFlags(i);
+                                final boolean isFluid = (flags & ChunkShell.FLAG_FLUID) != 0;
+                                final double layerTopY = isFluid ? (nTop + 14.0 / 16.0) : (nTop + 1.0);
+                                final double vTop0 = (rzi - layerTopY) * vScaleD;
+                                final double vTop1 = (rzi + step - layerTopY) * vScaleD;
+                                final double vBot1 = (rzi + step - nBot) * vScaleD;
+                                final int pyTop = (int) Math.floor((vTop0 - originV) * invUpp);
+                                final int pyFrontStart = (int) Math.floor((vTop1 - originV) * invUpp);
+                                final int pyBot = (int) Math.floor((vBot1 - originV) * invUpp);
+                                if (pyTop >= horizonPy) {
+                                    continue;
+                                }
+                                final int drawStart = Math.max(0, pyTop);
+                                final int drawEnd;
+                                if (i == groundIdx && prevValid && nBot <= prevTopY + 1) {
+                                    drawEnd = horizonPy;
+                                } else {
+                                    drawEnd = Math.min(horizonPy, Math.max(drawStart + 1, pyBot));
+                                }
+                                if (drawStart >= drawEnd) {
+                                    continue;
+                                }
+                                int topColor;
+                                int sideColor;
+                                if (isFluid) {
+                                    final int wArgb = chunkWater != 0 ? chunkWater : cachedShell.nodeTopArgb(i);
+                                    final int floorArgb = (i + 1 < end)
+                                        ? cachedShell.nodeTopArgb(i + 1) : col.floorArgb();
+                                    final int depth = (i + 1 < end)
+                                        ? Math.max(1, Math.min(32, nTop - cachedShell.nodeYTop(i + 1)))
+                                        : Math.max(1, Math.min(32, col.fluidDepth()));
+                                    topColor = shadeWaterOverFloor(floorArgb, wArgb, depth);
+                                    sideColor = Argb.scale(topColor, 0.84f);
+                                } else {
+                                    // Hillshade follows the column's top surface at the height K=1
+                                    // would report for it, so resident shells shade like K=1 columns.
+                                    final float slopeMul = (i == start)
+                                        ? coarseSlopeMultiplier(nTop, prevTopY, leftTopY, step, prevValid)
+                                        : 1.0f;
+                                    topColor = Argb.scale(cachedShell.nodeTopArgb(i), slopeMul);
+                                    sideColor = cachedShell.nodeSideArgb(i);
+                                }
+                                final int topEnd = Math.max(drawStart, Math.min(drawEnd, pyFrontStart));
+                                final int effTopEnd = (topEnd == drawStart && (!prevValid || nTop <= prevTopY))
+                                    ? Math.min(drawEnd, drawStart + 1)
+                                    : topEnd;
+                                paintCoarseSpan(
+                                    out, colPainted, hits, px, drawStart, effTopEnd, drawEnd,
+                                    topColor, sideColor, isFluid, cachedShell.nodeBlockLight(i),
+                                    layerTopY, rzi + step, originV, upp, invVScaleD, uCenter, yaw
+                                );
+                            }
+                            while (horizonPy > 0 && colPainted[horizonPy - 1]) {
+                                horizonPy--;
+                            }
+                            prevColTopY[rowIdx] = topNodeTop;
+                            prevTopY = topNodeTop;
+                            prevValid = true;
+                            continue;
+                        }
+                    }
+                }
+
                 final int topY = col.surfaceY();
+                prevColTopY[rowIdx] = topY;
                 final double vTop0 = (rzi - (topY + 1.0)) * vScaleD;
                 final double vTop1 = (rzi + step - (topY + 1.0)) * vScaleD;
                 final int pyTop = (int) Math.floor((vTop0 - originV) * invUpp);
@@ -990,18 +1116,8 @@ public final class ObliqueTileRasterizer {
                         topColor = shadeWaterOverFloor(col.floorArgb(), topColor, depth);
                         sideColor = Argb.scale(topColor, 0.84f);
                     } else {
-                        // Gentle slope relief shading for crisp distant readability (zero striping)
-                        float slopeMul = 1.0f;
-                        if (prevValid && prevTopY != Integer.MIN_VALUE) {
-                            final int dy = topY - prevTopY;
-                            if (dy > 0) {
-                                slopeMul = Math.min(1.08f, 1.0f + dy * 0.015f);
-                            } else if (dy < 0) {
-                                slopeMul = Math.max(0.88f, 1.0f + dy * 0.02f);
-                            }
-                        }
+                        final float slopeMul = coarseSlopeMultiplier(topY, prevTopY, leftTopY, step, prevValid);
                         topColor = Argb.scale(topColor, slopeMul);
-                        sideColor = Argb.scale(sideColor, FRONT_SHADE_TOP);
                     }
 
                     final int topEnd = Math.max(drawStart, Math.min(drawEnd, pyFrontStart));
@@ -1011,46 +1127,129 @@ public final class ObliqueTileRasterizer {
                         ? Math.min(drawEnd, drawStart + 1)
                         : topEnd;
 
-                    final int topOpaque = topColor | 0xFF000000;
-                    final int sideOpaque = sideColor | 0xFF000000;
-                    for (int py = drawStart; py < effTopEnd; py++) {
-                        out[py * BASE_SIZE + px] = topOpaque;
-                    }
-                    for (int py = effTopEnd; py < drawEnd; py++) {
-                        out[py * BASE_SIZE + px] = sideOpaque;
-                    }
-                    if (hits != null && (px & 1) == 0) {
-                        final int sx = px >>> 1;
-                        final byte baseFlags = (byte) (SurfaceHitBuffer.HIT_VALID
-                            | (col.water() ? SurfaceHitBuffer.HIT_WATER : 0));
-                        final byte bl = (byte) (col.blockLight() & 0xF);
-                        final double topHitY = col.water() ? (topY + 14.0 / 16.0) : (topY + 1.0);
-                        final double frontFaceRz = rzi + step;
-                        final int firstEvenPy = (drawStart & 1) == 0 ? drawStart : drawStart + 1;
-                        for (int py = firstEvenPy; py < drawEnd; py += 2) {
-                            final int sIdx = (py >>> 1) * SHADOW_SIZE + sx;
-                            final double vCenter = originV + (py + 0.5) * upp;
-                            final double hitY = py < effTopEnd
-                                ? topHitY
-                                : Math.min(topHitY, frontFaceRz - vCenter * invVScaleD);
-                            final double hitRz = vCenter * invVScaleD + hitY;
-                            hits.setHit(sIdx, yaw.viewToWorldX(uCenter, hitRz), (float) hitY, yaw.viewToWorldZ(uCenter, hitRz));
-                            hits.blockLight[sIdx] = bl;
-                            hits.surfaceFlags[sIdx] = py < effTopEnd
-                                ? baseFlags
-                                : (byte) (baseFlags | SurfaceHitBuffer.HIT_FRONT_FACE);
-                        }
-                    }
+                    final double topHitY = col.water() ? (topY + 14.0 / 16.0) : (topY + 1.0);
+                    paintCoarseSpan(
+                        out, colPainted, hits, px, drawStart, effTopEnd, drawEnd,
+                        topColor, sideColor, col.water(), col.blockLight(),
+                        topHitY, rzi + step, originV, upp, invVScaleD, uCenter, yaw
+                    );
                 }
 
-                if (drawStart < horizonPy) {
-                    horizonPy = drawStart;
+                while (horizonPy > 0 && colPainted[horizonPy - 1]) {
+                    horizonPy--;
                 }
                 prevValid = true;
                 prevTopY = topY;
             }
         }
         return new BaseTileResult(key, out, hits, 0);
+    }
+
+    private static int fixedCoordForU(final CardinalYaw yaw, final double uCenter) {
+        return switch (yaw) {
+            case NORTH -> (int) Math.floor(uCenter);
+            case SOUTH -> (int) Math.floor(-uCenter);
+            case EAST -> (int) Math.floor(-uCenter);
+            case WEST -> (int) Math.floor(uCenter);
+        };
+    }
+
+    /**
+     * 2D Lambertian directional hillshade for coarse LOD terrain: combines front-back ({@code dRz})
+     * and left-right ({@code dU}) height gradients against an upper-left key light so hills, ridges,
+     * and tree canopies keep crisp 3D relief without altering flat terrain ({@code 1.00}).
+     */
+    private static float coarseSlopeMultiplier(
+        final int topY,
+        final int prevTopY,
+        final int leftTopY,
+        final int step,
+        final boolean usePrev
+    ) {
+        final int dRz = (usePrev && prevTopY != Integer.MIN_VALUE) ? (topY - prevTopY) : 0;
+        final int rawDu = (leftTopY != Integer.MIN_VALUE) ? (topY - leftTopY) : 0;
+        final int dU = Math.abs(rawDu) <= MAX_K1_SKIRT_DEPTH ? rawDu : 0;
+        if (dRz == 0 && dU == 0) {
+            return 1.0f;
+        }
+        final float invStep = 1.0f / step;
+        final float sU = Math.max(-6.0f, Math.min(6.0f, dU * invStep));
+        final float sRz = Math.max(-6.0f, Math.min(6.0f, dRz * invStep));
+        final float invLen = 1.0f / (float) Math.sqrt(sU * sU + sRz * sRz + 4.0f);
+        // Unit normal N = (-sU, 2, sRz) * invLen dotted with unit light L = (0.45, 0.78, 0.43),
+        // normalized by 1 / 0.78 so flat terrain evaluates to exactly 1.0.
+        final float ndotl = (-sU * 0.45f + 1.56f + sRz * 0.43f) * invLen;
+        final float rel = ndotl * (1.0f / 0.78f);
+        return Math.max(0.72f, Math.min(1.14f, 0.24f + 0.76f * rel));
+    }
+
+    private static void paintCoarseSpan(
+        final int[] out,
+        final boolean[] colPainted,
+        final SurfaceHitBuffer hits,
+        final int px,
+        final int drawStart,
+        final int effTopEnd,
+        final int drawEnd,
+        final int topColor,
+        final int rawSideColor,
+        final boolean isWater,
+        final int blockLight,
+        final double topHitY,
+        final double frontFaceRz,
+        final double originV,
+        final double upp,
+        final double invVScaleD,
+        final double uCenter,
+        final CardinalYaw yaw
+    ) {
+        final int topOpaque = topColor | 0xFF000000;
+        final int wallSpan = Math.max(1, Math.min(24, drawEnd - effTopEnd));
+        final boolean recordHits = hits != null && (px & 1) == 0;
+        final int sx = px >>> 1;
+        final byte baseFlags = (byte) (SurfaceHitBuffer.HIT_VALID
+            | (isWater ? SurfaceHitBuffer.HIT_WATER : 0));
+        final byte bl = (byte) (blockLight & 0xF);
+
+        for (int py = drawStart; py < effTopEnd; py++) {
+            if (colPainted[py]) {
+                continue;
+            }
+            colPainted[py] = true;
+            out[py * BASE_SIZE + px] = topOpaque;
+            if (recordHits && (py & 1) == 0) {
+                final int sIdx = (py >>> 1) * SHADOW_SIZE + sx;
+                final double vCenter = originV + (py + 0.5) * upp;
+                final double hitRz = vCenter * invVScaleD + topHitY;
+                hits.setHit(sIdx, yaw.viewToWorldX(uCenter, hitRz), (float) topHitY, yaw.viewToWorldZ(uCenter, hitRz));
+                hits.blockLight[sIdx] = bl;
+                hits.surfaceFlags[sIdx] = baseFlags;
+            }
+        }
+        for (int py = effTopEnd; py < drawEnd; py++) {
+            if (colPainted[py]) {
+                continue;
+            }
+            colPainted[py] = true;
+            final int sideOpaque;
+            if (isWater) {
+                sideOpaque = rawSideColor | 0xFF000000;
+            } else {
+                final float t = Math.min(1.0f, (py - effTopEnd) / (float) wallSpan);
+                final float shade = FRONT_SHADE_TOP + (COARSE_FRONT_SHADE_BOT - FRONT_SHADE_TOP) * t;
+                sideOpaque = Argb.scale(rawSideColor, shade) | 0xFF000000;
+            }
+            out[py * BASE_SIZE + px] = sideOpaque;
+            if (recordHits && (py & 1) == 0) {
+                final int sIdx = (py >>> 1) * SHADOW_SIZE + sx;
+                final double vCenter = originV + (py + 0.5) * upp;
+                final double hitY = Math.min(topHitY, frontFaceRz - vCenter * invVScaleD);
+                final double hitRz = vCenter * invVScaleD + hitY;
+                hits.setHit(sIdx, yaw.viewToWorldX(uCenter, hitRz), (float) hitY, yaw.viewToWorldZ(uCenter, hitRz));
+                hits.blockLight[sIdx] = bl;
+                hits.surfaceFlags[sIdx] = (byte) (baseFlags | SurfaceHitBuffer.HIT_FRONT_FACE);
+            }
+        }
     }
 
     /**
