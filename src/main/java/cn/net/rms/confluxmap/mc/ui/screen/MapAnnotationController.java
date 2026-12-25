@@ -17,6 +17,7 @@ import cn.net.rms.confluxmap.core.annotation.CircleAnnotationGeometry;
 import cn.net.rms.confluxmap.core.annotation.FreehandAnnotationGeometry;
 import cn.net.rms.confluxmap.core.annotation.LineAnnotationGeometry;
 import cn.net.rms.confluxmap.core.annotation.RectangleAnnotationGeometry;
+import cn.net.rms.confluxmap.core.annotation.RectangleSizeUnit;
 import cn.net.rms.confluxmap.core.measure.MeasureFormat;
 import cn.net.rms.confluxmap.core.measure.MeasurePath;
 import cn.net.rms.confluxmap.core.measure.MeasureState;
@@ -151,6 +152,12 @@ final class MapAnnotationController {
     private UUID selectedAnnotationId;
     private AnnotationDraft annotationDraft;
     private Annotation movingAnnotation;
+    /** Rectangle being typed in the size form; null while that form is closed or its input invalid. */
+    private RectangleAnnotationGeometry sizedRectanglePreview;
+    /** The size the next size form opens with; one chunk until a typed rectangle is drawn. */
+    private int lastRectangleWidth = 1;
+    private int lastRectangleHeight = 1;
+    private RectangleSizeUnit lastRectangleUnit = RectangleSizeUnit.CHUNKS;
     private boolean annotationPointerPress;
     private double annotationMoveDx;
     private double annotationMoveDz;
@@ -897,22 +904,64 @@ final class MapAnnotationController {
             final Optional<AnnotationGeometry> geometry = annotationDraft.geometry(screen.scale(), true);
             annotationDraft = null;
             if (geometry.isPresent()) {
-                final Annotation created = new Annotation(
-                    UUID.randomUUID(),
-                    screen.viewSession().dimension(),
-                    geometry.get(),
-                    new AnnotationStyle(newAnnotationColor),
-                    "",
-                    newAnnotationPersistence,
-                    System.currentTimeMillis()
-                );
-                if (store.add(created)) {
-                    selectedAnnotationId = created.id();
-                    refreshAnnotationControls();
-                }
+                createAnnotation(geometry.get());
+            } else if (annotationTool == AnnotationTool.RECTANGLE
+                && Math.hypot(mouseX - screen.leftPressX, mouseY - screen.leftPressY) < CLICK_DRAG_TOLERANCE_PX) {
+                // Too small to draw and never dragged: a click, which asks for a size instead.
+                openRectangleSizeDialog(annotationWorldPoint(screen.leftPressX, screen.leftPressY));
             }
         }
     }
+
+    private void createAnnotation(final AnnotationGeometry geometry) {
+        final AnnotationStore store = screen.viewAnnotationStore();
+        if (store == null) {
+            return;
+        }
+        final Annotation created = new Annotation(
+            UUID.randomUUID(),
+            screen.viewSession().dimension(),
+            geometry,
+            new AnnotationStyle(newAnnotationColor),
+            "",
+            newAnnotationPersistence,
+            System.currentTimeMillis()
+        );
+        if (store.add(created)) {
+            selectedAnnotationId = created.id();
+            refreshAnnotationControls();
+        }
+    }
+
+    /**
+     * The click that opened the size form anchors its rectangle; the form drives the result
+     * through the two methods below.
+     */
+    private void openRectangleSizeDialog(final AnnotationPoint anchor) {
+        screen.openChildScreen(new AnnotationRectangleSizeScreen(
+            screen, anchor, screen.leftPressY, lastRectangleWidth, lastRectangleHeight, lastRectangleUnit
+        ));
+    }
+
+    /** Live outline from the size form: null once the form closes or its input turns invalid. */
+    void previewSizedRectangle(final RectangleAnnotationGeometry geometry) {
+        sizedRectanglePreview = geometry;
+    }
+
+    /** Draws the form's rectangle and keeps its size, so the next form opens with the same numbers. */
+    void commitSizedRectangle(
+        final RectangleAnnotationGeometry geometry,
+        final int widthCells,
+        final int heightCells,
+        final RectangleSizeUnit unit
+    ) {
+        sizedRectanglePreview = null;
+        lastRectangleWidth = widthCells;
+        lastRectangleHeight = heightCells;
+        lastRectangleUnit = unit;
+        createAnnotation(geometry);
+    }
+
     void drawAnnotations(
         final GuiDraw draw,
         final int mouseX,
@@ -936,20 +985,17 @@ final class MapAnnotationController {
             }
         }
         if (annotationDraft != null) {
-            annotationDraft.geometry(frame.scale(), false).ifPresent(geometry -> visible.add(new Annotation(
-                ANNOTATION_DRAFT_ID,
-                screen.viewSession().dimension(),
-                geometry,
-                new AnnotationStyle(newAnnotationColor),
-                "",
-                newAnnotationPersistence,
-                System.currentTimeMillis()
-            )));
+            annotationDraft.geometry(frame.scale(), false)
+                .ifPresent(geometry -> visible.add(draftAnnotation(geometry)));
         }
+        if (sizedRectanglePreview != null) {
+            visible.add(draftAnnotation(sizedRectanglePreview));
+        }
+        // A shape still being drawn or typed takes the highlight from the selection.
+        final UUID highlighted = annotationDraft == null && sizedRectanglePreview == null
+            ? selectedAnnotationId : ANNOTATION_DRAFT_ID;
         if (frame.projection().isOblique()) {
-            drawObliqueAnnotations(
-                draw, visible, annotationDraft == null ? selectedAnnotationId : ANNOTATION_DRAFT_ID, frame
-            );
+            drawObliqueAnnotations(draw, visible, highlighted, frame);
         } else {
             final AnnotationProjection projection = new AnnotationProjection(
                 frame.centerX(),
@@ -961,12 +1007,7 @@ final class MapAnnotationController {
                 frame.viewportWidth(),
                 frame.viewportHeight()
             );
-            AnnotationRenderer.drawGeometry(
-                draw.matrices(),
-                visible,
-                projection,
-                annotationDraft == null ? selectedAnnotationId : ANNOTATION_DRAFT_ID
-            );
+            AnnotationRenderer.drawGeometry(draw.matrices(), visible, projection, highlighted);
             AnnotationRenderer.drawLabels(
                 draw,
                 screen.font(),
@@ -991,6 +1032,19 @@ final class MapAnnotationController {
                 0xE6FFFFFF
             );
         }
+    }
+
+    /** An unstored shape: the draft id is what the callers highlight. */
+    private Annotation draftAnnotation(final AnnotationGeometry geometry) {
+        return new Annotation(
+            ANNOTATION_DRAFT_ID,
+            screen.viewSession().dimension(),
+            geometry,
+            new AnnotationStyle(newAnnotationColor),
+            "",
+            newAnnotationPersistence,
+            System.currentTimeMillis()
+        );
     }
 
     /**

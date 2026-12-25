@@ -815,7 +815,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         MinecraftAccess.setScreen(MinecraftClient.getInstance(), coordinateJump);
     }
 
-    void renderCoordinateJumpBackdrop(final GuiDraw draw, final int width, final int height, final float tickDelta) {
+    /** The live map behind a form that floats over it, such as the coordinate jump or the rectangle size form. */
+    void renderMapBackdrop(final GuiDraw draw, final int width, final int height, final float tickDelta) {
         renderContents(draw, -1, -1, tickDelta, frameForViewport(width, height));
     }
 

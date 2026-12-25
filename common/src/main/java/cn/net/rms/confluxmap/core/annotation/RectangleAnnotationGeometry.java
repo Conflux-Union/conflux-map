@@ -23,6 +23,31 @@ public record RectangleAnnotationGeometry(AnnotationPoint min, AnnotationPoint m
         return new RectangleAnnotationGeometry(first, second);
     }
 
+    /**
+     * Typed size: the cell (block or chunk) holding {@code anchor} is the min corner and the shape
+     * grows toward +X/+Z by whole cells. {@code max} is the far border, so each edge measures
+     * exactly the typed size.
+     */
+    public static RectangleAnnotationGeometry sized(
+        final AnnotationPoint anchor,
+        final int widthCells,
+        final int heightCells,
+        final RectangleSizeUnit unit
+    ) {
+        Objects.requireNonNull(anchor, "anchor");
+        Objects.requireNonNull(unit, "unit");
+        if (widthCells <= 0 || heightCells <= 0) {
+            throw new IllegalArgumentException("rectangle size must be positive");
+        }
+        final double cell = unit.blocksPerCell();
+        final double minX = Math.floor(anchor.x() / cell) * cell;
+        final double minZ = Math.floor(anchor.z() / cell) * cell;
+        return new RectangleAnnotationGeometry(
+            new AnnotationPoint(minX, minZ),
+            new AnnotationPoint(minX + widthCells * cell, minZ + heightCells * cell)
+        );
+    }
+
     @Override
     public AnnotationBounds bounds() {
         return new AnnotationBounds(min.x(), min.z(), max.x(), max.z());
