@@ -4,6 +4,8 @@ import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.loadstate.ChunkScreenRect;
 import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
+import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
+import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.mc.net.ChunkTimingClient;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
@@ -19,8 +21,10 @@ final class MapTimingOverlay {
     private TimingSnapshotS2C displayed;
     private final List<GuiShapes.ColoredRect> cells = new ArrayList<>();
     private final List<Label> labels = new ArrayList<>();
-    private double centerX, centerZ, scale;
+    private double centerX, centerZ, scale, refY;
     private int width, height;
+    private boolean oblique;
+    private CardinalYaw obliqueYaw;
 
     private record Label(String text, float x, float y) {
     }
@@ -64,9 +68,12 @@ final class MapTimingOverlay {
     void drawCells(final GuiDraw draw, final MapFrameContext frame) {
         final TimingSnapshotS2C snapshot = client.snapshot();
         if (snapshot != null) {
+            final MapProjection proj = frame.projection();
             if (displayed != snapshot || centerX != frame.centerX() || centerZ != frame.centerZ()
                 || scale != frame.scale() || width != frame.viewportWidth()
-                || height != frame.viewportHeight()) {
+                || height != frame.viewportHeight()
+                || oblique != proj.isOblique()
+                || (proj.isOblique() && (obliqueYaw != proj.yaw() || refY != proj.centerY()))) {
                 layout(snapshot, frame);
             }
             GuiShapes.fillRects(draw.matrices(), cells);
@@ -97,21 +104,47 @@ final class MapTimingOverlay {
         scale = frame.scale();
         width = frame.viewportWidth();
         height = frame.viewportHeight();
+        final MapProjection proj = frame.projection();
+        oblique = proj.isOblique();
+        obliqueYaw = proj.yaw();
+        refY = proj.centerY();
         cells.clear();
         labels.clear();
         for (final var entry : snapshot.entries()) {
-            final ChunkScreenRect rect = ChunkScreenRect.forChunk(entry.chunkX(), entry.chunkZ(),
-                centerX, centerZ, width, height, scale);
-            if (rect.right() <= 0 || rect.bottom() <= 0 || rect.x() >= width || rect.y() >= height) continue;
-            final float x = (float) rect.x();
-            final float y = (float) rect.y();
-            final float size = (float) rect.size();
-            cells.add(new GuiShapes.ColoredRect(x, y, size, size, color(entry.nanosPerTick())));
-            if (size < 24) continue;
+            final float x;
+            final float y;
+            final float w;
+            final float h;
+            if (oblique) {
+                final float[] r = proj.projectWorldRectAtY(
+                    entry.chunkX() * 16.0, entry.chunkZ() * 16.0,
+                    (entry.chunkX() + 1) * 16.0, (entry.chunkZ() + 1) * 16.0,
+                    refY
+                );
+                if (r[2] <= 0 || r[3] <= 0 || r[0] >= width || r[1] >= height) continue;
+                x = r[0];
+                y = r[1];
+                w = r[2] - r[0];
+                h = r[3] - r[1];
+            } else {
+                final ChunkScreenRect rect = ChunkScreenRect.forChunk(entry.chunkX(), entry.chunkZ(),
+                    centerX, centerZ, width, height, scale);
+                if (rect.right() <= 0 || rect.bottom() <= 0 || rect.x() >= width || rect.y() >= height) continue;
+                x = (float) rect.x();
+                y = (float) rect.y();
+                w = (float) rect.size();
+                h = w;
+            }
+            cells.add(new GuiShapes.ColoredRect(x, y, w, h, color(entry.nanosPerTick())));
+            if (w < 24 || h < 12) continue;
             final String text = milliseconds(entry.nanosPerTick());
             final int textWidth = screen.font().getWidth(text);
-            if (textWidth + 2 <= size) {
-                labels.add(new Label(text, x + (size - textWidth) / 2, y + (size - screen.font().fontHeight) / 2));
+            if (textWidth + 2 <= w) {
+                labels.add(new Label(
+                    text,
+                    x + (w - textWidth) / 2,
+                    y + (h - screen.font().fontHeight) / 2
+                ));
             }
         }
     }

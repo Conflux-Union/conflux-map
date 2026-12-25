@@ -13,10 +13,15 @@ import cn.net.rms.confluxmap.core.annotation.AnnotationProjection;
 import cn.net.rms.confluxmap.core.annotation.AnnotationStore;
 import cn.net.rms.confluxmap.core.annotation.AnnotationStyle;
 import cn.net.rms.confluxmap.core.annotation.AnnotationTool;
+import cn.net.rms.confluxmap.core.annotation.CircleAnnotationGeometry;
+import cn.net.rms.confluxmap.core.annotation.FreehandAnnotationGeometry;
+import cn.net.rms.confluxmap.core.annotation.LineAnnotationGeometry;
+import cn.net.rms.confluxmap.core.annotation.RectangleAnnotationGeometry;
 import cn.net.rms.confluxmap.core.measure.MeasureFormat;
 import cn.net.rms.confluxmap.core.measure.MeasurePath;
 import cn.net.rms.confluxmap.core.measure.MeasureState;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfile;
+import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
@@ -212,8 +217,10 @@ final class MapAnnotationController {
                 collectEraserStroke(store, mouseX, mouseY, deltaX, deltaY);
             }
         } else if (movingAnnotation != null) {
-            annotationMoveDx = (mouseX - screen.leftPressX) * screen.scale();
-            annotationMoveDz = (mouseY - screen.leftPressY) * screen.scale();
+            final MapProjection.WorldPoint d = screen.currentFrameContext().projection()
+                .screenPanToWorldDelta(mouseX - screen.leftPressX, mouseY - screen.leftPressY);
+            annotationMoveDx = d.x();
+            annotationMoveDz = d.z();
         } else if (annotationDraft != null) {
             annotationDraft.dragTo(annotationWorldPoint(mouseX, mouseY), screen.scale());
         }
@@ -830,10 +837,8 @@ final class MapAnnotationController {
     }
 
     private AnnotationPoint annotationWorldPoint(final double mouseX, final double mouseY) {
-        return new AnnotationPoint(
-            screen.centerX() + (mouseX - screen.width / 2.0) * screen.scale(),
-            screen.centerZ() + (mouseY - screen.height / 2.0) * screen.scale()
-        );
+        final MapProjection.WorldPoint wp = screen.screenToWorld(mouseX, mouseY);
+        return new AnnotationPoint(wp.x(), wp.z());
     }
 
     private static AnnotationPoint annotationWorldPoint(
@@ -941,33 +946,39 @@ final class MapAnnotationController {
                 System.currentTimeMillis()
             )));
         }
-        final AnnotationProjection projection = new AnnotationProjection(
-            frame.centerX(),
-            frame.centerZ(),
-            frame.viewportWidth() / 2.0,
-            frame.viewportHeight() / 2.0,
-            frame.scale(),
-            0.0,
-            frame.viewportWidth(),
-            frame.viewportHeight()
-        );
-        AnnotationRenderer.drawGeometry(
-            draw.matrices(),
-            visible,
-            projection,
-            annotationDraft == null ? selectedAnnotationId : ANNOTATION_DRAFT_ID
-        );
-        AnnotationRenderer.drawLabels(
-            draw,
-            screen.font(),
-            visible,
-            projection,
-            0,
-            0,
-            frame.viewportWidth(),
-            frame.viewportHeight(),
-            AnnotationRenderer.ClipShape.RECTANGLE
-        );
+        if (frame.projection().isOblique()) {
+            drawObliqueAnnotations(
+                draw, visible, annotationDraft == null ? selectedAnnotationId : ANNOTATION_DRAFT_ID, frame
+            );
+        } else {
+            final AnnotationProjection projection = new AnnotationProjection(
+                frame.centerX(),
+                frame.centerZ(),
+                frame.viewportWidth() / 2.0,
+                frame.viewportHeight() / 2.0,
+                frame.scale(),
+                0.0,
+                frame.viewportWidth(),
+                frame.viewportHeight()
+            );
+            AnnotationRenderer.drawGeometry(
+                draw.matrices(),
+                visible,
+                projection,
+                annotationDraft == null ? selectedAnnotationId : ANNOTATION_DRAFT_ID
+            );
+            AnnotationRenderer.drawLabels(
+                draw,
+                screen.font(),
+                visible,
+                projection,
+                0,
+                0,
+                frame.viewportWidth(),
+                frame.viewportHeight(),
+                AnnotationRenderer.ClipShape.RECTANGLE
+            );
+        }
         if (annotationTool == AnnotationTool.ERASER
             && !screen.locationMenu.isOpen()
             && !screen.isOverMapControls(mouseX, mouseY)) {
@@ -997,26 +1008,40 @@ final class MapAnnotationController {
             return;
         }
         final MatrixStack matrices = draw.matrices();
-        final AnnotationProjection projection = new AnnotationProjection(
-            frame.centerX(), frame.centerZ(),
-            frame.viewportWidth() / 2.0, frame.viewportHeight() / 2.0,
-            frame.scale(), 0.0, frame.viewportWidth(), frame.viewportHeight()
-        );
+        final MapProjection mapProj = frame.projection();
         final List<AnnotationPoint> points = path.points();
-        for (int index = 1; index < points.size(); index++) {
-            final AnnotationProjection.ScreenPoint start = projection.project(points.get(index - 1));
-            final AnnotationProjection.ScreenPoint end = projection.project(points.get(index));
-            AnnotationRenderer.stroke(matrices, start, end, MEASURE_STROKE_WIDTH, MEASURE_LINE_COLOR);
-            drawMeasureSegmentLabel(draw, start, end, measureDistanceText(path.segmentLength(index - 1)), frame);
+        final AnnotationProjection.ScreenPoint[] projectedPoints =
+            new AnnotationProjection.ScreenPoint[points.size()];
+        for (int i = 0; i < points.size(); i++) {
+            projectedPoints[i] = projectObliqueAnnotationPoint(mapProj, frame, points.get(i));
         }
-        for (final AnnotationPoint point : points) {
-            final AnnotationProjection.ScreenPoint at = projection.project(point);
+        for (int index = 1; index < points.size(); index++) {
+            final AnnotationPoint a = points.get(index - 1);
+            final AnnotationPoint b = points.get(index);
+            final AnnotationProjection.ScreenPoint start = projectedPoints[index - 1];
+            final AnnotationProjection.ScreenPoint end = projectedPoints[index];
+            if (mapProj.isOblique()) {
+                strokeDrapedSegment(
+                    matrices, frame, a.x(), a.z(), b.x(), b.z(),
+                    MEASURE_STROKE_WIDTH, MEASURE_LINE_COLOR
+                );
+            } else {
+                AnnotationRenderer.stroke(
+                    matrices, start, end, MEASURE_STROKE_WIDTH, MEASURE_LINE_COLOR
+                );
+            }
+            drawMeasureSegmentLabel(
+                draw, start, end, measureDistanceText(path.segmentLength(index - 1)), frame
+            );
+        }
+        for (int i = 0; i < projectedPoints.length; i++) {
+            final AnnotationProjection.ScreenPoint at = projectedPoints[i];
             GuiShapes.fillBeveledDiamond(
                 matrices, (float) at.x(), (float) at.y(), MEASURE_VERTEX_RADIUS, MEASURE_VERTEX_COLOR
             );
         }
         if (points.size() >= 2) {
-            final AnnotationProjection.ScreenPoint last = projection.project(points.get(points.size() - 1));
+            final AnnotationProjection.ScreenPoint last = projectedPoints[projectedPoints.length - 1];
             drawMeasureLabel(
                 draw,
                 last.x(),
@@ -1034,14 +1059,24 @@ final class MapAnnotationController {
             final AnnotationPoint snapped = new AnnotationPoint(
                 Math.floor(raw.x()) + 0.5, Math.floor(raw.z()) + 0.5
             );
-            final AnnotationProjection.ScreenPoint from = projection.project(points.get(points.size() - 1));
-            final AnnotationProjection.ScreenPoint to = projection.project(snapped);
-            AnnotationRenderer.stroke(
-                matrices, from, to, MEASURE_PREVIEW_STROKE_WIDTH, MEASURE_PREVIEW_COLOR
-            );
+            final AnnotationPoint prev = points.get(points.size() - 1);
+            final AnnotationProjection.ScreenPoint from =
+                projectObliqueAnnotationPoint(mapProj, frame, prev);
+            final AnnotationProjection.ScreenPoint to =
+                projectObliqueAnnotationPoint(mapProj, frame, snapped);
+            if (mapProj.isOblique()) {
+                strokeDrapedSegment(
+                    matrices, frame, prev.x(), prev.z(), snapped.x(), snapped.z(),
+                    MEASURE_PREVIEW_STROKE_WIDTH, MEASURE_PREVIEW_COLOR
+                );
+            } else {
+                AnnotationRenderer.stroke(
+                    matrices, from, to, MEASURE_PREVIEW_STROKE_WIDTH, MEASURE_PREVIEW_COLOR
+                );
+            }
             drawMeasureSegmentLabel(
                 draw, from, to,
-                measureDistanceText(MeasurePath.distance(points.get(points.size() - 1), snapped)),
+                measureDistanceText(MeasurePath.distance(prev, snapped)),
                 frame
             );
         }
@@ -1054,6 +1089,162 @@ final class MapAnnotationController {
                 frame.viewportWidth() / 2f - hintWidth / 2f,
                 frame.viewportHeight() - MARGIN - 12 - screen.font().fontHeight,
                 TEXT_COLOR
+            );
+        }
+    }
+
+    private static AnnotationProjection.ScreenPoint projectObliqueAnnotationPoint(
+        final MapProjection mapProj,
+        final MapFrameContext frame,
+        final AnnotationPoint pt
+    ) {
+        final double y = mapProj.isOblique()
+            ? frame.groundYOrRef(pt.x(), pt.z())
+            : mapProj.centerY();
+        final MapProjection.ScreenPoint sp = mapProj.project(pt.x(), y, pt.z());
+        return new AnnotationProjection.ScreenPoint(sp.x(), sp.y());
+    }
+
+    private void drawObliqueAnnotations(
+        final GuiDraw draw,
+        final List<Annotation> annotations,
+        final UUID selectedId,
+        final MapFrameContext frame
+    ) {
+        final MapProjection mapProj = frame.projection();
+        final MapProjection.WorldBlockBounds wb = mapProj.visibleWorldBlockBounds(-64, 384);
+        final double cullMargin = Math.max(16.0, frame.scale() * 24.0);
+        final MatrixStack matrices = draw.matrices();
+        final float baseWidth = (float) AnnotationStyle.STROKE_WIDTH_PX;
+        for (final Annotation annotation : annotations) {
+            if (!annotation.geometry().bounds().intersects(
+                wb.minX(), wb.minZ(), wb.maxX(), wb.maxZ(), cullMargin
+            )) {
+                continue;
+            }
+            if (annotation.id().equals(selectedId)) {
+                drawObliqueGeometry(
+                    matrices, frame, annotation.geometry(), 4.0f, 0xE6FFFFFF
+                );
+            }
+            drawObliqueGeometry(
+                matrices, frame, annotation.geometry(), baseWidth,
+                annotation.style().colorArgb()
+            );
+        }
+        for (final Annotation annotation : annotations) {
+            if (annotation.label().isEmpty()
+                || !annotation.geometry().bounds().intersects(
+                    wb.minX(), wb.minZ(), wb.maxX(), wb.maxZ(), cullMargin
+                )) {
+                continue;
+            }
+            final AnnotationPoint center = annotation.geometry().bounds().center();
+            final AnnotationProjection.ScreenPoint anchor =
+                projectObliqueAnnotationPoint(mapProj, frame, center);
+            final int textWidth = screen.font().getWidth(annotation.label());
+            final double left = anchor.x() - textWidth / 2.0;
+            final double top = anchor.y() - screen.font().fontHeight / 2.0;
+            if (left < 0 || top < 0
+                || left + textWidth > frame.viewportWidth()
+                || top + screen.font().fontHeight > frame.viewportHeight()) {
+                continue;
+            }
+            draw.drawTextWithShadow(
+                screen.font(),
+                annotation.label(),
+                (float) left,
+                (float) top,
+                annotation.style().colorArgb() | 0xFF000000
+            );
+        }
+    }
+
+    private void drawObliqueGeometry(
+        final MatrixStack matrices,
+        final MapFrameContext frame,
+        final AnnotationGeometry geometry,
+        final float strokeWidth,
+        final int color
+    ) {
+        final MapProjection mapProj = frame.projection();
+        if (geometry instanceof final LineAnnotationGeometry line) {
+            strokeDrapedSegment(
+                matrices, frame,
+                line.start().x(), line.start().z(), line.end().x(), line.end().z(),
+                strokeWidth, color
+            );
+        } else if (geometry instanceof final RectangleAnnotationGeometry rect) {
+            final AnnotationPoint min = rect.min();
+            final AnnotationPoint max = rect.max();
+            strokeDrapedSegment(
+                matrices, frame, min.x(), min.z(), max.x(), min.z(), strokeWidth, color
+            );
+            strokeDrapedSegment(
+                matrices, frame, max.x(), min.z(), max.x(), max.z(), strokeWidth, color
+            );
+            strokeDrapedSegment(
+                matrices, frame, max.x(), max.z(), min.x(), max.z(), strokeWidth, color
+            );
+            strokeDrapedSegment(
+                matrices, frame, min.x(), max.z(), min.x(), min.z(), strokeWidth, color
+            );
+        } else if (geometry instanceof final CircleAnnotationGeometry circle) {
+            final double r = circle.radius();
+            if (r <= 0.0) {
+                return;
+            }
+            final int segs = Math.max(24, Math.min(72, (int) Math.ceil(2.0 * Math.PI * r / 8.0)));
+            AnnotationProjection.ScreenPoint prev = null;
+            for (int i = 0; i <= segs; i++) {
+                final double ang = (Math.PI * 2.0 * i) / segs;
+                final double wx = circle.center().x() + Math.cos(ang) * r;
+                final double wz = circle.center().z() + Math.sin(ang) * r;
+                final MapProjection.ScreenPoint sp = mapProj.project(
+                    wx, frame.groundYOrRef(wx, wz), wz
+                );
+                final AnnotationProjection.ScreenPoint cur =
+                    new AnnotationProjection.ScreenPoint(sp.x(), sp.y());
+                if (prev != null) {
+                    AnnotationRenderer.stroke(matrices, prev, cur, strokeWidth, color);
+                }
+                prev = cur;
+            }
+        } else if (geometry instanceof final FreehandAnnotationGeometry freehand) {
+            final List<AnnotationPoint> pts = freehand.points();
+            for (int i = 1; i < pts.size(); i++) {
+                strokeDrapedSegment(
+                    matrices, frame,
+                    pts.get(i - 1).x(), pts.get(i - 1).z(),
+                    pts.get(i).x(), pts.get(i).z(),
+                    strokeWidth, color
+                );
+            }
+        }
+    }
+
+    private void strokeDrapedSegment(
+        final MatrixStack matrices,
+        final MapFrameContext frame,
+        final double x0,
+        final double z0,
+        final double x1,
+        final double z1,
+        final float strokeWidth,
+        final int color
+    ) {
+        final List<MapProjection.ScreenPoint> pts = frame.projection().projectGroundSegment(
+            x0, z0, x1, z1, 8.0, frame::groundYOrRef
+        );
+        for (int i = 1; i < pts.size(); i++) {
+            final MapProjection.ScreenPoint a = pts.get(i - 1);
+            final MapProjection.ScreenPoint b = pts.get(i);
+            AnnotationRenderer.stroke(
+                matrices,
+                new AnnotationProjection.ScreenPoint(a.x(), a.y()),
+                new AnnotationProjection.ScreenPoint(b.x(), b.y()),
+                strokeWidth,
+                color
             );
         }
     }

@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.store;
 
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.util.TileMath;
@@ -71,9 +72,49 @@ public final class ColumnStore {
         }
     }
 
+    /**
+     * Merges a live-captured 2.5D {@link ChunkShell} into the chunk's region without blocking
+     * or altering 2D column arrays.
+     */
+    boolean putChunkShell(
+        final int chunkX,
+        final int chunkZ,
+        final ChunkShell shell,
+        final int[] outOldNewBounds4
+    ) {
+        lifecycle.readLock().lock();
+        try {
+            final int regionX = chunkX >> 4;
+            final int regionZ = chunkZ >> 4;
+            final RegionColumns region = regions.computeIfAbsent(
+                key(regionX, regionZ),
+                ignored -> new RegionColumns(regionX, regionZ)
+            );
+            return region.putChunkShell(chunkX & 15, chunkZ & 15, shell, outOldNewBounds4);
+        } finally {
+            lifecycle.readLock().unlock();
+        }
+    }
+
     /** The region backing the LOD-0 tile at (regionX, regionZ), or null if untouched. */
     public RegionColumns region(final int regionX, final int regionZ) {
         return regions.get(key(regionX, regionZ));
+    }
+
+    /**
+     * Ensures a {@link RegionColumns} entry exists for a shell-only v8 region discovered on disk
+     * so lazy Frame 2 hydration can track and load its shells without being clobbered later.
+     */
+    public RegionColumns ensureRegionForDiskShells(final int regionX, final int regionZ) {
+        lifecycle.readLock().lock();
+        try {
+            return regions.computeIfAbsent(
+                key(regionX, regionZ),
+                ignored -> new RegionColumns(regionX, regionZ)
+            );
+        } finally {
+            lifecycle.readLock().unlock();
+        }
     }
 
     public int regionCount() {

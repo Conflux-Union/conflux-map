@@ -1,6 +1,9 @@
 package cn.net.rms.confluxmap.server;
 
 import cn.net.rms.confluxmap.ConfluxMapMod;
+import cn.net.rms.confluxmap.core.backfill.McaChunkShellExtractor;
+import cn.net.rms.confluxmap.core.backfill.McaColumnBaker;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.net.SummaryCodec;
 import cn.net.rms.confluxmap.core.util.ChunkRegionSlice;
 import cn.net.rms.confluxmap.nativepredict.NativeChunkNbtScanner;
@@ -81,6 +84,98 @@ public final class AnvilMcaScanner {
         }
         final Scan scan = scan(path, mcaX, mcaZ, sourceMcaMtimeMs, lod, slice, summarizer);
         return scan == null ? null : scan.region(slice.regionX(), slice.regionZ());
+    }
+
+    /**
+     * Extracts 2.5D {@link ChunkShell}s for chunks marked {@code true} in {@code needChunkMask}
+     * within one 16×16 summary region. Decodes only requested chunks and their cardinal neighbors
+     * inside the same summary region for seamless border exposure culling.
+     */
+    public ChunkShell[] scanRegionShells(
+        final Path path,
+        final int mcaX,
+        final int mcaZ,
+        final int regionX,
+        final int regionZ,
+        final long sourceMcaMtimeMs,
+        final boolean[] needChunkMask,
+        final McaColumnBaker baker
+    ) {
+        if (Math.floorDiv(regionX, 2) != mcaX || Math.floorDiv(regionZ, 2) != mcaZ) {
+            throw new IllegalArgumentException("region does not belong to MCA");
+        }
+        if (needChunkMask == null || needChunkMask.length != 256 || baker == null) {
+            return null;
+        }
+        // Determine which chunks in this 16x16 summary region must be decoded (needed + cardinal neighbors)
+        final boolean[] decodeMask = new boolean[256];
+        boolean anyNeeded = false;
+        for (int cz = 0; cz < 16; cz++) {
+            for (int cx = 0; cx < 16; cx++) {
+                final int idx = (cz << 4) | cx;
+                if (!needChunkMask[idx]) {
+                    continue;
+                }
+                anyNeeded = true;
+                decodeMask[idx] = true;
+                if (cx > 0) decodeMask[(cz << 4) | (cx - 1)] = true;
+                if (cx < 15) decodeMask[(cz << 4) | (cx + 1)] = true;
+                if (cz > 0) decodeMask[((cz - 1) << 4) | cx] = true;
+                if (cz < 15) decodeMask[((cz + 1) << 4) | cx] = true;
+            }
+        }
+        if (!anyNeeded) {
+            return null;
+        }
+
+        final DecodedChunkColumn[] decoded = new DecodedChunkColumn[256];
+        final int targetRegLocalX = Math.floorMod(regionX, SUMMARY_REGIONS_PER_SIDE);
+        final int targetRegLocalZ = Math.floorMod(regionZ, SUMMARY_REGIONS_PER_SIDE);
+        try (FileChannel file = FileChannel.open(path, StandardOpenOption.READ)) {
+            final ByteBuffer locations = AnvilRegionReader.readLocationTable(file);
+            if (locations == null) {
+                return null;
+            }
+            final long fileSize = file.size();
+            for (int mcaChunkIndex = 0; mcaChunkIndex < CHUNKS_PER_MCA; mcaChunkIndex++) {
+                final int location = locations.getInt();
+                if (location == 0) {
+                    continue;
+                }
+                final int localX = mcaChunkIndex % CHUNKS_PER_SIDE;
+                final int localZ = mcaChunkIndex / CHUNKS_PER_SIDE;
+                if ((localX >>> 4) != targetRegLocalX || (localZ >>> 4) != targetRegLocalZ) {
+                    continue;
+                }
+                final int regionChunkIndex = ((localZ & 15) << 4) | (localX & 15);
+                if (!decodeMask[regionChunkIndex]) {
+                    continue;
+                }
+                final int chunkX = mcaX * CHUNKS_PER_SIDE + localX;
+                final int chunkZ = mcaZ * CHUNKS_PER_SIDE + localZ;
+                try {
+                    final byte[] rawNbt = AnvilRegionReader.readChunkNbt(
+                        file, fileSize, path.getParent(), chunkX, chunkZ, location, LZ4
+                    );
+                    if (rawNbt == null) {
+                        continue;
+                    }
+                    final NbtCompound nbt = NbtIo.read(new DataInputStream(new ByteArrayInputStream(rawNbt)));
+                    if (nbt != null) {
+                        decoded[regionChunkIndex] = new NbtChunkColumnSource(nbt);
+                    }
+                } catch (final IOException | RuntimeException e) {
+                    ConfluxMapMod.LOGGER.debug(
+                        "Anvil shell decode failed for chunk {},{} in {}",
+                        chunkX, chunkZ, path, e);
+                }
+            }
+        } catch (final IOException | RuntimeException e) {
+            ConfluxMapMod.LOGGER.debug(
+                "Anvil shell scan failed for {} (region {},{})", path, regionX, regionZ, e);
+            return null;
+        }
+        return McaChunkShellExtractor.extractRegion(decoded, needChunkMask, sourceMcaMtimeMs, baker);
     }
 
     private Scan scan(

@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.mc.world;
 import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.nativepredict.GpuBackend;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
@@ -49,10 +50,24 @@ public final class MapAppearanceController {
         void recaptureCurrentView();
     }
 
+    /** Narrow view of the 2.5D oblique plane and its live shell-capture feed. */
+    public interface ObliquePlane {
+        void setShadowsEnabled(boolean enabled);
+
+        void setTerrainDiffMode(boolean enabled);
+
+        /** Marks all resident/demanded 2.5D base tiles stale so they recompose in place. */
+        void invalidateAllBaseTiles();
+
+        /** Re-marks visible chunks for shell extraction after the quality tier changes. */
+        void recaptureShellsInView();
+    }
+
     private final ConfluxConfig config;
     private final BooleanSupplier predictionAllowed;
     private final PredictionTiles predictionTiles;
     private final TerrainPlanes terrain;
+    private final ObliquePlane oblique;
     private final Consumer<PredictionBackend> engineConfigurer;
     private final Runnable autoBenchmark;
     private final Runnable configSaver;
@@ -71,6 +86,8 @@ public final class MapAppearanceController {
     private MapColorStyle appliedMapColorStyle;
     private ConfluxConfig.VoidColumnColor appliedVoidColumnColor;
     private boolean appliedNetherCeilingBedrockThickness;
+    private ChunkShell.QualityTier appliedObliqueQualityTier;
+    private boolean appliedObliqueShowPrediction;
 
     /**
      * @param engineConfigurer receives the already-resolved engine backend
@@ -81,6 +98,7 @@ public final class MapAppearanceController {
         final BooleanSupplier predictionAllowed,
         final PredictionTiles predictionTiles,
         final TerrainPlanes terrain,
+        final ObliquePlane oblique,
         final Consumer<PredictionBackend> engineConfigurer,
         final Runnable autoBenchmark,
         final Runnable configSaver,
@@ -91,6 +109,7 @@ public final class MapAppearanceController {
         this.predictionAllowed = predictionAllowed;
         this.predictionTiles = predictionTiles;
         this.terrain = terrain;
+        this.oblique = oblique;
         this.engineConfigurer = engineConfigurer;
         this.autoBenchmark = autoBenchmark;
         this.configSaver = configSaver;
@@ -102,6 +121,10 @@ public final class MapAppearanceController {
             ? ConfluxConfig.VoidColumnColor.DARK_INDIGO
             : config.voidColumnColor;
         this.appliedNetherCeilingBedrockThickness = config.showNetherCeilingBedrockThickness;
+        this.appliedObliqueQualityTier = config.obliqueQualityTier == null
+            ? ChunkShell.QualityTier.STANDARD
+            : config.obliqueQualityTier;
+        this.appliedObliqueShowPrediction = config.obliqueShowPrediction;
     }
 
     /** Registers a listener notified only when the map colour style changes. */
@@ -247,6 +270,73 @@ public final class MapAppearanceController {
                 "Nether ceiling bedrock thickness shading toggled to {}", enabled
             );
         }
+        if (save) {
+            configSaver.run();
+        }
+    }
+
+    /** Toggles the 2.5D 5-slot shadow/AO/glow overlay and pushes it to the oblique plane. */
+    public void setObliqueShadows(final boolean enabled, final boolean save) {
+        config.obliqueShowShadows = enabled;
+        oblique.setShadowsEnabled(enabled);
+        ConfluxMapMod.LOGGER.info("2.5D shadows toggled to {}", enabled);
+        if (save) {
+            configSaver.run();
+        }
+    }
+
+    /**
+     * Changes the 2.5D shell capture quality tier: visible chunks are re-extracted and every
+     * oblique base tile is invalidated so the new shell detail is rasterized.
+     */
+    public void setObliqueQualityTier(final ChunkShell.QualityTier tier, final boolean save) {
+        final ChunkShell.QualityTier target = tier == null ? ChunkShell.QualityTier.STANDARD : tier;
+        config.obliqueQualityTier = target;
+        if (target != appliedObliqueQualityTier) {
+            oblique.recaptureShellsInView();
+            oblique.invalidateAllBaseTiles();
+            appliedObliqueQualityTier = target;
+            ConfluxMapMod.LOGGER.info("2.5D shell quality tier changed to {}", target);
+            if (save) {
+                configSaver.run();
+            }
+        }
+    }
+
+    /** Toggles the 2.5D terrain modification diff overlay and invalidates affected base tiles. */
+    public void setObliqueTerrainDiff(final boolean enabled, final boolean save) {
+        config.obliqueTerrainDiff = enabled;
+        oblique.setTerrainDiffMode(enabled);
+        ConfluxMapMod.LOGGER.info("2.5D terrain diff toggled to {}", enabled);
+        if (save) {
+            configSaver.run();
+        }
+    }
+
+    /** Toggles unexplored cubiomes terrain continuation and invalidates all oblique base tiles. */
+    public void setObliqueShowPrediction(final boolean enabled, final boolean save) {
+        config.obliqueShowPrediction = enabled;
+        if (enabled != appliedObliqueShowPrediction) {
+            oblique.invalidateAllBaseTiles();
+            appliedObliqueShowPrediction = enabled;
+            ConfluxMapMod.LOGGER.info("2.5D prediction overlay toggled to {}", enabled);
+        }
+        if (save) {
+            configSaver.run();
+        }
+    }
+
+    /**
+     * Updates the 2.5D daylight atmosphere source: automatic world-clock tracking or a fixed
+     * manual hour (clamped to 0..22 and snapped to an even 2-hour step). Base tiles are
+     * time-invariant, so nothing is invalidated here.
+     */
+    public void setObliqueDaylight(final boolean auto, final int manualHour, final boolean save) {
+        config.obliqueAutoDaylight = auto;
+        config.obliqueManualHour = Math.max(0, Math.min(22, manualHour)) & ~1;
+        ConfluxMapMod.LOGGER.info(
+            "2.5D daylight mode set to {} (manual hour {})", auto, config.obliqueManualHour
+        );
         if (save) {
             configSaver.run();
         }

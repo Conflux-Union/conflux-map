@@ -4,6 +4,7 @@ import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.ChunkDelta;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
@@ -85,6 +86,12 @@ public final class McaBackfillService {
     private volatile SessionLedger ledger = new SessionLedger();
 
     private volatile SessionGuard.Session session = SessionGuard.Session.NONE;
+    /**
+     * Controls whether 2.5D Frame 2 hydration and {@link McaRegionScanner#scanRegionShells}
+     * run alongside 2D column backfill. Defaults to {@code true} for standalone core tests;
+     * the live client gates this on active 2.5D view state so 2D mode pays zero shell cost.
+     */
+    private volatile boolean shellBackfillActive = true;
     private ViewportRect viewport;
     /** Row-major position inside the current viewport's region expansion; reset on rect change. */
     private long cursor;
@@ -170,6 +177,33 @@ public final class McaBackfillService {
         viewport = null;
     }
 
+    public boolean isShellBackfillActive() {
+        return shellBackfillActive;
+    }
+
+    /**
+     * Enables or disables 2.5D {@link ChunkShell} hydration and MCA extraction. When transitioning
+     * from disabled to enabled, clears {@code doneRegions} and cooldown stamps so regions previously
+     * marked done with 2D columns only are immediately re-evaluated for 2.5D shells.
+     */
+    public synchronized void setShellBackfillActive(final boolean active) {
+        if (this.shellBackfillActive == active) {
+            return;
+        }
+        this.shellBackfillActive = active;
+        if (active) {
+            final SessionLedger currentLedger = ledger;
+            currentLedger.doneRegions.clear();
+            currentLedger.cooldownUntil.clear();
+            cursor = 0;
+            lastPatrolAtMs = 0L;
+        }
+    }
+
+    private boolean shouldScanShells(final MapLayer layer) {
+        return shellBackfillActive && layerNeedsShells(layer) && scanner.supportsShellScan();
+    }
+
     /** Persistent map layer owned by the backfill for a dimension, or null when unsupported. */
     private static MapLayer surfaceLayer(final DimensionId dimension) {
         if (dimension.equals(DimensionId.NETHER)) {
@@ -245,11 +279,15 @@ public final class McaBackfillService {
         }
     }
 
+    /** Whether this backfill layer also supports persistent 2.5D {@link ChunkShell}s. */
+    private static boolean layerNeedsShells(final MapLayer layer) {
+        return layer.type() == MapLayer.Type.SURFACE || layer.type() == MapLayer.Type.END_SURFACE;
+    }
+
     /**
      * Whether every chunk of the region already holds covered data: captured or
      * imported sources, or a REAL_SCAN whose revision still matches the MCA
-     * mtime. Partially covered regions return false; the rescan's writes are
-     * rejected per chunk by the priority gate.
+     * mtime (plus fresh {@link ChunkShell}s when the scanner supports 2.5D shell extraction).
      */
     private boolean inMemorySatisfied(
         final SessionGuard.Session session,
@@ -263,6 +301,33 @@ public final class McaBackfillService {
             return true;
         }
         final RegionColumns region = world.store(layer).region(regionX, regionZ);
+        if (region == null) {
+            return false;
+        }
+        if (!columnsSatisfied(region, mtime)) {
+            return false;
+        }
+        if (shouldScanShells(layer)) {
+            if (region.shellLoadState() == RegionColumns.ShellLoadState.NOT_LOADED) {
+                return false;
+            }
+            for (int localZ = 0; localZ < RegionColumns.CHUNKS; localZ++) {
+                for (int localX = 0; localX < RegionColumns.CHUNKS; localX++) {
+                    final ChunkShell shell = region.chunkShell(localX, localZ);
+                    if (shell == null) {
+                        return false;
+                    }
+                    if (shell.shellSource() == SampleSource.REAL_SCAN
+                        && shell.shellRevision() != mtime) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean columnsSatisfied(final RegionColumns region, final long mtime) {
         if (region == null) {
             return false;
         }
@@ -281,6 +346,29 @@ public final class McaBackfillService {
         return true;
     }
 
+    private boolean[] buildNeedShellMask(
+        final RegionColumns region,
+        final MapLayer layer,
+        final long mtime
+    ) {
+        if (!shouldScanShells(layer)) {
+            return null;
+        }
+        final boolean[] mask = new boolean[RegionColumns.CHUNKS * RegionColumns.CHUNKS];
+        boolean any = false;
+        for (int localZ = 0; localZ < RegionColumns.CHUNKS; localZ++) {
+            for (int localX = 0; localX < RegionColumns.CHUNKS; localX++) {
+                final ChunkShell shell = region == null ? null : region.chunkShell(localX, localZ);
+                if (shell == null
+                    || (shell.shellSource() == SampleSource.REAL_SCAN && shell.shellRevision() != mtime)) {
+                    mask[localZ * RegionColumns.CHUNKS + localX] = true;
+                    any = true;
+                }
+            }
+        }
+        return any ? mask : null;
+    }
+
     private void submit(
         final SessionGuard.Session session,
         final SessionLedger currentLedger,
@@ -293,9 +381,14 @@ public final class McaBackfillService {
         }
         currentLedger.pendingScans.incrementAndGet();
         final RegionDiskCache disk = regionCaches.ifCurrent(session.token());
-        final CompletableFuture<Void> load = disk != null
+        CompletableFuture<Void> load = disk != null
             ? disk.awaitRegionLoaded(layer.type(), slot.regionX(), slot.regionZ())
             : CompletableFuture.completedFuture(null);
+        if (disk != null && shouldScanShells(layer)) {
+            load = load.thenCompose(ignored ->
+                disk.ensureShellLoadedAsync(layer.type(), slot.regionX(), slot.regionZ())
+            );
+        }
         // Scans read whole MCA files and bake colors for seconds per region; the scan
         // pool keeps them from queueing ahead of tile composition behind a zoom.
         load.thenRunAsync(() -> scanAndStore(session, currentLedger, layer, slot, mtime), executors.scans())
@@ -316,7 +409,8 @@ public final class McaBackfillService {
         final long mtime
     ) {
         final long scanStartedAt = clock.getAsLong();
-        if (mapWorlds.ifCurrent(session.token()) == null) {
+        final MapWorld initialWorld = mapWorlds.ifCurrent(session.token());
+        if (initialWorld == null) {
             return;
         }
         final long now = clock.getAsLong();
@@ -327,47 +421,125 @@ public final class McaBackfillService {
         final DimensionId dimension = session.dimension();
         final int regionX = slot.regionX();
         final int regionZ = slot.regionZ();
-        if (inMemorySatisfied(session, layer, regionX, regionZ, mtime)) {
-            return; // the awaited disk load already brought fresh data
-        }
-        final SummaryCodec.SampledRegion scanned = scanner.scanRegion(dimension, regionX, regionZ, mtime);
-        if (scanned == null || scanner.mtimeMs(dimension, regionX, regionZ) != mtime) {
-            // Unreadable, or the file changed mid-scan. Cooldown like an accepted scan:
-            // a mutating file is mid-save (an immediate retry discards again), and the
-            // release would otherwise let the same patrol resubmit within one push.
+        final boolean shellScanEnabled = shouldScanShells(layer);
+        final RegionColumns existingRegion = initialWorld.store(layer).region(regionX, regionZ);
+        final boolean shellsNotHydrated = existingRegion != null
+            && existingRegion.shellLoadState() == RegionColumns.ShellLoadState.NOT_LOADED
+            && shellScanEnabled;
+        final boolean needColumns = !columnsSatisfied(existingRegion, mtime);
+        final boolean[] needShellMask = shellsNotHydrated
+            ? null
+            : buildNeedShellMask(existingRegion, layer, mtime);
+        if (shellsNotHydrated && !needColumns) {
+            // ensureShellLoadedAsync hit queue-full or transient IO error; do not rescan .mca
+            // as if shells were missing, and cool down before retrying hydration.
             currentLedger.cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
             return;
         }
+        if (!needColumns && needShellMask == null) {
+            currentLedger.doneRegions.put(slot, mtime);
+            return; // the awaited disk load already brought fresh columns and shells
+        }
+
+        SummaryCodec.SampledRegion scanned = null;
+        if (needColumns) {
+            scanned = scanner.scanRegion(dimension, regionX, regionZ, mtime);
+            if (scanned == null || scanner.mtimeMs(dimension, regionX, regionZ) != mtime) {
+                // Unreadable, or the file changed mid-scan. Cooldown like an accepted scan:
+                // a mutating file is mid-save (an immediate retry discards again), and the
+                // release would otherwise let the same patrol resubmit within one push.
+                currentLedger.cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
+                return;
+            }
+        }
+
+        ChunkShell[] scannedShells = null;
+        if (needShellMask != null) {
+            scannedShells = scanner.scanRegionShells(
+                dimension, regionX, regionZ, mtime, needShellMask, baker
+            );
+            if (scannedShells == null || scanner.mtimeMs(dimension, regionX, regionZ) != mtime) {
+                currentLedger.cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
+                return;
+            }
+        }
+
         final MapWorld world = mapWorlds.ifCurrent(session.token());
         if (world == null) {
             return;
         }
-        final List<ChunkSnapshot> snapshots =
-            McaSnapshotConverter.toSnapshots(scanned, session.token(), baker, biomeNamer);
         int accepted = 0;
-        final RegionColumns region = world.store(layer).region(regionX, regionZ);
-        final List<ChunkDelta> deltas = new ArrayList<>(snapshots.size());
-        for (final ChunkSnapshot snapshot : snapshots) {
-            // A rescan re-offers identical data; re-accepting it bumps the region
-            // version and invalidates tiles for nothing, and the priority gate cannot
-            // see this (REAL_SCAN overrides itself), so (source, revision) gates the put.
-            final int localX = snapshot.chunkX & (RegionColumns.CHUNKS - 1);
-            final int localZ = snapshot.chunkZ & (RegionColumns.CHUNKS - 1);
-            if (region != null
-                && region.chunkSource(localX, localZ) == SampleSource.REAL_SCAN
-                && region.chunkSourceRevision(localX, localZ) == mtime) {
-                continue;
-            }
-            if (world.put(layer, snapshot, SampleSource.REAL_SCAN)) {
-                accepted++;
-                deltas.add(ChunkDelta.fullColumn(snapshot.chunkX, snapshot.chunkZ));
+        final List<ChunkDelta> deltas = new ArrayList<>();
+        if (scanned != null) {
+            final List<ChunkSnapshot> snapshots =
+                McaSnapshotConverter.toSnapshots(scanned, session.token(), baker, biomeNamer);
+            final RegionColumns region = world.store(layer).region(regionX, regionZ);
+            for (final ChunkSnapshot snapshot : snapshots) {
+                // A rescan re-offers identical data; re-accepting it bumps the region
+                // version and invalidates tiles for nothing, and the priority gate cannot
+                // see this (REAL_SCAN overrides itself), so (source, revision) gates the put.
+                final int localX = snapshot.chunkX & (RegionColumns.CHUNKS - 1);
+                final int localZ = snapshot.chunkZ & (RegionColumns.CHUNKS - 1);
+                if (region != null
+                    && region.chunkSource(localX, localZ) == SampleSource.REAL_SCAN
+                    && region.chunkSourceRevision(localX, localZ) == mtime) {
+                    continue;
+                }
+                if (world.put(layer, snapshot, SampleSource.REAL_SCAN)) {
+                    accepted++;
+                    deltas.add(ChunkDelta.fullColumn(snapshot.chunkX, snapshot.chunkZ));
+                }
             }
         }
+
+        int acceptedShells = 0;
+        final List<ChunkDelta> shellDeltas = new ArrayList<>();
+        if (scannedShells != null) {
+            final int[] oldNewBounds = new int[4];
+            final int baseChunkX = regionX << 4;
+            final int baseChunkZ = regionZ << 4;
+            for (int localZ = 0; localZ < RegionColumns.CHUNKS; localZ++) {
+                for (int localX = 0; localX < RegionColumns.CHUNKS; localX++) {
+                    final ChunkShell shell = scannedShells[localZ * RegionColumns.CHUNKS + localX];
+                    if (shell == null) {
+                        continue;
+                    }
+                    final int chunkX = baseChunkX + localX;
+                    final int chunkZ = baseChunkZ + localZ;
+                    if (!world.putChunkShell(layer, session.token(), chunkX, chunkZ, shell, oldNewBounds)) {
+                        continue;
+                    }
+                    acceptedShells++;
+                    int minY = ChunkDelta.UNKNOWN_MIN_Y;
+                    int maxY = ChunkDelta.UNKNOWN_MAX_Y;
+                    if (oldNewBounds[0] != ChunkSnapshot.NO_SURFACE) {
+                        minY = oldNewBounds[0];
+                        maxY = oldNewBounds[1];
+                    }
+                    if (oldNewBounds[2] != ChunkSnapshot.NO_SURFACE) {
+                        minY = Math.min(minY, oldNewBounds[2]);
+                        maxY = Math.max(maxY, oldNewBounds[3]);
+                    }
+                    shellDeltas.add(new ChunkDelta(chunkX, chunkZ, minY, maxY));
+                }
+            }
+        }
+
         // Contents fully absorbed (or declined by higher-priority sources); mark done only after
         // conversion and storage succeeded so a conversion failure never suppresses future retries.
-        currentLedger.doneRegions.put(slot, mtime);
+        // If 2.5D shell backfill was enabled mid-scan while this scan only collected 2D columns,
+        // leave the region unmarked/uncooled so the next patrol immediately backfills Frame 2 shells.
+        final boolean upgradedToShellsMidScan = !shellScanEnabled && shouldScanShells(layer);
+        if (!upgradedToShellsMidScan) {
+            currentLedger.doneRegions.put(slot, mtime);
+        }
         if (accepted > 0) {
             mutations.fireChunksChanged(session.token(), dimension, layer, deltas);
+        }
+        if (acceptedShells > 0) {
+            mutations.fireShellsChanged(session.token(), dimension, layer, shellDeltas);
+        }
+        if (accepted > 0 || acceptedShells > 0) {
             final RegionDiskCache disk = regionCaches.ifCurrent(session.token());
             if (disk != null) {
                 disk.flushRegionIfDirty(layer.type(), regionX, regionZ);
@@ -375,6 +547,8 @@ public final class McaBackfillService {
         }
         // The cooldown runs from the scan start, not the write, so a slow tail
         // cannot stretch the throttle window.
-        currentLedger.cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
+        if (!upgradedToShellsMidScan) {
+            currentLedger.cooldownUntil.put(slot, scanStartedAt + RESCAN_COOLDOWN_MS);
+        }
     }
 }

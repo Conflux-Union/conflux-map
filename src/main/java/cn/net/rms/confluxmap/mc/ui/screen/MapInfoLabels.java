@@ -5,12 +5,17 @@ import cn.net.rms.confluxmap.compat.Regs;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.net.MapSyncProgress;
+import cn.net.rms.confluxmap.core.oblique.MapProjection;
+import cn.net.rms.confluxmap.core.oblique.ObliqueProjection;
 import cn.net.rms.confluxmap.core.predict.PredictionDimensions;
 import cn.net.rms.confluxmap.core.predict.WorldPreset;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.update.UpdateCheckService;
 import cn.net.rms.confluxmap.core.util.Clamp;
+import cn.net.rms.confluxmap.mc.oblique.CpuObliqueBackend;
+import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.ui.BiomeLabels;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.ui.MapLayerText;
@@ -18,23 +23,9 @@ import cn.net.rms.confluxmap.mc.world.ClientChunkLookup;
 import cn.net.rms.confluxmap.mc.world.FullscreenMapLayerPolicy;
 import java.util.Optional;
 import java.util.OptionalInt;
-import net.minecraft.client.MinecraftClient;
-//#if MC>=12000
-//$$ import net.minecraft.client.gui.DrawContext;
-//#endif
-//#if MC>=12109
-//$$ import net.minecraft.client.gui.Click;
-//$$ import net.minecraft.client.input.KeyInput;
-//#endif
-import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.widget.ButtonWidget;
-import net.minecraft.client.gui.widget.ClickableWidget;
-import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.render.GameRenderer;
+import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.client.world.ClientWorld;
-import net.minecraft.entity.Entity;
-import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import static cn.net.rms.confluxmap.mc.ui.screen.FullscreenMapScreen.*;
@@ -45,6 +36,9 @@ final class MapInfoLabels {
     private static final int SYNCED_TEXT_COLOR = 0xFF80E080;
     private static final int SYNC_FAILED_TEXT_COLOR = 0xFFFF7777;
     private static final int UPDATE_TEXT_COLOR = 0xFFFFE066;
+    private static final int TICK_LOCK_BACKGROUND = 0xE6261E10;
+    private static final int TICK_LOCK_BORDER = 0xFFE5A02B;
+    private static final int TICK_LOCK_TEXT = 0xFFFFDF8A;
 
     private final FullscreenMapScreen screen;
     MapInfoLabels(final FullscreenMapScreen screen) {
@@ -211,6 +205,20 @@ final class MapInfoLabels {
             text = screen.loadStateOverlay.chunkLoadStateCursorText(
                 mouseX, mouseY, frame, screen.config, screen.chunkLoadStates
             );
+        } else if (frame.projection().isOblique()) {
+            final ObliqueProjection.PickHit hit = screen.cursorPickHit(mouseX, mouseY);
+            if (hit != null) {
+                final String biomeName = cursorBiomeName(hit.blockX(), hit.blockZ(), frame.lod());
+                text = hit.blockX() + ", " + hit.blockY() + ", " + hit.blockZ()
+                    + (biomeName == null ? "" : " · " + biomeName);
+            } else {
+                final MapProjection.WorldPoint cursor =
+                    frame.projection().screenToWorldAtReferenceY(mouseX, mouseY);
+                final int blockX = (int) Math.floor(cursor.x());
+                final int blockZ = (int) Math.floor(cursor.z());
+                final String biomeName = cursorBiomeName(blockX, blockZ, frame.lod());
+                text = blockX + ", " + blockZ + (biomeName == null ? "" : " · " + biomeName);
+            }
         } else {
             final var cursor = frame.cursorWorld(mouseX, mouseY);
             final int blockX = (int) Math.floor(cursor.x());
@@ -266,6 +274,34 @@ final class MapInfoLabels {
             return null;
         }
         return BiomeLabels.predictedDisplayName(predicted.getAsInt());
+    }
+
+    /** Top-centre notice while tick acceleration pins the 2.5D daylight to 14:00; drops a row below another banner. */
+    void drawObliqueTickLockNotice(final GuiDraw draw, final MapFrameContext frame, final boolean topCenterOccupied) {
+        if (!frame.projection().isOblique()) {
+            return;
+        }
+        final CpuObliqueBackend.FrameStats stats = screen.obliqueFrameStats();
+        if (!stats.tickAccelLocked() || !screen.config.obliqueAutoDaylight) {
+            return;
+        }
+        final TextRenderer font = screen.font();
+        final String notice = Texts.translatable("confluxmap.map.oblique.tick_accel_locked").getString();
+        final int textWidth = font.getWidth(notice);
+        final int width = textWidth + 16;
+        final int height = 16;
+        final int x = (frame.viewportWidth() - width) / 2;
+        final int y = (frame.displayMode() == FullscreenDisplayMode.TERRAIN ? MARGIN + 24 : MARGIN)
+            + (topCenterOccupied ? 22 : 0);
+        final MatrixStack matrices = draw.matrices();
+        GuiShapes.fillRect(matrices, x, y, width, height, TICK_LOCK_BACKGROUND);
+        GuiShapes.fillRect(matrices, x, y, width, 1, TICK_LOCK_BORDER);
+        GuiShapes.fillRect(matrices, x, y + height - 1, width, 1, TICK_LOCK_BORDER);
+        GuiShapes.fillRect(matrices, x, y, 1, height, TICK_LOCK_BORDER);
+        GuiShapes.fillRect(matrices, x + width - 1, y, 1, height, TICK_LOCK_BORDER);
+        draw.drawTextWithShadow(
+            font, notice, x + (width - textWidth) / 2, y + (height - font.fontHeight) / 2 + 1, TICK_LOCK_TEXT
+        );
     }
 
     /** Bottom-right corner: a passive notice while a newer release is known (the chat line carries the clickable link). */

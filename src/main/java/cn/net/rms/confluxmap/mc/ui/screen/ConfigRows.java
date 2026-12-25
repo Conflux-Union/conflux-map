@@ -7,6 +7,7 @@ import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.core.config.ConfigIo;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.portal.PortalKind;
 import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.mc.net.WebMapClient;
@@ -484,6 +485,46 @@ final class ConfigRows {
                     y, "confluxmap.config.fullmap.chunk_grid_opacity", 0, 100,
                     () -> config.fullmapChunkGridOpacity, v -> config.fullmapChunkGridOpacity = v,
                     ConfigValueLabels::percentText
+                );
+                y = addSectionRow(y, "confluxmap.screen.config.section.map_25d");
+                y = addEnumRow(
+                    y, "confluxmap.config.map.25d_quality", ChunkShell.QualityTier.values(),
+                    () -> config.obliqueQualityTier,
+                    v -> ConfluxMapClient.get().appearance().setObliqueQualityTier(v, false),
+                    ConfigValueLabels::map25dQualityKey,
+                    "confluxmap.config.map.25d_quality.tooltip"
+                );
+                y = addToggleRow(
+                    y, "confluxmap.config.map.25d_shadows", () -> config.obliqueShowShadows,
+                    v -> ConfluxMapClient.get().appearance().setObliqueShadows(v, false),
+                    true, null, "confluxmap.config.map.25d_shadows.tooltip"
+                );
+                final String obliqueUnderlayReason = screen.predictionAccess.disabledReasonKey(
+                    PredictionControl.UNDERLAY
+                );
+                y = addToggleRow(
+                    y, "confluxmap.config.map.25d_prediction", () -> config.obliqueShowPrediction,
+                    v -> ConfluxMapClient.get().appearance().setObliqueShowPrediction(v, false),
+                    obliqueUnderlayReason == null, obliqueUnderlayReason
+                );
+                y = addToggleRow(
+                    y, "confluxmap.config.map.25d_auto_daylight", () -> config.obliqueAutoDaylight,
+                    v -> {
+                        ConfluxMapClient.get().appearance().setObliqueDaylight(v, config.obliqueManualHour, false);
+                        screen.rebuild();
+                    },
+                    true, null, "confluxmap.config.map.25d_auto_daylight.tooltip"
+                );
+                y = addDecimalSliderRow(
+                    y, "confluxmap.config.map.25d_daylight_hour", 0, 22, 2,
+                    () -> (double) config.obliqueManualHour,
+                    v -> ConfluxMapClient.get().appearance().setObliqueDaylight(
+                        config.obliqueAutoDaylight, (int) Math.round(v), false
+                    ),
+                    v -> String.format(java.util.Locale.ROOT, "%02d:00", (int) Math.round(v)),
+                    !config.obliqueAutoDaylight,
+                    config.obliqueAutoDaylight ? "confluxmap.config.map.25d_auto_daylight.tooltip" : null,
+                    "confluxmap.config.map.25d_daylight_hour.tooltip"
                 );
                 break;
             case MARKERS:
@@ -1084,7 +1125,19 @@ final class ConfigRows {
         final boolean active,
         final String disabledTooltipKey
     ) {
-        if (!search.matches(labelKey, disabledTooltipKey, rowCategory.labelKey())) return y;
+        return addToggleRow(y, labelKey, getter, setter, active, disabledTooltipKey, null);
+    }
+
+    private int addToggleRow(
+        final int y,
+        final String labelKey,
+        final BooleanSupplier getter,
+        final Consumer<Boolean> setter,
+        final boolean active,
+        final String disabledTooltipKey,
+        final String hoverTooltipKey
+    ) {
+        if (!search.matches(labelKey, hoverTooltipKey == null ? disabledTooltipKey : hoverTooltipKey, rowCategory.labelKey())) return y;
         if (!measuring && screen.rowVisible(y)) {
             final RowButton button = screen.addRowWidget(new RowButton(
                 screen.rowX(), y, screen.rowWidth, ConfigScreen.ROW_HEIGHT - 2,
@@ -1098,6 +1151,7 @@ final class ConfigRows {
             ));
             button.active = active;
             screen.setDisabledTooltip(button, disabledTooltipKey);
+            screen.setHoverTooltip(button, hoverTooltipKey);
             rowSlots.add(new RowSlot(y, button, List.of(button)));
         }
         return y + ConfigScreen.ROW_HEIGHT;
@@ -1428,7 +1482,25 @@ final class ConfigRows {
         final boolean active,
         final String disabledTooltipKey
     ) {
-        if (!search.matches(labelKey, disabledTooltipKey, rowCategory.labelKey())) return y;
+        return addDecimalSliderRow(
+            y, labelKey, min, max, step, getter, setter, valueText, active, disabledTooltipKey, null
+        );
+    }
+
+    private int addDecimalSliderRow(
+        final int y,
+        final String labelKey,
+        final double min,
+        final double max,
+        final double step,
+        final DoubleSupplier getter,
+        final DoubleConsumer setter,
+        final DoubleFunction<String> valueText,
+        final boolean active,
+        final String disabledTooltipKey,
+        final String hoverTooltipKey
+    ) {
+        if (!search.matches(labelKey, hoverTooltipKey == null ? disabledTooltipKey : hoverTooltipKey, rowCategory.labelKey())) return y;
         if (!measuring && screen.rowVisible(y)) {
             final SliderInput<Double> sliderInput = new SliderInput<>(
                 screen.textRenderer(),
@@ -1451,6 +1523,8 @@ final class ConfigRows {
             screen.addRowWidget(sliderInput.input());
             screen.setDisabledTooltip(sliderInput.slider(), disabledTooltipKey);
             screen.setDisabledTooltip(sliderInput.input(), disabledTooltipKey);
+            screen.setHoverTooltip(sliderInput.slider(), hoverTooltipKey);
+            screen.setHoverTooltip(sliderInput.input(), hoverTooltipKey);
             rowSlots.add(new RowSlot(y, null, List.of(sliderInput.slider(), sliderInput.input())));
         }
         return y + ConfigScreen.ROW_HEIGHT;

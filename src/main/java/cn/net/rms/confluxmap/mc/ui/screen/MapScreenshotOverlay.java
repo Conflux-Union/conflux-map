@@ -4,7 +4,7 @@ import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.compat.MinecraftAccess;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.compat.Widgets;
-import cn.net.rms.confluxmap.core.task.SessionGuard;
+import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.waypoint.library.MapScreenshotIndex;
 import cn.net.rms.confluxmap.core.waypoint.library.WaypointListMemory.MapPhotoMode;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
@@ -33,10 +33,10 @@ final class MapScreenshotOverlay {
     private static MapScreenshotIndex index() { return ConfluxMapClient.get().mapScreenshotIndex(); }
 
     void draw(GuiDraw draw, FullscreenMapScreen map, MapPhotoMarkers photos, TextRenderer font,
-              SessionGuard.Session session, int width, int height, double centerX, double centerZ,
-              double scale, int mx, int my) {
+              MapFrameContext frame, int mx, int my) {
         markers.clear();
         var mode = ConfluxMapClient.get().waypointListMemory().options().screenshotMode;
+        var session = frame.viewSession();
         if (index() == null || !session.active() || mode == MapPhotoMode.OFF) return;
         var shots = index().list(MapScreenshotIndex.Scope.of(session.world(), session.dimension()));
         if (source != shots) {
@@ -47,11 +47,24 @@ final class MapScreenshotOverlay {
             }
             groups = List.copyOf(byChunk.values());
         }
+        final MapProjection proj = frame.projection();
+        final int width = frame.viewportWidth();
+        final int height = frame.viewportHeight();
         for (var group : groups) {
             var shot = group.get(0);
             var point = shot.location();
-            float x = (float) (width / 2.0 + (point.x() - centerX) / scale);
-            float y = (float) (height / 2.0 + (point.z() - centerZ) / scale);
+            final float x;
+            final float y;
+            if (proj.isOblique()) {
+                final MapProjection.ScreenPoint sp = proj.project(
+                    point.x(), frame.groundYOrRef(point.x(), point.z()), point.z()
+                );
+                x = sp.x();
+                y = sp.y();
+            } else {
+                x = (float) (width / 2.0 + (point.x() - frame.centerX()) / frame.scale());
+                y = (float) (height / 2.0 + (point.z() - frame.centerZ()) / frame.scale());
+            }
             if (x < 0f || y < 0f || x >= width || y >= height) continue;
             var bounds = photos.draw(draw, map, font, x, y, group.size(), mode == MapPhotoMode.THUMBNAIL, mx, my, shot.file(), shot.rotation(),
                 () -> ConfluxMapClient.get().waypointMediaService().screenshotPixels(index().file(shot), true));

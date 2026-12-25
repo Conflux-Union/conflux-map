@@ -93,10 +93,10 @@ class RegionFileCodecTest {
         assertArrayEquals(original.light(), decoded.light());
     }
 
-    /** Ordinal 5 (REAL_SCAN) must round-trip; bumping the schema would quarantine new files on old clients. */
+    /** Schema v8 preserves REAL_SCAN ordinal 5 and REAL_CACHED ordinal 3 losslessly. */
     @Test
-    void schemaStaysSevenAndRealScanOrdinalRoundTrips() throws IOException, RegionFileCodec.RegionFileException {
-        assertEquals(7, RegionFileCodec.SCHEMA_VERSION);
+    void schemaEightRoundTripsRealScanAndRealCachedOrdinals() throws IOException, RegionFileCodec.RegionFileException {
+        assertEquals(8, RegionFileCodec.SCHEMA_VERSION);
 
         final RegionFileCodec.RegionData original = sampleData(2, 2);
         final byte[] ordinals = original.chunkSourceOrdinal();
@@ -242,13 +242,13 @@ class RegionFileCodecTest {
     }
 
     @Test
-    void decodeSurfacesTruncatedColumnBodyAsIoException() throws IOException {
+    void decodeSurfacesTruncatedColumnBodyAsRegionFileException() throws IOException {
         final ByteArrayOutputStream out = new ByteArrayOutputStream();
         RegionFileCodec.encode(out, 0, sampleData(4, -8));
         final int bodyStart = RegionFileCodec.HEADER_SIZE + RegionFileCodec.CHUNK_TABLE_SIZE;
         final byte[] truncated = java.util.Arrays.copyOf(out.toByteArray(), bodyStart + 60);
 
-        assertThrows(IOException.class, () ->
+        assertThrows(RegionFileCodec.RegionFileException.class, () ->
             RegionFileCodec.decode(new ByteArrayInputStream(truncated), 4, -8, 0)
         );
     }
@@ -259,7 +259,7 @@ class RegionFileCodecTest {
         final DataOutputStream header = new DataOutputStream(out);
         header.write(RegionFileCodec.MAGIC);
         header.writeByte(RegionFileCodec.FORMAT_VERSION);
-        header.writeByte(RegionFileCodec.SCHEMA_VERSION);
+        header.writeByte(7); // Schema 7 unframed body
         header.writeByte(RegionFileCodec.SOURCE_CLASS);
         header.writeByte(0);
         header.writeInt(4);

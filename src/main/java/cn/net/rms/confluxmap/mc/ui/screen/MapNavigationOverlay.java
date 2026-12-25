@@ -6,8 +6,8 @@ import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.navigation.RoutePlanner;
 import cn.net.rms.confluxmap.core.navigation.TravelNode;
+import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.util.Argb;
-import cn.net.rms.confluxmap.core.util.MapProjection;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
@@ -74,7 +74,6 @@ final class MapNavigationOverlay {
         final DimensionId viewed = frame.viewSession().dimension();
         final MapLayer viewedLayer = frame.viewLayer();
         final MapProjection projection = frame.projection();
-        final double pxPerUnit = projection.pxPerUnit();
         final int viewportWidth = frame.viewportWidth();
         final int viewportHeight = frame.viewportHeight();
 
@@ -84,10 +83,18 @@ final class MapNavigationOverlay {
             if (!viewed.equals(leg.dimension())) {
                 continue;
             }
-            final double x0 = projection.screenCenterX() + (leg.fromX() - projection.centerX()) * pxPerUnit;
-            final double y0 = projection.screenCenterY() + (leg.fromZ() - projection.centerZ()) * pxPerUnit;
-            final double x1 = projection.screenCenterX() + (leg.toX() - projection.centerX()) * pxPerUnit;
-            final double y1 = projection.screenCenterY() + (leg.toZ() - projection.centerZ()) * pxPerUnit;
+            final double fromY = projection.isOblique()
+                ? frame.groundYOrRef(leg.fromX(), leg.fromZ())
+                : projection.centerY();
+            final double toY = projection.isOblique()
+                ? frame.groundYOrRef(leg.toX(), leg.toZ())
+                : projection.centerY();
+            final MapProjection.ScreenPoint p0 = projection.project(leg.fromX(), fromY, leg.fromZ());
+            final MapProjection.ScreenPoint p1 = projection.project(leg.toX(), toY, leg.toZ());
+            final double x0 = p0.x();
+            final double y0 = p0.y();
+            final double x1 = p1.x();
+            final double y1 = p1.y();
             final double[] clipped = clipSegment(
                 x0, y0, x1, y1,
                 -VIEWPORT_MARGIN_PX, -VIEWPORT_MARGIN_PX,
@@ -112,7 +119,9 @@ final class MapNavigationOverlay {
             if (!viewed.equals(node.dimension())) {
                 continue;
             }
-            final MapProjection.ScreenPoint at = projection.project(node.x() + 0.5, node.z() + 0.5);
+            final MapProjection.ScreenPoint at = projection.project(
+                node.x() + 0.5, node.y(), node.z() + 0.5
+            );
             final float sx = at.x();
             final float sy = at.y();
             if (sx < -16f || sx > viewportWidth + 16f || sy < -16f || sy > viewportHeight + 16f) {
