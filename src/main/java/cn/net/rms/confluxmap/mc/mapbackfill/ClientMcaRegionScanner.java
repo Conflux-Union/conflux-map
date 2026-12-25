@@ -1,7 +1,9 @@
 package cn.net.rms.confluxmap.mc.mapbackfill;
 
 import cn.net.rms.confluxmap.compat.MinecraftAccess;
+import cn.net.rms.confluxmap.core.backfill.McaColumnBaker;
 import cn.net.rms.confluxmap.core.backfill.McaRegionScanner;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.net.SummaryCodec;
 import cn.net.rms.confluxmap.core.util.ChunkRegionSlice;
@@ -81,6 +83,40 @@ public final class ClientMcaRegionScanner implements McaRegionScanner {
             0,
             new ChunkRegionSlice(regionX, regionZ, 0, 0, REGION_CHUNKS - 1, REGION_CHUNKS - 1),
             summarizer
+        );
+    }
+
+    @Override
+    public boolean supportsShellScan() {
+        return true;
+    }
+
+    @Override
+    public ChunkShell[] scanRegionShells(
+        final DimensionId dimension,
+        final int regionX,
+        final int regionZ,
+        final long expectedMtimeMs,
+        final boolean[] needChunkMask,
+        final McaColumnBaker baker
+    ) {
+        final Path root = saveRoot;
+        if (root == null) {
+            return null;
+        }
+        final Path mca = RegionStoragePaths.mcaFile(root, dimension.toString(), regionX, regionZ);
+        if (!Files.isRegularFile(mca)) {
+            return null;
+        }
+        return scanner.scanRegionShells(
+            mca,
+            Math.floorDiv(regionX, 2),
+            Math.floorDiv(regionZ, 2),
+            regionX,
+            regionZ,
+            expectedMtimeMs,
+            needChunkMask,
+            baker
         );
     }
 

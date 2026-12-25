@@ -65,18 +65,79 @@ public final class SpriteColorSampler {
     private final Random xaeroModelRandom = new Random(0L);
     //#endif
     private SampledMaterial[] cache = new SampledMaterial[4096];
+    private TopSideSample[] topSideCache = new TopSideSample[4096];
     private int[] xaeroCache = new int[4096];
     private boolean[] xaeroCached = new boolean[4096];
+    private final java.util.concurrent.atomic.AtomicLong resourcePackGeneration =
+        new java.util.concurrent.atomic.AtomicLong(1L);
 
     public SpriteColorSampler(final MinecraftClient client) {
         this.client = client;
     }
 
+    /** Monotonic generation incremented on every resource-pack reload (Section 2.2). */
+    public long resourcePackGeneration() {
+        return resourcePackGeneration.get();
+    }
+
     /** Resource-reload listener hook: the atlas is being restitched, every cached color is stale. */
     public void clearCache() {
         cache = new SampledMaterial[4096];
+        topSideCache = new TopSideSample[4096];
         xaeroCache = new int[4096];
         xaeroCached = new boolean[4096];
+        resourcePackGeneration.incrementAndGet();
+    }
+
+    /**
+     * Resolves pre-tinted {@code (topArgb, sideArgb)} for 2.5D {@code ChunkShell} extraction.
+     * Separates untinted side quads from tinted side quads (e.g. grass block dirt side vs
+     * tinted grass fringe) so dirt never turns biome-green.
+     */
+    public long resolveTopSide(
+        final BlockState state,
+        final BlockView world,
+        final BlockPos pos,
+        final int biomeTint
+    ) {
+        return applyTopSideTint(resolveTopSideSample(state, world, pos), biomeTint);
+    }
+
+    /** Main-thread only: resolves and caches the untinted top/side sprite breakdown for {@code state}. */
+    public TopSideSample resolveTopSideSample(
+        final BlockState state,
+        final BlockView world,
+        final BlockPos pos
+    ) {
+        final int id = Block.getRawIdFromState(state);
+        TopSideSample sample = (id >= 0 && id < topSideCache.length) ? topSideCache[id] : null;
+        if (sample == null) {
+            sample = computeTopSide(state, world, pos);
+            if (id >= 0) {
+                if (id >= topSideCache.length) {
+                    topSideCache = Arrays.copyOf(topSideCache, Math.max(id + 1, topSideCache.length * 2));
+                }
+                topSideCache[id] = sample;
+            }
+        }
+        return sample;
+    }
+
+    /** Thread-safe: applies {@code biomeTint} to a cached {@link TopSideSample}, packing {@code (top << 32) | side}. */
+    public static long applyTopSideTint(final TopSideSample sample, final int biomeTint) {
+        final int topBase = sample.topArgb();
+        final int topArgb = sample.topTinted() ? Argb.multiply(topBase, biomeTint) : topBase;
+        final int sideArgb;
+        if (sample.hasSideUntinted() && sample.hasSideTinted()) {
+            final int tintedOverlay = Argb.multiply(sample.sideTintedArgb(), biomeTint);
+            final int subtleOverlay = (64 << 24) | (tintedOverlay & 0x00FFFFFF);
+            sideArgb = Argb.blendOver(sample.sideUntintedArgb(), subtleOverlay);
+        } else if (sample.hasSideTinted()) {
+            sideArgb = Argb.multiply(sample.sideTintedArgb(), biomeTint);
+        } else {
+            sideArgb = sample.sideUntintedArgb();
+        }
+        return (((long) topArgb) << 32) | (sideArgb & 0xFFFFFFFFL);
     }
 
     /** The cached base color (tint not applied) for {@code state}, sampling and caching it if new. */
@@ -439,6 +500,21 @@ public final class SpriteColorSampler {
 
     /** Equal-weighted average across every quad's resolved sprite color; null if none were usable. */
     private RawMaterial averageSprites(final List<Sprite> sprites) {
+        if (sprites.isEmpty()) {
+            return null;
+        }
+        // Fast path when all quads share the exact same Sprite instance (common on 4 cube side faces)
+        final Sprite first = sprites.get(0);
+        boolean allSame = true;
+        for (int i = 1; i < sprites.size(); i++) {
+            if (sprites.get(i) != first) {
+                allSame = false;
+                break;
+            }
+        }
+        if (allSame) {
+            return sampleOneSprite(first);
+        }
         long sumA = 0;
         long sumR = 0;
         long sumG = 0;
@@ -554,6 +630,136 @@ public final class SpriteColorSampler {
 
     private static int withAlpha(final int argb, final int alpha) {
         return (argb & 0x00FFFFFF) | (alpha & 0xFF) << 24;
+    }
+
+    private static final Direction[] HORIZONTAL_DIRECTIONS = {
+        Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST
+    };
+
+    private TopSideSample computeTopSide(final BlockState state, final BlockView world, final BlockPos pos) {
+        final boolean isFluid = state.isOf(Blocks.WATER) || state.isOf(Blocks.LAVA);
+        if (isFluid) {
+            final int fallbackTop = baseColorFor(state, world, pos);
+            return new TopSideSample(fallbackTop, true, fallbackTop, true, fallbackTop, false);
+        }
+        //#if MC>=260100
+        //$$ final BlockStateModel model = client.getModelManager().getBlockStateModelSet().get(state);
+        //#else
+        final BakedModel model = client.getBlockRenderManager().getModel(state);
+        //#endif
+        if (model == null) {
+            final int fallbackTop = baseColorFor(state, world, pos);
+            return new TopSideSample(fallbackTop, true, fallbackTop, false, fallbackTop, true);
+        }
+        final List<Sprite> topSprites = new ArrayList<>(4);
+        final List<Sprite> sideUntinted = new ArrayList<>(4);
+        final List<Sprite> sideTinted = new ArrayList<>(4);
+        boolean topTinted = false;
+        final Direction[] horizontal = HORIZONTAL_DIRECTIONS;
+
+        //#if MC>=260100
+        //$$ final List<BlockStateModelPart> parts = new ArrayList<>();
+        //$$ model.collectParts(modelRandom, parts);
+        //$$ for (final BlockStateModelPart part : parts) {
+        //$$     for (final BakedQuad quad : part.getQuads(Direction.UP)) {
+        //$$         topSprites.add(quad.materialInfo().sprite());
+        //$$         if (quad.materialInfo().tintIndex() >= 0) topTinted = true;
+        //$$     }
+        //$$     for (final Direction dir : horizontal) {
+        //$$         for (final BakedQuad quad : part.getQuads(dir)) {
+        //$$             if (quad.materialInfo().tintIndex() >= 0) {
+        //$$                 sideTinted.add(quad.materialInfo().sprite());
+        //$$             } else {
+        //$$                 sideUntinted.add(quad.materialInfo().sprite());
+        //$$             }
+        //$$         }
+        //$$     }
+        //$$     for (final BakedQuad quad : part.getQuads(null)) {
+        //$$         final Direction face = quad.direction();
+        //$$         final boolean tinted = quad.materialInfo().tintIndex() >= 0;
+        //$$         if (face == Direction.UP) {
+        //$$             topSprites.add(quad.materialInfo().sprite());
+        //$$             if (tinted) topTinted = true;
+        //$$         } else if (face != Direction.DOWN) {
+        //$$             if (tinted) sideTinted.add(quad.materialInfo().sprite());
+        //$$             else sideUntinted.add(quad.materialInfo().sprite());
+        //$$         }
+        //$$     }
+        //$$ }
+        //#elseif MC>=12105
+        //$$ for (final BlockModelPart part : model.getParts(modelRandom)) {
+        //$$     for (final BakedQuad quad : part.getQuads(Direction.UP)) {
+        //$$         topSprites.add(quad.sprite());
+        //$$         if (quad.hasTint()) topTinted = true;
+        //$$     }
+        //$$     for (final Direction dir : horizontal) {
+        //$$         for (final BakedQuad quad : part.getQuads(dir)) {
+        //$$             if (quad.hasTint()) sideTinted.add(quad.sprite());
+        //$$             else sideUntinted.add(quad.sprite());
+        //$$         }
+        //$$     }
+        //$$     for (final BakedQuad quad : part.getQuads(null)) {
+        //$$         final Direction face = quad.face();
+        //$$         if (face == Direction.UP) {
+        //$$             topSprites.add(quad.sprite());
+        //$$             if (quad.hasTint()) topTinted = true;
+        //$$         } else if (face != Direction.DOWN) {
+        //$$             if (quad.hasTint()) sideTinted.add(quad.sprite());
+        //$$             else sideUntinted.add(quad.sprite());
+        //$$         }
+        //$$     }
+        //$$ }
+        //#else
+        for (final BakedQuad quad : model.getQuads(state, Direction.UP, modelRandom)) {
+            topSprites.add(quad.getSprite());
+            if (quad.hasColor()) topTinted = true;
+        }
+        for (final Direction dir : horizontal) {
+            for (final BakedQuad quad : model.getQuads(state, dir, modelRandom)) {
+                if (quad.hasColor()) sideTinted.add(quad.getSprite());
+                else sideUntinted.add(quad.getSprite());
+            }
+        }
+        for (final BakedQuad quad : model.getQuads(state, null, modelRandom)) {
+            final Direction face = quad.getFace();
+            if (face == Direction.UP) {
+                topSprites.add(quad.getSprite());
+                if (quad.hasColor()) topTinted = true;
+            } else if (face != Direction.DOWN) {
+                if (quad.hasColor()) sideTinted.add(quad.getSprite());
+                else sideUntinted.add(quad.getSprite());
+            }
+        }
+        //#endif
+
+        final RawMaterial topMat = averageSprites(topSprites);
+        final int topArgb = topMat != null ? clampAlphaFloor(topMat.argb()) : baseColorFor(state, world, pos);
+        final RawMaterial sideUntintedMat = averageSprites(sideUntinted);
+        final RawMaterial sideTintedMat = averageSprites(sideTinted);
+
+        final boolean hasU = sideUntintedMat != null;
+        final boolean hasT = sideTintedMat != null;
+        if (!hasU && !hasT) {
+            return new TopSideSample(topArgb, topTinted, topArgb, topTinted, topArgb, !topTinted);
+        }
+        return new TopSideSample(
+            topArgb,
+            topTinted || (topSprites.isEmpty() && hasT),
+            hasT ? clampAlphaFloor(sideTintedMat.argb()) : topArgb,
+            hasT,
+            hasU ? clampAlphaFloor(sideUntintedMat.argb()) : topArgb,
+            hasU
+        );
+    }
+
+    public record TopSideSample(
+        int topArgb,
+        boolean topTinted,
+        int sideTintedArgb,
+        boolean hasSideTinted,
+        int sideUntintedArgb,
+        boolean hasSideUntinted
+    ) {
     }
 
     private record SampledMaterial(int argb, MaterialDetailProfile detail, int patternSalt) {

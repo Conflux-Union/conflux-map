@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.backfill;
 
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.net.SummaryCodec;
 
@@ -26,4 +27,25 @@ public interface McaRegionScanner {
     SummaryCodec.SampledRegion scanRegion(
         DimensionId dimension, int regionX, int regionZ, long expectedMtimeMs
     );
+
+    /** Whether this scanner can also extract 2.5D {@link ChunkShell}s from Anvil NBT. */
+    default boolean supportsShellScan() {
+        return false;
+    }
+
+    /**
+     * Extracts 2.5D {@link ChunkShell}s (length 256, {@code localZ * 16 + localX}) for the
+     * requested chunks of a summary region from the same Anvil file. Entries where
+     * {@code needChunkMask[i]} is {@code false} or the chunk is ungenerated are {@code null}.
+     */
+    default ChunkShell[] scanRegionShells(
+        final DimensionId dimension,
+        final int regionX,
+        final int regionZ,
+        final long expectedMtimeMs,
+        final boolean[] needChunkMask,
+        final McaColumnBaker baker
+    ) {
+        return null;
+    }
 }

@@ -17,12 +17,12 @@ import java.util.zip.ZipOutputStream;
  * spec's writer order, and the real-sample integration test guards against the
  * two agreeing on a wrong interpretation.
  */
-final class XaeroRegionWriter {
+public final class XaeroRegionWriter {
     private final XaeroSaveFormat format;
     private final Map<XaeroBlockState, Integer> statePalette = new LinkedHashMap<>();
     private final Map<String, Integer> biomePalette = new LinkedHashMap<>();
 
-    XaeroRegionWriter(final XaeroSaveFormat format) {
+    public XaeroRegionWriter(final XaeroSaveFormat format) {
         this.format = format;
     }
 
@@ -30,9 +30,9 @@ final class XaeroRegionWriter {
      * One tile to write: 256 columns indexed {@code z * 16 + x}, placed at the
      * given chunk/tile slot inside the region.
      */
-    record Tile(int chunkXInRegion, int chunkZInRegion, int tileX, int tileZ, XaeroColumn[] columns) {}
+    public record Tile(int chunkXInRegion, int chunkZInRegion, int tileX, int tileZ, XaeroColumn[] columns) {}
 
-    void write(final OutputStream raw, final List<Tile> tiles) throws IOException {
+    public void write(final OutputStream raw, final List<Tile> tiles) throws IOException {
         final ZipOutputStream zip = new ZipOutputStream(raw);
         zip.putNextEntry(new ZipEntry("region.xaero"));
         writeStream(zip, tiles);

@@ -17,6 +17,8 @@ public final class DemandRegistry {
     public static final String FULLSCREEN = "fullscreen";
     /** Consumer id of the minimap HUD. */
     public static final String MINIMAP = "minimap";
+    /** Consumer id of the 2.5D oblique fullscreen map. */
+    public static final String OBLIQUE_FULLSCREEN = "oblique_fullscreen";
 
     public static final int URGENT = 1;
     public static final int VIEWPORT = 2;
@@ -34,6 +36,34 @@ public final class DemandRegistry {
     public void clearDemand(final String consumerId) {
         synchronized (this) {
             demands.remove(consumerId);
+        }
+    }
+
+    /** Returns true if any consumer other than {@code consumerId} currently has a registered rect. */
+    public boolean hasOtherConsumer(final String consumerId) {
+        synchronized (this) {
+            for (final String id : demands.keySet()) {
+                if (!id.equals(consumerId)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /** Returns true if any consumer other than {@code consumerId} covers {@code key} (viewport or ring). */
+    public boolean otherConsumerCovers(final String consumerId, final TileCacheKey key) {
+        synchronized (this) {
+            for (final Map.Entry<String, ViewportRect> entry : demands.entrySet()) {
+                if (entry.getKey().equals(consumerId)) {
+                    continue;
+                }
+                final ViewportRect rect = entry.getValue();
+                if (rect.contains(key) || rect.containsPadded(key)) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 

@@ -2,8 +2,8 @@ package cn.net.rms.confluxmap.core.model;
 
 /**
  * Shared identity contract for every tile plane the generic pyramid and texture cache serve:
- * the 2D world tiles ({@link TileKey}). Only {@link TileKey} exists on this branch; other
- * implementations live in their own planes and implement this contract.
+ * the 2D world tiles ({@link TileKey}) and the 2.5D oblique tiles. Only {@link TileKey} exists
+ * on this branch; other implementations live in their own planes and implement this contract.
  *
  * <p>Deliberately free of any upper-layer dependency: coverage construction lives in
  * {@code core.tile.TileCoverage#forKey(TileCacheKey)} so {@code core.model} stays the bottom
@@ -11,7 +11,8 @@ package cn.net.rms.confluxmap.core.model;
  */
 public interface TileCacheKey {
     enum Kind {
-        WORLD_2D
+        WORLD_2D,
+        OBLIQUE_25D
     }
 
     Kind kind();
@@ -20,7 +21,7 @@ public interface TileCacheKey {
 
     DimensionId dimension();
 
-    /** Disambiguates planes: layerId for 2D. */
+    /** Disambiguates planes: layerId for 2D; {@code baseLayer.cacheId() + "|" + yaw} for 2.5D. */
     String planeId();
 
     int lod();

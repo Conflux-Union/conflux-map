@@ -1,5 +1,7 @@
 package cn.net.rms.confluxmap.core.backfill;
 
+import cn.net.rms.confluxmap.core.model.ShellShape;
+import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import cn.net.rms.confluxmap.core.net.SummaryCodec;
 
 /**
@@ -30,4 +32,36 @@ public interface McaColumnBaker {
      * @param cubiomesBiomeId numeric biome id carried by the column
      */
     Baked bake(SummaryCodec.Column column, int worldX, int worldZ, int cubiomesBiomeId);
+
+    /**
+     * Resolved 2.5D shell material for one block id + biome during offline MCA shell extraction.
+     * Air blocks return {@link #AIR}; non-air blocks carry top/side ARGB, shape, flags, and
+     * whether the block acts as a full-cube opaque occluder for neighbor exposure checks.
+     */
+    record ShellBlock(
+        boolean air,
+        boolean opaqueOccluder,
+        int topArgb,
+        int sideArgb,
+        ShellShape shape,
+        short shapeMeta,
+        byte flags,
+        int luminance
+    ) {
+        public static final ShellBlock AIR = new ShellBlock(
+            true, false, 0, 0, ShellShape.FULL_CUBE, (short) 0, (byte) 0, 0
+        );
+    }
+
+    /**
+     * Resolves 2.5D shell block appearance for an offline MCA block id. Default returns
+     * {@link ShellBlock#AIR} so 2D-only test fakes remain valid without implementing 2.5D baking.
+     */
+    default ShellBlock bakeShellBlock(
+        final String blockId,
+        final SurfaceKind fluidKind,
+        final int cubiomesBiomeId
+    ) {
+        return ShellBlock.AIR;
+    }
 }

@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.util.HashMap;
 import java.util.Map;
@@ -25,6 +26,24 @@ public final class FullscreenMapViewState {
 
     private final Map<DimensionId, Double> scalePerDimension = new HashMap<>();
     private WorldIdentity currentWorld;
+    private boolean obliqueMode;
+    private CardinalYaw obliqueYaw = CardinalYaw.NORTH;
+
+    public boolean obliqueMode() {
+        return obliqueMode;
+    }
+
+    public void rememberObliqueMode(final boolean obliqueMode) {
+        this.obliqueMode = obliqueMode;
+    }
+
+    public CardinalYaw obliqueYaw() {
+        return obliqueYaw;
+    }
+
+    public void rememberObliqueYaw(final CardinalYaw obliqueYaw) {
+        this.obliqueYaw = obliqueYaw == null ? CardinalYaw.NORTH : obliqueYaw;
+    }
 
     public View viewForOpening(
         final DimensionId dimension,
@@ -43,16 +62,20 @@ public final class FullscreenMapViewState {
         scalePerDimension.put(dimension, scale);
     }
 
-    /** Session listener: keep zoom levels across dimensions, but never across world identities. */
+    /** Session listener: keep zoom levels and 2.5D mode across dimensions, but never across world identities. */
     public void onSessionChanged(final SessionGuard.Session session) {
         if (!session.active()) {
             scalePerDimension.clear();
             currentWorld = null;
+            obliqueMode = false;
+            obliqueYaw = CardinalYaw.NORTH;
             return;
         }
         if (!Objects.equals(currentWorld, session.world())) {
             scalePerDimension.clear();
             currentWorld = session.world();
+            obliqueMode = false;
+            obliqueYaw = CardinalYaw.NORTH;
         }
     }
 }

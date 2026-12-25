@@ -47,7 +47,7 @@ public final class MapTileStack {
         tiles.bindRegionCache(cache);
     }
 
-    /** Writable live session stack; extra planes such as prediction register on {@link #uploadBus()}. */
+    /** Writable live session stack; extra planes (prediction, 2.5D) register on {@link #uploadBus()}. */
     public static MapTileStack createLive(
         final Path cacheRoot,
         final MapExecutors executors,
