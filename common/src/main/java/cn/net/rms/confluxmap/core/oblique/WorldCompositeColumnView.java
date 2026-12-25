@@ -104,6 +104,14 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
     }
 
     @Override
+    public ObliqueColumnSource freshReader() {
+        return new WorldCompositeColumnView(
+            store, layerType, regionLoads, colorStyle, predictedSource,
+            terrainDiffMode, predictedSampleLod, defaultMinY, defaultMaxY
+        );
+    }
+
+    @Override
     public CompositeColumnView.PredictedSource predictedSource() {
         return predictedSource;
     }
@@ -196,6 +204,13 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
 
     @Override
     public CompositeColumnView.K1Column sampleK1(final int wx, final int wz) {
+        return sampleK1(wx, wz, predictedSampleLod);
+    }
+
+    @Override
+    public CompositeColumnView.K1Column sampleK1(
+        final int wx, final int wz, final int sampleLod
+    ) {
         if (store != null) {
             final RegionColumns reg = regionAt(wx >> 8, wz >> 8);
             if (reg != null) {
@@ -220,7 +235,8 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
             }
         }
         if (predictedSource != null) {
-            return predictedSource.sampleColumn(wx, wz, predictedSampleLod);
+            final int effLod = Math.max(0, Math.min(4, Math.max(predictedSampleLod, sampleLod)));
+            return predictedSource.sampleColumn(wx, wz, effLod);
         }
         return CompositeColumnView.K1Column.UNKNOWN;
     }

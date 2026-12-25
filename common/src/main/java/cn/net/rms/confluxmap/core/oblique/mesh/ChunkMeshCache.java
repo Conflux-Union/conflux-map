@@ -73,6 +73,19 @@ public final class ChunkMeshCache {
         final ChunkMeshData mesh,
         final Set<ChunkMeshKey> pinned
     ) {
+        return putRetaining(key, mesh, pinned, null);
+    }
+
+    /**
+     * Like {@link #putRetaining(ChunkMeshKey, ChunkMeshData, Set)}, additionally notifying
+     * {@code onEvicted} for every distinct entry evicted to satisfy the byte budget.
+     */
+    public synchronized ChunkMeshData putRetaining(
+        final ChunkMeshKey key,
+        final ChunkMeshData mesh,
+        final Set<ChunkMeshKey> pinned,
+        final java.util.function.Consumer<ChunkMeshKey> onEvicted
+    ) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(mesh, "mesh");
         final ChunkMeshData previous = entries.remove(key);
@@ -83,8 +96,13 @@ public final class ChunkMeshCache {
         if (meshBytes <= maxBytes) {
             entries.put(key, mesh);
             residentBytes += meshBytes;
-        } else if (previous != null) {
-            evictions++;
+        } else {
+            if (previous != null) {
+                evictions++;
+            }
+            if (onEvicted != null) {
+                onEvicted.accept(key);
+            }
         }
         if (residentBytes > maxBytes && !entries.isEmpty()) {
             final Iterator<Map.Entry<ChunkMeshKey, ChunkMeshData>> it =
@@ -99,6 +117,9 @@ public final class ChunkMeshCache {
                 it.remove();
                 residentBytes -= candidate.getValue().estimatedHeapBytes();
                 evictions++;
+                if (onEvicted != null) {
+                    onEvicted.accept(candidateKey);
+                }
             }
         }
         return previous;

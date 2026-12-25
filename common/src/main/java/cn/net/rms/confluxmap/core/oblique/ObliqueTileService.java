@@ -115,6 +115,14 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     ) {
     }
 
+    /** Snapshot of the active styling and prediction source bound into a column view. */
+    private record ViewSignature(
+        MapColorStyle colorStyle,
+        boolean terrainDiffMode,
+        CompositeColumnView.PredictedSource predictedSource
+    ) {
+    }
+
     private final MapWorldService mapWorlds;
     private final ConfluxConfig config;
     private final TileUploadBus uploadBus;
@@ -687,6 +695,28 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     /** Creates an {@link ObliqueColumnSource} snapshot for {@code key}, or null if session mismatch. */
     public ObliqueColumnSource createColumnView(final ObliqueTileKey key) {
         return createColumnView(key, false);
+    }
+
+    /**
+     * Creates a render-thread-safe {@link ObliqueColumnSource} that consults only already-loaded
+     * regions and cached prediction tiles (never blocking on disk IO or native cubiomes sampling).
+     */
+    public ObliqueColumnSource createCacheOnlyColumnView(final ObliqueTileKey key) {
+        return createColumnView(key, true);
+    }
+
+    /**
+     * Returns an opaque equality token representing the active color style, terrain-diff flag,
+     * and resolved {@link CompositeColumnView.PredictedSource} for {@code (dimension, layer)}.
+     * Full-3D mesh feeds compare this token across frames so newly arrived world seeds, rebuilt
+     * prediction palettes, or map-color-style switches automatically refresh the 3D view.
+     */
+    public Object viewConfigurationSignature(final DimensionId dimension, final MapLayer layer) {
+        return new ViewSignature(
+            config.mapColorStyle,
+            terrainDiffMode,
+            resolvePredictedSource(dimension, layer)
+        );
     }
 
     private ObliqueColumnSource createColumnView(

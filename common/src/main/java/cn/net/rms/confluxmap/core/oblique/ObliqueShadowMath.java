@@ -313,6 +313,156 @@ public final class ObliqueShadowMath {
     }
 
     /**
+     * Computes a yaw- and pan-invariant orthographic light view-projection matrix centered on the
+     * camera's visible screen focus using a quantized isotropic bounding sphere.
+     *
+     * <p>Unlike fitting an axis-aligned world frustum AABB (whose projected light-space width
+     * stretches to 10,000+ blocks at low pitch and rescales continuously during yaw rotation,
+     * causing severe shadow swimming and 5-block texels), an isotropic bounding sphere around the
+     * visible ground focus with quantized radius keeps {@code paddedHalfXY} and {@code paddedHalfZ}
+     * bit-constant across 360-degree yaw rotation and panning while preserving sub-block texel
+     * sharpness. Writes the world-block light depth span ({@code 2 * paddedHalfZ}) into
+     * {@code outDepthSpan[0]} when non-null so callers can derive a world-unit shadow bias free of
+     * Peter-Panning.
+     */
+    public static float[] computeStableSceneShadowMatrix(
+        final FreeOrbitCamera camera,
+        final double terrainMinY,
+        final double terrainMaxY,
+        final float sunX,
+        final float sunY,
+        final float sunZ,
+        final int shadowMapSize,
+        final float[] outDepthSpan
+    ) {
+        if (camera == null) {
+            throw new IllegalArgumentException("camera must not be null");
+        }
+        if (shadowMapSize < MIN_SHADOW_MAP_SIZE) {
+            throw new IllegalArgumentException(
+                "shadowMapSize must be >= " + MIN_SHADOW_MAP_SIZE + ": " + shadowMapSize
+            );
+        }
+        final double loY = Math.min(terrainMinY, terrainMaxY);
+        final double hiY = Math.max(terrainMinY, terrainMaxY);
+        final double midY = (loY + hiY) * 0.5;
+        final double halfVert = Math.max(16.0, (hiY - loY) * 0.5);
+
+        // Screen-center ray already passes through (centerX, centerY, centerZ); shift horizontally
+        // along the view ray onto y = clampedRefY so the shadow sphere tracks the visible ground.
+        final double clampedRefY = Math.max(loY, Math.min(hiY, camera.centerY()));
+        final FreeOrbitCamera.Vec3 fwd = camera.forward();
+        final double tFocus = fwd.y() < -1e-4 ? (clampedRefY - camera.centerY()) / fwd.y() : 0.0;
+        final double focusX = camera.centerX() + fwd.x() * tFocus;
+        final double focusZ = camera.centerZ() + fwd.z() * tFocus;
+
+        // Quantized horizontal shadow radius: covers the foreground/midground viewport crisply
+        // (capped at 768 blocks -> <= 0.75 blocks/texel on a 2048^2 shadow map) and stays constant
+        // across continuous yaw rotation and minor pitch adjustments.
+        final double sinPitch = Math.max(0.38, Math.sin(Math.toRadians(camera.pitchDeg())));
+        final double rawHoriz = Math.hypot(
+            camera.halfWidthBlocks(),
+            camera.halfHeightBlocks() / sinPitch
+        ) * 1.18;
+        final double clampedHoriz = Math.max(48.0, Math.min(768.0, rawHoriz));
+        // Quantize to quarter-octave steps (2^(k/4)) so radius only steps on meaningful zoom jumps.
+        final double quarterOctave = Math.ceil(Math.log(clampedHoriz) / Math.log(2.0) * 4.0) / 4.0;
+        final double quantizedHoriz = Math.pow(2.0, quarterOctave);
+        final double sphereRadius = Math.max(MIN_HALF_EXTENT, Math.hypot(quantizedHoriz, halfVert));
+
+        final double lx = sunX;
+        final double ly = sunY;
+        final double lz = sunZ;
+        if (!Double.isFinite(lx) || !Double.isFinite(ly) || !Double.isFinite(lz)) {
+            throw new IllegalArgumentException("sun direction must be finite");
+        }
+        final double sunLenSq = lx * lx + ly * ly + lz * lz;
+        if (!(sunLenSq > 1e-12)) {
+            throw new IllegalArgumentException("sun direction must be non-zero");
+        }
+        final double invSunLen = 1.0 / Math.sqrt(sunLenSq);
+        final double fx = -lx * invSunLen;
+        final double fy = -ly * invSunLen;
+        final double fz = -lz * invSunLen;
+
+        final double refX = 0.0;
+        final double refY = Math.abs(fy) > 0.999 ? 0.0 : 1.0;
+        final double refZ = Math.abs(fy) > 0.999 ? 1.0 : 0.0;
+        double rx = fy * refZ - fz * refY;
+        double ry = fz * refX - fx * refZ;
+        double rz = fx * refY - fy * refX;
+        final double rLen = Math.sqrt(rx * rx + ry * ry + rz * rz);
+        if (rLen > 1e-9) {
+            rx /= rLen;
+            ry /= rLen;
+            rz /= rLen;
+        } else {
+            rx = 1.0;
+            ry = 0.0;
+            rz = 0.0;
+        }
+        final double ux = ry * fz - rz * fy;
+        final double uy = rz * fx - rx * fz;
+        final double uz = rx * fy - ry * fx;
+        final double uLen = Math.sqrt(ux * ux + uy * uy + uz * uz);
+        final double nux = uLen > 1e-9 ? ux / uLen : 0.0;
+        final double nuy = uLen > 1e-9 ? uy / uLen : 1.0;
+        final double nuz = uLen > 1e-9 ? uz / uLen : 0.0;
+
+        final double centerLx = rx * focusX + ry * midY + rz * focusZ;
+        final double centerLy = nux * focusX + nuy * midY + nuz * focusZ;
+        final double centerLz = fx * focusX + fy * midY + fz * focusZ;
+
+        final double paddedHalfXY = sphereRadius * (1.0 + 2.0 / shadowMapSize);
+        final double texelXY = 2.0 * paddedHalfXY / shadowMapSize;
+        final double snappedCenterX = Math.rint(centerLx / texelXY) * texelXY;
+        final double snappedCenterY = Math.rint(centerLy / texelXY) * texelXY;
+
+        // Extra upstream caster depth so tall mountains/towers just outside the view toward the sun
+        // still cast shadows into the viewport without clipping at the light near plane.
+        final double paddedHalfZ = (sphereRadius + halfVert) * (1.0 + 2.0 / shadowMapSize) + 1e-6;
+        final double texelZ = 2.0 * paddedHalfZ / shadowMapSize;
+        final double snappedCenterZ = Math.rint(centerLz / texelZ) * texelZ;
+
+        if (outDepthSpan != null && outDepthSpan.length > 0) {
+            outDepthSpan[0] = (float) (2.0 * paddedHalfZ);
+        }
+
+        final double invHalfXY = 1.0 / paddedHalfXY;
+        final double invHalfZ = 1.0 / paddedHalfZ;
+        final float[] m = new float[16];
+        m[0] = (float) (rx * invHalfXY);
+        m[1] = (float) (nux * invHalfXY);
+        m[2] = (float) (fx * invHalfZ);
+        m[3] = 0.0f;
+        m[4] = (float) (ry * invHalfXY);
+        m[5] = (float) (nuy * invHalfXY);
+        m[6] = (float) (fy * invHalfZ);
+        m[7] = 0.0f;
+        m[8] = (float) (rz * invHalfXY);
+        m[9] = (float) (nuz * invHalfXY);
+        m[10] = (float) (fz * invHalfZ);
+        m[11] = 0.0f;
+        m[12] = (float) (-snappedCenterX * invHalfXY);
+        m[13] = (float) (-snappedCenterY * invHalfXY);
+        m[14] = (float) (-snappedCenterZ * invHalfZ);
+        m[15] = 1.0f;
+        return m;
+    }
+
+    /**
+     * World-unit-scaled shadow depth bias in {@code [0..1]} light texture depth for a light depth
+     * span of {@code lightDepthSpanBlocks}. Targets ~0.38 world blocks of bias so 1-block steps
+     * and trees cast crisp contact shadows with neither acne nor multi-block Peter-Panning.
+     */
+    public static float shadowBiasForDepthSpan(final float lightDepthSpanBlocks) {
+        if (!(lightDepthSpanBlocks > 1.0f)) {
+            return 0.001f;
+        }
+        return Math.max(0.00008f, Math.min(0.0022f, 0.38f / lightDepthSpanBlocks));
+    }
+
+    /**
      * Transforms the 8 corners of {@code bounds} by {@code lightViewProj} and returns the
      * maximum absolute NDC coordinate found. Useful for verification that the matrix tightly
      * covers the bounds inside {@code [-1, 1]^3}.

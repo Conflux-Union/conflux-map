@@ -47,6 +47,7 @@ layout(location = 3) out vec4 vLightSpacePos;
 layout(location = 4) out vec4 vFlags;
 layout(location = 5) out float vAo;
 layout(location = 6) out float vBlockLight;
+layout(location = 7) out vec2 vQuadUv;
 
 void main() {
     vec3 worldPos = uChunkOrigin.xyz + Position;
@@ -76,6 +77,10 @@ void main() {
         (Packed & 0x40u) != 0u ? 1.0 : 0.0,
         (Packed & 0x80u) != 0u ? 1.0 : 0.0,
         (Packed & 0x100u) != 0u ? 1.0 : 0.0
+    );
+    vQuadUv = vec2(
+        (Packed & 0x8000u) != 0u ? 1.0 : 0.0,
+        (Packed & 0x10000u) != 0u ? 1.0 : 0.0
     );
 
     // Packed color is little-endian ARGB (bytes B, G, R, A in memory), so the

@@ -26,6 +26,20 @@ public interface ObliqueColumnSource {
     /** Returns K=1 summary column (explored or predicted fallback) without triggering Frame 2 lazy loading. */
     CompositeColumnView.K1Column sampleK1(int wx, int wz);
 
+    /** Coarse-LOD K=1 summary query passing {@code sampleLod} ({@code 0..4}) to any predicted terrain fallback. */
+    default CompositeColumnView.K1Column sampleK1(final int wx, final int wz, final int sampleLod) {
+        return sampleK1(wx, wz);
+    }
+
+    /**
+     * Returns an isolated single-threaded reader view with fresh per-frame/per-worker region
+     * locality state so concurrent background mesh workers never share mutable caches or observe
+     * stale {@code null} region lookups after disk hydration.
+     */
+    default ObliqueColumnSource freshReader() {
+        return this;
+    }
+
     /** Fast 3D shadow occlusion probe at world coordinates {@code (wx, wy, wz)}. */
     boolean isShadowOccluder(int wx, float wy, int wz);
 

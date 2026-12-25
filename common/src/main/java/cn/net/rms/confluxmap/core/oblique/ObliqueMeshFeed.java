@@ -1,9 +1,11 @@
 package cn.net.rms.confluxmap.core.oblique;
 
+import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshData;
 import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshKey;
+import java.util.List;
 import java.util.function.Consumer;
 
 /**
@@ -73,6 +75,64 @@ public interface ObliqueMeshFeed {
         int regionZ
     );
 
+    /**
+     * Invalidates cached/known mesh state for {@code chunks} and their 1-chunk neighbor border
+     * (so neighbor face culling, water edges, skirts, and corner AO re-stitch seamlessly).
+     * When {@code detailOnly} is {@code true}, only detail meshes that consume {@code ChunkShell}s
+     * need to be invalidated.
+     */
+    default void invalidateChunks(
+        final DimensionId dimension,
+        final MapLayer.Type layerType,
+        final List<ChunkDelta> chunks,
+        final boolean detailOnly
+    ) {
+        if (chunks == null || chunks.isEmpty()) {
+            return;
+        }
+        for (final ChunkDelta c : chunks) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    invalidateRegion(
+                        dimension,
+                        layerType,
+                        Math.floorDiv(c.chunkX() + dx, 16),
+                        Math.floorDiv(c.chunkZ() + dz, 16)
+                    );
+                }
+            }
+        }
+    }
+
+    /**
+     * Invalidates all chunks inside {@code (regionX, regionZ)} plus the 1-chunk border ring in
+     * adjacent regions so cross-region face culling and AO re-stitch after disk load or shell
+     * hydration.
+     */
+    default void invalidateRegionWithBorder(
+        final DimensionId dimension,
+        final MapLayer.Type layerType,
+        final int regionX,
+        final int regionZ,
+        final boolean detailOnly
+    ) {
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                invalidateRegion(dimension, layerType, regionX + dx, regionZ + dz);
+            }
+        }
+    }
+
     /** Drops all cached and derived feed state (session clear). */
     void clear();
+
+    /** Conservative minimum world Y across loaded/predicted terrain (at most {@code defaultMinY}). */
+    default int terrainMinY(final int defaultMinY) {
+        return defaultMinY;
+    }
+
+    /** Conservative maximum world Y across loaded/predicted terrain (at least {@code defaultMaxY}). */
+    default int terrainMaxY(final int defaultMaxY) {
+        return defaultMaxY;
+    }
 }

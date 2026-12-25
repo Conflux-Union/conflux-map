@@ -120,21 +120,20 @@ public final class ChunkMeshData {
 
         final int vertexBytes = vertexCount * MeshVertexFormat.VERTEX_BYTES;
         final ByteBuffer vb = ByteBuffer.allocate(vertexBytes).order(ByteOrder.LITTLE_ENDIAN);
-        for (int i = 0; i < expectedVertsInts; i++) {
-            vb.putInt(vertexInts[i]);
-        }
-        vb.flip();
+        vb.asIntBuffer().put(vertexInts, 0, expectedVertsInts);
+        vb.position(0).limit(vertexBytes);
         final ByteBuffer readOnlyVb = vb.asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN);
 
         final int indexBytes = indexCount * MeshVertexFormat.INDEX_BYTES;
         final ByteBuffer ib = ByteBuffer.allocate(indexBytes).order(ByteOrder.LITTLE_ENDIAN);
-        for (int i = 0; i < opaqueIndexCount; i++) {
-            ib.putInt(opaqueIndices[i]);
+        final java.nio.IntBuffer ibInts = ib.asIntBuffer();
+        if (opaqueIndexCount > 0) {
+            ibInts.put(opaqueIndices, 0, opaqueIndexCount);
         }
-        for (int i = 0; i < translucentIndexCount; i++) {
-            ib.putInt(translucentIndices[i]);
+        if (translucentIndexCount > 0) {
+            ibInts.put(translucentIndices, 0, translucentIndexCount);
         }
-        ib.flip();
+        ib.position(0).limit(indexBytes);
         final ByteBuffer readOnlyIb = ib.asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN);
 
         // World-space vertical bounds derived from the emitted vertices.

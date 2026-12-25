@@ -17,7 +17,7 @@ package cn.net.rms.confluxmap.core.oblique.mesh;
  *   uint32 vertex index
  * </pre>
  *
- * <p>Packed attribute bit layout (low 15 bits used, upper bits zero):
+ * <p>Packed attribute bit layout (low 17 bits used, upper bits zero):
  * <pre>
  *   bits  0..3  : face direction / normal slot (0..5 axis aligned, 6..9 diagonal quads)
  *   bit      4  : double-sided primitive (emitted twice with opposite winding)
@@ -27,6 +27,8 @@ package cn.net.rms.confluxmap.core.oblique.mesh;
  *   bit      8  : emissive
  *   bits  9..10 : per-vertex ambient occlusion level (0 = most occluded, 3 = open)
  *   bits 11..14 : block light (0..15) for nighttime warm glow
+ *   bit     15  : cutout quad local U corner (0 or 1)
+ *   bit     16  : cutout quad local V corner (0 or 1, 0 = bottom, 1 = top)
  * </pre>
  *
  * <p>Face shading is deterministic and baked into the vertex color: {@code +Y} 1.00, {@code -Y}
@@ -75,7 +77,11 @@ public final class MeshVertexFormat {
     public static final int AO_MASK = 0x3;
     public static final int BLOCK_LIGHT_SHIFT = 11;
     public static final int BLOCK_LIGHT_MASK = 0xF;
-    public static final int RESERVED_MASK = ~0x7FFF;
+    public static final int QUAD_U_SHIFT = 15;
+    public static final int QUAD_V_SHIFT = 16;
+    public static final int QUAD_U_BIT = 1 << QUAD_U_SHIFT;
+    public static final int QUAD_V_BIT = 1 << QUAD_V_SHIFT;
+    public static final int RESERVED_MASK = ~0x1FFFF;
 
     // ---- Deterministic face shading ----------------------------------------------------
     public static final float SHADE_TOP = 1.00f;
@@ -129,6 +135,28 @@ public final class MeshVertexFormat {
             | (attrFlags & ATTR_FLAG_MASK)
             | (safeAo << AO_SHIFT)
             | (safeLight << BLOCK_LIGHT_SHIFT);
+    }
+
+    /** Packs the attribute word including 1-bit local {@code (quadU, quadV)} cutout corner coordinates. */
+    public static int packQuadAttributes(
+        final int faceDir,
+        final int ao,
+        final int blockLight,
+        final int attrFlags,
+        final int quadU,
+        final int quadV
+    ) {
+        return packAttributes(faceDir, ao, blockLight, attrFlags)
+            | ((quadU & 1) << QUAD_U_SHIFT)
+            | ((quadV & 1) << QUAD_V_SHIFT);
+    }
+
+    public static int quadU(final int packedAttributes) {
+        return (packedAttributes >>> QUAD_U_SHIFT) & 1;
+    }
+
+    public static int quadV(final int packedAttributes) {
+        return (packedAttributes >>> QUAD_V_SHIFT) & 1;
     }
 
     public static int faceDir(final int packedAttributes) {

@@ -100,12 +100,14 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$ public final class NativeGpuObliqueBackend implements ObliqueRenderBackend {
 //$$     private static final String BACKEND_ID = "native-gpu";
 //$$     private static final int SHADOW_SIZE = 2048;
-//$$     private static final float SHADOW_BIAS = 0.0015f;
-//$$     private static final float FOG_DENSITY = 0.85f;
+//$$     private static final float FOG_DENSITY = 0.35f;
 //$$     private static final int MIN_WORLD_Y = -64;
 //$$     private static final int MAX_WORLD_Y = 320;
-//$$     private static final long MESH_CACHE_CAP_BYTES = 64L * 1024L * 1024L;
+//$$     private static final long MESH_CACHE_CAP_BYTES = 192L * 1024L * 1024L;
+//$$     private static final int MAX_UPLOADS_PER_FRAME = 128;
 //$$     private static final String SHADER_ID = "core/oblique_terrain";
+//$$
+//$$     private final float[] shadowDepthSpanScratch = new float[1];
 //$$
 //$$     private final ByteBuffer frameBytes = ByteBuffer
 //$$         .allocateDirect(ObliqueUniforms.FRAME_UBO_BYTES)
@@ -313,9 +315,9 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             .withFragmentShader(Ids.of("confluxmap", SHADER_ID))
 //$$             .withBindGroupLayout(layout)
 //$$             .withPolygonMode(PolygonMode.FILL)
-//$$             .withCull(!shadow && !translucent)
+//$$             .withCull(!shadow)
 //$$             .withDepthStencilState(shadow
-//$$                 ? new DepthStencilState(CompareOp.LESS_THAN, true, 1.2f, 2.0f)
+//$$                 ? new DepthStencilState(CompareOp.LESS_THAN, true, 1.1f, 2.0f)
 //$$                 : new DepthStencilState(CompareOp.LESS_THAN_OR_EQUAL, !translucent))
 //$$             .withVertexBinding(0, vertexFormat())
 //$$             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
@@ -445,8 +447,11 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         final ObliqueTileService obliqueService = request.obliqueService();
 //$$         final Minecraft client = Minecraft.getInstance();
 //$$
-//$$         final int pixelWidth = targetPixelSize(request.viewportWidth(), client);
-//$$         final int pixelHeight = targetPixelSize(request.viewportHeight(), client);
+//$$         final int[] targetPixels = targetPixelDimensions(
+//$$             request.viewportWidth(), request.viewportHeight(), client
+//$$         );
+//$$         final int pixelWidth = targetPixels[0];
+//$$         final int pixelHeight = targetPixels[1];
 //$$         final int maxTextureSize = Math.max(
 //$$             1, device.getDeviceInfo().limits().maxTextureSize()
 //$$         );
@@ -460,15 +465,11 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         }
 //$$         ensureTarget(targetWidth, targetHeight);
 //$$
-//$$         final int lod = Math.max(
-//$$             ChunkShellMesher.MIN_LOD,
-//$$             Math.min(
-//$$                 ChunkShellMesher.MAX_LOD,
-//$$                 CpuObliqueBackend.selectObliqueLod(
-//$$                     camera.blocksPerPixel(), config.mapQuality
-//$$                 )
-//$$             )
+//$$         final int lod = ObliqueRenderBackend.selectGpuObliqueLod(
+//$$             camera.blocksPerPixel(), config.mapQuality
 //$$         );
+//$$         final int terrainMinY = request.meshFeed().terrainMinY(MIN_WORLD_Y);
+//$$         final int terrainMaxY = request.meshFeed().terrainMaxY(MAX_WORLD_Y);
 //$$
 //$$         final ClientLevel mcWorld = client != null ? client.level : null;
 //$$         final long nowMs = System.nanoTime() / 1_000_000L;
@@ -501,23 +502,21 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         final boolean shadowsEnabled =
 //$$             config.obliqueShowShadows && sun.shadowStrength() > 0.001f;
 //$$
-//$$         final FreeOrbitProjection.VisibleBounds visible =
-//$$             freeOrbit.visibleWorldBounds(MIN_WORLD_Y, MAX_WORLD_Y);
-//$$         final FreeOrbitProjection.WorldBounds shadowBounds =
-//$$             new FreeOrbitProjection.WorldBounds(
-//$$                 visible.minX(), visible.maxX(),
-//$$                 MIN_WORLD_Y, MAX_WORLD_Y,
-//$$                 visible.minZ(), visible.maxZ()
-//$$             );
-//$$         final float[] lightViewProj = ObliqueShadowMath.computeLightViewProj(
-//$$             shadowBounds, sun.dirX(), sun.dirY(), sun.dirZ(), shadowSize
+//$$         shadowDepthSpanScratch[0] = 512.0f;
+//$$         final float[] lightViewProj = ObliqueShadowMath.computeStableSceneShadowMatrix(
+//$$             camera, terrainMinY, terrainMaxY,
+//$$             sun.dirX(), sun.dirY(), sun.dirZ(), shadowSize, shadowDepthSpanScratch
+//$$         );
+//$$         final float shadowBias = ObliqueShadowMath.shadowBiasForDepthSpan(
+//$$             shadowDepthSpanScratch[0]
 //$$         );
 //$$         final float[] viewProj = camera.viewProjectionMatrix();
-//$$         final double viewSpan = 2.0 * Math.max(
-//$$             camera.halfWidthBlocks(), camera.halfHeightBlocks()
+//$$         final double radius = Math.max(
+//$$             64.0,
+//$$             Math.hypot(camera.halfWidthBlocks(), camera.halfHeightBlocks())
 //$$         );
-//$$         final float fogStart = (float) Math.max(32.0, viewSpan * 0.5);
-//$$         final float fogEnd = (float) Math.max(fogStart + 32.0, viewSpan * 1.5);
+//$$         final float fogStart = (float) (radius * 0.9);
+//$$         final float fogEnd = (float) Math.max(fogStart + 16.0, radius * 2.2);
 //$$         final float pitchRad = (float) Math.toRadians(camera.pitchDeg());
 //$$
 //$$         frameBytes.clear();
@@ -526,7 +525,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             viewProj,
 //$$             lightViewProj,
 //$$             sun,
-//$$             SHADOW_BIAS,
+//$$             shadowBias,
 //$$             FOG_DENSITY,
 //$$             fogStart,
 //$$             fogEnd,
@@ -544,7 +543,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             lightViewProj,
 //$$             lightViewProj,
 //$$             sun,
-//$$             SHADOW_BIAS,
+//$$             shadowBias,
 //$$             FOG_DENSITY,
 //$$             fogStart,
 //$$             fogEnd,
@@ -563,13 +562,14 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             request.baseLayer().type(),
 //$$             freeOrbit,
 //$$             lod,
-//$$             MIN_WORLD_Y,
-//$$             MAX_WORLD_Y,
+//$$             terrainMinY,
+//$$             terrainMaxY,
 //$$             sessionToken,
 //$$             entries::add
 //$$         );
 //$$         final int serial = ++frameSerial;
 //$$         final List<GpuMesh> activeMeshes = new ArrayList<>(entries.size());
+//$$         int uploadsRemaining = MAX_UPLOADS_PER_FRAME;
 //$$         for (final ObliqueMeshFeed.MeshEntry entry : entries) {
 //$$             if (entry == null || entry.key() == null || entry.data() == null) {
 //$$                 continue;
@@ -584,6 +584,11 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                 && (existing.closed
 //$$                     || existing.revision != entry.revision()
 //$$                     || existing.data != data)) {
+//$$                 if (!existing.closed && uploadsRemaining <= 0) {
+//$$                     existing.lastFrame = serial;
+//$$                     activeMeshes.add(existing);
+//$$                     continue;
+//$$                 }
 //$$                 meshes.remove(key);
 //$$                 meshCacheBytes -= existing.byteSize;
 //$$                 existing.closeQuietly();
@@ -592,7 +597,8 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             if (existing != null) {
 //$$                 existing.lastFrame = serial;
 //$$                 activeMeshes.add(existing);
-//$$             } else {
+//$$             } else if (uploadsRemaining > 0) {
+//$$                 uploadsRemaining--;
 //$$                 final GpuMesh uploaded = uploadMesh(entry, serial);
 //$$                 meshes.put(key, uploaded);
 //$$                 meshCacheBytes += uploaded.byteSize;
@@ -634,6 +640,13 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                     if (mesh.opaqueIndexCount <= 0) {
 //$$                         continue;
 //$$                     }
+//$$                     if (!ObliqueRenderBackend.intersectsClipFrustum(
+//$$                         lightViewProj,
+//$$                         mesh.originX, mesh.minY, mesh.originZ,
+//$$                         mesh.originX + 16.0, mesh.maxY, mesh.originZ + 16.0
+//$$                     )) {
+//$$                         continue;
+//$$                     }
 //$$                     pass.setUniform("ObliqueDraw", mesh.originBuffer);
 //$$                     pass.setVertexBuffer(0, mesh.vertexBuffer.slice());
 //$$                     pass.setIndexBuffer(mesh.indexBuffer, IndexType.INT);
@@ -648,7 +661,14 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             bindShadow(
 //$$                 pass, shadowsEnabled ? shadowView : dummyView, shadowSampler
 //$$             );
+//$$             final List<GpuMesh> translucentMeshes = new ArrayList<>();
+//$$             final double fx = camera.forward().x();
+//$$             final double fz = camera.forward().z();
 //$$             for (final GpuMesh mesh : activeMeshes) {
+//$$                 if (mesh.translucentIndexCount > 0) {
+//$$                     mesh.forwardDepth = (mesh.originX + 8.0) * fx + (mesh.originZ + 8.0) * fz;
+//$$                     translucentMeshes.add(mesh);
+//$$                 }
 //$$                 if (mesh.opaqueIndexCount <= 0) {
 //$$                     continue;
 //$$                 }
@@ -657,17 +677,17 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                 pass.setIndexBuffer(mesh.indexBuffer, IndexType.INT);
 //$$                 pass.drawIndexed(mesh.opaqueIndexCount, 1, 0, 0, 0);
 //$$             }
-//$$             setPipeline(pass, translucentPipeline);
-//$$             for (final GpuMesh mesh : activeMeshes) {
-//$$                 if (mesh.translucentIndexCount <= 0) {
-//$$                     continue;
+//$$             if (!translucentMeshes.isEmpty()) {
+//$$                 translucentMeshes.sort(NativeGpuObliqueBackend::compareTranslucentBackToFront);
+//$$                 setPipeline(pass, translucentPipeline);
+//$$                 for (final GpuMesh mesh : translucentMeshes) {
+//$$                     pass.setUniform("ObliqueDraw", mesh.originBuffer);
+//$$                     pass.setVertexBuffer(0, mesh.vertexBuffer.slice());
+//$$                     pass.setIndexBuffer(mesh.indexBuffer, IndexType.INT);
+//$$                     pass.drawIndexed(
+//$$                         mesh.translucentIndexCount, 1, mesh.translucentOffset, 0, 0
+//$$                     );
 //$$                 }
-//$$                 pass.setUniform("ObliqueDraw", mesh.originBuffer);
-//$$                 pass.setVertexBuffer(0, mesh.vertexBuffer.slice());
-//$$                 pass.setIndexBuffer(mesh.indexBuffer, IndexType.INT);
-//$$                 pass.drawIndexed(
-//$$                     mesh.translucentIndexCount, 1, mesh.translucentOffset, 0, 0
-//$$                 );
 //$$             }
 //$$         }
 //$$
@@ -689,11 +709,35 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         );
 //$$     }
 //$$
-//$$     private static int targetPixelSize(final int viewportSize, final Minecraft client) {
-//$$         final double guiScale = client != null && client.getWindow() != null
-//$$             ? client.getWindow().getGuiScale() : 1.0;
-//$$         final int scale = Math.max(1, (int) Math.round(guiScale));
-//$$         return Math.max(1, (int) Math.round(viewportSize * (double) scale));
+//$$     private static int compareTranslucentBackToFront(final GpuMesh a, final GpuMesh b) {
+//$$         final int cmp = Double.compare(b.forwardDepth, a.forwardDepth);
+//$$         if (cmp != 0) {
+//$$             return cmp;
+//$$         }
+//$$         final int cx = Float.compare(a.originX, b.originX);
+//$$         return cx != 0 ? cx : Float.compare(a.originZ, b.originZ);
+//$$     }
+//$$
+//$$     private static int[] targetPixelDimensions(
+//$$         final int viewportWidth,
+//$$         final int viewportHeight,
+//$$         final Minecraft client
+//$$     ) {
+//$$         if (client != null && client.getWindow() != null) {
+//$$             final var window = client.getWindow();
+//$$             if (viewportWidth == window.getGuiScaledWidth()
+//$$                 && viewportHeight == window.getGuiScaledHeight()
+//$$                 && window.getWidth() > 0
+//$$                 && window.getHeight() > 0) {
+//$$                 return new int[] { window.getWidth(), window.getHeight() };
+//$$             }
+//$$             final double scale = Math.max(1.0, window.getGuiScale());
+//$$             return new int[] {
+//$$                 Math.max(1, (int) Math.round(viewportWidth * scale)),
+//$$                 Math.max(1, (int) Math.round(viewportHeight * scale))
+//$$             };
+//$$         }
+//$$         return new int[] { Math.max(1, viewportWidth), Math.max(1, viewportHeight) };
 //$$     }
 //$$
 //$$     private void ensureTarget(final int widthPx, final int heightPx) {
@@ -791,6 +835,10 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                 vertexBuffer,
 //$$                 indexBuffer,
 //$$                 originBuffer,
+//$$                 entry.originX(),
+//$$                 entry.originZ(),
+//$$                 data.minY(),
+//$$                 data.maxY(),
 //$$                 data.opaqueIndexCount(),
 //$$                 data.translucentIndexCount(),
 //$$                 data.opaqueIndexCount(),
@@ -1008,11 +1056,16 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         final GpuBuffer vertexBuffer;
 //$$         final GpuBuffer indexBuffer;
 //$$         final GpuBuffer originBuffer;
+//$$         final float originX;
+//$$         final float originZ;
+//$$         final int minY;
+//$$         final int maxY;
 //$$         final int opaqueIndexCount;
 //$$         final int translucentIndexCount;
 //$$         final int translucentOffset;
 //$$         final long byteSize;
 //$$         int lastFrame;
+//$$         double forwardDepth;
 //$$         boolean closed;
 //$$
 //$$         GpuMesh(
@@ -1021,6 +1074,10 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             final GpuBuffer vertexBuffer,
 //$$             final GpuBuffer indexBuffer,
 //$$             final GpuBuffer originBuffer,
+//$$             final float originX,
+//$$             final float originZ,
+//$$             final int minY,
+//$$             final int maxY,
 //$$             final int opaqueIndexCount,
 //$$             final int translucentIndexCount,
 //$$             final int translucentOffset,
@@ -1032,6 +1089,10 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             this.vertexBuffer = vertexBuffer;
 //$$             this.indexBuffer = indexBuffer;
 //$$             this.originBuffer = originBuffer;
+//$$             this.originX = originX;
+//$$             this.originZ = originZ;
+//$$             this.minY = minY;
+//$$             this.maxY = maxY;
 //$$             this.opaqueIndexCount = opaqueIndexCount;
 //$$             this.translucentIndexCount = translucentIndexCount;
 //$$             this.translucentOffset = translucentOffset;

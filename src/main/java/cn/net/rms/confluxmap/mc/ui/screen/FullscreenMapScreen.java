@@ -33,9 +33,11 @@ import cn.net.rms.confluxmap.core.oblique.ObliqueTileKey;
 import cn.net.rms.confluxmap.core.oblique.ObliqueTileService;
 import cn.net.rms.confluxmap.core.oblique.StructureDepthEstimator;
 import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshCache;
+import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.model.RegionCoord;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfile;
@@ -60,6 +62,8 @@ import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
 import cn.net.rms.confluxmap.core.store.ColumnStore;
 import cn.net.rms.confluxmap.core.store.ViewportPinRegistry;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
+import cn.net.rms.confluxmap.core.store.WorldMutationListener;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.BiomeTileKeys;
 import cn.net.rms.confluxmap.core.tile.TileService;
@@ -372,7 +376,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private final ObliqueShadowTexturePool obliqueShadowPool;
     private final ObliqueBackends obliqueBackend = new ObliqueBackends(new CpuObliqueBackend());
     private final ChunkMeshCache obliqueMeshCache = new ChunkMeshCache(192L * 1024L * 1024L);
-    private ObliqueM2MeshFeed obliqueMeshFeed;
+    private volatile ObliqueM2MeshFeed obliqueMeshFeed;
+    private volatile long obliqueMeshSessionToken = Long.MIN_VALUE;
     private WorldIdentity obliqueMeshWorld;
     private DimensionId obliqueMeshDimension;
     private MapLayer obliqueMeshLayer;
@@ -380,6 +385,86 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private boolean obliqueMeshShowPrediction;
     private ChunkShell.QualityTier obliqueMeshQualityTier;
     private ConfluxConfig.MapQuality obliqueMeshMapQuality;
+    private Object obliqueMeshViewSignature;
+    private boolean obliqueMeshMutationSubscribed;
+    private final WorldMutationListener obliqueMeshMutationListener = new WorldMutationListener() {
+        @Override
+        public void onChunksChanged(
+            final long sessionToken,
+            final DimensionId dimension,
+            final MapLayer layer,
+            final List<ChunkDelta> chunks
+        ) {
+            final ObliqueM2MeshFeed feed = obliqueMeshFeed;
+            if (feed == null || !matchesMeshSession(sessionToken) || layer == null) {
+                return;
+            }
+            feed.invalidateChunks(dimension, layer.type(), chunks, false);
+        }
+
+        @Override
+        public void onShellsChanged(
+            final long sessionToken,
+            final DimensionId dimension,
+            final MapLayer layer,
+            final List<ChunkDelta> chunks
+        ) {
+            final ObliqueM2MeshFeed feed = obliqueMeshFeed;
+            if (feed == null || !matchesMeshSession(sessionToken) || layer == null) {
+                return;
+            }
+            feed.invalidateChunks(dimension, layer.type(), chunks, true);
+        }
+
+        @Override
+        public void onRegionsLoaded(
+            final long sessionToken,
+            final DimensionId dimension,
+            final MapLayer layer,
+            final List<RegionCoord> regions
+        ) {
+            final ObliqueM2MeshFeed feed = obliqueMeshFeed;
+            if (feed == null || !matchesMeshSession(sessionToken) || layer == null || regions == null) {
+                return;
+            }
+            for (int i = 0; i < regions.size(); i++) {
+                final RegionCoord r = regions.get(i);
+                feed.invalidateRegionWithBorder(
+                    dimension, layer.type(), r.regionX(), r.regionZ(), false
+                );
+            }
+        }
+
+        @Override
+        public void onRegionShellsHydrated(
+            final long sessionToken,
+            final DimensionId dimension,
+            final MapLayer.Type layerType,
+            final int regionX,
+            final int regionZ
+        ) {
+            final ObliqueM2MeshFeed feed = obliqueMeshFeed;
+            if (feed == null || !matchesMeshSession(sessionToken) || layerType == null) {
+                return;
+            }
+            feed.invalidateRegionWithBorder(dimension, layerType, regionX, regionZ, true);
+        }
+
+        @Override
+        public void onRegionEvicted(
+            final long sessionToken,
+            final DimensionId dimension,
+            final MapLayer.Type layerType,
+            final int regionX,
+            final int regionZ
+        ) {
+            final ObliqueM2MeshFeed feed = obliqueMeshFeed;
+            if (feed == null || !matchesMeshSession(sessionToken) || layerType == null) {
+                return;
+            }
+            feed.invalidateRegionWithBorder(dimension, layerType, regionX, regionZ, false);
+        }
+    };
     /** The compass, placed by {@link #rebuildWaypointControls}; null while a timeline owns the toolbar. */
     private MapCompassLayout compass;
     /**
@@ -572,18 +657,28 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      * Session-scoped mesh feed for the live 3D viewport; recreated when the viewed world,
      * dimension, or layer changes and cleared with the screen session.
      */
+    private boolean matchesMeshSession(final long sessionToken) {
+        final long active = obliqueMeshSessionToken;
+        return active == Long.MIN_VALUE || sessionToken == active;
+    }
+
     private ObliqueMeshFeed obliqueMeshFeedFor(final MapFrameContext frame) {
         if (frame.freeOrbit() == null || obliqueTiles == null) {
             return null;
         }
         final SessionGuard.Session session = frame.viewSession();
         final MapLayer layer = frame.viewLayer();
+        final Object viewSignature = obliqueTiles.viewConfigurationSignature(
+            session.dimension(), layer
+        );
         final boolean optionsChanged = obliqueMeshTerrainDiff != config.obliqueTerrainDiff
             || obliqueMeshShowPrediction != config.obliqueShowPrediction
             || obliqueMeshQualityTier != config.obliqueQualityTier
-            || obliqueMeshMapQuality != config.mapQuality;
+            || obliqueMeshMapQuality != config.mapQuality
+            || !java.util.Objects.equals(obliqueMeshViewSignature, viewSignature);
         if (obliqueMeshFeed != null
             && !optionsChanged
+            && session.token() == obliqueMeshSessionToken
             && session.world().equals(obliqueMeshWorld)
             && session.dimension().equals(obliqueMeshDimension)
             && layer.equals(obliqueMeshLayer)) {
@@ -594,6 +689,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         obliqueMeshShowPrediction = config.obliqueShowPrediction;
         obliqueMeshQualityTier = config.obliqueQualityTier;
         obliqueMeshMapQuality = config.mapQuality;
+        obliqueMeshViewSignature = viewSignature;
         if (optionsChanged) {
             obliqueBackend.resetPlanners();
         }
@@ -609,27 +705,54 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (view == null) {
             return null;
         }
-        obliqueMeshFeed = new ObliqueM2MeshFeed(
-            view, obliqueMeshCache, 32
-        );
+        final var app = ConfluxMapClient.get();
+        final var executors = app != null ? app.executors() : null;
+        final ObliqueM2MeshFeed created;
+        if (executors != null) {
+            final int workers = Math.max(2, Math.min(6, executors.tileThreads()));
+            created = new ObliqueM2MeshFeed(view, obliqueMeshCache, 0, executors.tiles(), workers);
+        } else {
+            created = new ObliqueM2MeshFeed(view, obliqueMeshCache, 16);
+        }
+        obliqueMeshSessionToken = session.token();
         obliqueMeshWorld = session.world();
         obliqueMeshDimension = session.dimension();
         obliqueMeshLayer = layer;
-        return obliqueMeshFeed;
+        obliqueMeshFeed = created;
+        final WorldMutationBus bus = app != null ? app.worldMutationBus() : null;
+        if (bus != null && !obliqueMeshMutationSubscribed) {
+            bus.subscribe(obliqueMeshMutationListener);
+            obliqueMeshMutationSubscribed = true;
+        }
+        return created;
     }
 
     /** Drops cached chunk meshes and the per-view feed snapshot; safe to call repeatedly. */
     private void resetObliqueMeshFeed() {
-        if (obliqueMeshFeed != null) {
+        if (obliqueMeshMutationSubscribed) {
+            obliqueMeshMutationSubscribed = false;
             try {
-                obliqueMeshFeed.clear();
+                final var app = ConfluxMapClient.get();
+                final WorldMutationBus bus = app != null ? app.worldMutationBus() : null;
+                if (bus != null) {
+                    bus.unsubscribe(obliqueMeshMutationListener);
+                }
             } catch (final Throwable ignored) {
             }
         }
+        final ObliqueM2MeshFeed existing = obliqueMeshFeed;
         obliqueMeshFeed = null;
+        obliqueMeshSessionToken = Long.MIN_VALUE;
+        if (existing != null) {
+            try {
+                existing.clear();
+            } catch (final Throwable ignored) {
+            }
+        }
         obliqueMeshWorld = null;
         obliqueMeshDimension = null;
         obliqueMeshLayer = null;
+        obliqueMeshViewSignature = null;
         try {
             obliqueMeshCache.clear();
         } catch (final Throwable ignored) {
@@ -779,14 +902,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         final ObliqueProjection.PickHit hit;
         if (fullOrbit != null) {
-            final ObliqueColumnSource columnSource = fullOrbitColumnSource();
+            final ObliqueColumnSource columnSource = fullOrbitPickColumnSource();
             if (columnSource == null) {
                 return null;
             }
+            final int minY = Math.min(FULL3D_TERRAIN_MIN_Y, columnSource.globalMinY());
+            final int maxY = Math.max(FULL3D_TERRAIN_MAX_Y, columnSource.globalMaxY());
             final FreeOrbitProjection.PickHit orbitHit = fullOrbit.pickBlock(
-                mouseX, mouseY,
-                fullOrbitPickView(columnSource, fullOrbit, mouseX, mouseY),
-                FULL3D_TERRAIN_MIN_Y, FULL3D_TERRAIN_MAX_Y
+                mouseX, mouseY, columnSource, minY, maxY
             );
             hit = orbitHit == null ? null : new ObliqueProjection.PickHit(
                 orbitHit.blockX(), orbitHit.blockY(), orbitHit.blockZ(),
@@ -803,125 +926,24 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         return hit;
     }
 
-    /** Live column view for the current session/layer, shared by Full 3D picking helpers. */
-    private ObliqueColumnSource fullOrbitColumnSource() {
+    /**
+     * Render-thread-safe cache-only column view for 3D cursor ray picking: reads live shells,
+     * loaded columns, and already-cached predicted tiles directly with zero copying and zero
+     * synchronous disk IO or native cubiomes blocking.
+     */
+    private ObliqueColumnSource fullOrbitPickColumnSource() {
         if (obliqueTiles == null) {
             return null;
         }
         final SessionGuard.Session session = viewSession();
         try {
-            return obliqueTiles.createColumnView(new ObliqueTileKey(
+            return obliqueTiles.createCacheOnlyColumnView(new ObliqueTileKey(
                 session.world(), session.dimension(), viewLayer(),
                 camera.obliqueYaw(), 0, 0, 0
             ));
         } catch (final Throwable error) {
             return null;
         }
-    }
-
-    /**
-     * Builds a lightweight {@link CompositeColumnView} adaptor for the public
-     * {@link FreeOrbitProjection#pickBlock} entry point: shell-bearing chunks along the pick ray
-     * are copied verbatim, while K=1/predicted columns are sampled lazily from the live
-     * {@link ObliqueColumnSource}. Keeps one shared ray-cast implementation for 3D picking
-     * without duplicating the DDA.
-     */
-    private static CompositeColumnView fullOrbitPickView(
-        final ObliqueColumnSource source,
-        final FreeOrbitProjection projection,
-        final double mouseX,
-        final double mouseY
-    ) {
-        final CompositeColumnView view = new CompositeColumnView();
-        view.setDefaultYEnvelope(FULL3D_TERRAIN_MIN_Y, FULL3D_TERRAIN_MAX_Y);
-        view.setPredictedSource(new CompositeColumnView.PredictedSource() {
-            @Override
-            public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
-                return source.sampleK1(wx, wz);
-            }
-
-            @Override
-            public int defaultMinY() {
-                return FULL3D_TERRAIN_MIN_Y;
-            }
-
-            @Override
-            public int defaultMaxY() {
-                return FULL3D_TERRAIN_MAX_Y;
-            }
-        });
-        final FreeOrbitProjection.Ray ray = projection.screenToRay(mouseX, mouseY);
-        if (ray.dirY() >= -1e-9) {
-            return view;
-        }
-        final double topLimit = FULL3D_TERRAIN_MAX_Y + 1.0 + 1e-3;
-        final double tStart = ray.originY() > topLimit
-            ? (topLimit - ray.originY()) / ray.dirY()
-            : 0.0;
-        final double tEnd = (FULL3D_TERRAIN_MIN_Y - ray.originY()) / ray.dirY();
-        if (tEnd <= tStart) {
-            return view;
-        }
-        final double ox = ray.originX();
-        final double oz = ray.originZ();
-        final double dx = ray.dirX();
-        final double dz = ray.dirZ();
-        final double startX = ox + dx * tStart;
-        final double startZ = oz + dz * tStart;
-        int cx = Math.floorDiv((int) Math.floor(startX), 16);
-        int cz = Math.floorDiv((int) Math.floor(startZ), 16);
-        final int stepX = dx > 0.0 ? 1 : (dx < 0.0 ? -1 : 0);
-        final int stepZ = dz > 0.0 ? 1 : (dz < 0.0 ? -1 : 0);
-        final double tDeltaX = stepX == 0 ? Double.POSITIVE_INFINITY : 16.0 / Math.abs(dx);
-        final double tDeltaZ = stepZ == 0 ? Double.POSITIVE_INFINITY : 16.0 / Math.abs(dz);
-        double tMaxX;
-        if (stepX > 0) {
-            tMaxX = ((cx + 1) * 16.0 - ox) / dx;
-        } else if (stepX < 0) {
-            tMaxX = (cx * 16.0 - ox) / dx;
-        } else {
-            tMaxX = Double.POSITIVE_INFINITY;
-        }
-        double tMaxZ;
-        if (stepZ > 0) {
-            tMaxZ = ((cz + 1) * 16.0 - oz) / dz;
-        } else if (stepZ < 0) {
-            tMaxZ = (cz * 16.0 - oz) / dz;
-        } else {
-            tMaxZ = Double.POSITIVE_INFINITY;
-        }
-        double t = tStart;
-        int guard = 0;
-        while (t <= tEnd && guard++ < 8192) {
-            final ChunkShell shell = source.getShell(cx, cz);
-            if (shell != null) {
-                view.putChunkShell(cx, cz, shell);
-            }
-            final double next;
-            if (tMaxX < tMaxZ) {
-                next = tMaxX;
-                tMaxX += tDeltaX;
-                cx += stepX;
-            } else if (tMaxZ < tMaxX) {
-                next = tMaxZ;
-                tMaxZ += tDeltaZ;
-                cz += stepZ;
-            } else {
-                if (!Double.isFinite(tMaxX)) {
-                    break;
-                }
-                next = tMaxX;
-                tMaxX += tDeltaX;
-                tMaxZ += tDeltaZ;
-                cx += stepX;
-                cz += stepZ;
-            }
-            if (!Double.isFinite(next) || next > tEnd) {
-                break;
-            }
-            t = next;
-        }
-        return view;
     }
 
     MapProjection.WorldPoint screenToWorld(final double screenX, final double screenY) {

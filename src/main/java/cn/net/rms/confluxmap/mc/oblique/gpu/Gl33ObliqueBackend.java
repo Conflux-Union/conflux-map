@@ -15,9 +15,7 @@ import cn.net.rms.confluxmap.core.oblique.ObliqueUniforms;
 import cn.net.rms.confluxmap.core.oblique.TickAccelerationLock;
 import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshData;
 import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshKey;
-import cn.net.rms.confluxmap.core.oblique.mesh.ChunkShellMesher;
 import cn.net.rms.confluxmap.core.oblique.mesh.MeshVertexFormat;
-import cn.net.rms.confluxmap.mc.oblique.CpuObliqueBackend;
 import cn.net.rms.confluxmap.mc.oblique.ObliqueRenderBackend;
 import cn.net.rms.confluxmap.mc.oblique.ObliqueRenderRequest;
 import cn.net.rms.confluxmap.mc.snapshot.McChunkShellExtractor;
@@ -25,7 +23,6 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -43,9 +40,6 @@ import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
-//#if MC<12105
-import com.mojang.blaze3d.platform.GlStateManager;
-//#endif
 //#if MC>=12105 && MC<12111
 //$$ import com.mojang.blaze3d.textures.FilterMode;
 //#endif
@@ -77,11 +71,11 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private static final int FALLBACK_SHADOW_SIZE = 1024;
     private static final int MIN_TEXTURE_SIZE = 1024;
     private static final long DEFAULT_GPU_MESH_BUDGET_BYTES = 192L * 1024L * 1024L;
+    private static final int MAX_GPU_UPLOADS_PER_FRAME = 128;
     private static final int MIN_TERRAIN_Y = -64;
     private static final int MAX_TERRAIN_Y = 320;
-    private static final float SHADOW_BIAS = 0.002f;
     private static final float FOG_DENSITY = 0.35f;
-    private static final float SHADOW_POLYGON_OFFSET_FACTOR = 1.2f;
+    private static final float SHADOW_POLYGON_OFFSET_FACTOR = 1.1f;
     private static final float SHADOW_POLYGON_OFFSET_UNITS = 2.0f;
 
     private int program;
@@ -101,6 +95,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private int targetColorId;
     private int maxTextureSize = MIN_TEXTURE_SIZE;
     private int shadowSize = SHADOW_SIZE;
+    private int drawUboStride = ObliqueUniforms.DRAW_UBO_BYTES;
+    private int drawUboCapacityBytes = 4096;
 
     private final Map<ChunkMeshKey, GpuMesh> meshes = new LinkedHashMap<>(64, 0.75f, true);
     private long gpuMeshBytes;
@@ -120,9 +116,13 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private final ByteBuffer shadowFrameBytes = BufferUtils
         .createByteBuffer(ObliqueUniforms.FRAME_UBO_BYTES)
         .order(ByteOrder.LITTLE_ENDIAN);
-    private final ByteBuffer drawBytes = BufferUtils
-        .createByteBuffer(ObliqueUniforms.DRAW_UBO_BYTES)
+    private ByteBuffer drawRingBytes = BufferUtils
+        .createByteBuffer(4096)
         .order(ByteOrder.LITTLE_ENDIAN);
+    private ByteBuffer uploadScratch = BufferUtils
+        .createByteBuffer(64 * 1024)
+        .order(ByteOrder.LITTLE_ENDIAN);
+    private final float[] shadowDepthSpanScratch = new float[1];
 
     private Gl33ObliqueBackend() {
     }
@@ -233,10 +233,12 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             : activePreset.shadowSlot();
         final boolean shadowsEnabled = config == null || config.obliqueShowShadows;
         final boolean shadowPassActive = shadowsEnabled && sun.shadowStrength() > 0.001f;
-        final int lod = selectGpuObliqueLod(
+        final int lod = ObliqueRenderBackend.selectGpuObliqueLod(
             freeOrbit.camera().blocksPerPixel(),
             config != null ? config.mapQuality : null
         );
+        final int terrainMinY = meshFeed.terrainMinY(MIN_TERRAIN_Y);
+        final int terrainMaxY = meshFeed.terrainMaxY(MAX_TERRAIN_Y);
 
         // Collect the visible chunk meshes on the CPU before opening the raw GL bracket.
         final List<ObliqueMeshFeed.MeshEntry> drawableEntries = new ArrayList<>();
@@ -247,7 +249,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             ? request.baseLayer().type()
             : MapLayer.Type.SURFACE;
         meshFeed.collectVisible(
-            dimension, layerType, freeOrbit, lod, MIN_TERRAIN_Y, MAX_TERRAIN_Y, sessionToken,
+            dimension, layerType, freeOrbit, lod, terrainMinY, terrainMaxY, sessionToken,
             entry -> {
                 if (entry == null || entry.key() == null || entry.data() == null) {
                     return;
@@ -270,11 +272,23 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             shadowsEnabled ? visibleSlots : 0
         );
 
-        // Target pixel size from GUI viewport * window scale, clamped uniformly to GL_MAX_TEXTURE_SIZE.
-        final double scaleFactor = MinecraftClient.getInstance().getWindow().getScaleFactor();
-        final int guiScale = Math.max(1, (int) Math.round(scaleFactor));
-        int pxW = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, (long) viewportWidth * guiScale));
-        int pxH = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, (long) viewportHeight * guiScale));
+        // Match physical framebuffer dimensions 1:1 on fullscreen viewports so composite sampling
+        // has zero fractional-HiDPI resampling shimmer.
+        final var window = MinecraftClient.getInstance().getWindow();
+        int pxW;
+        int pxH;
+        if (window != null
+            && viewportWidth == window.getScaledWidth()
+            && viewportHeight == window.getScaledHeight()
+            && window.getFramebufferWidth() > 0
+            && window.getFramebufferHeight() > 0) {
+            pxW = window.getFramebufferWidth();
+            pxH = window.getFramebufferHeight();
+        } else {
+            final double scaleFactor = window != null ? Math.max(1.0, window.getScaleFactor()) : 1.0;
+            pxW = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, Math.round(viewportWidth * scaleFactor)));
+            pxH = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, Math.round(viewportHeight * scaleFactor)));
+        }
         final int maxDim = Math.max(pxW, pxH);
         if (maxDim > maxTextureSize) {
             final double clamp = maxTextureSize / (double) maxDim;
@@ -282,19 +296,16 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             pxH = Math.max(1, (int) Math.floor(pxH * clamp));
         }
 
-        // Pack the frame UBO (OpenGL clip depth is [-1, 1] so isZZeroToOne = false).
+        // Pack the frame UBO with a yaw- and pan-invariant quantized shadow sphere and a
+        // world-unit-scaled shadow bias (prevents shadow swimming and Peter-Panning).
         final FreeOrbitCamera camera = freeOrbit.camera();
         final float[] viewProj = camera.viewProjectionMatrix();
-        final FreeOrbitProjection.VisibleBounds visibleBounds =
-            freeOrbit.visibleWorldBounds(MIN_TERRAIN_Y, MAX_TERRAIN_Y);
-        final FreeOrbitProjection.WorldBounds shadowBounds = new FreeOrbitProjection.WorldBounds(
-            visibleBounds.minX(), visibleBounds.maxX(),
-            MIN_TERRAIN_Y, MAX_TERRAIN_Y,
-            visibleBounds.minZ(), visibleBounds.maxZ()
+        shadowDepthSpanScratch[0] = 512.0f;
+        final float[] lightViewProj = ObliqueShadowMath.computeStableSceneShadowMatrix(
+            camera, terrainMinY, terrainMaxY,
+            sun.dirX(), sun.dirY(), sun.dirZ(), shadowSize, shadowDepthSpanScratch
         );
-        final float[] lightViewProj = ObliqueShadowMath.computeLightViewProj(
-            shadowBounds, sun.dirX(), sun.dirY(), sun.dirZ(), shadowSize
-        );
+        final float shadowBias = ObliqueShadowMath.shadowBiasForDepthSpan(shadowDepthSpanScratch[0]);
         final double radius = Math.max(
             64.0,
             Math.hypot(camera.halfWidthBlocks(), camera.halfHeightBlocks())
@@ -306,7 +317,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             viewProj,
             lightViewProj,
             sun,
-            SHADOW_BIAS,
+            shadowBias,
             FOG_DENSITY,
             fogStart,
             fogEnd,
@@ -325,7 +336,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             lightViewProj,
             lightViewProj,
             sun,
-            SHADOW_BIAS,
+            shadowBias,
             FOG_DENSITY,
             fogStart,
             fogEnd,
@@ -356,15 +367,16 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             }
 
             final List<GpuMesh> drawList = new ArrayList<>(drawableEntries.size());
+            final int[] uploadsRemaining = { MAX_GPU_UPLOADS_PER_FRAME };
             for (final ObliqueMeshFeed.MeshEntry entry : drawableEntries) {
-                final GpuMesh mesh = obtainGpuMesh(entry, frameIndex);
+                final GpuMesh mesh = obtainGpuMesh(entry, frameIndex, uploadsRemaining);
                 if (mesh != null) {
                     drawList.add(mesh);
                 }
             }
             evictGpuMeshes(frameIndex);
 
-            drawFrame(drawList, shadowPassActive, request.backgroundColorArgb());
+            drawFrame(drawList, camera, lightViewProj, shadowPassActive, request.backgroundColorArgb());
         } finally {
             glState.restore();
         }
@@ -421,23 +433,6 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         } finally {
             snapshot.restore();
         }
-    }
-
-    /**
-     * Selects mesh LOD {@code 0..4} for GPU Full-3D rendering. Keeps LOD 0 (real ChunkShells and
-     * predicted 3D tree trunks) active across normal interactive map zoom up to ~0.90 blocks/px.
-     */
-    private static int selectGpuObliqueLod(
-        final double blocksPerPixel,
-        final ConfluxConfig.MapQuality quality
-    ) {
-        final double slope = quality == null ? 1.0 : quality.slope();
-        final double scaled = blocksPerPixel * slope;
-        if (scaled <= 0.90) return 0;
-        if (scaled <= 1.80) return 1;
-        if (scaled <= 3.60) return 2;
-        if (scaled <= 7.20) return 3;
-        return ChunkShellMesher.MAX_LOD;
     }
 
     private static boolean supportsGl32(final String version) {
@@ -533,6 +528,16 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     }
 
     private void createUbos() {
+        final int rawAlign = Math.max(
+            ObliqueUniforms.DRAW_UBO_BYTES,
+            GL11.glGetInteger(GL31.GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT)
+        );
+        drawUboStride = ((ObliqueUniforms.DRAW_UBO_BYTES + rawAlign - 1) / rawAlign) * rawAlign;
+        drawUboCapacityBytes = Math.max(4096, 256 * drawUboStride);
+        drawRingBytes = BufferUtils
+            .createByteBuffer(drawUboCapacityBytes)
+            .order(ByteOrder.LITTLE_ENDIAN);
+
         frameUbo = GL15.glGenBuffers();
         if (frameUbo == 0) {
             throw new IllegalStateException("glGenBuffers failed for frame UBO");
@@ -555,7 +560,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         }
         GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, drawUbo);
         GL15.glBufferData(
-            GL31.GL_UNIFORM_BUFFER, ObliqueUniforms.DRAW_UBO_BYTES, GL15.GL_DYNAMIC_DRAW
+            GL31.GL_UNIFORM_BUFFER, drawUboCapacityBytes, GL15.GL_STREAM_DRAW
         );
     }
 
@@ -635,17 +640,23 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     }
 
     private void recreateTarget(final int pxW, final int pxH) {
-        final GlStateSnapshot pre = new GlStateSnapshot();
-        pre.capture();
+        // Isolate ONLY the raw sceneFbo detachment in a raw GL snapshot; let SimpleFramebuffer's
+        // delete() and constructor run cleanly in vanilla-managed GlStateManager space so its
+        // cached texture/FBO bindings stay 100% synchronized across MC 1.17.1-26.1.2.
+        glState.capture();
         try {
             detachSceneFboRaw();
-            if (target != null) {
-                target.delete();
-                target = null;
-            }
-            targetW = 0;
-            targetH = 0;
-            targetColorId = 0;
+        } finally {
+            glState.restore();
+        }
+        if (target != null) {
+            target.delete();
+            target = null;
+        }
+        targetW = 0;
+        targetH = 0;
+        targetColorId = 0;
+        try {
             //#if MC>=12105
             //$$ target = new SimpleFramebuffer("Conflux Map 3D", pxW, pxH, false);
             //#elseif MC>=12103
@@ -677,8 +688,6 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             targetH = 0;
             targetColorId = 0;
             throw error;
-        } finally {
-            restoreVanillaManagedState(pre);
         }
     }
 
@@ -730,47 +739,6 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             GL30.glDeleteRenderbuffers(sceneDepthRbo);
             sceneDepthRbo = 0;
         }
-    }
-
-    /**
-     * Restores raw GL state and resynchronises vanilla's {@code GlStateManager} cache on versions
-     * that have one (< 1.21.5). The vanilla target constructor and {@code delete()} go through
-     * {@code GlStateManager}, so restoring raw state alone would leave the cache stale.
-     */
-    private static void restoreVanillaManagedState(final GlStateSnapshot state) {
-        state.restore();
-        //#if MC<12105
-        GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, state.framebufferBinding());
-        if (state.readFramebufferBinding() != state.framebufferBinding()) {
-            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, state.readFramebufferBinding());
-        }
-        GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-        GlStateManager._bindTexture(state.unit0TextureBinding());
-        if (state.activeTexture() != GL13.GL_TEXTURE0) {
-            GlStateManager._activeTexture(state.activeTexture());
-            GlStateManager._bindTexture(state.activeUnitTextureBinding());
-        }
-        if (state.depthTestEnabled()) {
-            GlStateManager._enableDepthTest();
-        } else {
-            GlStateManager._disableDepthTest();
-        }
-        if (state.blendEnabled()) {
-            GlStateManager._enableBlend();
-        } else {
-            GlStateManager._disableBlend();
-        }
-        final int[] colorMask = state.colorWriteMask();
-        GlStateManager._colorMask(
-            colorMask[0] != 0, colorMask[1] != 0, colorMask[2] != 0, colorMask[3] != 0
-        );
-        GlStateManager._depthMask(state.depthWriteMask());
-        final float[] clearColor = state.clearColor();
-        GlStateManager._clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
-        GlStateManager._clearDepth(state.clearDepth());
-        final int[] viewport = state.viewport();
-        GlStateManager._viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-        //#endif
     }
 
     /**
@@ -855,10 +823,12 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
 
     private void drawFrame(
         final List<GpuMesh> drawList,
+        final FreeOrbitCamera camera,
+        final float[] lightViewProj,
         final boolean shadowPassActive,
         final int backgroundColorArgb
     ) {
-        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 1, drawUbo);
+        uploadDrawUniformRing(drawList);
         GL20.glUseProgram(program);
         if (shadowLoc >= 0) {
             GL20.glUniform1i(shadowLoc, 0);
@@ -868,15 +838,54 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, shadowFrameUbo);
             GL15.glBufferSubData(GL31.GL_UNIFORM_BUFFER, 0L, shadowFrameBytes);
             GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, shadowFrameUbo);
-            drawShadowPass(drawList);
+            drawShadowPass(drawList, lightViewProj);
         }
         GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, frameUbo);
         GL15.glBufferSubData(GL31.GL_UNIFORM_BUFFER, 0L, frameBytes);
         GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, frameUbo);
-        drawScenePass(drawList, shadowPassActive, backgroundColorArgb);
+        drawScenePass(drawList, camera, shadowPassActive, backgroundColorArgb);
+        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 1, 0);
     }
 
-    private void drawShadowPass(final List<GpuMesh> drawList) {
+    /**
+     * Uploads every visible chunk's 16-byte {@code ObliqueDraw} origin block into a single aligned
+     * streaming UBO once per frame so per-chunk draws bind offsets via {@code glBindBufferRange}
+     * with zero {@code glBufferSubData} synchronization stalls.
+     */
+    private void uploadDrawUniformRing(final List<GpuMesh> drawList) {
+        final int count = drawList.size();
+        if (count == 0) {
+            return;
+        }
+        final int requiredBytes = count * drawUboStride;
+        if (requiredBytes > drawUboCapacityBytes) {
+            int nextCap = drawUboCapacityBytes;
+            while (nextCap < requiredBytes) {
+                nextCap <<= 1;
+            }
+            drawUboCapacityBytes = nextCap;
+            drawRingBytes = BufferUtils
+                .createByteBuffer(drawUboCapacityBytes)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        }
+        drawRingBytes.clear();
+        for (int i = 0; i < count; i++) {
+            final GpuMesh mesh = drawList.get(i);
+            final int offset = i * drawUboStride;
+            mesh.drawUboOffset = offset;
+            drawRingBytes.putFloat(offset, mesh.originX);
+            drawRingBytes.putFloat(offset + 4, mesh.originY);
+            drawRingBytes.putFloat(offset + 8, mesh.originZ);
+            drawRingBytes.putFloat(offset + 12, 0.0f);
+        }
+        drawRingBytes.position(0).limit(requiredBytes);
+        GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, drawUbo);
+        GL15.glBufferData(GL31.GL_UNIFORM_BUFFER, drawUboCapacityBytes, GL15.GL_STREAM_DRAW);
+        GL15.glBufferSubData(GL31.GL_UNIFORM_BUFFER, 0L, drawRingBytes);
+        drawRingBytes.clear();
+    }
+
+    private void drawShadowPass(final List<GpuMesh> drawList, final float[] lightViewProj) {
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, shadowFbo);
         GL11.glViewport(0, 0, shadowSize, shadowSize);
         GL11.glDisable(GL11.GL_SCISSOR_TEST);
@@ -898,8 +907,15 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             if (mesh.opaqueCount <= 0) {
                 continue;
             }
+            if (!ObliqueRenderBackend.intersectsClipFrustum(
+                lightViewProj,
+                mesh.originX, mesh.minY, mesh.originZ,
+                mesh.originX + 16.0, mesh.maxY, mesh.originZ + 16.0
+            )) {
+                continue;
+            }
             GL30.glBindVertexArray(mesh.vao);
-            updateDrawUbo(mesh);
+            bindDrawUboOffset(mesh);
             GL11.glDrawElements(GL11.GL_TRIANGLES, mesh.opaqueCount, GL11.GL_UNSIGNED_INT, 0L);
         }
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
@@ -907,6 +923,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
 
     private void drawScenePass(
         final List<GpuMesh> drawList,
+        final FreeOrbitCamera camera,
         final boolean shadowPassActive,
         final int backgroundColorArgb
     ) {
@@ -935,50 +952,67 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             GL11.GL_TEXTURE_2D, shadowPassActive ? shadowDepthTex : dummyDepthTex
         );
 
+        final List<GpuMesh> translucentMeshes = new ArrayList<>();
+        final double fx = camera.forward().x();
+        final double fz = camera.forward().z();
         for (final GpuMesh mesh : drawList) {
+            if (mesh.translucentCount > 0) {
+                mesh.forwardDepth = (mesh.originX + 8.0) * fx + (mesh.originZ + 8.0) * fz;
+                translucentMeshes.add(mesh);
+            }
             if (mesh.opaqueCount <= 0) {
                 continue;
             }
             GL30.glBindVertexArray(mesh.vao);
-            updateDrawUbo(mesh);
+            bindDrawUboOffset(mesh);
             GL11.glDrawElements(GL11.GL_TRIANGLES, mesh.opaqueCount, GL11.GL_UNSIGNED_INT, 0L);
         }
 
-        boolean translucentPassStarted = false;
-        for (final GpuMesh mesh : drawList) {
-            if (mesh.translucentCount <= 0) {
-                continue;
-            }
-            if (!translucentPassStarted) {
-                GL11.glEnable(GL11.GL_BLEND);
-                GL14.glBlendFuncSeparate(
-                    GL11.GL_SRC_ALPHA,
-                    GL11.GL_ONE_MINUS_SRC_ALPHA,
-                    GL11.GL_ONE,
-                    GL11.GL_ONE_MINUS_SRC_ALPHA
-                );
-                GL20.glBlendEquationSeparate(GL14.GL_FUNC_ADD, GL14.GL_FUNC_ADD);
-                GL11.glDepthMask(false);
-                translucentPassStarted = true;
-            }
-            GL30.glBindVertexArray(mesh.vao);
-            updateDrawUbo(mesh);
-            GL11.glDrawElements(
-                GL11.GL_TRIANGLES,
-                mesh.translucentCount,
-                GL11.GL_UNSIGNED_INT,
-                (long) mesh.translucentOffset * MeshVertexFormat.INDEX_BYTES
+        if (!translucentMeshes.isEmpty()) {
+            // Sort translucent water back-to-front along camera forward so alpha blending is
+            // 100% deterministic and never flips order when centerChunkX/Z crosses a border.
+            translucentMeshes.sort(Gl33ObliqueBackend::compareTranslucentBackToFront);
+            GL11.glEnable(GL11.GL_BLEND);
+            GL14.glBlendFuncSeparate(
+                GL11.GL_SRC_ALPHA,
+                GL11.GL_ONE_MINUS_SRC_ALPHA,
+                GL11.GL_ONE,
+                GL11.GL_ONE_MINUS_SRC_ALPHA
             );
-        }
-        if (translucentPassStarted) {
+            GL20.glBlendEquationSeparate(GL14.GL_FUNC_ADD, GL14.GL_FUNC_ADD);
+            GL11.glDepthMask(false);
+            for (int i = 0; i < translucentMeshes.size(); i++) {
+                final GpuMesh mesh = translucentMeshes.get(i);
+                GL30.glBindVertexArray(mesh.vao);
+                bindDrawUboOffset(mesh);
+                GL11.glDrawElements(
+                    GL11.GL_TRIANGLES,
+                    mesh.translucentCount,
+                    GL11.GL_UNSIGNED_INT,
+                    (long) mesh.translucentOffset * MeshVertexFormat.INDEX_BYTES
+                );
+            }
             GL11.glDepthMask(true);
         }
     }
 
-    private void updateDrawUbo(final GpuMesh mesh) {
-        ObliqueUniforms.packDraw(drawBytes, mesh.originX, mesh.originY, mesh.originZ);
-        GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, drawUbo);
-        GL15.glBufferSubData(GL31.GL_UNIFORM_BUFFER, 0L, drawBytes);
+    private static int compareTranslucentBackToFront(final GpuMesh a, final GpuMesh b) {
+        final int cmp = Double.compare(b.forwardDepth, a.forwardDepth);
+        if (cmp != 0) {
+            return cmp;
+        }
+        final int cx = Float.compare(a.originX, b.originX);
+        return cx != 0 ? cx : Float.compare(a.originZ, b.originZ);
+    }
+
+    private void bindDrawUboOffset(final GpuMesh mesh) {
+        GL30.glBindBufferRange(
+            GL31.GL_UNIFORM_BUFFER,
+            1,
+            drawUbo,
+            mesh.drawUboOffset,
+            ObliqueUniforms.DRAW_UBO_BYTES
+        );
     }
 
     private void composite(final ObliqueRenderRequest request) {
@@ -1026,11 +1060,21 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         return ++frameCounter;
     }
 
-    private GpuMesh obtainGpuMesh(final ObliqueMeshFeed.MeshEntry entry, final int frameIndex) {
+    private GpuMesh obtainGpuMesh(
+        final ObliqueMeshFeed.MeshEntry entry,
+        final int frameIndex,
+        final int[] uploadsRemaining
+    ) {
         final ChunkMeshKey key = entry.key();
         final ChunkMeshData data = entry.data();
         GpuMesh existing = meshes.get(key);
         if (existing != null && (existing.revision != entry.revision() || existing.data != data)) {
+            if (uploadsRemaining[0] <= 0) {
+                // Keep drawing the already-resident GPU mesh until next frame's upload budget
+                // rather than deleting it and flashing blank for 1 frame!
+                existing.lastFrame = frameIndex;
+                return existing;
+            }
             meshes.remove(key);
             gpuMeshBytes -= existing.gpuBytes;
             deleteGpuMesh(existing);
@@ -1043,13 +1087,17 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             existing.lastFrame = frameIndex;
             return existing;
         }
+        if (uploadsRemaining[0] <= 0) {
+            return null;
+        }
+        uploadsRemaining[0]--;
         final GpuMesh created = uploadGpuMesh(entry, frameIndex);
         meshes.put(key, created);
         gpuMeshBytes += created.gpuBytes;
         return created;
     }
 
-    private static GpuMesh uploadGpuMesh(
+    private GpuMesh uploadGpuMesh(
         final ObliqueMeshFeed.MeshEntry entry,
         final int frameIndex
     ) {
@@ -1075,7 +1123,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
             GL15.glBufferData(
                 GL15.GL_ARRAY_BUFFER,
-                directBytes(data.vertexBuffer(), vertexCount * MeshVertexFormat.VERTEX_BYTES),
+                stageUploadBytes(data.vertexBuffer(), vertexCount * MeshVertexFormat.VERTEX_BYTES),
                 GL15.GL_STATIC_DRAW
             );
             GL20.glVertexAttribPointer(
@@ -1101,7 +1149,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, ibo);
             GL15.glBufferData(
                 GL15.GL_ELEMENT_ARRAY_BUFFER,
-                directInts(data.indexBuffer(), indexCount),
+                stageUploadBytes(data.indexBuffer(), indexCount * MeshVertexFormat.INDEX_BYTES),
                 GL15.GL_STATIC_DRAW
             );
             final long gpuBytes = (long) vertexCount * MeshVertexFormat.VERTEX_BYTES
@@ -1110,6 +1158,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 vao, vbo, ibo, entry.revision(), data,
                 vertexCount, opaqueCount, translucentOffset, translucentCount,
                 entry.originX(), entry.originY(), entry.originZ(),
+                data.minY(), data.maxY(),
                 gpuBytes, frameIndex
             );
         } catch (final RuntimeException | Error error) {
@@ -1126,25 +1175,22 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         }
     }
 
-    private static ByteBuffer directBytes(final ByteBuffer source, final int length) {
+    private ByteBuffer stageUploadBytes(final ByteBuffer source, final int length) {
+        final int safeLen = Math.min(length, source.capacity());
+        if (uploadScratch.capacity() < safeLen) {
+            int nextCap = Math.max(64 * 1024, uploadScratch.capacity());
+            while (nextCap < safeLen) {
+                nextCap <<= 1;
+            }
+            uploadScratch = BufferUtils.createByteBuffer(nextCap).order(ByteOrder.LITTLE_ENDIAN);
+        }
         final ByteBuffer src = source.duplicate();
         src.position(0);
-        src.limit(Math.min(length, src.capacity()));
-        final ByteBuffer dst = BufferUtils.createByteBuffer(src.remaining());
-        dst.put(src);
-        dst.flip();
-        return dst;
-    }
-
-    private static IntBuffer directInts(final ByteBuffer source, final int intCount) {
-        final ByteBuffer src = source.duplicate();
-        src.position(0);
-        src.limit(Math.min(intCount * MeshVertexFormat.INDEX_BYTES, src.capacity()));
-        final IntBuffer ints = src.order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
-        final IntBuffer dst = BufferUtils.createIntBuffer(ints.remaining());
-        dst.put(ints);
-        dst.flip();
-        return dst;
+        src.limit(safeLen);
+        uploadScratch.clear();
+        uploadScratch.put(src);
+        uploadScratch.flip();
+        return uploadScratch;
     }
 
     private void evictGpuMeshes(final int frameIndex) {
@@ -1269,13 +1315,9 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             snapshot.restore();
         }
         if (target != null) {
-            final GlStateSnapshot pre = new GlStateSnapshot();
-            pre.capture();
             try {
                 target.delete();
             } catch (final RuntimeException | Error ignored) {
-            } finally {
-                restoreVanillaManagedState(pre);
             }
             target = null;
         }
@@ -1295,11 +1337,15 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         final int opaqueCount;
         final int translucentOffset;
         final int translucentCount;
+        final int minY;
+        final int maxY;
         final long gpuBytes;
         float originX;
         float originY;
         float originZ;
         int lastFrame;
+        long drawUboOffset;
+        double forwardDepth;
 
         GpuMesh(
             final int vao,
@@ -1314,6 +1360,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             final float originX,
             final float originY,
             final float originZ,
+            final int minY,
+            final int maxY,
             final long gpuBytes,
             final int lastFrame
         ) {
@@ -1329,6 +1377,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             this.originX = originX;
             this.originY = originY;
             this.originZ = originZ;
+            this.minY = minY;
+            this.maxY = maxY;
             this.gpuBytes = gpuBytes;
             this.lastFrame = lastFrame;
         }

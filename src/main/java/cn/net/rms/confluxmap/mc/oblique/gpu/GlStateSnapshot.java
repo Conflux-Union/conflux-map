@@ -168,7 +168,9 @@ public final class GlStateSnapshot {
         GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, uniformBindingPoint0);
         GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 1, uniformBindingPoint1);
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, arrayBufferBinding);
-        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, elementArrayBufferBinding);
+        if (vertexArrayBinding != 0) {
+            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, elementArrayBufferBinding);
+        }
         GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, uniformBufferBinding);
         GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, renderbufferBinding);
 

@@ -378,6 +378,21 @@ public final class FreeOrbitProjection {
         final int minY,
         final int maxY
     ) {
+        return pickBlock(screenX, screenY, (ObliqueColumnSource) view, minY, maxY);
+    }
+
+    /**
+     * Exact 3D ray-cast pick against any {@link ObliqueColumnSource} (including live
+     * {@link WorldCompositeColumnView} without copying chunks into an intermediate
+     * {@link CompositeColumnView}).
+     */
+    public PickHit pickBlock(
+        final double screenX,
+        final double screenY,
+        final ObliqueColumnSource view,
+        final int minY,
+        final int maxY
+    ) {
         Objects.requireNonNull(view, "view");
         if (minY > maxY) {
             return null;
@@ -563,24 +578,77 @@ public final class FreeOrbitProjection {
                         final CompositeColumnView.K1Column col = lastK1Col;
                         if (col != null && col.valid() && !col.voidColumn()) {
                             final int sy = col.surfaceY();
-                            final float boxTop = sy + (col.water() ? 14.0f / 16.0f : 1.0f);
-                            final float boxBot = sy - 16.0f;
-                            if (by >= Math.floor(boxBot) && by <= sy) {
-                                final float t = rayAabb(
-                                    fox, foy, foz, fdx, fdy, fdz,
-                                    bx, boxBot, bz, bx + 1.0f, boxTop, bz + 1.0f
+                            final boolean predTree = !col.water()
+                                && col.floorY() < sy
+                                && sy - col.floorY() >= 2;
+                            if (predTree) {
+                                final int groundY = col.floorY();
+                                final int treeHeight = sy - groundY;
+                                final int canopyThickness = treeHeight >= 5 ? 3 : 2;
+                                final int canopyBot = Math.min(
+                                    sy, Math.max(groundY + 2, sy - canopyThickness + 1)
                                 );
-                                if (t < bestT) {
-                                    bestT = t;
-                                    final double hx = ox + t * dx;
-                                    final double hy = oy + t * dy;
-                                    final double hz = oz + t * dz;
-                                    final int hitY = Math.min(sy, (int) Math.floor((float) hy));
-                                    bestHit = new PickHit(
-                                        bx, hitY, bz, -1,
-                                        col.water() ? ShellShape.FLUID_SURFACE : ShellShape.FULL_CUBE,
-                                        (float) hx, (float) hy, (float) hz, false
+                                if (by >= canopyBot && by <= sy) {
+                                    final float t = rayAabb(
+                                        fox, foy, foz, fdx, fdy, fdz,
+                                        bx, canopyBot, bz, bx + 1.0f, sy + 1.0f, bz + 1.0f
                                     );
+                                    if (t < bestT) {
+                                        bestT = t;
+                                        final double hx = ox + t * dx;
+                                        final double hy = oy + t * dy;
+                                        final double hz = oz + t * dz;
+                                        final int hitY = Math.max(
+                                            canopyBot, Math.min(sy, (int) Math.floor((float) hy))
+                                        );
+                                        bestHit = new PickHit(
+                                            bx, hitY, bz, -1, ShellShape.FULL_CUBE,
+                                            (float) hx, (float) hy, (float) hz, false
+                                        );
+                                    }
+                                }
+                                final float groundBot = groundY - 16.0f;
+                                if (by >= Math.floor(groundBot) && by <= groundY) {
+                                    final float t = rayAabb(
+                                        fox, foy, foz, fdx, fdy, fdz,
+                                        bx, groundBot, bz, bx + 1.0f, groundY + 1.0f, bz + 1.0f
+                                    );
+                                    if (t < bestT) {
+                                        bestT = t;
+                                        final double hx = ox + t * dx;
+                                        final double hy = oy + t * dy;
+                                        final double hz = oz + t * dz;
+                                        final int hitY = Math.min(
+                                            groundY, (int) Math.floor((float) hy)
+                                        );
+                                        bestHit = new PickHit(
+                                            bx, hitY, bz, -1, ShellShape.FULL_CUBE,
+                                            (float) hx, (float) hy, (float) hz, false
+                                        );
+                                    }
+                                }
+                            } else {
+                                final float boxTop = sy + (col.water() ? 14.0f / 16.0f : 1.0f);
+                                final float boxBot = sy - 16.0f;
+                                if (by >= Math.floor(boxBot) && by <= sy) {
+                                    final float t = rayAabb(
+                                        fox, foy, foz, fdx, fdy, fdz,
+                                        bx, boxBot, bz, bx + 1.0f, boxTop, bz + 1.0f
+                                    );
+                                    if (t < bestT) {
+                                        bestT = t;
+                                        final double hx = ox + t * dx;
+                                        final double hy = oy + t * dy;
+                                        final double hz = oz + t * dz;
+                                        final int hitY = Math.min(sy, (int) Math.floor((float) hy));
+                                        bestHit = new PickHit(
+                                            bx, hitY, bz, -1,
+                                            col.water()
+                                                ? ShellShape.FLUID_SURFACE
+                                                : ShellShape.FULL_CUBE,
+                                            (float) hx, (float) hy, (float) hz, false
+                                        );
+                                    }
                                 }
                             }
                         }
