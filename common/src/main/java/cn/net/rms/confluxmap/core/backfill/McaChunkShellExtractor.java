@@ -183,8 +183,14 @@ public final class McaChunkShellExtractor {
                     fluidTopY = y;
                     fluidDepthCount = 1;
                     final int biomeId = grid.source.biomeIdAt(lx, y, lz);
-                    final McaColumnBaker.ShellBlock sb = baker.bakeShellBlock(sec.names[palIdx], fluidKind, biomeId);
-                    final boolean isLava = fluidKind == SurfaceKind.LAVA || "minecraft:lava".equals(sec.names[palIdx]);
+                    final String name = sec.names[palIdx];
+                    final boolean isLava = fluidKind == SurfaceKind.LAVA
+                        || "minecraft:lava".equals(name);
+                    // Live samples the fluid's own default state: a run that starts on an
+                    // underwater plant takes the water color, never the plant's sprite.
+                    final McaColumnBaker.ShellBlock sb = baker.bakeShellBlock(
+                        isLava ? "minecraft:lava" : "minecraft:water", fluidKind, biomeId
+                    );
                     final int rawTop = sb.topArgb();
                     fluidArgb = isLava
                         ? (0xFF000000 | (rawTop & 0x00FFFFFF))
@@ -356,6 +362,16 @@ public final class McaChunkShellExtractor {
         return "minecraft:water".equals(name) || "minecraft:lava".equals(name);
     }
 
+    // The set the live extractor's isPureFluidBlock treats as pure fluid. Matched by block id, not
+    // the baker's air flag: the production baker answers with a non-air solid for these.
+    private static boolean isUnderwaterPlantName(final String name) {
+        return "minecraft:kelp".equals(name)
+            || "minecraft:kelp_plant".equals(name)
+            || "minecraft:seagrass".equals(name)
+            || "minecraft:tall_seagrass".equals(name)
+            || "minecraft:bubble_column".equals(name);
+    }
+
     private static final class SectionCache {
         final String[] names;
         final SurfaceKind[] fluidKinds;
@@ -382,14 +398,14 @@ public final class McaChunkShellExtractor {
                 final String name = names[i];
                 if (isAirBlockName(name)) {
                     paletteAir[i] = true;
-                } else if (isPureFluidName(name)) {
+                } else if (isPureFluidName(name) || isUnderwaterPlantName(name)) {
                     palettePureFluid[i] = true;
                     everyAir = false;
                 } else {
                     final McaColumnBaker.ShellBlock sb = baker.bakeShellBlock(name, fluidKinds[i], 1);
                     if (sb.air() && fluidKinds[i] != SurfaceKind.UNKNOWN) {
-                        // Underwater plants (seagrass, kelp, bubble_column) bake as air with a fluid kind:
-                        // continue the fluid column instead of breaking inFluidRun underwater.
+                        // Any other block that bakes as air with a fluid kind continues the fluid
+                        // column instead of breaking inFluidRun underwater.
                         palettePureFluid[i] = true;
                         everyAir = false;
                     } else {
