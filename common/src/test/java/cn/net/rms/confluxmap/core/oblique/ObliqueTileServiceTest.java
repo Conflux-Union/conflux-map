@@ -1392,4 +1392,97 @@ final class ObliqueTileServiceTest {
         assertTrue(cliffFrontHits >= 10,
             "Steep coastal cliff must record solid front-face shadow hits (got " + cliffFrontHits + ")");
     }
+
+    @Test
+    void waterOverlayAppliesTimeOfDaySheenAndSuppressesUnderShadow() {
+        final ObliqueTileRasterizer.SurfaceHitBuffer hits = new ObliqueTileRasterizer.SurfaceHitBuffer();
+        // Populate sunlit water texels across a range of world coordinates so ripple crests appear
+        for (int sy = 0; sy < ObliqueTileRasterizer.SHADOW_SIZE; sy++) {
+            for (int sx = 0; sx < ObliqueTileRasterizer.SHADOW_SIZE; sx++) {
+                final int idx = sy * ObliqueTileRasterizer.SHADOW_SIZE + sx;
+                hits.setHit(idx, sx + 0.5, 62.875f, sy + 0.5);
+                hits.surfaceFlags[idx] = (byte) (ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID
+                    | ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER);
+            }
+        }
+        final int[] overlay14 = ObliqueShadowCache.unpackRgba8Overlay(
+            null, DaylightAtmosphere.presetForHour(14), hits, null
+        );
+        final int[] overlay18 = ObliqueShadowCache.unpackRgba8Overlay(
+            null, DaylightAtmosphere.presetForHour(18), hits, null
+        );
+        int minA14 = 255, maxA14 = 0, minA18 = 255, maxA18 = 0;
+        for (int i = 0; i < overlay14.length; i++) {
+            final int a14 = (overlay14[i] >>> 24) & 0xFF;
+            final int a18 = (overlay18[i] >>> 24) & 0xFF;
+            if (a14 < minA14) minA14 = a14;
+            if (a14 > maxA14) maxA14 = a14;
+            if (a18 < minA18) minA18 = a18;
+            if (a18 > maxA18) maxA18 = a18;
+        }
+        assertTrue(maxA14 > minA14 + 8, "14:00 sunlit water must show ripple glint variation (" + minA14 + ".." + maxA14 + ")");
+        assertTrue(maxA18 > maxA14, "18:00 sunset water reflection must be richer than 14:00 (" + maxA18 + " vs " + maxA14 + ")");
+        // Check color temperature: 14:00 is cool sky-cyan (B > R), 18:00 is warm golden-amber (R > B)
+        final int sample14 = overlay14[20 * ObliqueTileRasterizer.SHADOW_SIZE + 20];
+        final int sample18 = overlay18[20 * ObliqueTileRasterizer.SHADOW_SIZE + 20];
+        assertTrue((sample14 & 0xFF) > ((sample14 >>> 16) & 0xFF), "14:00 water sheen should be cool sky-tinted");
+        assertTrue(((sample18 >>> 16) & 0xFF) > (sample18 & 0xFF), "18:00 water sheen should be warm sunset-tinted");
+
+        // Fully shadowed water must emit shadow tint rather than bright water sheen
+        final ObliqueShadowCache.TileShadowSlots slots = new ObliqueShadowCache.TileShadowSlots();
+        final int slot14 = DaylightAtmosphere.presetForHour(14).shadowSlot();
+        final byte[] allShadow = new byte[ObliqueShadowCache.BYTES_PER_SLOT];
+        Arrays.fill(allShadow, (byte) 0xFF);
+        slots.commitSlot(slot14, slots.generation(), allShadow);
+        final int[] shadowed14 = ObliqueShadowCache.unpackRgba8Overlay(
+            slots, DaylightAtmosphere.presetForHour(14), hits, null
+        );
+        final int darkPx = shadowed14[20 * ObliqueTileRasterizer.SHADOW_SIZE + 20];
+        assertTrue(((darkPx >>> 16) & 0xFF) < 40 && ((darkPx >>> 8) & 0xFF) < 40,
+            "Shadowed water must keep dark shadow RGB instead of bright sheen");
+    }
+
+    @Test
+    void waterOverlayAppliesSoftContactAoAlongShorelineAndNotOpenOcean() {
+        final CompositeColumnView view = new CompositeColumnView();
+        final CompositeColumnView.K1Column ocean = new CompositeColumnView.K1Column(
+            true, false, (short) 62, 0xFF2058B8, 0xFF1A4898, true, 12, 50, 0xFF3A4A58, 0
+        );
+        final CompositeColumnView.K1Column pierWall = new CompositeColumnView.K1Column(
+            true, false, (short) 66, 0xFF8C6E48, 0xFF6B5233, false, 0, 66, 0xFF6B5233, 0
+        );
+        final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                // Raised pier wall along x=4; water everywhere else
+                cols[(lz << 4) | lx] = (lx == 4) ? pierWall : ocean;
+            }
+        }
+        view.putK1Chunk(0, 0, cols);
+
+        final ObliqueTileRasterizer.SurfaceHitBuffer hits = new ObliqueTileRasterizer.SurfaceHitBuffer();
+        // idx 0: water directly adjacent to pierWall at (5, 62, 8)
+        hits.setHit(0, 5.5, 62.875f, 8.5);
+        hits.surfaceFlags[0] = (byte) (ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID
+            | ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER);
+        // idx 1: open ocean water far from pierWall at (12, 62, 8)
+        hits.setHit(1, 12.5, 62.875f, 8.5);
+        hits.surfaceFlags[1] = (byte) (ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID
+            | ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER);
+
+        // Use fully shadowed slots so we isolate the AO contribution cleanly (sheen is suppressed under shadow)
+        final ObliqueShadowCache.TileShadowSlots slots = new ObliqueShadowCache.TileShadowSlots();
+        final int slot14 = DaylightAtmosphere.presetForHour(14).shadowSlot();
+        final byte[] allShadow = new byte[ObliqueShadowCache.BYTES_PER_SLOT];
+        Arrays.fill(allShadow, (byte) 0xFF);
+        slots.commitSlot(slot14, slots.generation(), allShadow);
+
+        final int[] overlay = ObliqueShadowCache.unpackRgba8Overlay(
+            slots, DaylightAtmosphere.presetForHour(14), hits, view
+        );
+        final int shoreA = (overlay[0] >>> 24) & 0xFF;
+        final int openOceanA = (overlay[1] >>> 24) & 0xFF;
+        assertTrue(shoreA > openOceanA + 4,
+            "Water next to raised pier/shoreline must receive contact AO (" + shoreA + " vs " + openOceanA + ")");
+    }
 }
