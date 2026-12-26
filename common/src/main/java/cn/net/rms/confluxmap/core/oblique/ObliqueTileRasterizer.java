@@ -310,10 +310,15 @@ public final class ObliqueTileRasterizer {
     }
 
     private static final float[] SEAFLOOR_BRIGHTNESS_LUT = new float[33];
+    private static final float[] WATER_EXP_OPACITY_LUT = new float[33];
+    private static final float[] WATER_EXP_DEPTH_LUT = new float[33];
 
     static {
         for (int d = 0; d <= 32; d++) {
-            SEAFLOOR_BRIGHTNESS_LUT[d] = (float) ShadingPipeline.seafloorBrightness(Math.max(1, d));
+            final int clamped = Math.max(1, d);
+            SEAFLOOR_BRIGHTNESS_LUT[d] = (float) ShadingPipeline.seafloorBrightness(clamped);
+            WATER_EXP_OPACITY_LUT[d] = 1.0f - (float) Math.exp(-clamped * 0.14);
+            WATER_EXP_DEPTH_LUT[d] = 1.0f - (float) Math.exp(-clamped * 0.10);
         }
     }
 
@@ -335,21 +340,18 @@ public final class ObliqueTileRasterizer {
      * faster than blue to build rich, luminous cobalt depth.
      */
     private static int shadeWaterOverFloor(final int floorCol, final int wArgb, final int depthBlocks) {
-        final float floorBright = SEAFLOOR_BRIGHTNESS_LUT[depthBlocks];
+        final int d = Math.max(1, Math.min(32, depthBlocks));
+        final float floorBright = SEAFLOOR_BRIGHTNESS_LUT[d];
         final int darkenedFloor = Argb.scale(floorCol, floorBright);
-        final float depthT = Math.min(1.0f, Math.max(0, depthBlocks - 1) / 16.0f);
+        final float expOpacity = WATER_EXP_OPACITY_LUT[d];
+        final float depthT = WATER_EXP_DEPTH_LUT[d];
         final int wR = clamp255(Math.round(Argb.red(wArgb) * (1.0f - 0.56f * depthT)));
         final int wG = clamp255(Math.round(Argb.green(wArgb) * (1.0f - 0.36f * depthT)));
         final int wB = clamp255(Math.round(Argb.blue(wArgb) * (1.0f - 0.14f * depthT)));
-        final int baseA = Math.max(78, Math.min(148, Argb.alpha(wArgb)));
-        final int effA = Math.min(244, baseA + Math.min(126, depthBlocks * 11));
+        final int baseA = Math.max(152, Math.min(182, Argb.alpha(wArgb)));
+        final int effA = Math.min(246, Math.round(baseA + (246 - baseA) * expOpacity));
         final int tintedWater = (effA << 24) | (wR << 16) | (wG << 8) | wB;
-        int col = Argb.blendOver(darkenedFloor, tintedWater);
-        if (depthBlocks <= 1) {
-            // Subtle shoreline clarity highlight
-            col = Argb.blendOver(col, 0x1CFFFFFF);
-        }
-        return col;
+        return Argb.blendOver(darkenedFloor, tintedWater);
     }
 
     private static void extractHalfResHitBuffer(
@@ -942,34 +944,42 @@ public final class ObliqueTileRasterizer {
 
         final boolean uIsX = yaw == CardinalYaw.NORTH || yaw == CardinalYaw.SOUTH;
         final boolean rzNegated = yaw == CardinalYaw.SOUTH || yaw == CardinalYaw.WEST;
+        final int slopeSpan = 4;
         final int rowCount = (rzEnd - rzStart) / step + 1;
-        final int[] prevColTopY = scratch.ensureCoarsePrevTopY(rowCount);
+        final int[] prevColTopY = scratch.ensureCoarsePrevTopY(rowCount * slopeSpan);
         final boolean[] colPainted = scratch.coarsePainted;
 
-        // Seed left-neighbor heights from px = -1 (the right edge of the tile to the left) so
-        // 2D directional hillshade stays seamless across tile boundaries.
-        final double uSeed = originU - 0.5 * upp;
-        final int seedFixedCoord = fixedCoordForU(yaw, uSeed);
-        for (int rowIdx = 0, rzi = rzEnd; rzi >= rzStart; rzi -= step, rowIdx++) {
-            final double rzCenter = rzi + step * 0.5;
-            final int varyingCoord = (int) Math.floor(rzNegated ? -rzCenter : rzCenter);
-            final int wx = uIsX ? seedFixedCoord : varyingCoord;
-            final int wz = uIsX ? varyingCoord : seedFixedCoord;
-            final CompositeColumnView.K1Column seedCol = view.sampleK1(wx, wz);
-            prevColTopY[rowIdx] = (seedCol.valid() && !seedCol.voidColumn())
-                ? seedCol.surfaceY() : Integer.MIN_VALUE;
+        // Seed 4 left-neighbor columns (px = -4..-1) so the 4-step smoothed 2D hillshade stays
+        // seamless across tile boundaries while eliminating 1-block staircase contour stripes.
+        for (int k = 0; k < slopeSpan; k++) {
+            final int slotBase = k * rowCount;
+            final double uSeed = originU + (k - slopeSpan + 0.5) * upp;
+            final int seedFixedCoord = fixedCoordForU(yaw, uSeed);
+            for (int rowIdx = 0, rzi = rzEnd; rzi >= rzStart; rzi -= step, rowIdx++) {
+                final double rzCenter = rzi + step * 0.5;
+                final int varyingCoord = (int) Math.floor(rzNegated ? -rzCenter : rzCenter);
+                final int wx = uIsX ? seedFixedCoord : varyingCoord;
+                final int wz = uIsX ? varyingCoord : seedFixedCoord;
+                final CompositeColumnView.K1Column seedCol = view.sampleK1(wx, wz);
+                prevColTopY[slotBase + rowIdx] = (seedCol.valid() && !seedCol.voidColumn())
+                    ? seedCol.surfaceY() : Integer.MIN_VALUE;
+            }
         }
 
         for (int px = 0; px < BASE_SIZE; px++) {
             if (cancelled.getAsBoolean()) {
                 return null;
             }
+            final int slotBase = (px & 3) * rowCount;
             final double uCenter = originU + (px + 0.5) * upp;
             final int fixedCoord = fixedCoordForU(yaw, uCenter);
             Arrays.fill(colPainted, false);
             int horizonPy = BASE_SIZE;
             boolean prevValid = false;
             int prevTopY = Integer.MIN_VALUE;
+            int prevY2 = Integer.MIN_VALUE;
+            int prevY3 = Integer.MIN_VALUE;
+            int prevY4 = Integer.MIN_VALUE;
             int cachedCx = Integer.MIN_VALUE;
             int cachedCz = Integer.MIN_VALUE;
             ChunkShell cachedShell = null;
@@ -977,7 +987,7 @@ public final class ObliqueTileRasterizer {
             // Front-to-back sweep: closest columns (largest rz) paint first and advance horizonPy
             for (int rowIdx = 0, rzi = rzEnd; rzi >= rzStart; rzi -= step, rowIdx++) {
                 if (horizonPy <= 0) {
-                    Arrays.fill(prevColTopY, rowIdx, rowCount, Integer.MIN_VALUE);
+                    Arrays.fill(prevColTopY, slotBase + rowIdx, slotBase + rowCount, Integer.MIN_VALUE);
                     break;
                 }
                 final double rzCenter = rzi + step * 0.5;
@@ -986,13 +996,18 @@ public final class ObliqueTileRasterizer {
                 final int wz = uIsX ? varyingCoord : fixedCoord;
                 final CompositeColumnView.K1Column col = view.sampleK1(wx, wz);
                 if (!col.valid() || col.voidColumn()) {
-                    prevColTopY[rowIdx] = Integer.MIN_VALUE;
+                    prevColTopY[slotBase + rowIdx] = Integer.MIN_VALUE;
                     prevValid = false;
                     prevTopY = Integer.MIN_VALUE;
+                    prevY2 = Integer.MIN_VALUE;
+                    prevY3 = Integer.MIN_VALUE;
+                    prevY4 = Integer.MIN_VALUE;
                     continue;
                 }
 
-                final int leftTopY = prevColTopY[rowIdx];
+                final int leftTopY = prevColTopY[slotBase + rowIdx];
+                final int refBackY = prevY4 != Integer.MIN_VALUE ? prevY4 : prevTopY;
+                final int refBackSpan = prevY4 != Integer.MIN_VALUE ? slopeSpan : 1;
 
                 // Zero-IO resident ChunkShell check: never triggers Frame 2 lazy loading, but when
                 // a multi-layer or floating shell is already in memory, use its exact vertical
@@ -1056,7 +1071,7 @@ public final class ObliqueTileRasterizer {
                                     // Hillshade follows the column's top surface at the height K=1
                                     // would report for it, so resident shells shade like K=1 columns.
                                     final float slopeMul = (i == start)
-                                        ? coarseSlopeMultiplier(nTop, prevTopY, leftTopY, step, prevValid)
+                                        ? coarseSlopeMultiplier(nTop, refBackY, refBackSpan, leftTopY, slopeSpan, step, prevValid)
                                         : 1.0f;
                                     topColor = Argb.scale(cachedShell.nodeTopArgb(i), slopeMul);
                                     sideColor = cachedShell.nodeSideArgb(i);
@@ -1074,7 +1089,10 @@ public final class ObliqueTileRasterizer {
                             while (horizonPy > 0 && colPainted[horizonPy - 1]) {
                                 horizonPy--;
                             }
-                            prevColTopY[rowIdx] = topNodeTop;
+                            prevColTopY[slotBase + rowIdx] = topNodeTop;
+                            prevY4 = prevY3;
+                            prevY3 = prevY2;
+                            prevY2 = prevTopY;
                             prevTopY = topNodeTop;
                             prevValid = true;
                             continue;
@@ -1083,7 +1101,7 @@ public final class ObliqueTileRasterizer {
                 }
 
                 final int topY = col.surfaceY();
-                prevColTopY[rowIdx] = topY;
+                prevColTopY[slotBase + rowIdx] = topY;
                 final double vTop0 = (rzi - (topY + 1.0)) * vScaleD;
                 final double vTop1 = (rzi + step - (topY + 1.0)) * vScaleD;
                 final int pyTop = (int) Math.floor((vTop0 - originV) * invUpp);
@@ -1092,6 +1110,9 @@ public final class ObliqueTileRasterizer {
                 if (pyTop >= horizonPy) {
                     // Completely occluded behind closer foreground terrain
                     prevValid = true;
+                    prevY4 = prevY3;
+                    prevY3 = prevY2;
+                    prevY2 = prevTopY;
                     prevTopY = topY;
                     continue;
                 }
@@ -1116,7 +1137,9 @@ public final class ObliqueTileRasterizer {
                         topColor = shadeWaterOverFloor(col.floorArgb(), topColor, depth);
                         sideColor = Argb.scale(topColor, 0.84f);
                     } else {
-                        final float slopeMul = coarseSlopeMultiplier(topY, prevTopY, leftTopY, step, prevValid);
+                        final float slopeMul = coarseSlopeMultiplier(
+                            topY, refBackY, refBackSpan, leftTopY, slopeSpan, step, prevValid
+                        );
                         topColor = Argb.scale(topColor, slopeMul);
                     }
 
@@ -1139,6 +1162,9 @@ public final class ObliqueTileRasterizer {
                     horizonPy--;
                 }
                 prevValid = true;
+                prevY4 = prevY3;
+                prevY3 = prevY2;
+                prevY2 = prevTopY;
                 prevTopY = topY;
             }
         }
@@ -1155,32 +1181,34 @@ public final class ObliqueTileRasterizer {
     }
 
     /**
-     * 2D Lambertian directional hillshade for coarse LOD terrain: combines front-back ({@code dRz})
-     * and left-right ({@code dU}) height gradients against an upper-left key light so hills, ridges,
-     * and tree canopies keep crisp 3D relief without altering flat terrain ({@code 1.00}).
+     * 2D Lambertian directional hillshade for coarse LOD terrain: combines multi-step smoothed
+     * front-back ({@code dRz}) and left-right ({@code dU}) height gradients against an upper-left
+     * key light so hills and ridges keep crisp 3D relief without highlighting 1-block contour steps.
      */
     private static float coarseSlopeMultiplier(
         final int topY,
-        final int prevTopY,
+        final int refBackY,
+        final int refBackSpan,
         final int leftTopY,
+        final int leftSpan,
         final int step,
         final boolean usePrev
     ) {
-        final int dRz = (usePrev && prevTopY != Integer.MIN_VALUE) ? (topY - prevTopY) : 0;
+        final int rawDrz = (usePrev && refBackY != Integer.MIN_VALUE) ? (topY - refBackY) : 0;
         final int rawDu = (leftTopY != Integer.MIN_VALUE) ? (topY - leftTopY) : 0;
+        final int dRz = Math.abs(rawDrz) <= MAX_K1_SKIRT_DEPTH ? rawDrz : 0;
         final int dU = Math.abs(rawDu) <= MAX_K1_SKIRT_DEPTH ? rawDu : 0;
         if (dRz == 0 && dU == 0) {
             return 1.0f;
         }
-        final float invStep = 1.0f / step;
-        final float sU = Math.max(-6.0f, Math.min(6.0f, dU * invStep));
-        final float sRz = Math.max(-6.0f, Math.min(6.0f, dRz * invStep));
-        final float invLen = 1.0f / (float) Math.sqrt(sU * sU + sRz * sRz + 4.0f);
-        // Unit normal N = (-sU, 2, sRz) * invLen dotted with unit light L = (0.45, 0.78, 0.43),
+        final float sU = Math.max(-4.0f, Math.min(4.0f, dU / (float) (leftSpan * step)));
+        final float sRz = Math.max(-4.0f, Math.min(4.0f, dRz / (float) (refBackSpan * step)));
+        final float invLen = 1.0f / (float) Math.sqrt(sU * sU + sRz * sRz + 12.25f);
+        // Unit normal N = (-sU, 3.5, sRz) * invLen dotted with unit light L = (0.45, 0.78, 0.43),
         // normalized by 1 / 0.78 so flat terrain evaluates to exactly 1.0.
-        final float ndotl = (-sU * 0.45f + 1.56f + sRz * 0.43f) * invLen;
+        final float ndotl = (-sU * 0.45f + 2.73f + sRz * 0.43f) * invLen;
         final float rel = ndotl * (1.0f / 0.78f);
-        return Math.max(0.72f, Math.min(1.14f, 0.24f + 0.76f * rel));
+        return Math.max(0.82f, Math.min(1.10f, 0.28f + 0.72f * rel));
     }
 
     private static void paintCoarseSpan(
@@ -1204,7 +1232,11 @@ public final class ObliqueTileRasterizer {
         final CardinalYaw yaw
     ) {
         final int topOpaque = topColor | 0xFF000000;
-        final int wallSpan = Math.max(1, Math.min(24, drawEnd - effTopEnd));
+        final int rawWallHeight = drawEnd - effTopEnd;
+        final int wallSpan = Math.max(1, Math.min(24, rawWallHeight));
+        final float wallTopShade = rawWallHeight <= 1 ? 0.90f
+            : (rawWallHeight == 2 ? 0.85f : FRONT_SHADE_TOP);
+        final float wallBotShade = rawWallHeight <= 2 ? wallTopShade : COARSE_FRONT_SHADE_BOT;
         final boolean recordHits = hits != null && (px & 1) == 0;
         final int sx = px >>> 1;
         final byte baseFlags = (byte) (SurfaceHitBuffer.HIT_VALID
@@ -1236,7 +1268,7 @@ public final class ObliqueTileRasterizer {
                 sideOpaque = rawSideColor | 0xFF000000;
             } else {
                 final float t = Math.min(1.0f, (py - effTopEnd) / (float) wallSpan);
-                final float shade = FRONT_SHADE_TOP + (COARSE_FRONT_SHADE_BOT - FRONT_SHADE_TOP) * t;
+                final float shade = wallTopShade + (wallBotShade - wallTopShade) * t;
                 sideOpaque = Argb.scale(rawSideColor, shade) | 0xFF000000;
             }
             out[py * BASE_SIZE + px] = sideOpaque;
