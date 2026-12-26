@@ -19,6 +19,25 @@ class CorrectionSlotQueueTest {
     private static final long T0 = 1_000_000_000L;
 
     @Test
+    void liveLimitsDoNotDiscardWorkOrResetCredit() {
+        final CorrectionSlotQueue<Integer> queue = new CorrectionSlotQueue<>(2, Runnable::run);
+        assertTrue(queue.enqueue(0, () -> response(0, 0, 1L, 16)));
+        assertTrue(queue.enqueue(1, () -> response(1, 0, 1L, 16)));
+        queue.setMaxPending(1);
+        assertEquals(2, queue.size());
+        assertFalse(queue.enqueue(2, () -> response(2, 0, 1L, 16)));
+        queue.setMaxPending(3);
+        assertTrue(queue.enqueue(2, () -> response(2, 0, 1L, 16)));
+        var bucket = new cn.net.rms.confluxmap.core.net.TokenBucket(100, 100, T0);
+        assertTrue(bucket.tryConsume(90, T0));
+        bucket.resize(200, 200, T0);
+        assertEquals(10, bucket.available(T0));
+        assertEquals(110, bucket.available(T0 + 500_000_000L));
+        bucket.resize(50, 50, T0 + 500_000_000L);
+        assertEquals(50, bucket.available(T0 + 500_000_000L));
+    }
+
+    @Test
     void budgetExhaustionQueuesTheTailInsteadOfDroppingIt() throws ProtoException {
         final int bodyBytes = 200_000;
         final int patchBytes = MsgCodec.encode(patch(0, 0, 1L, bodyBytes)).length;

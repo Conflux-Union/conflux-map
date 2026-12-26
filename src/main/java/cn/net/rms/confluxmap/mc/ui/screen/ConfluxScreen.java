@@ -864,4 +864,9 @@ public abstract class ConfluxScreen extends Screen {
             }
         }
     }
+    final void appendSettingTooltip(ClickableWidget widget, Supplier<Text> extra) {
+        final Supplier<Text> original = hoverTooltips.get(widget);
+        setDynamicHoverTooltip(widget, original == null ? extra : () ->
+            Texts.literal(original.get().getString() + "\n" + extra.get().getString()));
+    }
 }

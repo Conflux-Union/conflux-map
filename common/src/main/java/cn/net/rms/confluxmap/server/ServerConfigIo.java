@@ -41,8 +41,14 @@ public final class ServerConfigIo {
     }
 
     public ServerConfig load() {
+        return load(false);
+    }
+
+    /** Only a new installation adopts this default. An existing server's opt-out is authoritative. */
+    public ServerConfig load(final boolean allowOperatorsOnFirstRun) {
         if (!Files.exists(file)) {
             final ServerConfig fresh = new ServerConfig();
+            fresh.webMap.allowOperatorClientConfig = allowOperatorsOnFirstRun;
             save(fresh);
             return fresh;
         }

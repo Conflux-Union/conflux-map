@@ -196,6 +196,17 @@ layer.on('tileunload', event => {
 const extras = installWebExtras({manifest,message,send: value=>mapSocket.send(value),
   onDark: value=>{mapRenderer.setPredictionDark(value);for(const canvas of layer.getContainer().querySelectorAll('canvas.map-tile'))paintTile(canvas);},
   onPolicy: policy => {
+    if (policy.title) {
+      const name = policy.serverDisplayName || 'Conflux Map';
+      document.title = policy.title === 'Conflux Map' ? name : policy.title;
+      document.querySelector('.controls strong').textContent = name;
+    }
+    // Changing seed access requires a fresh manifest and a new prediction worker pool.
+    if (typeof policy.predictionAvailable === 'boolean'
+        && policy.predictionAvailable !== manifest.predictionAvailable) {
+      location.reload();
+      return;
+    }
     if (policy.limits) limits = requestLimits(policy);
     if (!modeChosen && policy.defaultMode) {
       const previous = mode.value;

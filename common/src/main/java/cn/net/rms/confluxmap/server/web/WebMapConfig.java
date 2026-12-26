@@ -20,14 +20,14 @@ public final class WebMapConfig {
     public volatile ImageMode waypointImageMode = ImageMode.APPROVAL;
     public volatile boolean allowPlayerSearch = false;
     public volatile boolean allowWaypointSearch = true;
-    public String serverDisplayName = "";
+    public volatile String serverDisplayName = "";
     public enum DefaultMode { AUTO, ALL, GENERATED }
     public volatile DefaultMode defaultMode = DefaultMode.AUTO;
-    public String title = "Conflux Map";
+    public volatile String title = "Conflux Map";
     public String favicon = "";
-    public int maxConnections = 20;
-    public int maxBytesPerSecondPerAddress = Proto.DEFAULT_MAX_BYTES_PER_SEC;
-    public int minRequestIntervalMs = Proto.DEFAULT_MIN_REQ_INTERVAL_MS;
+    public volatile int maxConnections = 20;
+    public volatile int maxBytesPerSecondPerAddress = Proto.DEFAULT_MAX_BYTES_PER_SEC;
+    public volatile int minRequestIntervalMs = Proto.DEFAULT_MIN_REQ_INTERVAL_MS;
 
     public void normalize() {
         if (bindAddress == null || bindAddress.isBlank()) {

@@ -18,6 +18,7 @@ import java.util.*;
 
 public final class WebMapClient {
     private static final Identifier CHANNEL = Ids.of("confluxmap:webmap_v1");
+    private static final int STATUS_INTERVAL_TICKS = 40;
     private static final Gson JSON = new Gson();
     private static final ArrayDeque<byte[]> queue = new ArrayDeque<>();
     private static ClientPlayNetworkHandler connection;
@@ -124,11 +125,13 @@ public final class WebMapClient {
             configResult = "Request timed out";
             ++configRevision;
         }
-        if (ticks++ % 40 == 0) {
+        if (ticks % STATUS_INTERVAL_TICKS == 0) {
             publications.values().removeIf(pending -> pending.deadline() < System.nanoTime());
             send(packet("status"));
-            send(packet("admin-status"));
+            refreshServerConfig();
+            if (ticks == STATUS_INTERVAL_TICKS && !admin.has("allowed")) ++configRevision;
         }
+        ++ticks;
     }
 
     private static JsonObject packet(String type) {
@@ -170,7 +173,7 @@ public final class WebMapClient {
             case "Saving" -> "saving";
             case "Save failed" -> "save_failed";
             case "Forbidden" -> "forbidden";
-            case "Invalid setting", "Unknown setting" -> "invalid";
+            case "Invalid setting", "Unknown setting", "Confirmation required" -> "invalid";
             case "Request timed out" -> "timeout";
             default -> null;
         };
@@ -186,6 +189,32 @@ public final class WebMapClient {
         return admin.has("allowed") && admin.get("allowed").getAsBoolean();
     }
 
+    public static void refreshServerConfig() {
+        if (connection != null) send(packet("admin-status"));
+    }
+
+    public static String serverConfigNoticeKey() {
+        if (connection == null) return "confluxmap.webmap.server_disconnected";
+        if (!admin.has("allowed")) {
+            return ticks <= STATUS_INTERVAL_TICKS
+                ? "confluxmap.webmap.server_waiting" : "confluxmap.webmap.server_no_reply";
+        }
+        if (admin.get("reason") instanceof JsonPrimitive reason) {
+            return switch (reason.getAsString()) {
+                case "not_operator" -> "confluxmap.webmap.server_not_operator";
+                case "disabled" -> "confluxmap.webmap.server_disabled";
+                case "operator_disabled" -> "confluxmap.webmap.server_operator_disabled";
+                default -> "confluxmap.webmap.server_unavailable";
+            };
+        }
+        return "confluxmap.webmap.server_unavailable";
+    }
+
+    public static boolean hasSetting(String key) {
+        // Older servers sent the world limit only as a bound for the per-player field.
+        return admin.has(key) && (!key.equals("maxSharedWaypointsPerWorld") || admin.has("liveSettings"));
+    }
+
     public static String setting(String key) {
         return admin.has(key) ? admin.get(key).getAsString() : value(key);
     }
@@ -195,11 +224,20 @@ public final class WebMapClient {
     }
 
     public static void setServerSetting(String key, String value) {
+        sendServerSetting(key, value, false);
+    }
+
+    public static void confirmServerSetting(String key, boolean enable) {
+        sendServerSetting(key, Boolean.toString(enable), true);
+    }
+
+    private static void sendServerSetting(String key, String value, boolean confirmed) {
         if (!canEditSettings()) return;
         configRequestDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
         configResult = "Saving";
         ++configRevision;
         JsonObject request = packet("admin-set");
+        if (confirmed) request.addProperty("confirmed", true);
         request.addProperty("key", key);
         request.addProperty("value", value);
         send(request);
