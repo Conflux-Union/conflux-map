@@ -1462,23 +1462,30 @@ final class ObliqueTileServiceTest {
         final CompositeColumnView.K1Column pierWall = new CompositeColumnView.K1Column(
             true, false, (short) 66, 0xFF8C6E48, 0xFF6B5233, false, 0, 66, 0xFF6B5233, 0
         );
+        final CompositeColumnView.K1Column flushBank = new CompositeColumnView.K1Column(
+            true, false, (short) 62, 0xFF70A840, 0xFF5A8030, false, 0, 62, 0xFF5A8030, 0
+        );
         final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
-                // Raised pier wall along x=4; water everywhere else
-                cols[(lz << 4) | lx] = (lx == 4) ? pierWall : ocean;
+                // Raised pier wall along x=4, flush same-Y bank along x=8; water everywhere else
+                cols[(lz << 4) | lx] = (lx == 4) ? pierWall : ((lx == 8) ? flushBank : ocean);
             }
         }
         view.putK1Chunk(0, 0, cols);
 
         final ObliqueTileRasterizer.SurfaceHitBuffer hits = new ObliqueTileRasterizer.SurfaceHitBuffer();
-        // idx 0: water directly adjacent to pierWall at (5, 62, 8)
+        // idx 0: water directly adjacent to raised pierWall at (5, 62, 8)
         hits.setHit(0, 5.5, 62.875f, 8.5);
         hits.surfaceFlags[0] = (byte) (ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID
             | ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER);
-        // idx 1: open ocean water far from pierWall at (12, 62, 8)
-        hits.setHit(1, 12.5, 62.875f, 8.5);
+        // idx 1: water directly adjacent to flush same-Y bank at (9, 62, 8)
+        hits.setHit(1, 9.5, 62.875f, 8.5);
         hits.surfaceFlags[1] = (byte) (ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID
+            | ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER);
+        // idx 2: open ocean water far from land at (13, 62, 8)
+        hits.setHit(2, 13.5, 62.875f, 8.5);
+        hits.surfaceFlags[2] = (byte) (ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID
             | ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER);
 
         // Use fully shadowed slots so we isolate the AO contribution cleanly (sheen is suppressed under shadow)
@@ -1491,10 +1498,13 @@ final class ObliqueTileServiceTest {
         final int[] overlay = ObliqueShadowCache.unpackRgba8Overlay(
             slots, DaylightAtmosphere.presetForHour(14), hits, view
         );
-        final int shoreA = (overlay[0] >>> 24) & 0xFF;
-        final int openOceanA = (overlay[1] >>> 24) & 0xFF;
-        assertTrue(shoreA > openOceanA + 4,
-            "Water next to raised pier/shoreline must receive contact AO (" + shoreA + " vs " + openOceanA + ")");
+        final int raisedShoreA = (overlay[0] >>> 24) & 0xFF;
+        final int flushShoreA = (overlay[1] >>> 24) & 0xFF;
+        final int openOceanA = (overlay[2] >>> 24) & 0xFF;
+        assertTrue(flushShoreA > openOceanA + 4,
+            "Water next to same-Y flush shoreline must receive lip contact AO (" + flushShoreA + " vs " + openOceanA + ")");
+        assertTrue(raisedShoreA > flushShoreA,
+            "Raised pier wall must cast stronger contact AO than flush same-Y bank (" + raisedShoreA + " vs " + flushShoreA + ")");
     }
 
     @Test
