@@ -56,7 +56,7 @@ final class FabricWebMapBackend extends AbstractWebMapBackend {
             && companion.sharedWaypoints().find(id)
                 .map(waypoint -> waypoint.publisherId().equals(actor))
                 .orElse(false));
-        this.manifest = buildManifest();
+        refreshManifest();
     }
 
     @Override
@@ -64,7 +64,10 @@ final class FabricWebMapBackend extends AbstractWebMapBackend {
         return manifest;
     }
 
-    void refreshManifest() { manifest = buildManifest(); }
+    void refreshManifest() {
+        manifest = buildManifest();
+        features.setPresentation(manifest);
+    }
 
     private WebMapManifest buildManifest() {
         final String worldgenVersion = MinecraftVersion.current();
@@ -112,9 +115,11 @@ final class FabricWebMapBackend extends AbstractWebMapBackend {
         final int requestBytes,
         final Consumer<byte[]> response
     ) {
-        server.execute(() -> companion.summaries().request(
-            server, clientId, request, requestBytes, true, MessageSender.forwardingTo(response)
-        ));
+        server.execute(() -> {
+            if (companion.isEnabled() && companion.webFeatures() == features) {
+                companion.summaries().request(server, clientId, request, requestBytes, true, MessageSender.forwardingTo(response));
+            }
+        });
     }
 
     @Override
@@ -123,14 +128,18 @@ final class FabricWebMapBackend extends AbstractWebMapBackend {
         final MapRegionSyncSubscribeC2S request,
         final Consumer<byte[]> response
     ) {
-        server.execute(() -> companion.summaries().subscribeRegions(
-            server, clientId, request, MessageSender.forwardingTo(response)
-        ));
+        server.execute(() -> {
+            if (companion.isEnabled() && companion.webFeatures() == features) {
+                companion.summaries().subscribeRegions(server, clientId, request, MessageSender.forwardingTo(response));
+            }
+        });
     }
 
     @Override
     public void removeClient(final UUID clientId) {
-        server.execute(() -> companion.summaries().remove(clientId));
+        server.execute(() -> {
+            if (companion.summaries() != null) companion.summaries().remove(clientId);
+        });
     }
 
     void gameChat(ServerPlayerEntity player,String text){if(!companion.config().webMap.enableChat||!companion.config().webMap.showGameChat)return;features.gameChat(player.getUuid(),player.getName().getString(),text,skin(player));}

@@ -12,6 +12,20 @@ import org.junit.jupiter.api.Test;
 
 final class ConfluxConfigTest {
     @Test
+    void loadTransparencyDefaultsCopiesAndClamps() {
+        final ConfluxConfig config = new ConfluxConfig();
+        assertEquals(65, config.chunkLoadTransparency);
+        config.chunkLoadTransparency = 38;
+        assertEquals(38, config.copy().chunkLoadTransparency);
+        config.chunkLoadTransparency = Integer.MIN_VALUE;
+        config.normalize();
+        assertEquals(0, config.chunkLoadTransparency);
+        config.chunkLoadTransparency = Integer.MAX_VALUE;
+        config.normalize();
+        assertEquals(100, config.chunkLoadTransparency);
+    }
+
+    @Test
     void mapQualityPredictionTileCacheLimitsMatchExpectedSteps() {
         assertEquals(64, ConfluxConfig.MapQuality.ULTRA_PERFORMANCE.predictionTileCacheLimit());
         assertEquals(128, ConfluxConfig.MapQuality.PERFORMANCE.predictionTileCacheLimit());

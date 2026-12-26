@@ -41,6 +41,13 @@ public final class WebMapFeatures implements AutoCloseable {
     private long chatRevision, imageRevision;
     private long policyRenderRevision, chatRenderRevision, imageRenderRevision;
     private PolicyRenderKey cachedPolicyKey;
+    private String displayName;
+    private boolean predictionAvailable;
+
+    public synchronized void setPresentation(WebMapManifest manifest) {
+        displayName = manifest.presentation().serverDisplayName();
+        predictionAvailable = manifest.seed() != null;
+    }
     private String cachedPolicyJson;
     private ChatRenderKey cachedChatKey;
     private String cachedChatJson;
@@ -60,6 +67,9 @@ public final class WebMapFeatures implements AutoCloseable {
 
     private record PolicyRenderKey(
             WebMapManifest.Limits limits,
+            String title,
+            String displayName,
+            boolean predictionAvailable,
             WebMapConfig.DefaultMode defaultMode,
             boolean enableChat,
             boolean allowWebChat,
@@ -262,6 +272,9 @@ public final class WebMapFeatures implements AutoCloseable {
     public synchronized String policyJson(final WebMapManifest.Limits limits) {
         final PolicyRenderKey key = new PolicyRenderKey(
                 limits,
+                cfg.title,
+                displayName,
+                predictionAvailable,
                 cfg.defaultMode,
                 cfg.enableChat,
                 cfg.allowWebChat,
@@ -274,6 +287,11 @@ public final class WebMapFeatures implements AutoCloseable {
         }
         JsonObject o = new JsonObject();
         o.addProperty("type", "web-policy");
+        if (displayName != null) {
+            o.addProperty("title", key.title());
+            o.addProperty("serverDisplayName", displayName);
+            o.addProperty("predictionAvailable", predictionAvailable);
+        }
         final JsonObject requestLimits = new JsonObject();
         requestLimits.addProperty("maxTilesPerRequest", limits.maxTilesPerRequest());
         requestLimits.addProperty("minRequestIntervalMs", limits.minRequestIntervalMs());

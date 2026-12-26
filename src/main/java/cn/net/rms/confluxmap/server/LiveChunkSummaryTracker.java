@@ -90,7 +90,7 @@ final class LiveChunkSummaryTracker {
 
     void onChunkLoad(final ServerWorld world, final WorldChunk chunk) {
         final LoadedKey loaded = trackLoaded(world, chunk);
-        if (queuedForRefresh.add(loaded)) {
+        if (config.enabled && queuedForRefresh.add(loaded)) {
             refreshQueue.addLast(loaded);
         }
     }
@@ -104,12 +104,13 @@ final class LiveChunkSummaryTracker {
         final ChunkPos pos = chunk.getPos();
         final int chunkX = chunkX(pos);
         final int chunkZ = chunkZ(pos);
-        capture(world, chunk);
+        if (config.enabled) capture(world, chunk);
         final LoadedKey loaded = new LoadedKey(world, chunkLong(pos));
         loadedChunks.remove(loaded);
         dirtyChunks.remove(loaded);
         final String dimension = dimension(world);
         activeChunks.remove(new LiveKey(dimension, chunkX, chunkZ));
+        if (!config.enabled) return;
         final SummaryCodec.Chunk summary = summaries.get(dimension, chunkX, chunkZ);
         if (summary != null) {
             queuePersistence(world, dimension, chunkX, chunkZ, summary, chunk.needsSaving());
@@ -146,6 +147,18 @@ final class LiveChunkSummaryTracker {
 
     long regionEpoch(final String dimension, final int regionX, final int regionZ) {
         return summaries.regionEpoch(dimension, regionX, regionZ);
+    }
+
+    /** Keep the live chunk inventory during a pause, not a backlog of every visited chunk. */
+    void refreshCaptureState() {
+        refreshQueue.clear();
+        queuedForRefresh.clear();
+        dirtyChunks.clear();
+        demand.clear();
+        if (config.enabled) {
+            queuedForRefresh.addAll(loadedChunks.keySet());
+            refreshQueue.addAll(loadedChunks.keySet());
+        }
     }
 
     void prepareStop() {

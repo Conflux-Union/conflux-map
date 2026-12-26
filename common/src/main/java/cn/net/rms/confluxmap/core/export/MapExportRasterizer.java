@@ -141,7 +141,7 @@ public final class MapExportRasterizer {
                 final int tileIndex = tilePixelZ * TileMath.TILE_SIZE + tilePixelX;
                 final int predicted = tile.predicted() == null ? 0 : tile.predicted()[tileIndex];
                 final int overlay = request.displayMode() == FullscreenDisplayMode.CHUNK_LOAD_STATE
-                    ? tile.loadState().overlayAt(blockX, blockZ, request.resolution())
+                    ? tile.loadState().overlayAt(blockX, blockZ, request.resolution(), request.loadState().palette())
                     : 0;
                 final int drawing = drawings == null ? 0
                     : drawings[(outputY - startY) * outputTileWidth + outputX - startX];

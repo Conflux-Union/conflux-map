@@ -242,8 +242,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     static final int TEXT_COLOR = 0xFFFFFFFF;
     /** Measure overlay: teal line reads over green/brown terrain without clashing with the amber annotation palette. */
     /** Region selection: amber stays distinct from the teal measure and blue export overlays. */
-    private static final int REGION_SELECT_FILL = 0x26FFE066;
-    private static final int REGION_SELECT_BORDER = 0xFFFFE066;
     private static final int REGION_SELECT_LABEL_BACKGROUND = 0xD0181822;
     private static final int REGION_SELECT_LABEL_PADDING = 3;
     private static final int REGION_SELECT_LABEL_LINE_GAP = 2;
@@ -1892,6 +1890,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
             return false;
         }
+        // A second right press starts a fresh gesture. Decide click vs. drag only on release.
+        if (locationMenu.isOpen() && button == MouseButtons.RIGHT && !isOverMapControls(mouseX, mouseY)) {
+            locationMenu.dismissLocationMenu();
+            mapPointerPress = false;
+        }
         if (locationMenu.isOpen()) {
             if (locationMenu.hoverContains(mouseX, mouseY)) {
                 //#if MC>=12109
@@ -1901,10 +1904,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 //#endif
                 mapPointerPress = false;
                 locationMenu.performPendingLocationAction();
-                return true;
-            }
-            if (button == MouseButtons.RIGHT && !isOverMapControls(mouseX, mouseY)) {
-                locationMenu.openLocationMenu(mouseX, mouseY);
                 return true;
             }
             locationMenu.dismissLocationMenu();
@@ -2082,6 +2081,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 regionSelection = ChunkSelectionMath.betweenBlocks(
                     regionSelectAnchorX, regionSelectAnchorZ, cursorX, cursorZ
                 );
+                if (!mapBrowser.browsing()) {
+                    locationMenu.openLocationMenu(mouseX, mouseY, regionSelection);
+                }
             } else if (!isOverMapControls(mouseX, mouseY)) {
                 locationMenu.openLocationMenu(mouseX, mouseY);
             }
@@ -2458,11 +2460,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final float right = rect[2];
         final float bottom = rect[3];
         final MatrixStack matrices = draw.matrices();
-        GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, REGION_SELECT_FILL);
-        GuiShapes.fillRect(matrices, left, top, right - left, 1f, REGION_SELECT_BORDER);
-        GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, REGION_SELECT_BORDER);
-        GuiShapes.fillRect(matrices, left, top, 1f, bottom - top, REGION_SELECT_BORDER);
-        GuiShapes.fillRect(matrices, right - 1f, top, 1f, bottom - top, REGION_SELECT_BORDER);
+        GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, config.regionFill());
+        GuiShapes.fillRect(matrices, left, top, right - left, 1f, config.regionBorder());
+        GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, config.regionBorder());
+        GuiShapes.fillRect(matrices, left, top, 1f, bottom - top, config.regionBorder());
+        GuiShapes.fillRect(matrices, right - 1f, top, 1f, bottom - top, config.regionBorder());
         drawRegionSelectionLabel(
             draw, (left + right) / 2.0, (top + bottom) / 2.0, bounds, frame
         );
@@ -4529,6 +4531,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final int x, final int y, final Identifier icon, final Text message, final ButtonWidget.PressAction onPress
     ) {
         return new MapIconButton(x, y, icon, message, onPress);
+    }
+
+    void exportRegion(final MapExportBounds bounds) {
+        openChildScreen(new MapExportScreen(this, bounds, MapExportResolution.forLod(currentLod())));
     }
 
     void beginExportSelection(final MapExportScreen screen) {

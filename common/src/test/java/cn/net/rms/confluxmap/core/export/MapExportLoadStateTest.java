@@ -14,8 +14,8 @@ final class MapExportLoadStateTest {
         final MapExportLoadState plane = new MapExportLoadState(List.of(
             new LoadStateDeltaS2C.Entry(-1, -1, 31, ChunkLoadBand.ENTITY_TICKING)
         ));
-        final int fill = 0x7048B85E;
-        final int outline = 0xA0101018;
+        final int fill = 0x5A48B85E;
+        final int outline = 0xB3101018;
 
         assertEquals(
             Argb.over(outline, fill),
@@ -24,6 +24,19 @@ final class MapExportLoadStateTest {
         assertEquals(fill, plane.overlayAt(-15, -15, MapExportResolution.ONE_BLOCK));
         assertEquals(fill, plane.overlayAt(-16, -16, MapExportResolution.SIXTEEN_BLOCKS));
         assertEquals(Argb.TRANSPARENT, plane.overlayAt(0, 0, MapExportResolution.ONE_BLOCK));
+    }
+
+    @Test
+    void pagedChunksUseTheExportTransparencyForBothFillAndOutline() {
+        final MapExportLoadState page = new MapExportLoadState(List.of(
+            new LoadStateDeltaS2C.Entry(0, 0, 31, ChunkLoadBand.ENTITY_TICKING)
+        ));
+        final var hidden = new MapExportLoadState(List.of(), 100).palette();
+        final var opaque = new MapExportLoadState(List.of(), 0).palette();
+        assertEquals(0, page.overlayAt(0, 0, MapExportResolution.ONE_BLOCK, hidden));
+        assertEquals(0, page.overlayAt(1, 1, MapExportResolution.ONE_BLOCK, hidden));
+        assertEquals(0xFF48B85E, page.overlayAt(1, 1, MapExportResolution.ONE_BLOCK, opaque));
+        assertEquals(0xFF101018, page.overlayAt(0, 0, MapExportResolution.ONE_BLOCK, opaque));
     }
 
     @Test
