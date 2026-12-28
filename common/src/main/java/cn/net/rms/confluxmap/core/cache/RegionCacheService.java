@@ -36,9 +36,11 @@ public final class RegionCacheService {
     /** Serializes snapshot operations and namespace moves; always completed normally. */
     private CompletableFuture<Void> snapshotTail = CompletableFuture.completedFuture(null);
     /**
-     * Completion of all session-end region cache flushes queued by this service. Namespace
-     * migration and adoption chain on it so an earlier failed flush is never treated as success
-     * just because a later session's flush completed; exposed for observers/tests.
+     * Completion of all session-end region cache flushes queued by this service. The namespace
+     * moves wait for it and ignore its outcome: a refused move recovers none of the regions a
+     * failed flush lost, and strands everything the ended session had persisted, because the next
+     * session starts in the new namespace regardless. A failed flush stays failed here; exposed
+     * for observers/tests.
      */
     private volatile CompletableFuture<Void> lastSessionEndFlush = CompletableFuture.completedFuture(null);
 
@@ -107,24 +109,23 @@ public final class RegionCacheService {
         if (waitForEndingFlush) {
             // Wait for the previous session's flush before moving namespaces, and keep new
             // session IO work behind the move so it cannot recreate the old namespace first.
-            // A failed flush fails this chain, so migration never runs as if it succeeded.
+            // Its outcome is ignored, see lastSessionEndFlush.
             final CompletableFuture<Void> migration = enqueueSnapshot(() ->
-                pendingFlush.thenCompose(ignored -> runOn(executors.snapshots(), () -> {
-                    WorldStorageMigration.directory(root, session.world(), logger);
-                    WorldStorageMigration.directory(
-                        root.resolveSibling("snapshots"), session.world(), logger
-                    );
-                }))
+                pendingFlush.handle((ignored, error) -> null).thenCompose(ignored ->
+                    runOn(executors.snapshots(), () -> {
+                        WorldStorageMigration.directory(root, session.world(), logger);
+                        WorldStorageMigration.directory(
+                            root.resolveSibling("snapshots"), session.world(), logger
+                        );
+                    })
+                )
             );
             try {
                 executors.io().execute(() -> {
                     try {
                         migration.join();
                     } catch (final RuntimeException error) {
-                        logger.error(
-                            "Namespace migration skipped because session-end region cache flush failed",
-                            error
-                        );
+                        logger.error("Namespace migration failed for {}", session.world(), error);
                     }
                 });
             } catch (final RejectedExecutionException rejected) {
@@ -148,8 +149,8 @@ public final class RegionCacheService {
 
     /**
      * Chains every session-end flush so a later successful flush cannot hide an earlier failure
-     * when sessions switch before namespace migration/adoption runs. Waits for both stages before
-     * surfacing the earlier failure.
+     * from {@link #lastSessionEndFlush()} when sessions switch before anything observes it. Waits
+     * for both stages before surfacing the earlier failure.
      */
     private static CompletableFuture<Void> chainSessionEndFlushes(
         final CompletableFuture<Void> pending,
@@ -249,16 +250,14 @@ public final class RegionCacheService {
         // Barrier queued on the FIFO IO executor: covers the ending session flush and every
         // queued store save that used the old namespace. Run adoption on snapshots() so no
         // snapshotTail task ever submits back to io(), keeping the executor graph acyclic.
-        // Chain the last session-end flush explicitly so a failed flush fails adoption instead
-        // of letting the namespace move proceed as if all old data had been persisted.
+        // The last session-end flush is awaited for its completion only, see lastSessionEndFlush.
         final CompletableFuture<Void> pendingFlush = lastSessionEndFlush;
         final CompletableFuture<Void> ioBarrier = runOn(executors.io(), () -> { });
         final CompletableFuture<Void> adoption = enqueueSnapshot(() ->
-            pendingFlush.thenCompose(ignored -> ioBarrier).thenCompose(ignored ->
-                runOn(executors.snapshots(), () ->
+            pendingFlush.handle((ignored, error) -> null).thenCompose(ignored -> ioBarrier)
+                .thenCompose(ignored -> runOn(executors.snapshots(), () ->
                     NamespaceAdoption.adopt(stores, identity, legacyWorldId, adoptionLogger)
-                )
-            )
+                ))
         );
         try {
             executors.io().execute(() -> {

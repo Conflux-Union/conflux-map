@@ -304,9 +304,13 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         if (isStaleSession(sessionToken) || chunks == null || chunks.isEmpty()) {
             return;
         }
-        invalidateChunkBatch(dimension, layer.type(), chunks, false);
+        invalidateChunkBatch(dimension, layer.type(), chunks);
     }
 
+    /**
+     * Same reach as column updates ({@code LOD 0–6}): the coarse path reads resident chunk shells,
+     * so a tile composed before a shell landed no longer matches its inputs.
+     */
     @Override
     public void onShellsChanged(
         final long sessionToken,
@@ -314,10 +318,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         final MapLayer layer,
         final List<ChunkDelta> chunks
     ) {
-        if (isStaleSession(sessionToken) || chunks == null || chunks.isEmpty()) {
-            return;
-        }
-        invalidateChunkBatch(dimension, layer.type(), chunks, true);
+        onChunksChanged(sessionToken, dimension, layer, chunks);
     }
 
     /**
@@ -334,7 +335,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         if (isStaleSession(sessionToken) || regions == null || regions.isEmpty()) {
             return;
         }
-        invalidateRegionBatch(dimension, layer.type(), regions, false);
+        invalidateRegionBatch(dimension, layer.type(), regions);
     }
 
     private volatile long activeSessionToken = -1L;
@@ -344,6 +345,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         return current != -1L && sessionToken != current;
     }
 
+    /** Frame 2 shell hydration: same footprint as {@link #onRegionsLoaded}, same {@code LOD 0–6} reach. */
     @Override
     public void onRegionShellsHydrated(
         final long sessionToken,
@@ -360,8 +362,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         invalidateWorldBoxByLayerType(
             dimension, layerType,
             minWx, CompositeColumnView.DEFAULT_MIN_Y, minWz,
-            minWx + 256.0, 384.0, minWz + 256.0,
-            true
+            minWx + 256.0, 384.0, minWz + 256.0
         );
     }
 
@@ -631,7 +632,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             ? Math.max(CompositeColumnView.DEFAULT_MIN_Y, minY - ObliqueTileRasterizer.MAX_K1_SKIRT_DEPTH)
             : CompositeColumnView.DEFAULT_MIN_Y;
         final int hiY = knownBounds ? maxY : CompositeColumnView.DEFAULT_MAX_Y;
-        invalidateWorldBox(layer, minWx, loY, minWz, maxWx + 1, hiY + 1, maxWz + 1, false);
+        invalidateWorldBox(layer, minWx, loY, minWz, maxWx + 1, hiY + 1, maxWz + 1);
     }
 
     /**
@@ -641,8 +642,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     public void onRegionHydrated(
         final MapLayer.Type layerType,
         final int regionX,
-        final int regionZ,
-        final boolean detailOnly
+        final int regionZ
     ) {
         final int minWx = regionX << 8;
         final int maxWx = minWx + 256;
@@ -651,14 +651,13 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         invalidateWorldBoxByLayerType(
             layerType,
             minWx, CompositeColumnView.DEFAULT_MIN_Y, minWz,
-            maxWx, 384, maxWz,
-            detailOnly
+            maxWx, 384, maxWz
         );
     }
 
     /** Convenience hook matching Frame 2 shell hydration events. */
     public void onShellHydrated(final MapLayer.Type layerType, final int regionX, final int regionZ) {
-        onRegionHydrated(layerType, regionX, regionZ, true);
+        onRegionHydrated(layerType, regionX, regionZ);
     }
 
     /** Exact block pick at oblique coordinates {@code (u, v)} on the active live world view. */
@@ -813,27 +812,24 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     private void invalidateWorldBox(
         final MapLayer layer,
         final double minWx, final double minY, final double minWz,
-        final double maxWx, final double maxY, final double maxWz,
-        final boolean detailOnly
+        final double maxWx, final double maxY, final double maxWz
     ) {
-        invalidateWorldBoxByLayerType(null, layer.type(), minWx, minY, minWz, maxWx, maxY, maxWz, detailOnly);
+        invalidateWorldBoxByLayerType(null, layer.type(), minWx, minY, minWz, maxWx, maxY, maxWz);
     }
 
     private void invalidateWorldBoxByLayerType(
         final MapLayer.Type layerType,
         final double minWx, final double minY, final double minWz,
-        final double maxWx, final double maxY, final double maxWz,
-        final boolean detailOnly
+        final double maxWx, final double maxY, final double maxWz
     ) {
-        invalidateWorldBoxByLayerType(null, layerType, minWx, minY, minWz, maxWx, maxY, maxWz, detailOnly);
+        invalidateWorldBoxByLayerType(null, layerType, minWx, minY, minWz, maxWx, maxY, maxWz);
     }
 
     private void invalidateWorldBoxByLayerType(
         final DimensionId dimension,
         final MapLayer.Type layerType,
         final double minWx, final double minY, final double minWz,
-        final double maxWx, final double maxY, final double maxWz,
-        final boolean detailOnly
+        final double maxWx, final double maxY, final double maxWz
     ) {
         final double vScale = ObliqueProjection.STEP3_SCALE;
 
@@ -842,9 +838,6 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                 return false;
             }
             if (dimension != null && !dimension.equals(key.dimension())) {
-                return false;
-            }
-            if (detailOnly && key.lod() > 1) {
                 return false;
             }
             return tileIntersectsWorldBox(key, minWx, minY, minWz, maxWx, maxY, maxWz, vScale, 0.0);
@@ -874,13 +867,11 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         }
     }
 
-    private static double chunkMinY(final ChunkDelta chunk, final boolean detailOnly) {
+    private static double chunkMinY(final ChunkDelta chunk) {
         if (!chunk.hasVerticalBounds()) {
             return CompositeColumnView.DEFAULT_MIN_Y;
         }
-        return detailOnly
-            ? chunk.minY()
-            : Math.max(CompositeColumnView.DEFAULT_MIN_Y, chunk.minY() - ObliqueTileRasterizer.MAX_K1_SKIRT_DEPTH);
+        return Math.max(CompositeColumnView.DEFAULT_MIN_Y, chunk.minY() - ObliqueTileRasterizer.MAX_K1_SKIRT_DEPTH);
     }
 
     private static double chunkMaxYExclusive(final ChunkDelta chunk) {
@@ -891,8 +882,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     private void invalidateChunkBatch(
         final DimensionId dimension,
         final MapLayer.Type layerType,
-        final List<ChunkDelta> chunks,
-        final boolean detailOnly
+        final List<ChunkDelta> chunks
     ) {
         if (chunks.size() == 1) {
             final ChunkDelta c = chunks.get(0);
@@ -900,9 +890,8 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             final double minWz = c.chunkZ() << 4;
             invalidateWorldBoxByLayerType(
                 dimension, layerType,
-                minWx, chunkMinY(c, detailOnly), minWz,
-                minWx + 16.0, chunkMaxYExclusive(c), minWz + 16.0,
-                detailOnly
+                minWx, chunkMinY(c), minWz,
+                minWx + 16.0, chunkMaxYExclusive(c), minWz + 16.0
             );
             return;
         }
@@ -913,7 +902,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             final ChunkDelta c = chunks.get(i);
             final double wx = c.chunkX() << 4;
             final double wz = c.chunkZ() << 4;
-            final double loY = chunkMinY(c, detailOnly);
+            final double loY = chunkMinY(c);
             final double hiY = chunkMaxYExclusive(c);
             if (wx < uMinWx) uMinWx = wx;
             if (wx + 16.0 > uMaxWx) uMaxWx = wx + 16.0;
@@ -928,7 +917,6 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         pyramid.markStaleMatching(key -> {
             if (key.baseLayer().type() != layerType) return false;
             if (dimension != null && !dimension.equals(key.dimension())) return false;
-            if (detailOnly && key.lod() > 1) return false;
             if (!tileIntersectsWorldBox(key, fMinWx, fMinY, fMinWz, fMaxWx, fMaxY, fMaxWz, vScale, 0.0)) {
                 return false;
             }
@@ -936,7 +924,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                 final ChunkDelta c = chunks.get(i);
                 final double wx = c.chunkX() << 4;
                 final double wz = c.chunkZ() << 4;
-                if (tileIntersectsWorldBox(key, wx, chunkMinY(c, detailOnly), wz, wx + 16.0, chunkMaxYExclusive(c), wz + 16.0, vScale, 0.0)) {
+                if (tileIntersectsWorldBox(key, wx, chunkMinY(c), wz, wx + 16.0, chunkMaxYExclusive(c), wz + 16.0, vScale, 0.0)) {
                     return true;
                 }
             }
@@ -957,7 +945,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
                 final ChunkDelta c = chunks.get(i);
                 final double wx = c.chunkX() << 4;
                 final double wz = c.chunkZ() << 4;
-                if (tileIntersectsWorldBox(key, wx, chunkMinY(c, detailOnly), wz, wx + 16.0, chunkMaxYExclusive(c), wz + 16.0, vScale, shadowPad)) {
+                if (tileIntersectsWorldBox(key, wx, chunkMinY(c), wz, wx + 16.0, chunkMaxYExclusive(c), wz + 16.0, vScale, shadowPad)) {
                     entry.getValue().slots.invalidateAll();
                     entry.getValue().clearFailedSlots();
                     entry.getValue().revision.set(nextShadowRevision.getAndIncrement());
@@ -975,8 +963,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     private void invalidateRegionBatch(
         final DimensionId dimension,
         final MapLayer.Type layerType,
-        final List<RegionCoord> regions,
-        final boolean detailOnly
+        final List<RegionCoord> regions
     ) {
         if (regions.size() == 1) {
             final RegionCoord r = regions.get(0);
@@ -984,7 +971,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             final double minWz = r.regionZ() << 8;
             invalidateWorldBoxByLayerType(
                 dimension, layerType, minWx, CompositeColumnView.DEFAULT_MIN_Y, minWz,
-                minWx + 256.0, 384.0, minWz + 256.0, detailOnly
+                minWx + 256.0, 384.0, minWz + 256.0
             );
             return;
         }
@@ -1007,7 +994,6 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         pyramid.markStaleMatching(key -> {
             if (key.baseLayer().type() != layerType) return false;
             if (dimension != null && !dimension.equals(key.dimension())) return false;
-            if (detailOnly && key.lod() > 1) return false;
             if (!tileIntersectsWorldBox(key, fMinWx, minY, fMinWz, fMaxWx, maxY, fMaxWz, vScale, 0.0)) {
                 return false;
             }

@@ -88,7 +88,7 @@ final class MapCoordinateJumpScreen extends ConfluxScreen {
 
     @Override
     protected void renderBackdrop(final GuiDraw draw, final float tickDelta) {
-        parent.renderCoordinateJumpBackdrop(draw, width, height, tickDelta);
+        parent.renderMapBackdrop(draw, width, height, tickDelta);
         draw.fillPopup(0, 0, width, height, 0x35000000);
     }
 

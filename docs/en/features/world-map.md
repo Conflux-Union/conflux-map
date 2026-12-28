@@ -35,7 +35,7 @@ Turn on **2.5D View** in **View** to draw the map layer as tilted, raised terrai
 A compass sits at the top right, under the scale, in both the flat map and the 2.5D view: a red arrow that always points north, with an `N` at its tip. It turns with the map, so it points up on the flat map and follows the terrain wherever 2.5D has turned it. Press `V` to toggle 2.5D view; in 2.5D, `Q` and `E` turn the terrain 90° counter-clockwise and clockwise, and `Ctrl + R` resets it to face north. The look of the view is set in **Conflux Map Settings → Map → 2.5D** (see [Configuration](../config/index.md)):
 
 - **2.5D Terrain Detail**: how many surface layers each chunk keeps for the view
-- **2.5D Shadows**: soft shadows, ambient occlusion and warm night glow
+- **2.5D Shadows**: soft shadows, ambient occlusion, warm night glow and light glinting off water
 - **Unexplored 2.5D Terrain**: continues unexplored terrain with seed prediction; needs seed prediction to be available
 - **2.5D Daylight Follows World** / **2.5D Daylight Hour**: whether the light follows the world clock or stays at a fixed time
 

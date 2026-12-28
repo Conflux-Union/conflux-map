@@ -12,7 +12,7 @@ package cn.net.rms.confluxmap.core.oblique;
 public final class DaylightAtmosphere {
     public static final int SHADOW_SLOT_COUNT = 5;
     public static final int HOUR_PRESET_COUNT = 12;
-    /** Tick-acceleration fallback lock preset: 14:00 (West 60°), slot index 3. */
+    /** Tick-acceleration fallback lock preset: 14:00 (West 48°), slot index 3. */
     public static final int LOCKED_HOUR_INDEX = 7; // hour = 14:00
     public static final int LOCKED_SHADOW_SLOT = 3;
 
@@ -37,37 +37,37 @@ public final class DaylightAtmosphere {
 
     private static final SunDirection[] SUN_DIRECTIONS = {
         norm(0, "08:00 (E 30°)",  0.84f, 0.49f, 0.23f),
-        norm(1, "10:00 (E 60°)",  0.48f, 0.85f, 0.22f),
+        norm(1, "10:00 (E 48°)",  0.62f, 0.74f, 0.26f),
         norm(2, "12:00 (Top 78°)", 0.00f, 0.98f, 0.20f),
-        norm(3, "14:00 (W 60°)", -0.48f, 0.85f, 0.22f),
+        norm(3, "14:00 (W 48°)", -0.62f, 0.74f, 0.26f),
         norm(4, "16:00 (W 30°)", -0.84f, 0.49f, 0.23f)
     };
 
     private static final HourPreset[] HOUR_PRESETS = {
         // 00:00 Midnight (reuses slot 2)
-        new HourPreset(0,  0, "00:00 Midnight", 2, 0xFF56689A, 0xFF070B18, 0.36f, 0.28f, 1.00f, true),
+        new HourPreset(0,  0, "00:00 Midnight", 2, 0xFF56689A, 0xFF070B18, 0.38f, 0.30f, 1.00f, true),
         // 02:00 Deep Night (reuses slot 3)
-        new HourPreset(1,  2, "02:00 Deep Night", 3, 0xFF5A6CA0, 0xFF070B1A, 0.36f, 0.28f, 0.96f, true),
+        new HourPreset(1,  2, "02:00 Deep Night", 3, 0xFF5A6CA0, 0xFF070B1A, 0.38f, 0.30f, 0.96f, true),
         // 04:00 Pre-dawn (reuses slot 4)
-        new HourPreset(2,  4, "04:00 Pre-dawn", 4, 0xFF7D8BB8, 0xFF0D1326, 0.38f, 0.28f, 0.72f, true),
+        new HourPreset(2,  4, "04:00 Pre-dawn", 4, 0xFF7D8BB8, 0xFF0D1326, 0.40f, 0.30f, 0.72f, true),
         // 06:00 Sunrise (reuses slot 0 E 30° + warm peach sunrise glow)
-        new HourPreset(3,  6, "06:00 Sunrise", 0, 0xFFFFD4B8, 0xFF1E1432, 0.45f, 0.28f, 0.32f, false),
+        new HourPreset(3,  6, "06:00 Sunrise", 0, 0xFFFFD4B8, 0xFF1C1230, 0.50f, 0.32f, 0.32f, false),
         // 08:00 Morning (slot 0)
-        new HourPreset(4,  8, "08:00 Morning", 0, 0xFFFFF5E8, 0xFF0E1832, 0.44f, 0.28f, 0.05f, false),
+        new HourPreset(4,  8, "08:00 Morning", 0, 0xFFFFF5E8, 0xFF0C152C, 0.50f, 0.32f, 0.05f, false),
         // 10:00 Late Morning (slot 1)
-        new HourPreset(5, 10, "10:00 Late Morning", 1, 0xFFFFFFFF, 0xFF0C152B, 0.44f, 0.28f, 0.00f, false),
+        new HourPreset(5, 10, "10:00 Late Morning", 1, 0xFFFFFFFF, 0xFF0A1328, 0.50f, 0.32f, 0.00f, false),
         // 12:00 Noon (slot 2)
-        new HourPreset(6, 12, "12:00 Noon", 2, 0xFFFFFFFF, 0xFF0C1528, 0.40f, 0.30f, 0.00f, false),
+        new HourPreset(6, 12, "12:00 Noon", 2, 0xFFFFFFFF, 0xFF0A1326, 0.46f, 0.34f, 0.00f, false),
         // 14:00 Afternoon (slot 3 - default & tick-acceleration lock)
-        new HourPreset(7, 14, "14:00 Afternoon", 3, 0xFFFFFFFF, 0xFF0C152B, 0.44f, 0.28f, 0.00f, false),
+        new HourPreset(7, 14, "14:00 Afternoon", 3, 0xFFFFFFFF, 0xFF0A1328, 0.52f, 0.32f, 0.00f, false),
         // 16:00 Late Afternoon (slot 4)
-        new HourPreset(8, 16, "16:00 Late Afternoon", 4, 0xFFFFF0DC, 0xFF141836, 0.46f, 0.28f, 0.08f, false),
+        new HourPreset(8, 16, "16:00 Late Afternoon", 4, 0xFFFFF0DC, 0xFF121632, 0.54f, 0.32f, 0.08f, false),
         // 18:00 Sunset (reuses slot 4 W 30° + warm golden-orange sunset glow)
-        new HourPreset(9, 18, "18:00 Sunset", 4, 0xFFFFBC8E, 0xFF201334, 0.46f, 0.28f, 0.45f, false),
+        new HourPreset(9, 18, "18:00 Sunset", 4, 0xFFFFBC8E, 0xFF1E1132, 0.52f, 0.32f, 0.45f, false),
         // 20:00 Dusk (reuses slot 0)
-        new HourPreset(10, 20, "20:00 Dusk", 0, 0xFF7B8AB8, 0xFF0D1326, 0.38f, 0.28f, 0.78f, true),
+        new HourPreset(10, 20, "20:00 Dusk", 0, 0xFF7B8AB8, 0xFF0D1326, 0.40f, 0.30f, 0.78f, true),
         // 22:00 Moonlit Night (reuses slot 1)
-        new HourPreset(11, 22, "22:00 Moonlit Night", 1, 0xFF5C6FA4, 0xFF080C1C, 0.36f, 0.28f, 0.96f, true)
+        new HourPreset(11, 22, "22:00 Moonlit Night", 1, 0xFF5C6FA4, 0xFF080C1C, 0.38f, 0.30f, 0.96f, true)
     };
 
     private DaylightAtmosphere() {

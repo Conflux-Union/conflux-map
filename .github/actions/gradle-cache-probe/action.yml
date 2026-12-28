@@ -1,0 +1,47 @@
+name: Probe Gradle cache
+description: >-
+  Hashes the Gradle build inputs and looks up the unified cache entry for that
+  hash without downloading it. Only the Warm Gradle cache action writes such an
+  entry, so an entry carrying this hash's prefix means every dependency for
+  these build inputs is cached in full.
+outputs:
+  hash:
+    description: Hash of the Gradle build inputs the cache key is built from.
+    value: ${{ steps.hash.outputs.hash }}
+  cache-key:
+    description: Key of the complete entry for this hash, empty when it has to be warmed first.
+    value: ${{ steps.decide.outputs.cache-key }}
+  warm-needed:
+    description: True when no complete entry exists for this hash.
+    value: ${{ steps.decide.outputs.warm-needed }}
+runs:
+  using: composite
+  steps:
+    - name: Compute Gradle cache hash
+      id: hash
+      shell: bash
+      run: echo "hash=${{ hashFiles('**/*.gradle', '**/gradle.properties', '**/gradle-wrapper.properties', '.github/warm-artifacts.gradle', '.github/actions/gradle-cache-warm/action.yml', '!**/.gradle/**', '!**/build/**') }}" >> "$GITHUB_OUTPUT"
+    - name: Look up the complete entry for this hash
+      id: lookup
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ runner.os }}-gradle-unified-v3-${{ steps.hash.outputs.hash }}
+        restore-keys: |
+          ${{ runner.os }}-gradle-unified-v3-${{ steps.hash.outputs.hash }}-
+        lookup-only: true
+    - name: Decide whether the cache has to be warmed
+      id: decide
+      shell: bash
+      env:
+        MATCHED_KEY: ${{ steps.lookup.outputs.cache-matched-key }}
+        COMPLETE_PREFIX: ${{ runner.os }}-gradle-unified-v3-${{ steps.hash.outputs.hash }}-
+      run: |
+        if [[ "$MATCHED_KEY" == "$COMPLETE_PREFIX"* ]]; then
+          echo "cache-key=$MATCHED_KEY" >> "$GITHUB_OUTPUT"
+          echo "warm-needed=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "warm-needed=true" >> "$GITHUB_OUTPUT"
+        fi

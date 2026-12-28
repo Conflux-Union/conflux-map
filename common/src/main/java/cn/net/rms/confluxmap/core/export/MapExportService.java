@@ -206,7 +206,9 @@ public final class MapExportService implements AutoCloseable {
             deleteQuietly(part);
             activeSpool = null;
             activePart = null;
-            status = terminal;
+            if (terminal != null) {
+                status = terminal;
+            }
         }
     }
 

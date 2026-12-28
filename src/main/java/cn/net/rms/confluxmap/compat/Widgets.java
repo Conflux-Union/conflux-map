@@ -120,6 +120,18 @@ public final class Widgets {
         //#endif
     }
 
+    /** Selects the whole text: gaining focus alone selects nothing, so typing would append instead. */
+    public static void selectAll(final TextFieldWidget field) {
+        final int end = text(field).length();
+        //#if MC>=260100
+        //$$ field.setCursorPosition(end);
+        //$$ field.setHighlightPos(0);
+        //#else
+        field.setSelectionStart(end);
+        field.setSelectionEnd(0);
+        //#endif
+    }
+
     public static void unfocus(final TextFieldWidget field) {
         //#if MC<11904
         field.setTextFieldFocused(false);

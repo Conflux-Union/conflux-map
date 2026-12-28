@@ -9,6 +9,7 @@ The fullscreen world map includes built-in annotation tools, a measure tool, reg
 ## Map Drawings
 
 - Draw **lines, shapes, freehand paths, and text labels** directly on the map.
+- **Typed rectangle size**: with the rectangle tool, click the map without dragging to type a width and height in **chunks** or **blocks**. The clicked chunk or block is the rectangle's north-west corner; it grows east and south, snapped to chunk borders for chunk sizes or to block borders for block sizes. The map behind the form previews the result, and the form reopens with the last size you drew.
 - Select, move, recolor, and delete finished drawings with undo and redo support.
 - Drawings are saved per world and can also be shown on the minimap.
 

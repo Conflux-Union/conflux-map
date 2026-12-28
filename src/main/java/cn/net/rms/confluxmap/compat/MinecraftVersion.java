@@ -7,7 +7,7 @@ public final class MinecraftVersion {
 
     public static String current() {
         //#if MC>=260400
-        //$$ return "26.4";
+        //$$ return "26.4.1";
         //#elseif MC>=260300
         //$$ return "26.3";
         //#elseif MC>=260200
