@@ -915,8 +915,11 @@ public final class ObliqueTileRasterizer {
         final int minYGlobal = Math.min(CompositeColumnView.DEFAULT_MIN_Y, view.globalMinY());
         final int maxYGlobal = Math.max(view.globalMaxY(), 256);
 
+        final int slopeSpan = 4;
+        // Include (slopeSpan + 1) rows of rzMax margin so the multi-step rz hillshade shift
+        // register finishes warming up before visible terrain rows begin.
         final double rzMin = originV * invVScaleD + minYGlobal - step * 2.0;
-        final double rzMax = (originV + span) * invVScaleD + maxYGlobal + step * 2.0;
+        final double rzMax = (originV + span) * invVScaleD + maxYGlobal + step * (slopeSpan + 1.0);
         final int rzStart = Math.floorDiv((int) Math.floor(rzMin), step) * step;
         final int rzEnd = Math.floorDiv((int) Math.ceil(rzMax), step) * step;
 
@@ -944,7 +947,6 @@ public final class ObliqueTileRasterizer {
 
         final boolean uIsX = yaw == CardinalYaw.NORTH || yaw == CardinalYaw.SOUTH;
         final boolean rzNegated = yaw == CardinalYaw.SOUTH || yaw == CardinalYaw.WEST;
-        final int slopeSpan = 4;
         final int rowCount = (rzEnd - rzStart) / step + 1;
         final int[] prevColTopY = scratch.ensureCoarsePrevTopY(rowCount * slopeSpan);
         final boolean[] colPainted = scratch.coarsePainted;
@@ -952,6 +954,9 @@ public final class ObliqueTileRasterizer {
         // Seed 4 left-neighbor columns (px = -4..-1) so the 4-step smoothed 2D hillshade stays
         // seamless across tile boundaries while eliminating 1-block staircase contour stripes.
         for (int k = 0; k < slopeSpan; k++) {
+            if (cancelled.getAsBoolean()) {
+                return null;
+            }
             final int slotBase = k * rowCount;
             final double uSeed = originU + (k - slopeSpan + 0.5) * upp;
             final int seedFixedCoord = fixedCoordForU(yaw, uSeed);
@@ -970,7 +975,7 @@ public final class ObliqueTileRasterizer {
             if (cancelled.getAsBoolean()) {
                 return null;
             }
-            final int slotBase = (px & 3) * rowCount;
+            final int slotBase = (px % slopeSpan) * rowCount;
             final double uCenter = originU + (px + 0.5) * upp;
             final int fixedCoord = fixedCoordForU(yaw, uCenter);
             Arrays.fill(colPainted, false);

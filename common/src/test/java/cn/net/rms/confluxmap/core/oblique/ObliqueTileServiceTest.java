@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.cache.RegionDiskCache;
+import cn.net.rms.confluxmap.core.color.ShadingPipeline;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.ChunkDelta;
 import cn.net.rms.confluxmap.core.model.ChunkShell;
@@ -40,6 +41,7 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.ResidentTileHierarchy;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
+import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.nativepredict.NativeLib;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -1462,49 +1464,100 @@ final class ObliqueTileServiceTest {
         final CompositeColumnView.K1Column pierWall = new CompositeColumnView.K1Column(
             true, false, (short) 66, 0xFF8C6E48, 0xFF6B5233, false, 0, 66, 0xFF6B5233, 0
         );
+        final CompositeColumnView.K1Column oneBlockBank = new CompositeColumnView.K1Column(
+            true, false, (short) 63, 0xFF70A840, 0xFF5A8030, false, 0, 63, 0xFF5A8030, 0
+        );
         final CompositeColumnView.K1Column flushBank = new CompositeColumnView.K1Column(
             true, false, (short) 62, 0xFF70A840, 0xFF5A8030, false, 0, 62, 0xFF5A8030, 0
         );
         final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
         for (int lz = 0; lz < 16; lz++) {
             for (int lx = 0; lx < 16; lx++) {
-                // Raised pier wall along x=4, flush same-Y bank along x=8; water everywhere else
-                cols[(lz << 4) | lx] = (lx == 4) ? pierWall : ((lx == 8) ? flushBank : ocean);
+                // K1 chunk (0, 0): raised pier (dy=4) at x=2, 1-block bank (dy=1) at x=6,
+                // flush same-Y bank (dy=0) at x=10; water everywhere else
+                cols[(lz << 4) | lx] = switch (lx) {
+                    case 2 -> pierWall;
+                    case 6 -> oneBlockBank;
+                    case 10 -> flushBank;
+                    default -> ocean;
+                };
             }
         }
         view.putK1Chunk(0, 0, cols);
 
+        // ChunkShell chunk (1, 0) (world x=16..31) covering the shell path, including a tall merged
+        // cliff (single FULL_CUBE node y=31..90) above the refY+6 window and an empty/void column.
+        final ChunkShell.Builder shell = new ChunkShell.Builder(
+            ChunkShell.QualityTier.STANDARD, SampleSource.REAL_LIVE, 1L
+        );
+        shell.chunkWaterArgb(0xFF2058B8);
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                if (lx == 2) {
+                    // Tall merged cliff spanning y=31..90 (top 90 > 62 + 6, bottom 31 <= 62)
+                    shell.addSegment(lx, lz, 90, 60, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF8C6E48, 0xFF6B5233, 15, 0, 16);
+                } else if (lx == 6) {
+                    shell.addSegment(lx, lz, 63, 33, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF70A840, 0xFF5A8030, 15, 0, 16);
+                } else if (lx == 10) {
+                    shell.addSegment(lx, lz, 62, 32, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF70A840, 0xFF5A8030, 15, 0, 16);
+                } else if (lx != 14) {
+                    // lx == 14 is intentionally left empty (void column with 0 nodes)
+                    shell.addSegment(lx, lz, 62, 1, ShellShape.FLUID_SURFACE, (short) 0,
+                        (byte) (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT),
+                        0xFF2058B8, 0xFF1A4898, 15, 0, 16);
+                    shell.addSegment(lx, lz, 50, 20, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF3A4A58, 0xFF2A3642, 0, 0, 16);
+                }
+            }
+        }
+        view.putChunkShell(1, 0, shell.build());
+
         final ObliqueTileRasterizer.SurfaceHitBuffer hits = new ObliqueTileRasterizer.SurfaceHitBuffer();
-        // idx 0: water directly adjacent to raised pierWall at (5, 62, 8)
-        hits.setHit(0, 5.5, 62.875f, 8.5);
-        hits.surfaceFlags[0] = (byte) (ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID
+        final byte waterFlags = (byte) (ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID
             | ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER);
-        // idx 1: water directly adjacent to flush same-Y bank at (9, 62, 8)
-        hits.setHit(1, 9.5, 62.875f, 8.5);
-        hits.surfaceFlags[1] = (byte) (ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID
-            | ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER);
-        // idx 2: open ocean water far from land at (13, 62, 8)
-        hits.setHit(2, 13.5, 62.875f, 8.5);
-        hits.surfaceFlags[2] = (byte) (ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID
-            | ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER);
+        // K1 path samples in chunk (0, 0)
+        hits.setHit(0, 3.5, 62.875f, 8.5);  // next to raised pier (dy=4)
+        hits.setHit(1, 7.5, 62.875f, 8.5);  // next to 1-block bank (dy=1)
+        hits.setHit(2, 11.5, 62.875f, 8.5); // next to flush same-Y bank (dy=0)
+        hits.setHit(3, 13.5, 62.875f, 8.5); // open ocean
+        // ChunkShell path samples in chunk (1, 0)
+        hits.setHit(4, 19.5, 62.875f, 8.5); // next to tall merged cliff y=31..90 (dy=28)
+        hits.setHit(5, 23.5, 62.875f, 8.5); // next to shell 1-block bank (dy=1)
+        hits.setHit(6, 27.5, 62.875f, 8.5); // next to shell flush bank (dy=0)
+        hits.setHit(7, 29.5, 62.875f, 8.5); // next to empty/void column (0 nodes)
+        for (int i = 0; i < 8; i++) {
+            hits.surfaceFlags[i] = waterFlags;
+        }
 
         // Use fully shadowed slots so we isolate the AO contribution cleanly (sheen is suppressed under shadow)
+        final DaylightAtmosphere.HourPreset preset = DaylightAtmosphere.presetForHour(14);
         final ObliqueShadowCache.TileShadowSlots slots = new ObliqueShadowCache.TileShadowSlots();
-        final int slot14 = DaylightAtmosphere.presetForHour(14).shadowSlot();
         final byte[] allShadow = new byte[ObliqueShadowCache.BYTES_PER_SLOT];
         Arrays.fill(allShadow, (byte) 0xFF);
-        slots.commitSlot(slot14, slots.generation(), allShadow);
+        slots.commitSlot(preset.shadowSlot(), slots.generation(), allShadow);
 
-        final int[] overlay = ObliqueShadowCache.unpackRgba8Overlay(
-            slots, DaylightAtmosphere.presetForHour(14), hits, view
-        );
-        final int raisedShoreA = (overlay[0] >>> 24) & 0xFF;
-        final int flushShoreA = (overlay[1] >>> 24) & 0xFF;
-        final int openOceanA = (overlay[2] >>> 24) & 0xFF;
-        assertTrue(flushShoreA > openOceanA + 4,
-            "Water next to same-Y flush shoreline must receive lip contact AO (" + flushShoreA + " vs " + openOceanA + ")");
-        assertTrue(raisedShoreA > flushShoreA,
-            "Raised pier wall must cast stronger contact AO than flush same-Y bank (" + raisedShoreA + " vs " + flushShoreA + ")");
+        final int[] overlay = ObliqueShadowCache.unpackRgba8Overlay(slots, preset, hits, view);
+        final int expectedOpen = Math.round(Math.min(0.72f, preset.maxShadowAlpha()) * 255.0f);
+        final int expectedFlush = Math.round(Math.min(0.72f, preset.maxShadowAlpha() + 0.24f * preset.aoStrength()) * 255.0f);
+        final int expectedStep1 = Math.round(Math.min(0.72f, preset.maxShadowAlpha() + 0.30f * preset.aoStrength()) * 255.0f);
+        final int expectedRaised = Math.round(Math.min(0.72f, preset.maxShadowAlpha() + 0.36f * preset.aoStrength()) * 255.0f);
+
+        assertEquals(expectedRaised, (overlay[0] >>> 24) & 0xFF, "K1 raised pier wall (dy>=2) must apply 0.36 contact AO");
+        assertEquals(expectedStep1, (overlay[1] >>> 24) & 0xFF, "K1 1-block bank (dy==1) must apply 0.30 contact AO");
+        assertEquals(expectedFlush, (overlay[2] >>> 24) & 0xFF, "K1 flush bank (dy==0) must apply 0.24 lip contact AO");
+        assertEquals(expectedOpen, (overlay[3] >>> 24) & 0xFF, "K1 open ocean must receive zero contact AO");
+
+        assertEquals(expectedRaised, (overlay[4] >>> 24) & 0xFF,
+            "Shell tall merged cliff (y=31..90) must match K1 raised cliff contact AO");
+        assertEquals(expectedStep1, (overlay[5] >>> 24) & 0xFF,
+            "Shell 1-block bank (dy==1) must apply 0.30 contact AO");
+        assertEquals(expectedFlush, (overlay[6] >>> 24) & 0xFF,
+            "Shell flush bank (dy==0) must apply 0.24 lip contact AO");
+        assertEquals(expectedOpen, (overlay[7] >>> 24) & 0xFF,
+            "Shell empty/void neighbor column must contribute zero contact AO");
     }
 
     @Test
@@ -1558,8 +1611,8 @@ final class ObliqueTileServiceTest {
     @Test
     void coarseHillshadeIsSeamlessAcrossTileBoundaryForEveryYaw() {
         // A 1:1 ramp along the view's u axis crosses the seam between tiles (0, 0) and (1, 0). px=255
-        // of the left tile and px=0 of the right one sit on the same slope, so the K=1 seed standing
-        // in for px=-1 must hand px=0 the ramp height instead of leaving it unshaded like flat ground.
+        // of the left tile and px=0..3 of the right one sit on the same slope, so the 4 K=1 seed
+        // columns (px = -4..-1) must hand px=0..3 the ramp height instead of leaving them unshaded.
         final int flat = 0xFF80A040;
         for (final CardinalYaw yaw : CardinalYaw.values()) {
             final CompositeColumnView view = new CompositeColumnView();
@@ -1567,8 +1620,8 @@ final class ObliqueTileServiceTest {
             int maxWx = Integer.MIN_VALUE;
             int minWz = Integer.MAX_VALUE;
             int maxWz = Integer.MIN_VALUE;
-            // View-space footprint of both tiles: u in [-1, 512), rz in [-410, 390).
-            for (final double[] corner : new double[][] {{-1, -410}, {512, -410}, {-1, 390}, {512, 390}}) {
+            // View-space footprint of both tiles plus 4-column seed margin: u in [-4, 512), rz in [-410, 390).
+            for (final double[] corner : new double[][] {{-4, -410}, {512, -410}, {-4, 390}, {512, 390}}) {
                 final int wx = (int) Math.floor(yaw.viewToWorldX(corner[0], corner[1]));
                 final int wz = (int) Math.floor(yaw.viewToWorldZ(corner[0], corner[1]));
                 minWx = Math.min(minWx, wx);
@@ -1604,12 +1657,242 @@ final class ObliqueTileServiceTest {
                 proj, view, scratch
             );
             final int leftEdge = coarseTopPixel(left, 255);
-            final int rightEdge = coarseTopPixel(right, 0);
             assertTrue(leftEdge != flat, yaw + ": the ramp must be shaded away from flat ground");
-            assertEquals(leftEdge, rightEdge, yaw + ": hillshade must continue across the tile seam");
-            assertEquals(rightEdge, coarseTopPixel(right, 1),
-                yaw + ": px=0 must match its interior neighbour");
+            for (int px = 0; px <= 4; px++) {
+                assertEquals(leftEdge, coarseTopPixel(right, px),
+                    yaw + ": px=" + px + " must match left tile seam across all 4 seed columns");
+            }
         }
+    }
+
+    @Test
+    void coarseHillshadeSmoothedRzRegisterAndLod3StepScaling() {
+        final int flat = 0xFF80A040;
+        final ObliqueProjection proj = ObliqueProjection.liteDefault(CardinalYaw.NORTH);
+        final double vScale = proj.verticalScale();
+
+        // Part 1: 4-step rz shift register & depth-axis (dRz) slope shading at LOD 2
+        final CompositeColumnView zView = new CompositeColumnView();
+        for (int cz = 0; cz <= 24; cz++) {
+            for (int cx = -1; cx <= 6; cx++) {
+                final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        final int wx = (cx << 4) + lx;
+                        final int wz = (cz << 4) + lz;
+                        final int y;
+                        if (wx < 32) {
+                            // Single 1-block step up along -Z at wz < 160 (flat along wx)
+                            y = wz < 160 ? 65 : 64;
+                        } else if (wx < 64) {
+                            // 1:1 ramp rising along -Z (dRz > 0 -> sun-facing)
+                            y = 64 + Math.max(0, Math.min(32, 200 - wz));
+                        } else {
+                            // 1:2 ramp falling along -Z (visible above oblique ray, dRz < 0 -> shadow-facing)
+                            y = 96 - Math.max(0, Math.min(32, (200 - wz) / 2));
+                        }
+                        cols[(lz << 4) | lx] = new CompositeColumnView.K1Column(
+                            true, false, (short) y, flat, 0xFF607830, false, 0, y, 0xFF607830, 0
+                        );
+                    }
+                }
+                zView.putK1Chunk(cx, cz, cols);
+            }
+        }
+        final ObliqueTileRasterizer.BaseTileResult zRes = ObliqueTileRasterizer.rasterizeBaseTile(
+            new ObliqueTileKey(WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, 0),
+            proj, zView, new ObliqueTileRasterizer.Scratch()
+        );
+        // At wz = 158 (y = 65), prevTopY == 65 (1-step dRz == 0), while prevY4 == 64 (4-step dRz == +1).
+        final int pyAfterStep = (int) Math.floor((158 - 66.0) * vScale);
+        final int pyFarFlat = (int) Math.floor((140 - 66.0) * vScale);
+        final int afterStepGreen = (zRes.basePixels256()[pyAfterStep * ObliqueTileRasterizer.BASE_SIZE + 16] >>> 8) & 0xFF;
+        final int farFlatGreen = (zRes.basePixels256()[pyFarFlat * ObliqueTileRasterizer.BASE_SIZE + 16] >>> 8) & 0xFF;
+        assertEquals(0xA0, farFlatGreen, "Flat plateau well behind step must stay unshaded");
+        assertTrue(afterStepGreen > 0xA0,
+            "4-step rz shift register must still smooth the +1 step 2 rows behind it (" + afterStepGreen + " vs " + 0xA0 + ")");
+
+        // Verify sun-facing (rising -Z) and shadow-facing (falling -Z) depth slopes
+        final int pySunRamp = (int) Math.floor((184 - (64 + 16 + 1.0)) * vScale);
+        final int pyShadowRamp = (int) Math.floor((176 - (96 - 12 + 1.0)) * vScale);
+        final int sunZGreen = (zRes.basePixels256()[pySunRamp * ObliqueTileRasterizer.BASE_SIZE + 48] >>> 8) & 0xFF;
+        final int shadowZGreen = (zRes.basePixels256()[pyShadowRamp * ObliqueTileRasterizer.BASE_SIZE + 80] >>> 8) & 0xFF;
+        assertTrue(sunZGreen > 0xA0 + 4, "Rising -Z slope must be brighter than flat (" + sunZGreen + ")");
+        assertTrue(shadowZGreen < 0xA0 - 3, "Falling -Z slope must be darker than flat (" + shadowZGreen + ")");
+
+        // Part 2: LOD 3 (step = 2) slope normalization must match LOD 2 (step = 1) on the same 1:1 ramp
+        final CompositeColumnView lodView = new CompositeColumnView();
+        for (int cz = 0; cz <= 40; cz++) {
+            for (int cx = -1; cx <= 32; cx++) {
+                final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        final int wx = (cx << 4) + lx;
+                        final int wz = (cz << 4) + lz;
+                        final int y;
+                        if (wx < 128) {
+                            // 1:1 lateral ramp along +X (wx in [40, 104])
+                            y = 64 + Math.max(0, Math.min(64, wx - 40));
+                        } else {
+                            // 1:2 depth ramp along -Z (wz in [136, 264])
+                            y = 64 + Math.max(0, Math.min(64, (264 - wz) / 2));
+                        }
+                        cols[(lz << 4) | lx] = new CompositeColumnView.K1Column(
+                            true, false, (short) y, flat, 0xFF607830, false, 0, y, 0xFF607830, 0
+                        );
+                    }
+                }
+                lodView.putK1Chunk(cx, cz, cols);
+            }
+        }
+        final ObliqueTileRasterizer.Scratch scratch = new ObliqueTileRasterizer.Scratch();
+        final ObliqueTileRasterizer.BaseTileResult lod2 = ObliqueTileRasterizer.rasterizeBaseTile(
+            new ObliqueTileKey(WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, 0),
+            proj, lodView, scratch
+        );
+        final ObliqueTileRasterizer.BaseTileResult lod3 = ObliqueTileRasterizer.rasterizeBaseTile(
+            new ObliqueTileKey(WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 3, 0, 0),
+            proj, lodView, scratch
+        );
+        // Lateral ramp interior: LOD 2 px=72 (wx=72) vs LOD 3 px=36 (wx=73)
+        final int lod2Lateral = coarseTopPixel(lod2, 72);
+        final int lod3Lateral = coarseTopPixel(lod3, 36);
+        assertTrue(lod2Lateral != flat, "LOD 2 1:1 lateral ramp must be shaded");
+        assertEquals(lod2Lateral, lod3Lateral,
+            "LOD 3 (step=2) lateral slope multiplier must match LOD 2 (step=1) on the same 1:1 ramp");
+
+        // Depth ramp interior: top-face pixels at wz=229 (LOD 2, y=81) and rzi=230 (LOD 3, wz=231, y=80)
+        final int pyDepthLod2 = (int) Math.floor((229 - 82.0) * vScale);
+        final int pyDepthLod3 = (int) Math.floor((230 - 81.0) * vScale / 2.0);
+        final int lod2Depth = lod2.basePixels256()[pyDepthLod2 * ObliqueTileRasterizer.BASE_SIZE + 160];
+        final int lod3Depth = lod3.basePixels256()[pyDepthLod3 * ObliqueTileRasterizer.BASE_SIZE + 80];
+        assertTrue(lod2Depth != flat, "LOD 2 1:2 depth ramp must be shaded");
+        assertEquals(lod2Depth, lod3Depth,
+            "LOD 3 (step=2) depth slope multiplier must match LOD 2 (step=1) on the same 1:2 ramp");
+    }
+
+    @Test
+    void coarseTerraceFrontFaceShadingSoftensShallowSteps() {
+        final int topArgb = 0xFF40A040;
+        final int sideArgb = 0xFFC86432;
+        final CompositeColumnView view = new CompositeColumnView();
+        // Extend cz to 36 so terrain covers past the bottom of tile (0, 0) with no unloaded front skirt
+        for (int cz = 0; cz <= 36; cz++) {
+            for (int cx = -1; cx <= 6; cx++) {
+                final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        final int wx = (cx << 4) + lx;
+                        final int wz = (cz << 4) + lz;
+                        int y = 64;
+                        if (wz < 180) {
+                            if (wx < 32) {
+                                y = 65; // 1-block step -> 1 px wall (0.90)
+                            } else if (wx < 64) {
+                                y = 67; // 3-block step -> 2 px wall (0.85)
+                            } else {
+                                y = 76; // 12-block cliff -> >= 8 px wall (0.78 -> 0.66)
+                            }
+                        }
+                        cols[(lz << 4) | lx] = new CompositeColumnView.K1Column(
+                            true, false, (short) y, topArgb, sideArgb, false, 0, y, sideArgb, 0
+                        );
+                    }
+                }
+                view.putK1Chunk(cx, cz, cols);
+            }
+        }
+        final ObliqueTileRasterizer.BaseTileResult res = ObliqueTileRasterizer.rasterizeBaseTile(
+            new ObliqueTileKey(WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, 0),
+            ObliqueProjection.liteDefault(CardinalYaw.NORTH), view, new ObliqueTileRasterizer.Scratch()
+        );
+
+        final int[] wall1px = Arrays.stream(coarsePixelColumn(res, 16))
+            .filter(p -> Argb.red(p) > Argb.green(p) + 20)
+            .toArray();
+        final int[] wall2px = Arrays.stream(coarsePixelColumn(res, 48))
+            .filter(p -> Argb.red(p) > Argb.green(p) + 20)
+            .toArray();
+        final int[] wallCliff = Arrays.stream(coarsePixelColumn(res, 80))
+            .filter(p -> Argb.red(p) > Argb.green(p) + 20)
+            .toArray();
+
+        assertEquals(1, wall1px.length, "1-block step should produce a 1-px front wall");
+        assertEquals(Argb.scale(sideArgb, 0.90f) | 0xFF000000, wall1px[0],
+            "1-px terrace front face must use 0.90 soft shading");
+
+        assertEquals(2, wall2px.length, "3-block step should produce a 2-px front wall");
+        final int expected2px = Argb.scale(sideArgb, 0.85f) | 0xFF000000;
+        assertEquals(expected2px, wall2px[0], "2-px terrace top pixel must use 0.85 soft shading");
+        assertEquals(expected2px, wall2px[1], "2-px terrace bottom pixel must keep uniform 0.85 shading");
+
+        assertTrue(wallCliff.length >= 8, "12-block cliff should produce a tall front wall (" + wallCliff.length + " px)");
+        assertEquals(Argb.scale(sideArgb, 0.78f) | 0xFF000000, wallCliff[0],
+            "Steep cliff top pixel must keep full 0.78 shading");
+        assertTrue(Argb.red(wallCliff[wallCliff.length - 1]) < Argb.red(wallCliff[0]) - 10,
+            "Steep cliff wall must darken from top to bottom toward 0.66");
+    }
+
+    @Test
+    void waterDepthTransitionFollowsExponentialBeerLambertLuts() {
+        final int floorArgb = 0xFFD8C890;
+        final int waterArgb = 0xB02058B8; // alpha = 176 (inside [152, 182])
+        final int lowAlphaWaterArgb = 0x602058B8; // alpha = 96 (clamped up to 152)
+        final int[] depths = {1, 2, 4, 12, 32};
+
+        final CompositeColumnView view = new CompositeColumnView();
+        for (int cz = 0; cz <= 20; cz++) {
+            for (int cx = 0; cx <= 8; cx++) {
+                final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        final int wx = (cx << 4) + lx;
+                        final int strip = wx / 20;
+                        final int depth = strip < depths.length ? depths[strip] : 1;
+                        final int wCol = strip == depths.length ? lowAlphaWaterArgb : waterArgb;
+                        cols[(lz << 4) | lx] = new CompositeColumnView.K1Column(
+                            true, false, (short) 62, wCol, wCol, true, depth, 62 - depth, floorArgb, 0
+                        );
+                    }
+                }
+                view.putK1Chunk(cx, cz, cols);
+            }
+        }
+        final ObliqueTileRasterizer.BaseTileResult res = ObliqueTileRasterizer.rasterizeBaseTile(
+            new ObliqueTileKey(WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 2, 0, 0),
+            ObliqueProjection.liteDefault(CardinalYaw.NORTH), view, new ObliqueTileRasterizer.Scratch()
+        );
+        final int samplePy = 80;
+        int prevRed = Integer.MAX_VALUE;
+        for (int i = 0; i < depths.length; i++) {
+            final int d = depths[i];
+            final int actual = res.basePixels256()[samplePy * ObliqueTileRasterizer.BASE_SIZE + (i * 20 + 10)];
+            final int expected = expectedBeerLambertWater(floorArgb, waterArgb, d);
+            assertEquals(expected, actual,
+                "Depth " + d + " water color must match exponential Beer-Lambert LUTs");
+            final int red = Argb.red(actual);
+            assertTrue(red < prevRed,
+                "Red channel must attenuate monotonically with depth (d=" + d + ": " + red + " vs " + prevRed + ")");
+            prevRed = red;
+        }
+        // Verify baseA floor clamp (alpha 96 -> 152) on low-alpha water input
+        final int lowAlphaActual = res.basePixels256()[samplePy * ObliqueTileRasterizer.BASE_SIZE + (depths.length * 20 + 10)];
+        assertEquals(expectedBeerLambertWater(floorArgb, lowAlphaWaterArgb, 1), lowAlphaActual,
+            "Low-alpha water must clamp baseA to 152");
+    }
+
+    private static int expectedBeerLambertWater(final int floorCol, final int wArgb, final int depth) {
+        final int d = Math.max(1, Math.min(32, depth));
+        final int darkenedFloor = Argb.scale(floorCol, (float) ShadingPipeline.seafloorBrightness(d));
+        final float expOpacity = 1.0f - (float) Math.exp(-d * 0.14);
+        final float depthT = 1.0f - (float) Math.exp(-d * 0.10);
+        final int wR = Math.max(0, Math.min(255, Math.round(Argb.red(wArgb) * (1.0f - 0.56f * depthT))));
+        final int wG = Math.max(0, Math.min(255, Math.round(Argb.green(wArgb) * (1.0f - 0.36f * depthT))));
+        final int wB = Math.max(0, Math.min(255, Math.round(Argb.blue(wArgb) * (1.0f - 0.14f * depthT))));
+        final int baseA = Math.max(152, Math.min(182, Argb.alpha(wArgb)));
+        final int effA = Math.min(246, Math.round(baseA + (246 - baseA) * expOpacity));
+        final int tintedWater = (effA << 24) | (wR << 16) | (wG << 8) | wB;
+        return Argb.blendOver(darkenedFloor, tintedWater) | 0xFF000000;
     }
 
     private static final int COARSE_VOID_ARGB = 0xFF141822;
