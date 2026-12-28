@@ -518,7 +518,7 @@
   "confluxmap.config.map.25d_full3d": "完整 3D 自由视角模式：%s",
   "confluxmap.config.map.25d_full3d.tooltip": "在 2.5D 视图下启用 GPU 自由视角 3D 渲染（右键拖动可 360° 旋转与调整俯仰角）。若无可用 GPU 后端则自动回退到轻量 2.5D。",
   "confluxmap.config.map.25d_full3d_auto_2d": "完整 3D 远景自动切 2D：%s",
-  "confluxmap.config.map.25d_full3d_auto_2d.tooltip": "在完整 3D 模式下随缩放拉远连续自动抬平回北，并在达到切换阈值时无缝淡入 2D 瓦片金字塔；关闭后将在所有缩放级别下保持 GPU 高度场 3D 渲染。",
+  "confluxmap.config.map.25d_full3d_auto_2d.tooltip": "在完整 3D 模式下随缩放拉远连续自动抬平回北，并在达到切换阈值时无缝淡入 2D 瓦片金字塔；关闭后将在所有缩放级别下保持完整 3D 渲染。",
   "confluxmap.config.map.25d_full3d_auto_2d_threshold": "完整 3D 切 2D 缩放阈值：%s",
   "confluxmap.config.map.25d_full3d_auto_2d_threshold.tooltip": "完整 3D 模式下完全切入 2D 瓦片的缩放比例（格/像素）。地图会从该阈值的 25% 起随滚轮缩放连续抬平回北，调大阈值可在更广范围内保持 3D 视图。",
   "confluxmap.config.map.25d_full3d_remember_orbit": "记录手动旋转 3D 视角：%s",

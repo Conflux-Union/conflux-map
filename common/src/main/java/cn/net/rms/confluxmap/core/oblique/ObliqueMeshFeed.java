@@ -118,17 +118,6 @@ public interface ObliqueMeshFeed {
     }
 
     /**
-     * Propagates region invalidations recorded since {@code cursor} into {@code heightfield} and
-     * returns the updated cursor.
-     */
-    default long syncHeightfieldInvalidations(
-        final long cursor,
-        final ObliqueHeightfieldField heightfield
-    ) {
-        return cursor;
-    }
-
-    /**
      * Drops cached/known mesh state for chunks in region {@code (regionX, regionZ)} (16x16
      * chunks per region) belonging to {@code dimension} and {@code layerType}.
      */

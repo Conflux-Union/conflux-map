@@ -403,54 +403,6 @@ class ObliqueShaderSourcesTest {
         assertTrue(tonemap.contains("interleavedGradientNoise("), "final pass applies 1/255 IGN dithering");
     }
 
-    @Test
-    void heightfieldDdaShadersMatchUniformAndOutputContract() throws IOException {
-        final String glVert = ObliqueShaderSources.GL_HEIGHTFIELD_VERTEX;
-        final String glFrag = ObliqueShaderSources.GL_HEIGHTFIELD_FRAGMENT;
-        final String nativeVert = readResource("assets/confluxmap/shaders/core/oblique_heightfield.vsh");
-        final String nativeFrag = readResource("assets/confluxmap/shaders/core/oblique_heightfield.fsh");
-
-        assertTrue(glVert.startsWith("#version 150 core\n"));
-        assertTrue(glFrag.startsWith("#version 150 core\n"));
-        assertFalse(glVert.contains("layout(location ="));
-        assertFalse(glFrag.contains("layout(location ="));
-
-        assertTrue(nativeVert.startsWith("#version 450\n"));
-        assertTrue(nativeFrag.startsWith("#version 450\n"));
-        assertFalse(nativeVert.contains("#include"));
-        assertFalse(nativeVert.contains("#moj_import"));
-        assertFalse(nativeFrag.contains("#include"));
-        assertFalse(nativeFrag.contains("#moj_import"));
-
-        final Pattern outPattern = Pattern.compile("layout\\(location = (\\d+)\\) out (\\w+) (\\w+);");
-        final Pattern inPattern = Pattern.compile("layout\\(location = (\\d+)\\) in (\\w+) (\\w+);");
-        assertEquals(collect(outPattern, nativeVert), collect(inPattern, nativeFrag));
-
-        final List<String> expectedHfMembers = Arrays.asList(
-            "mat4 uInvViewProj",
-            "vec4 uGridOriginStride",
-            "vec4 uHeightParams",
-            "vec4 uNearParams",
-            "vec4 uAtlasBounds"
-        );
-        for (final String frag : Arrays.asList(glFrag, nativeFrag)) {
-            assertEquals(FRAME_MEMBERS, blockMembers(frag, "ObliqueFrame"));
-            final List<String> hfMembers = blockMembers(frag, "ObliqueHeightfield");
-            assertEquals(expectedHfMembers, hfMembers);
-            assertEquals(128, std140Size(hfMembers), "ObliqueHeightfield must be 128 bytes");
-            assertTrue(frag.contains("uniform sampler2D HeightTex;"));
-            assertTrue(frag.contains("uniform sampler2D ColorTex;"));
-            assertTrue(frag.contains("traceHeightfieldShadow("));
-            assertTrue(frag.contains("evalCloudShadow("));
-            assertTrue(frag.contains("computeSlopeNormal("));
-        }
-        assertTrue(glFrag.contains("gl_FragDepth ="), "GL33 DDA must write depth for SSAO & volumetric fog");
-        assertTrue(glFrag.contains("fragColor = vec4(litLin, 1.0);"), "GL33 DDA must output linear HDR");
-        assertTrue(nativeFrag.contains("applyAtmosphericFog("), "native DDA applies atmospheric fog & valley mist");
-        assertTrue(nativeFrag.contains("toneMapAgX("), "native DDA applies AgX filmic tonemapping");
-        assertTrue(nativeFrag.contains("fragColor = vec4(clamp(srgb + vec3(dither), 0.0, 1.0), 1.0);"));
-    }
-
     private static String readResource(final String path) throws IOException {
         final ClassLoader loader = ObliqueShaderSources.class.getClassLoader();
         try (InputStream stream = loader.getResourceAsStream(path)) {

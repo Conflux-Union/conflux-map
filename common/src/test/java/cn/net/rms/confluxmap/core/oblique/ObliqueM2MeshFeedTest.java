@@ -804,13 +804,7 @@ class ObliqueM2MeshFeedTest {
             assertEquals(9, collected.size(), "maxChunkRadius=1 must limit to 3x3 near chunks");
             assertEquals(1, feed.lastNearReadyChunkRadius(), "Complete 3x3 ring reports readyRadius=1");
 
-            // Heightfield invalidation sync tracks region invalidations cleanly.
-            final ObliqueHeightfieldField hf = new ObliqueHeightfieldField();
-            long cursor = feed.syncHeightfieldInvalidations(-1L, hf);
             feed.invalidateRegion(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, 0);
-            final long nextCursor = feed.syncHeightfieldInvalidations(cursor, hf);
-            assertTrue(nextCursor > cursor);
-
             feed.pauseAsyncBuilds();
         } finally {
             pool.shutdownNow();

@@ -346,29 +346,6 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         return lastNearReadyChunkRadius;
     }
 
-    @Override
-    public synchronized long syncHeightfieldInvalidations(
-        final long cursor,
-        final ObliqueHeightfieldField heightfield
-    ) {
-        if (heightfield == null) {
-            return regionInvalidationSerial;
-        }
-        final long current = regionInvalidationSerial;
-        if (cursor == current) {
-            return current;
-        }
-        if (cursor < 0L || current - cursor > REGION_INVALIDATION_RING_SIZE) {
-            heightfield.clear();
-            return current;
-        }
-        for (long s = cursor; s < current; s++) {
-            final long packed = recentInvalidatedRegions[(int) (s % REGION_INVALIDATION_RING_SIZE)];
-            heightfield.invalidateRegion(unpackX(packed), unpackZ(packed));
-        }
-        return current;
-    }
-
     private void recordInvalidatedRegionLocked(final int regionX, final int regionZ) {
         final long packed = packCoords(regionX, regionZ);
         if (regionInvalidationSerial > 0L) {

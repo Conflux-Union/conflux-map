@@ -134,9 +134,9 @@ vec3 toneMapAgX(vec3 val) {
     val = agxDefaultContrastApprox(val);
     val = agxMatInv * val;
     val = clamp(val, 0.0, 1.0);
-    val = pow(val, vec3(1.16));
+    val = pow(val, vec3(0.98));
     float luma = dot(val, vec3(0.2126, 0.7152, 0.0722));
-    return clamp(mix(vec3(luma), val, 1.18), 0.0, 1.0);
+    return clamp(mix(vec3(luma), val, 1.08), 0.0, 1.0);
 }
 
 vec3 applySrgbVibrance(vec3 srgb, float amount) {
@@ -148,7 +148,7 @@ vec3 applySrgbVibrance(vec3 srgb, float amount) {
 }
 
 vec3 evalHemisphere(vec3 n, vec3 zenithLin, vec3 horizLin, float groundScale) {
-    vec3 groundLin = horizLin * vec3(0.88, 0.80, 0.68) * groundScale;
+    vec3 groundLin = horizLin * vec3(0.84, 0.86, 0.94) * groundScale;
     if (n.y >= 0.0) {
         return mix(horizLin, zenithLin, pow(clamp(n.y, 0.0, 1.0), 0.72));
     }
@@ -160,13 +160,13 @@ vec3 evalNightGlow(float blockGlow, float nightFactor) {
     if (g <= 0.001) {
         return vec3(0.0);
     }
-    float curve = pow(g, 1.92);
-    vec3 outerAmber = vec3(1.00, 0.48, 0.12);
-    vec3 midGold = vec3(1.00, 0.72, 0.28);
-    vec3 coreWarm = vec3(1.00, 0.90, 0.60);
-    vec3 tempCol = mix(outerAmber, midGold, smoothstep(0.15, 0.65, g));
-    tempCol = mix(tempCol, coreWarm, smoothstep(0.65, 1.0, g));
-    return tempCol * (curve * mix(0.22, 2.35, nightFactor));
+    float curve = pow(g, 2.35);
+    vec3 outerAmber = vec3(1.00, 0.52, 0.14);
+    vec3 midGold = vec3(1.00, 0.76, 0.34);
+    vec3 coreWarm = vec3(1.00, 0.93, 0.70);
+    vec3 tempCol = mix(outerAmber, midGold, smoothstep(0.18, 0.68, g));
+    tempCol = mix(tempCol, coreWarm, smoothstep(0.68, 1.0, g));
+    return tempCol * (curve * mix(0.12, 1.38, nightFactor));
 }
 
 float sampleCloudVolume(vec2 p, float hFrac, float timeSec) {
@@ -205,18 +205,17 @@ vec3 evalProceduralSky(vec3 dir, vec3 sunDir, vec3 zenithLin, vec3 horizLin, vec
 }
 
 vec3 evalWaterNormal(vec2 wp, float tSec, float blocksPerPx) {
-    float detailFade = 1.0 - smoothstep(0.6, 3.2, blocksPerPx);
-    float broadFade = 1.0 - smoothstep(2.5, 14.0, blocksPerPx);
-    float p1 = wp.x * 0.72 + wp.y * 0.43 + tSec * 1.35;
-    float p2 = wp.x * -0.58 + wp.y * 0.91 - tSec * 1.12;
-    float gx = cos(p1) * 0.72 * 0.056 + cos(p2) * -0.58 * 0.048;
-    float gz = cos(p1) * 0.43 * 0.056 + cos(p2) * 0.91 * 0.048;
+    float detailFade = 1.0 - smoothstep(0.20, 1.10, blocksPerPx);
+    float broadFade = 1.0 - smoothstep(1.4, 7.0, blocksPerPx);
+    float p1 = wp.x * 0.62 + wp.y * 0.38 + tSec * 1.15;
+    float p2 = wp.x * -0.48 + wp.y * 0.78 - tSec * 0.95;
+    float gx = cos(p1) * 0.62 * 0.017 + cos(p2) * -0.48 * 0.014;
+    float gz = cos(p1) * 0.38 * 0.017 + cos(p2) * 0.78 * 0.014;
     if (detailFade > 0.01) {
-        float p3 = wp.x * 2.15 - wp.y * 1.35 + tSec * 2.10 + sin(wp.y * 0.7) * 0.6;
-        float p4 = wp.x * 1.48 + wp.y * 2.65 - tSec * 1.85 + cos(wp.x * 0.8) * 0.5;
-        float p5 = wp.x * -3.40 - wp.y * 2.85 + tSec * 2.75;
-        gx += (cos(p3) * 2.15 * 0.022 + cos(p4) * 1.48 * 0.019 + cos(p5) * -3.40 * 0.010) * detailFade;
-        gz += (cos(p3) * -1.35 * 0.022 + cos(p4) * 2.65 * 0.019 + cos(p5) * -2.85 * 0.010) * detailFade;
+        float p3 = wp.x * 1.65 - wp.y * 1.15 + tSec * 1.75;
+        float p4 = wp.x * 1.25 + wp.y * 1.95 - tSec * 1.55;
+        gx += (cos(p3) * 1.65 * 0.0055 + cos(p4) * 1.25 * 0.0045) * detailFade;
+        gz += (cos(p3) * -1.15 * 0.0055 + cos(p4) * 1.95 * 0.0045) * detailFade;
     }
     return normalize(vec3(-gx * broadFade, 1.0, -gz * broadFade));
 }
@@ -257,10 +256,10 @@ vec3 applyAtmosphericFog(vec3 litLin, vec3 worldPos, vec3 sunDir, vec3 fogLin, v
     float baseFog = 1.0 - exp(-fogRange * fogRange * 2.1);
     float valleyHeight = max(0.0, worldPos.y - (uAtmosParams.y - 2.0));
     float distRamp = smoothstep(-24.0, 72.0, relDist);
-    float valleyMist = exp(-valleyHeight * 0.058) * (0.04 + 0.42 * warmFactor + 0.14 * nightFactor) * distRamp;
-    float fogAmount = clamp((baseFog * uFogColorDensity.w + valleyMist) * mix(0.20, 1.0, horizonFacing), 0.0, 0.90);
-    float mie = pow(max(dot(camForward, sunDir), 0.0), 4.0) * (0.22 + 0.65 * warmFactor);
-    vec3 fogWithMie = fogLin + sunLin * (mie * (1.0 - nightFactor) * 0.45);
+    float valleyMist = exp(-valleyHeight * 0.068) * (0.015 + 0.24 * warmFactor + 0.08 * nightFactor) * distRamp;
+    float fogAmount = clamp((baseFog * uFogColorDensity.w + valleyMist) * mix(0.20, 1.0, horizonFacing), 0.0, 0.88);
+    float mie = pow(max(dot(camForward, sunDir), 0.0), 4.2) * (0.14 + 0.45 * warmFactor);
+    vec3 fogWithMie = fogLin + sunLin * (mie * (1.0 - nightFactor) * 0.30);
     return mix(litLin, fogWithMie, fogAmount);
 }
 
@@ -372,17 +371,17 @@ void main() {
     float directVis = 1.0 - shadowDarkening;
 
     vec3 albedoLin = srgbToLin(vColor.rgb);
-    float sunStrength = mix(2.90, 0.58, nightFactor) + warmFactor * 0.55;
+    float sunStrength = mix(3.15, 0.52, nightFactor) + warmFactor * 0.38;
     vec3 sunLin = srgbToLin(uSunColor.rgb) * sunStrength;
-    vec3 skyHorizLin = srgbToLin(uAmbientColor.rgb) * mix(0.76, 1.15, nightFactor);
-    vec3 skyZenithLin = srgbToLin(uSkyZenithExposure.rgb) * mix(0.78, 1.15, nightFactor);
+    vec3 skyHorizLin = srgbToLin(uAmbientColor.rgb) * mix(0.86, 1.20, nightFactor);
+    vec3 skyZenithLin = srgbToLin(uSkyZenithExposure.rgb) * mix(0.92, 1.25, nightFactor);
     vec3 shadowTintLin = srgbToLin(uShadowTintGround.rgb);
     vec3 fogLin = srgbToLin(uFogColorDensity.rgb);
     float exposure = max(uSkyZenithExposure.w, 0.5);
 
     float ao = clamp(vAo, 0.0, 1.0);
     vec3 hemi = evalHemisphere(normal, skyZenithLin, skyHorizLin, uShadowTintGround.w);
-    vec3 ambientTerm = hemi * mix(shadowTintLin, vec3(1.0), 0.34 + 0.66 * directVis) * mix(pow(ao, 1.12), 1.0, 0.06);
+    vec3 ambientTerm = hemi * mix(shadowTintLin, vec3(1.0), 0.24 + 0.76 * directVis) * mix(pow(ao, 1.15), 1.0, 0.05);
     vec3 warmGlow = evalNightGlow(blockGlow, nightFactor);
 
     vec3 fwdRow = vec3(uViewProj[0][2], uViewProj[1][2], uViewProj[2][2]);
@@ -398,37 +397,34 @@ void main() {
             vec3 fallCol = mix(albedoLin * vec3(0.65, 0.86, 1.05), vec3(0.82, 0.92, 1.00), streak * 0.42);
             vec3 litFall = fallCol * (sunLin * (ndl * directVis * 0.85) + ambientTerm * 1.15);
             litFall = applyAtmosphericFog(litFall, vWorldPos, sunDir, fogLin, sunLin);
-            vec3 srgbFall = applySrgbVibrance(toneMapAgX(litFall * exposure), 0.065);
+            vec3 srgbFall = applySrgbVibrance(toneMapAgX(litFall * exposure), 0.045);
             fragColor = vec4(srgbFall, clamp(0.62 + streak * 0.24, 0.55, 0.90));
             return;
         }
         float depth = max(1.0, vMatParams.x * 31.0);
         vec3 wNormal = evalWaterNormal(vWorldPos.xz, tSec, uAtmosParams.w);
         float ndv = max(dot(wNormal, viewDir), 0.0);
-        float f0 = mix(0.038, 0.14, nightFactor);
-        float fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 4.2);
+        float f0 = mix(0.032, 0.095, nightFactor);
+        float fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 4.6);
         vec3 shallowCol = mix(albedoLin * vec3(0.88, 1.24, 1.16), vec3(0.14, 0.55, 0.68), 0.35);
         vec3 deepCol = mix(albedoLin * vec3(0.24, 0.46, 0.78), vec3(0.03, 0.10, 0.24), 0.50);
         float depthT = 1.0 - exp(-depth * mix(0.18, 0.32, nightFactor));
-        vec3 waterBody = mix(shallowCol, deepCol, depthT) * mix(vec3(1.0), vec3(0.45, 0.60, 0.88), nightFactor);
+        vec3 waterBody = mix(shallowCol, deepCol, depthT) * mix(vec3(1.0), vec3(0.42, 0.58, 0.86), nightFactor);
         float caustic = evalCaustics(vWorldPos.xz, tSec);
-        float causticMask = exp(-depth * 0.28) * directVis * (1.0 - nightFactor * 0.90);
-        waterBody += sunLin * (caustic * causticMask * 0.32);
-        vec3 waterLit = waterBody * (sunLin * (max(dot(wNormal, sunDir), 0.0) * directVis * 0.65) + ambientTerm * mix(0.82, 0.52, nightFactor)) * mix(0.82, 1.0, ao);
+        float causticMask = exp(-depth * 0.28) * directVis * (1.0 - nightFactor * 0.92);
+        waterBody += sunLin * (caustic * causticMask * 0.16);
+        vec3 waterLit = waterBody * (sunLin * (max(dot(wNormal, sunDir), 0.0) * directVis * 0.55) + ambientTerm * mix(0.76, 0.48, nightFactor)) * mix(0.84, 1.0, ao);
         vec3 reflDir = reflect(camForward, wNormal);
         reflDir.y = max(reflDir.y, 0.03);
         vec3 skyRefl = evalProceduralSky(reflDir, sunDir, skyZenithLin, skyHorizLin, fogLin, sunLin, nightFactor, warmFactor, tSec);
-        waterLit = mix(waterLit, skyRefl, clamp(fresnel * 0.85, 0.05, 0.86));
-        float specSharp = evalGGX(wNormal, viewDir, sunDir, mix(0.052, 0.058, nightFactor));
-        float specSheen = evalGGX(wNormal, viewDir, sunDir, 0.19);
-        float rippleTilt = length(wNormal.xz);
-        float moonSparkle = pow(clamp(rippleTilt * 6.5, 0.0, 1.0), 4.2) * (0.45 + 0.55 * sin(vWorldPos.x * 3.7 - vWorldPos.z * 2.9 + tSec * 3.1));
-        waterLit += sunLin * ((specSharp * mix(1.85, 2.40, nightFactor) + specSheen * mix(0.38, 1.10, nightFactor)) * directVis);
-        waterLit += vec3(0.68, 0.84, 1.00) * (moonSparkle * 0.55 * nightFactor * directVis);
-        waterLit += vec3(1.00, 0.72, 0.30) * (warmGlow * (0.35 + 1.85 * pow(clamp(rippleTilt * 5.8, 0.0, 1.0), 2.0)) * mix(0.10, 0.42, nightFactor));
+        waterLit = mix(waterLit, skyRefl, clamp(fresnel * 0.78, 0.03, 0.80));
+        float specSharp = evalGGX(wNormal, viewDir, sunDir, mix(0.060, 0.095, nightFactor));
+        float specSheen = evalGGX(wNormal, viewDir, sunDir, 0.24);
+        waterLit += sunLin * ((specSharp * mix(1.15, 0.85, nightFactor) + specSheen * mix(0.22, 0.35, nightFactor)) * directVis);
+        waterLit += vec3(1.00, 0.74, 0.36) * (warmGlow * mix(0.06, 0.28, nightFactor));
         waterLit = applyAtmosphericFog(waterLit, vWorldPos, sunDir, fogLin, sunLin);
-        vec3 srgbWater = applySrgbVibrance(toneMapAgX(waterLit * exposure), 0.065);
-        float waterAlpha = clamp(0.34 + 0.52 * (1.0 - exp(-depth * 0.24)) + fresnel * 0.28, 0.36, 0.94);
+        vec3 srgbWater = applySrgbVibrance(toneMapAgX(waterLit * exposure), 0.045);
+        float waterAlpha = clamp(0.32 + 0.56 * (1.0 - exp(-depth * 0.28)) + fresnel * 0.25, 0.35, 0.94);
         fragColor = vec4(srgbWater, waterAlpha);
         return;
     }
@@ -437,14 +433,14 @@ void main() {
     vec3 directTerm = sunLin * (diffTerm * directVis);
     vec3 sssTerm = vec3(0.0);
     if (isFoliage) {
-        float backScatter = pow(clamp(dot(camForward, sunDir), 0.0, 1.0), 3.0) * 0.36 + 0.16 * (1.0 - ndl);
+        float backScatter = pow(clamp(dot(camForward, sunDir), 0.0, 1.0), 3.0) * 0.28 + 0.12 * (1.0 - ndl);
         sssTerm = sunLin * (backScatter * directVis * mix(1.0, 0.20, nightFactor));
     }
 
-    vec3 lighting = (directTerm + sssTerm) * mix(0.74, 1.0, ao) + ambientTerm + warmGlow;
+    vec3 lighting = (directTerm + sssTerm) * mix(0.76, 1.0, ao) + ambientTerm + warmGlow;
     vec3 litLin = albedoLin * lighting;
     if (emissive > 0.5) {
-        litLin += vec3(1.00, 0.88, 0.56) * mix(1.65, 5.40, nightFactor);
+        litLin += vec3(1.00, 0.90, 0.64) * mix(1.25, 3.80, nightFactor);
     }
 
     if (nightFactor > 0.05) {
@@ -455,7 +451,7 @@ void main() {
     }
 
     litLin = applyAtmosphericFog(litLin, vWorldPos, sunDir, fogLin, sunLin);
-    vec3 srgb = applySrgbVibrance(toneMapAgX(litLin * exposure), 0.065);
+    vec3 srgb = applySrgbVibrance(toneMapAgX(litLin * exposure), 0.045);
     float dither = (interleavedGradientNoise(gl_FragCoord.xy) - 0.5) / 255.0;
     float outAlpha = vFlags.y > 0.5 ? vColor.a : 1.0;
     fragColor = vec4(clamp(srgb + vec3(dither), 0.0, 1.0), outAlpha);

@@ -43,29 +43,29 @@ public final class ContinuousSun {
     private static final double TWO_PI = Math.PI * 2.0;
 
     // Direct light colors (RGB, 0..1)
-    private static final float[] SUN_DAY = { 1.00f, 0.96f, 0.87f };
-    private static final float[] SUN_SUNSET = { 1.00f, 0.54f, 0.18f };
-    private static final float[] SUN_NIGHT = { 0.56f, 0.76f, 1.00f };
+    private static final float[] SUN_DAY = { 1.00f, 0.98f, 0.93f };
+    private static final float[] SUN_SUNSET = { 1.00f, 0.62f, 0.28f };
+    private static final float[] SUN_NIGHT = { 0.54f, 0.72f, 0.98f };
 
     // Ambient / sky horizon colors
-    private static final float[] AMBIENT_DAY = { 0.58f, 0.78f, 0.98f };
-    private static final float[] AMBIENT_SUNSET = { 0.96f, 0.62f, 0.36f };
-    private static final float[] AMBIENT_NIGHT = { 0.11f, 0.20f, 0.34f };
+    private static final float[] AMBIENT_DAY = { 0.56f, 0.72f, 0.96f };
+    private static final float[] AMBIENT_SUNSET = { 0.88f, 0.64f, 0.54f };
+    private static final float[] AMBIENT_NIGHT = { 0.13f, 0.21f, 0.36f };
 
     // Sky zenith colors for physical Rayleigh/Mie sky & 3-part hemisphere lighting
-    private static final float[] ZENITH_DAY = { 0.18f, 0.48f, 0.96f };
-    private static final float[] ZENITH_SUNSET = { 0.28f, 0.34f, 0.68f };
-    private static final float[] ZENITH_NIGHT = { 0.04f, 0.09f, 0.22f };
+    private static final float[] ZENITH_DAY = { 0.24f, 0.50f, 0.94f };
+    private static final float[] ZENITH_SUNSET = { 0.28f, 0.38f, 0.72f };
+    private static final float[] ZENITH_NIGHT = { 0.05f, 0.10f, 0.24f };
 
-    // Colored sky-scattered shadow tints (eliminates muddy neutral-gray shadows)
-    private static final float[] SHADOW_TINT_DAY = { 0.46f, 0.66f, 0.98f };
-    private static final float[] SHADOW_TINT_SUNSET = { 0.38f, 0.50f, 0.90f };
-    private static final float[] SHADOW_TINT_NIGHT = { 0.28f, 0.44f, 0.72f };
+    // Colored sky-scattered shadow tints (cool airy slate-blue shadows like high-altitude shaderpacks)
+    private static final float[] SHADOW_TINT_DAY = { 0.50f, 0.66f, 0.96f };
+    private static final float[] SHADOW_TINT_SUNSET = { 0.42f, 0.52f, 0.88f };
+    private static final float[] SHADOW_TINT_NIGHT = { 0.32f, 0.46f, 0.76f };
 
-    // Fog / horizon colors
-    private static final float[] FOG_DAY = { 0.68f, 0.85f, 1.00f };
-    private static final float[] FOG_SUNSET = { 1.00f, 0.62f, 0.24f };
-    private static final float[] FOG_NIGHT = { 0.05f, 0.11f, 0.22f };
+    // Fog / horizon aerial perspective colors
+    private static final float[] FOG_DAY = { 0.60f, 0.76f, 0.96f };
+    private static final float[] FOG_SUNSET = { 0.94f, 0.64f, 0.40f };
+    private static final float[] FOG_NIGHT = { 0.06f, 0.12f, 0.24f };
 
     // Warm block-light glow (torch / lantern / lava), matching ObliqueShadowCache's 255,186,92.
     private static final float[] GLOW_WARM = {
@@ -220,8 +220,8 @@ public final class ContinuousSun {
             * smoothstep(0.0, SHADOW_RAMP_ELEVATION, -sinElev);
         final float shadowStrength = clamp01f((float) Math.max(sunShadow, moonShadow));
         final float warmFactor = clamp01f((float) warm);
-        final float exposure = (float) (lerp(1.16, 1.04, skyDayFactor) + warm * 0.08);
-        final float groundBounce = (float) lerp(0.08, 0.24, skyDayFactor);
+        final float exposure = (float) (lerp(1.10, 1.18, skyDayFactor) + warm * 0.04);
+        final float groundBounce = (float) lerp(0.10, 0.22, skyDayFactor);
 
         return new State(
             dirX, dirY, dirZ,
