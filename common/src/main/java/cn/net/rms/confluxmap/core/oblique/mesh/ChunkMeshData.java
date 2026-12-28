@@ -305,6 +305,11 @@ public final class ChunkMeshData {
         return vertexBuffer.getInt(vertexIndex * MeshVertexFormat.VERTEX_BYTES + MeshVertexFormat.OFFSET_COLOR);
     }
 
+    /** Packed texture slot word ({@code baseTexId | (overlayTexId << 16)}) of one vertex. */
+    public int vertexTexSlot(final int vertexIndex) {
+        return vertexBuffer.getInt(vertexIndex * MeshVertexFormat.VERTEX_BYTES + MeshVertexFormat.OFFSET_TEX_SLOT);
+    }
+
     public int index(final int indexOffset) {
         if (shortIndices) {
             return indexBuffer.getShort(indexOffset * MeshVertexFormat.SHORT_INDEX_BYTES) & 0xFFFF;

@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gl.SimpleFramebuffer;
+import net.minecraft.client.texture.SpriteAtlasTexture;
 import net.minecraft.client.world.ClientWorld;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
@@ -89,8 +90,12 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
 
     private int opaqueProgram;
     private int opaqueShadowLoc = -1;
+    private int opaqueBlockAtlasLoc = -1;
+    private int opaqueSpriteUvLoc = -1;
     private int program;
     private int shadowLoc = -1;
+    private int blockAtlasLoc = -1;
+    private int spriteUvLoc = -1;
     private int opaqueColorLoc = -1;
     private int opaqueDepthLoc = -1;
     private int shadowOpaqueProgram;
@@ -118,6 +123,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private int shadowDepthTex;
     private int dummyDepthTex;
     private int dummyFbo;
+    private int spriteUvTex;
+    private final BlockAtlasUvTable atlasUvTable = new BlockAtlasUvTable();
     private int sceneFbo;
     private int sceneDepthRbo;
     private int hdrFbo;
@@ -552,6 +559,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             true
         );
         opaqueShadowLoc = GL20.glGetUniformLocation(opaqueProgram, "ShadowMap");
+        opaqueBlockAtlasLoc = GL20.glGetUniformLocation(opaqueProgram, "BlockAtlas");
+        opaqueSpriteUvLoc = GL20.glGetUniformLocation(opaqueProgram, "SpriteUvTex");
         program = linkTerrainProgram(
             ObliqueShaderSources.GL_VERTEX,
             ObliqueShaderSources.GL_FRAGMENT,
@@ -559,6 +568,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             true
         );
         shadowLoc = GL20.glGetUniformLocation(program, "ShadowMap");
+        blockAtlasLoc = GL20.glGetUniformLocation(program, "BlockAtlas");
+        spriteUvLoc = GL20.glGetUniformLocation(program, "SpriteUvTex");
         opaqueColorLoc = GL20.glGetUniformLocation(program, "OpaqueColorTex");
         opaqueDepthLoc = GL20.glGetUniformLocation(program, "OpaqueDepthTex");
         shadowOpaqueProgram = linkTerrainProgram(
@@ -707,6 +718,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             GL20.glBindAttribLocation(linked, 0, "Position");
             GL20.glBindAttribLocation(linked, 1, "Packed");
             GL20.glBindAttribLocation(linked, 2, "Color");
+            GL20.glBindAttribLocation(linked, 3, "TexSlot");
             if (bindFragData) {
                 GL30.glBindFragDataLocation(linked, 0, "fragColor");
             }
@@ -1191,6 +1203,65 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         return value instanceof Number ? ((Number) value).intValue() : 0;
     }
 
+    private void syncAndBindBlockAtlas() {
+        if (spriteUvTex == 0) {
+            spriteUvTex = GL11.glGenTextures();
+            GL13.glActiveTexture(GL13.GL_TEXTURE4);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, spriteUvTex);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+            GL11.glTexImage2D(
+                GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8,
+                BlockAtlasUvTable.WIDTH, BlockAtlasUvTable.HEIGHT, 0,
+                GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, atlasUvTable.rgbaBytes()
+            );
+            atlasUvTable.invalidate();
+        }
+        final SpriteAtlasTexture atlas =
+            BlockAtlasUvTable.liveBlockAtlas(MinecraftClient.getInstance());
+        if (atlas != null && atlasUvTable.syncWithAtlas(atlas)) {
+            GL13.glActiveTexture(GL13.GL_TEXTURE4);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, spriteUvTex);
+            GL11.glTexSubImage2D(
+                GL11.GL_TEXTURE_2D, 0, 0, 0,
+                BlockAtlasUvTable.WIDTH, BlockAtlasUvTable.HEIGHT,
+                GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, atlasUvTable.rgbaBytes()
+            );
+        }
+        final int atlasGlId = resolveAtlasGlId(atlas);
+        GL13.glActiveTexture(GL13.GL_TEXTURE3);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, atlasGlId > 0 ? atlasGlId : dummyDepthTex);
+        GL13.glActiveTexture(GL13.GL_TEXTURE4);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, spriteUvTex);
+    }
+
+    private static int resolveAtlasGlId(final Object atlas) {
+        if (atlas == null) {
+            return 0;
+        }
+        int id = glIdOf(atlas);
+        if (id > 0) {
+            return id;
+        }
+        for (final String getter : new String[] { "getGlTexture", "getTexture", "getGlTextureView", "getTextureView" }) {
+            final Object inner = invokeNoArg(atlas, getter);
+            if (inner == null) {
+                continue;
+            }
+            id = glIdOf(inner);
+            if (id > 0) {
+                return id;
+            }
+            id = glIdOf(invokeNoArg(inner, "texture"));
+            if (id > 0) {
+                return id;
+            }
+        }
+        return 0;
+    }
+
     private static Object invokeNoArg(final Object target, final String name) {
         if (target == null) {
             return null;
@@ -1456,11 +1527,18 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             GL11.glBindTexture(
                 GL11.GL_TEXTURE_2D, shadowPassActive ? shadowDepthTex : dummyDepthTex
             );
+            syncAndBindBlockAtlas();
 
             // Sub-pass 1: Pure solid opaque terrain (Early-Z safe shader with zero discard).
             GL20.glUseProgram(opaqueProgram);
             if (opaqueShadowLoc >= 0) {
                 GL20.glUniform1i(opaqueShadowLoc, 0);
+            }
+            if (opaqueBlockAtlasLoc >= 0) {
+                GL20.glUniform1i(opaqueBlockAtlasLoc, 3);
+            }
+            if (opaqueSpriteUvLoc >= 0) {
+                GL20.glUniform1i(opaqueSpriteUvLoc, 4);
             }
             for (int i = 0; i < drawList.size(); i++) {
                 final GpuMesh mesh = drawList.get(i);
@@ -1489,6 +1567,12 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 }
                 if (opaqueDepthLoc >= 0) {
                     GL20.glUniform1i(opaqueDepthLoc, 2);
+                }
+                if (blockAtlasLoc >= 0) {
+                    GL20.glUniform1i(blockAtlasLoc, 3);
+                }
+                if (spriteUvLoc >= 0) {
+                    GL20.glUniform1i(spriteUvLoc, 4);
                 }
                 GL13.glActiveTexture(GL13.GL_TEXTURE1);
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D, dummyDepthTex);
@@ -1527,6 +1611,12 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             GL20.glUseProgram(program);
             if (shadowLoc >= 0) {
                 GL20.glUniform1i(shadowLoc, 0);
+            }
+            if (blockAtlasLoc >= 0) {
+                GL20.glUniform1i(blockAtlasLoc, 3);
+            }
+            if (spriteUvLoc >= 0) {
+                GL20.glUniform1i(spriteUvLoc, 4);
             }
             if (opaqueColorLoc >= 0) {
                 GL20.glUniform1i(opaqueColorLoc, 1);
@@ -1836,9 +1926,14 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 2, 4, GL11.GL_UNSIGNED_BYTE, true,
                 MeshVertexFormat.VERTEX_BYTES, (long) MeshVertexFormat.OFFSET_COLOR
             );
+            GL30.glVertexAttribIPointer(
+                3, 1, GL11.GL_UNSIGNED_INT,
+                MeshVertexFormat.VERTEX_BYTES, (long) MeshVertexFormat.OFFSET_TEX_SLOT
+            );
             GL20.glEnableVertexAttribArray(0);
             GL20.glEnableVertexAttribArray(1);
             GL20.glEnableVertexAttribArray(2);
+            GL20.glEnableVertexAttribArray(3);
 
             ibo = GL15.glGenBuffers();
             if (ibo == 0) {
@@ -1996,6 +2091,11 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 GL11.glDeleteTextures(dummyDepthTex);
                 dummyDepthTex = 0;
             }
+            if (spriteUvTex != 0) {
+                GL11.glDeleteTextures(spriteUvTex);
+                spriteUvTex = 0;
+            }
+            atlasUvTable.invalidate();
             if (opaqueProgram != 0) {
                 GL20.glDeleteProgram(opaqueProgram);
                 opaqueProgram = 0;

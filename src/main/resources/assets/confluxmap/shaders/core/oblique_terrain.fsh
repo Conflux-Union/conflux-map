@@ -23,6 +23,8 @@ layout(std140) uniform ObliqueDraw {
 };
 
 uniform sampler2D ShadowMap;
+uniform sampler2D BlockAtlas;
+uniform sampler2D SpriteUvTex;
 
 layout(location = 0) in vec3 vWorldPos;
 layout(location = 1) in vec3 vNormal;
@@ -33,6 +35,7 @@ layout(location = 5) in float vAo;
 layout(location = 6) in float vBlockLight;
 layout(location = 7) in vec2 vQuadUv;
 layout(location = 8) in vec2 vMatParams;
+layout(location = 9) flat in uint vTexSlot;
 
 layout(location = 0) out vec4 fragColor;
 
@@ -325,16 +328,84 @@ float sampleShadowPCF(vec3 coord, float bias) {
     return lit / 12.0;
 }
 
+vec4 fetchSpriteRect(uint texId) {
+    int id = int(texId);
+    int row = id >> 6;
+    int col = (id & 63) << 1;
+    vec4 t0 = texelFetch(SpriteUvTex, ivec2(col, row), 0);
+    vec4 t1 = texelFetch(SpriteUvTex, ivec2(col + 1, row), 0);
+    float u0 = (t0.r * 65280.0 + t0.g * 255.0) / 65535.0;
+    float v0 = (t0.b * 65280.0 + t0.a * 255.0) / 65535.0;
+    float du = (t1.r * 65280.0 + t1.g * 255.0) / 65535.0;
+    float dv = (t1.b * 65280.0 + t1.a * 255.0) / 65535.0;
+    return vec4(u0, v0, du, dv);
+}
+
+float evalFaceShade(vec3 n) {
+    if (abs(n.y) > 0.5) return n.y > 0.0 ? 1.00 : 0.72;
+    if (abs(n.z) > 0.5 && abs(n.x) < 0.2) return 0.94;
+    if (abs(n.x) > 0.5 && abs(n.z) < 0.2) return 0.88;
+    return 0.96;
+}
+
+vec4 sampleBlockAtlas(vec3 worldPos, vec3 normal, vec2 quadUv, bool isCutout, uint texSlot, vec4 tintColor) {
+    uint baseId = texSlot & 0xFFFFu;
+    if (baseId == 0u) {
+        return tintColor;
+    }
+    vec4 baseRect = fetchSpriteRect(baseId);
+    if (baseRect.z <= 1e-6 || baseRect.w <= 1e-6) {
+        return tintColor;
+    }
+    vec2 contUv;
+    vec2 localUv;
+    if (isCutout) {
+        contUv = vec2(quadUv.x, 1.0 - quadUv.y);
+        localUv = clamp(contUv, vec2(0.002), vec2(0.998));
+    } else if (abs(normal.y) > 0.5) {
+        contUv = worldPos.xz;
+        localUv = clamp(fract(contUv), vec2(0.002), vec2(0.998));
+    } else if (abs(normal.x) > 0.5) {
+        contUv = vec2(worldPos.z, -worldPos.y);
+        localUv = clamp(fract(contUv), vec2(0.002), vec2(0.998));
+    } else {
+        contUv = vec2(worldPos.x, -worldPos.y);
+        localUv = clamp(fract(contUv), vec2(0.002), vec2(0.998));
+    }
+    vec2 ddx = dFdx(contUv);
+    vec2 ddy = dFdy(contUv);
+    vec2 baseUv = baseRect.xy + localUv * baseRect.zw;
+    vec4 baseTex = textureGrad(BlockAtlas, baseUv, ddx * baseRect.zw, ddy * baseRect.zw);
+    uint overId = (texSlot >> 16u) & 0xFFFFu;
+    if (overId != 0u) {
+        vec4 overRect = fetchSpriteRect(overId);
+        if (overRect.z > 1e-6 && overRect.w > 1e-6) {
+            vec2 overUv = overRect.xy + localUv * overRect.zw;
+            vec4 overTex = textureGrad(BlockAtlas, overUv, ddx * overRect.zw, ddy * overRect.zw);
+            float fShade = evalFaceShade(normal);
+            vec3 blended = mix(baseTex.rgb * fShade, overTex.rgb * tintColor.rgb, overTex.a);
+            return vec4(blended, baseTex.a * tintColor.a);
+        }
+    }
+    return vec4(baseTex.rgb * tintColor.rgb, baseTex.a * tintColor.a);
+}
+
 void main() {
+    vec3 normal = normalize(vNormal);
+    bool hasBlockTex = (vTexSlot & 0xFFFFu) != 0u;
+    vec4 sampledColor = sampleBlockAtlas(vWorldPos, normal, vQuadUv, vFlags.x > 0.5, vTexSlot, vColor);
     float cutout = vFlags.x;
-    if (cutout > 0.5 && (vColor.a < 0.1 || !plantCutoutOpaque(vQuadUv))) {
-        discard;
+    if (cutout > 0.5) {
+        if (hasBlockTex) {
+            if (sampledColor.a < 0.5) discard;
+        } else if (vColor.a < 0.1 || !plantCutoutOpaque(vQuadUv)) {
+            discard;
+        }
     }
     float emissive = vFlags.w;
     bool isFoliage = abs(vMatParams.y - 1.0) < 0.25;
     bool isSnowIce = abs(vMatParams.y - 3.0) < 0.25;
 
-    vec3 normal = normalize(vNormal);
     vec3 sunDir = uSunDirStrength.xyz;
     float rawNdl = dot(normal, sunDir);
     float ndl = max(rawNdl, 0.0);
@@ -370,7 +441,7 @@ void main() {
     shadowDarkening *= 1.0 - 0.72 * blockGlow;
     float directVis = 1.0 - shadowDarkening;
 
-    vec3 albedoLin = srgbToLin(vColor.rgb);
+    vec3 albedoLin = srgbToLin(sampledColor.rgb);
     float sunStrength = mix(3.15, 0.52, nightFactor) + warmFactor * 0.38;
     vec3 sunLin = srgbToLin(uSunColor.rgb) * sunStrength;
     vec3 skyHorizLin = srgbToLin(uAmbientColor.rgb) * mix(0.86, 1.20, nightFactor);

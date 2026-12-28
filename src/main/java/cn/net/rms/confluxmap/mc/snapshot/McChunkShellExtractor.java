@@ -334,9 +334,12 @@ public final class McChunkShellExtractor {
                         final int lum = blockLuminance(state);
                         final int effectiveBl = Math.max(Math.max(blAt, blAbove), lum);
                         final int tint = tints.resolve(state, world, wx, y, wz);
-                        final long topSide = sampler.resolveTopSide(state, world, pos, tint);
+                        final SpriteColorSampler.TopSideSample sample = sampler.resolveTopSideSample(state, world, pos);
+                        final long topSide = SpriteColorSampler.applyTopSideTint(sample, tint);
                         final int topArgb = (int) (topSide >>> 32);
                         final int sideArgb = (int) topSide;
+                        final int topTint = sample.topTinted() ? (0xFF000000 | (tint & 0x00FFFFFF)) : 0xFFFFFFFF;
+                        final int sideTint = sample.hasSideTinted() ? (0xFF000000 | (tint & 0x00FFFFFF)) : 0xFFFFFFFF;
                         final ClassifiedShape cs = classifyBlockState(state);
                         byte flags = cs.flags;
                         if (lum >= 8) {
@@ -349,7 +352,9 @@ public final class McChunkShellExtractor {
                             lx, lz, y, 1,
                             cs.shape, cs.meta, flags,
                             topArgb, sideArgb,
-                            sky, effectiveBl, airAbove
+                            sky, effectiveBl, airAbove,
+                            sample.topTexSlot(), sample.sideTexSlot(),
+                            topTint, sideTint
                         );
                         exposedBlocksSampled++;
                     }

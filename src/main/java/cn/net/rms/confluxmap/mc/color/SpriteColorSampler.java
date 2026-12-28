@@ -737,10 +737,37 @@ public final class SpriteColorSampler {
         final RawMaterial sideUntintedMat = averageSprites(sideUntinted);
         final RawMaterial sideTintedMat = averageSprites(sideTinted);
 
+        final String topSpriteStr = firstValidSpriteId(topSprites);
+        final String sideUntintedStr = firstValidSpriteId(sideUntinted);
+        final String sideTintedStr = firstValidSpriteId(sideTinted);
+        final String resolvedTopStr = topSpriteStr != null
+            ? topSpriteStr
+            : (sideUntintedStr != null ? sideUntintedStr : sideTintedStr);
+        final int topTexId = cn.net.rms.confluxmap.core.model.BlockTextureRegistry.register(resolvedTopStr);
+        final int topTexSlot = cn.net.rms.confluxmap.core.model.BlockTextureRegistry.packTexSlot(topTexId, 0);
+
         final boolean hasU = sideUntintedMat != null;
         final boolean hasT = sideTintedMat != null;
+        final int sideTexSlot;
+        if (hasU && hasT && sideUntintedStr != null && sideTintedStr != null && !sideUntintedStr.equals(sideTintedStr)) {
+            sideTexSlot = cn.net.rms.confluxmap.core.model.BlockTextureRegistry.packTexSlot(
+                cn.net.rms.confluxmap.core.model.BlockTextureRegistry.register(sideUntintedStr),
+                cn.net.rms.confluxmap.core.model.BlockTextureRegistry.register(sideTintedStr)
+            );
+        } else if (hasT && sideTintedStr != null) {
+            sideTexSlot = cn.net.rms.confluxmap.core.model.BlockTextureRegistry.packTexSlot(
+                cn.net.rms.confluxmap.core.model.BlockTextureRegistry.register(sideTintedStr), 0
+            );
+        } else if (hasU && sideUntintedStr != null) {
+            sideTexSlot = cn.net.rms.confluxmap.core.model.BlockTextureRegistry.packTexSlot(
+                cn.net.rms.confluxmap.core.model.BlockTextureRegistry.register(sideUntintedStr), 0
+            );
+        } else {
+            sideTexSlot = topTexSlot;
+        }
+
         if (!hasU && !hasT) {
-            return new TopSideSample(topArgb, topTinted, topArgb, topTinted, topArgb, !topTinted);
+            return new TopSideSample(topArgb, topTinted, topArgb, topTinted, topArgb, !topTinted, topTexSlot, sideTexSlot);
         }
         return new TopSideSample(
             topArgb,
@@ -748,8 +775,24 @@ public final class SpriteColorSampler {
             hasT ? clampAlphaFloor(sideTintedMat.argb()) : topArgb,
             hasT,
             hasU ? clampAlphaFloor(sideUntintedMat.argb()) : topArgb,
-            hasU
+            hasU,
+            topTexSlot,
+            sideTexSlot
         );
+    }
+
+    private static String firstValidSpriteId(final List<Sprite> sprites) {
+        for (int i = 0; i < sprites.size(); i++) {
+            final Sprite s = sprites.get(i);
+            if (s != null && !isMissing(s)) {
+                //#if MC>=11900
+                //$$ return s.getContents().getId().toString();
+                //#else
+                return s.getId().toString();
+                //#endif
+            }
+        }
+        return null;
     }
 
     public record TopSideSample(
@@ -758,8 +801,20 @@ public final class SpriteColorSampler {
         int sideTintedArgb,
         boolean hasSideTinted,
         int sideUntintedArgb,
-        boolean hasSideUntinted
+        boolean hasSideUntinted,
+        int topTexSlot,
+        int sideTexSlot
     ) {
+        public TopSideSample(
+            final int topArgb,
+            final boolean topTinted,
+            final int sideTintedArgb,
+            final boolean hasSideTinted,
+            final int sideUntintedArgb,
+            final boolean hasSideUntinted
+        ) {
+            this(topArgb, topTinted, sideTintedArgb, hasSideTinted, sideUntintedArgb, hasSideUntinted, 0, 0);
+        }
     }
 
     private record SampledMaterial(int argb, MaterialDetailProfile detail, int patternSalt) {

@@ -138,6 +138,16 @@ public final class ChunkShellMesher {
                     final byte flags = shell.nodeFlags(i);
                     final int topArgb = shell.nodeTopArgb(i);
                     final int sideArgb = shell.nodeSideArgb(i);
+                    if ((flags & ChunkShell.FLAG_FLUID) != 0 || shape == ShellShape.FLUID_SURFACE) {
+                        s.clearNodeTexture();
+                    } else {
+                        s.setNodeTexture(
+                            shell.nodeTopTexSlot(i),
+                            shell.nodeSideTexSlot(i),
+                            shell.nodeTopTintArgb(i),
+                            shell.nodeSideTintArgb(i)
+                        );
+                    }
                     int blockLight = shell.nodeBlockLight(i);
                     if ((flags & ChunkShell.FLAG_EMISSIVE) != 0) {
                         blockLight = Math.max(14, blockLight);
@@ -443,14 +453,46 @@ public final class ChunkShellMesher {
             this.minRelY = Float.POSITIVE_INFINITY;
             this.maxRelY = Float.NEGATIVE_INFINITY;
             this.centerShell = null;
+            this.currentTopTexSlot = 0;
+            this.currentSideTexSlot = 0;
+            this.currentTopTintArgb = 0xFFFFFFFF;
+            this.currentSideTintArgb = 0xFFFFFFFF;
             Arrays.fill(aoShellLoaded, false);
             Arrays.fill(aoShells, null);
             Arrays.fill(k1GridLoaded, false);
         }
 
+        private int currentTopTexSlot;
+        private int currentSideTexSlot;
+        private int currentTopTintArgb = 0xFFFFFFFF;
+        private int currentSideTintArgb = 0xFFFFFFFF;
+
+        void setNodeTexture(
+            final int topTexSlot,
+            final int sideTexSlot,
+            final int topTintArgb,
+            final int sideTintArgb
+        ) {
+            this.currentTopTexSlot = topTexSlot;
+            this.currentSideTexSlot = sideTexSlot;
+            this.currentTopTintArgb = topTintArgb;
+            this.currentSideTintArgb = sideTintArgb;
+        }
+
+        void clearNodeTexture() {
+            this.currentTopTexSlot = 0;
+            this.currentSideTexSlot = 0;
+            this.currentTopTintArgb = 0xFFFFFFFF;
+            this.currentSideTintArgb = 0xFFFFFFFF;
+        }
+
         void release() {
             this.view = null;
             this.centerShell = null;
+            this.currentTopTexSlot = 0;
+            this.currentSideTexSlot = 0;
+            this.currentTopTintArgb = 0xFFFFFFFF;
+            this.currentSideTintArgb = 0xFFFFFFFF;
             Arrays.fill(aoShellLoaded, false);
             Arrays.fill(aoShells, null);
             Arrays.fill(k1GridLoaded, false);
@@ -489,11 +531,26 @@ public final class ChunkShellMesher {
             final float relY = worldY - originY;
             if (relY < minRelY) minRelY = relY;
             if (relY > maxRelY) maxRelY = relY;
+            int texSlot = 0;
+            int outArgb = argb;
+            if ((attributes & MeshVertexFormat.ATTR_FLUID) == 0) {
+                final int faceDir = attributes & MeshVertexFormat.FACE_DIR_MASK;
+                final boolean useTop = faceDir == MeshVertexFormat.FACE_POS_Y
+                    || faceDir == MeshVertexFormat.FACE_NEG_Y
+                    || faceDir >= MeshVertexFormat.FACE_DIAG_NEG_X_POS_Z;
+                texSlot = useTop ? currentTopTexSlot : currentSideTexSlot;
+                if (texSlot != 0) {
+                    final int tint = useTop ? currentTopTintArgb : currentSideTintArgb;
+                    final int tintedWithAlpha = (argb & 0xFF000000) | (tint & 0x00FFFFFF);
+                    outArgb = MeshVertexFormat.shadeArgbForFace(tintedWithAlpha, faceDir);
+                }
+            }
             vertexInts[base] = Float.floatToRawIntBits(worldX - originX);
             vertexInts[base + 1] = Float.floatToRawIntBits(relY);
             vertexInts[base + 2] = Float.floatToRawIntBits(worldZ - originZ);
             vertexInts[base + 3] = attributes;
-            vertexInts[base + 4] = argb;
+            vertexInts[base + 4] = outArgb;
+            vertexInts[base + 5] = texSlot;
             return index;
         }
 

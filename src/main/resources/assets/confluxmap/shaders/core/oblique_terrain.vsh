@@ -7,6 +7,7 @@
 layout(location = 0) in vec3 Position;
 layout(location = 1) in uint Packed;
 layout(location = 2) in vec4 Color;
+layout(location = 3) in uint TexSlot;
 
 layout(std140) uniform ObliqueFrame {
     mat4 uViewProj;
@@ -51,6 +52,7 @@ layout(location = 5) out float vAo;
 layout(location = 6) out float vBlockLight;
 layout(location = 7) out vec2 vQuadUv;
 layout(location = 8) out vec2 vMatParams;
+layout(location = 9) flat out uint vTexSlot;
 
 void main() {
     vec3 worldPos = uChunkOrigin.xyz + Position;
@@ -90,6 +92,7 @@ void main() {
     uint waterDepth = (Packed >> 17u) & 0x1Fu;
     uint matClass = (Packed >> 22u) & 0x7u;
     vMatParams = vec2(float(waterDepth) / 31.0, float(matClass));
+    vTexSlot = TexSlot;
 
     // Packed color is little-endian ARGB (bytes B, G, R, A in memory), so the
     // normalized vec4 attribute arrives as (B, G, R, A); swap red and blue back.

@@ -8,10 +8,11 @@ package cn.net.rms.confluxmap.core.oblique.mesh;
  * with zero per-vertex reformatting:
  *
  * <pre>
- * Vertex (20 bytes, little-endian, tightly interleaved):
+ * Vertex (24 bytes, little-endian, tightly interleaved):
  *   offset  0..11 : position (3 x float32), relative to the mesh origin
  *   offset 12..15 : packed attributes (int32), see bit layout below
- *   offset 16..19 : color (int32, packed ARGB 0xAARRGGBB)
+ *   offset 16..19 : color (int32, packed ARGB 0xAARRGGBB — tint*shade when textured, full color*shade when untextured)
+ *   offset 20..23 : texSlot (uint32: low 16 bits = base sprite slot, high 16 bits = optional overlay sprite slot; 0 = untextured)
  *
  * Index (4 bytes, little-endian):
  *   uint32 vertex index
@@ -38,13 +39,14 @@ package cn.net.rms.confluxmap.core.oblique.mesh;
  * shading keeps cliffs natural when combined with physical hemisphere + sun lighting.
  */
 public final class MeshVertexFormat {
-    public static final int VERTEX_BYTES = 20;
+    public static final int VERTEX_BYTES = 24;
     public static final int VERTEX_FLOATS = 3;
-    public static final int VERTEX_INTS = 5; // 3 float bit-patterns + attributes + color
+    public static final int VERTEX_INTS = 6; // 3 float bit-patterns + attributes + color + texSlot
 
     public static final int OFFSET_POSITION = 0;
     public static final int OFFSET_ATTRIBUTES = 12;
     public static final int OFFSET_COLOR = 16;
+    public static final int OFFSET_TEX_SLOT = 20;
 
     public static final int INDEX_BYTES = 4;
     public static final int SHORT_INDEX_BYTES = 2;

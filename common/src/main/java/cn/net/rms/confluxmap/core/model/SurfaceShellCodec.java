@@ -8,7 +8,12 @@ import java.io.DataInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.zip.Deflater;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.Inflater;
@@ -136,6 +141,12 @@ public final class SurfaceShellCodec {
         out.putShort(palSize);
         out.putInts(palTop, palSize);
         out.putInts(palSide, palSize);
+        if (s.hasTextures() && palSize > 0) {
+            writeTexturePalette(
+                out, s.rawPaletteTopTexSlot(), s.rawPaletteSideTexSlot(),
+                s.rawPaletteTopTintArgb(), s.rawPaletteSideTintArgb(), palSize
+            );
+        }
         final int[] offsets = s.rawColOffsets();
         final byte[] buf = out.buf;
         int p = out.pos;
@@ -159,8 +170,13 @@ public final class SurfaceShellCodec {
         final ChunkShell src,
         final TrimScratch sc
     ) {
+        final boolean hasTex = src.hasTextures() && sc.palCount > 0;
+        byte qf = (byte) (src.chunkQualityFlags() | ChunkShell.CHUNK_FLAG_HAS_LAYER_TRUNCATION);
+        if (!hasTex) {
+            qf = (byte) (qf & ~ChunkShell.CHUNK_FLAG_HAS_TEXTURES);
+        }
         out.putByte(cIdx);
-        out.putByte(src.chunkQualityFlags() | ChunkShell.CHUNK_FLAG_HAS_LAYER_TRUNCATION);
+        out.putByte(qf);
         out.putByte(src.shellSource().ordinal());
         out.putLong(src.shellRevision());
         out.putInt(src.chunkWaterArgb());
@@ -170,6 +186,12 @@ public final class SurfaceShellCodec {
         out.putShort(palSize);
         out.putInts(sc.newPalTop, palSize);
         out.putInts(sc.newPalSide, palSize);
+        if (hasTex) {
+            writeTexturePalette(
+                out, sc.newPalTopTex, sc.newPalSideTex,
+                sc.newPalTopTint, sc.newPalSideTint, palSize
+            );
+        }
         final int[] offsets = sc.colOffsets;
         final byte[] buf = out.buf;
         int p = out.pos;
@@ -185,6 +207,86 @@ public final class SurfaceShellCodec {
         out.putBytes(sc.flags, n);
         out.putShorts(sc.palIdx, n);
         out.putBytes(sc.light, n);
+    }
+
+    static int texturePaletteWireBytes(
+        final int[] topTex,
+        final int[] sideTex,
+        final int palSize
+    ) {
+        if (palSize <= 0) {
+            return 0;
+        }
+        // topTint(4*P) + sideTint(4*P) + uniqueCount(2) + localSpriteTable + 4*u16 indices(8*P)
+        int bytes = palSize * 16 + 2;
+        final Map<Integer, Integer> seen = new HashMap<>(Math.max(16, palSize));
+        for (int i = 0; i < palSize; i++) {
+            bytes += spriteWireContribution(BlockTextureRegistry.baseTexId(topTex[i]), seen);
+            bytes += spriteWireContribution(BlockTextureRegistry.overlayTexId(topTex[i]), seen);
+            bytes += spriteWireContribution(BlockTextureRegistry.baseTexId(sideTex[i]), seen);
+            bytes += spriteWireContribution(BlockTextureRegistry.overlayTexId(sideTex[i]), seen);
+        }
+        return bytes;
+    }
+
+    private static int spriteWireContribution(final int globalId, final Map<Integer, Integer> seen) {
+        if (globalId == BlockTextureRegistry.UNTEXTURED || seen.containsKey(globalId)) {
+            return 0;
+        }
+        final String s = BlockTextureRegistry.spriteId(globalId);
+        if (s == null || s.isEmpty()) {
+            return 0;
+        }
+        seen.put(globalId, seen.size() + 1);
+        return 2 + s.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    private static void writeTexturePalette(
+        final ByteCursor out,
+        final int[] topTex,
+        final int[] sideTex,
+        final int[] topTint,
+        final int[] sideTint,
+        final int palSize
+    ) {
+        out.putInts(topTint, palSize);
+        out.putInts(sideTint, palSize);
+        final Map<Integer, Integer> localMap = new HashMap<>(Math.max(16, palSize));
+        final List<byte[]> utf8Strings = new ArrayList<>(Math.max(16, palSize));
+        for (int i = 0; i < palSize; i++) {
+            collectLocalSprite(BlockTextureRegistry.baseTexId(topTex[i]), localMap, utf8Strings);
+            collectLocalSprite(BlockTextureRegistry.overlayTexId(topTex[i]), localMap, utf8Strings);
+            collectLocalSprite(BlockTextureRegistry.baseTexId(sideTex[i]), localMap, utf8Strings);
+            collectLocalSprite(BlockTextureRegistry.overlayTexId(sideTex[i]), localMap, utf8Strings);
+        }
+        out.putShort(utf8Strings.size());
+        for (int i = 0; i < utf8Strings.size(); i++) {
+            final byte[] b = utf8Strings.get(i);
+            out.putShort(b.length);
+            out.putBytes(b, b.length);
+        }
+        for (int i = 0; i < palSize; i++) {
+            out.putShort(localMap.getOrDefault(BlockTextureRegistry.baseTexId(topTex[i]), 0));
+            out.putShort(localMap.getOrDefault(BlockTextureRegistry.overlayTexId(topTex[i]), 0));
+            out.putShort(localMap.getOrDefault(BlockTextureRegistry.baseTexId(sideTex[i]), 0));
+            out.putShort(localMap.getOrDefault(BlockTextureRegistry.overlayTexId(sideTex[i]), 0));
+        }
+    }
+
+    private static void collectLocalSprite(
+        final int globalId,
+        final Map<Integer, Integer> localMap,
+        final List<byte[]> utf8Strings
+    ) {
+        if (globalId == BlockTextureRegistry.UNTEXTURED || localMap.containsKey(globalId)) {
+            return;
+        }
+        final String s = BlockTextureRegistry.spriteId(globalId);
+        if (s == null || s.isEmpty()) {
+            return;
+        }
+        utf8Strings.add(s.getBytes(StandardCharsets.UTF_8));
+        localMap.put(globalId, utf8Strings.size());
     }
 
     private static void putIntBE(final byte[] buf, final int off, final int v) {
@@ -263,6 +365,10 @@ public final class SurfaceShellCodec {
         final int[] palRemap = new int[ChunkShell.MAX_PALETTE_PER_CHUNK];
         final int[] newPalTop = new int[ChunkShell.MAX_PALETTE_PER_CHUNK];
         final int[] newPalSide = new int[ChunkShell.MAX_PALETTE_PER_CHUNK];
+        final int[] newPalTopTex = new int[ChunkShell.MAX_PALETTE_PER_CHUNK];
+        final int[] newPalSideTex = new int[ChunkShell.MAX_PALETTE_PER_CHUNK];
+        final int[] newPalTopTint = new int[ChunkShell.MAX_PALETTE_PER_CHUNK];
+        final int[] newPalSideTint = new int[ChunkShell.MAX_PALETTE_PER_CHUNK];
         final int[] colOffsets = new int[ChunkShell.COLUMNS + 1];
         final short[] yTop = new short[ChunkShell.MAX_NODES_PER_CHUNK];
         final byte[] thick = new byte[ChunkShell.MAX_NODES_PER_CHUNK];
@@ -376,6 +482,48 @@ public final class SurfaceShellCodec {
                     dis.readFully(bulkBuf, 0, palBytes);
                     java.nio.ByteBuffer.wrap(bulkBuf, 0, palBytes).asIntBuffer().get(palSide);
                 }
+                int[] palTopTex = null;
+                int[] palSideTex = null;
+                int[] palTopTint = null;
+                int[] palSideTint = null;
+                if ((qFlags & ChunkShell.CHUNK_FLAG_HAS_TEXTURES) != 0 && palSize > 0) {
+                    palTopTint = new int[palSize];
+                    palSideTint = new int[palSize];
+                    dis.readFully(bulkBuf, 0, palBytes);
+                    java.nio.ByteBuffer.wrap(bulkBuf, 0, palBytes).asIntBuffer().get(palTopTint);
+                    dis.readFully(bulkBuf, 0, palBytes);
+                    java.nio.ByteBuffer.wrap(bulkBuf, 0, palBytes).asIntBuffer().get(palSideTint);
+                    final int uniqueCount = dis.readUnsignedShort();
+                    if (uniqueCount > ChunkShell.MAX_PALETTE_PER_CHUNK * 4) {
+                        throw new ShellFormatException("Texture sprite table too large: " + uniqueCount);
+                    }
+                    final int[] localToGlobal = new int[uniqueCount + 1];
+                    for (int u = 1; u <= uniqueCount; u++) {
+                        final int strLen = dis.readUnsignedShort();
+                        if (strLen > 512) {
+                            throw new ShellFormatException("Sprite ID too long: " + strLen);
+                        }
+                        if (strLen > bulkBuf.length) {
+                            bulkBuf = new byte[strLen];
+                        }
+                        dis.readFully(bulkBuf, 0, strLen);
+                        final String spriteId = new String(bulkBuf, 0, strLen, StandardCharsets.UTF_8);
+                        localToGlobal[u] = BlockTextureRegistry.register(spriteId);
+                    }
+                    palTopTex = new int[palSize];
+                    palSideTex = new int[palSize];
+                    for (int pi = 0; pi < palSize; pi++) {
+                        final int tb = dis.readUnsignedShort();
+                        final int to = dis.readUnsignedShort();
+                        final int sb = dis.readUnsignedShort();
+                        final int so = dis.readUnsignedShort();
+                        if (tb > uniqueCount || to > uniqueCount || sb > uniqueCount || so > uniqueCount) {
+                            throw new ShellFormatException("Texture sprite index out of range");
+                        }
+                        palTopTex[pi] = BlockTextureRegistry.packTexSlot(localToGlobal[tb], localToGlobal[to]);
+                        palSideTex[pi] = BlockTextureRegistry.packTexSlot(localToGlobal[sb], localToGlobal[so]);
+                    }
+                }
 
                 dis.readFully(colCountsBuf);
                 final int[] colOffsets = new int[ChunkShell.COLUMNS + 1];
@@ -421,8 +569,8 @@ public final class SurfaceShellCodec {
                 try {
                     out[chunkIndex] = new ChunkShell(
                         qFlags, source, revision, waterArgb, minY, maxY,
-                        palTop, palSide, colOffsets,
-                        yTop, thick, shape, meta, flags, palIdx, light,
+                        palTop, palSide, palTopTex, palSideTex, palTopTint, palSideTint,
+                        colOffsets, yTop, thick, shape, meta, flags, palIdx, light,
                         false
                     );
                 } catch (final IllegalArgumentException e) {
@@ -589,6 +737,10 @@ public final class SurfaceShellCodec {
     ) {
         final int[] srcPalTop = src.rawPaletteTop();
         final int[] srcPalSide = src.rawPaletteSide();
+        final int[] srcPalTopTex = src.rawPaletteTopTexSlot();
+        final int[] srcPalSideTex = src.rawPaletteSideTexSlot();
+        final int[] srcPalTopTint = src.rawPaletteTopTintArgb();
+        final int[] srcPalSideTint = src.rawPaletteSideTintArgb();
         final int[] srcColOffsets = src.rawColOffsets();
         final short[] srcYTop = src.rawYTop();
         final byte[] srcThick = src.rawThicknessMinus1();
@@ -602,6 +754,10 @@ public final class SurfaceShellCodec {
         Arrays.fill(palRemap, 0, srcPalTop.length, -1);
         final int[] newPalTop = sc.newPalTop;
         final int[] newPalSide = sc.newPalSide;
+        final int[] newPalTopTex = sc.newPalTopTex;
+        final int[] newPalSideTex = sc.newPalSideTex;
+        final int[] newPalTopTint = sc.newPalTopTint;
+        final int[] newPalSideTint = sc.newPalSideTint;
         int newPalCount = 0;
 
         final int[] colOffsets = sc.colOffsets;
@@ -701,6 +857,12 @@ public final class SurfaceShellCodec {
                     palRemap[oldP] = newP;
                     newPalTop[newP] = srcPalTop[oldP];
                     newPalSide[newP] = srcPalSide[oldP];
+                    if (srcPalTopTex != null) {
+                        newPalTopTex[newP] = srcPalTopTex[oldP];
+                        newPalSideTex[newP] = srcPalSideTex[oldP];
+                        newPalTopTint[newP] = srcPalTopTint[oldP];
+                        newPalSideTint[newP] = srcPalSideTint[oldP];
+                    }
                 }
                 final short topY = srcYTop[i];
                 final byte th = srcThick[i];
