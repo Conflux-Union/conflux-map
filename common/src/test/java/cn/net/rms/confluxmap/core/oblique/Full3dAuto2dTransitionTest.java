@@ -114,4 +114,30 @@ final class Full3dAuto2dTransitionTest {
         assertTrue(tr.shouldDraw3d());
         assertEquals(0.0, tr.blend(), 1e-6);
     }
+
+    @Test
+    void draggingYawAcross180DegreesMidRampStaysContinuousWithoutBranchFlip() {
+        final Full3dAuto2dTransition tr = new Full3dAuto2dTransition();
+        long t = 1_000_000L;
+        tr.update(true, 1.0, t);
+        // Settle halfway into the ramp (bpp=4 -> blend=0.5).
+        t = advanceFrames(tr, true, 4.0, t, 8, 40_000_000L);
+        assertEquals(0.5, tr.blend(), 1e-6);
+
+        // Drag user yaw smoothly from 170° across 180° to 190° in 2° steps.
+        double prevEff = tr.effectiveYawDeg(170.0);
+        for (int deg = 172; deg <= 190; deg += 2) {
+            final double curEff = tr.effectiveYawDeg(deg);
+            double diff = Math.abs(curEff - prevEff);
+            if (diff > 180.0) {
+                diff = 360.0 - diff;
+            }
+            assertTrue(
+                diff < 5.0,
+                "Effective yaw jumped by " + diff + "° at userYaw=" + deg
+                    + " (prev=" + prevEff + ", cur=" + curEff + ")"
+            );
+            prevEff = curEff;
+        }
+    }
 }

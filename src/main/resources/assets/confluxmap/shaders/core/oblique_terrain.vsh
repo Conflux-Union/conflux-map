@@ -18,7 +18,9 @@ layout(std140) uniform ObliqueFrame {
     vec4 uCameraPosPitch;
     vec4 uClipParams;
     vec4 uGlowFogEnd;
-    vec4 uReserved;
+    vec4 uAtmosParams;
+    vec4 uSkyZenithExposure;
+    vec4 uShadowTintGround;
 };
 
 layout(std140) uniform ObliqueDraw {
@@ -48,6 +50,7 @@ layout(location = 4) out vec4 vFlags;
 layout(location = 5) out float vAo;
 layout(location = 6) out float vBlockLight;
 layout(location = 7) out vec2 vQuadUv;
+layout(location = 8) out vec2 vMatParams;
 
 void main() {
     vec3 worldPos = uChunkOrigin.xyz + Position;
@@ -58,19 +61,21 @@ void main() {
     }
     gl_Position = clipPos;
     vWorldPos = worldPos;
-    vLightSpacePos = uLightViewProj * vec4(worldPos, 1.0);
 
     // Packed attribute bits (see MeshVertexFormat):
     // bits 0..3 face/normal slot, bit 4 doubleSided (0x10u, host-side culling only),
     // bit 5 cutout (0x20u), bit 6 translucent (0x40u), bit 7 fluid (0x80u),
-    // bit 8 emissive (0x100u), bits 9..10 AO, bits 11..14 blockLight.
+    // bit 8 emissive (0x100u), bits 9..10 AO, bits 11..14 blockLight,
+    // bits 15..16 cutout quadUv, bits 17..21 waterDepth, bits 22..24 matClass.
     uint faceDir = Packed & 0xFu;
     uint normalIndex = faceDir > 9u ? 0u : faceDir;
-    vNormal = FACE_NORMALS[int(normalIndex)];
+    vec3 normal = FACE_NORMALS[int(normalIndex)];
+    vNormal = normal;
+    vLightSpacePos = uLightViewProj * vec4(worldPos + normal * 0.045, 1.0);
 
     uint ao = (Packed >> 9u) & 0x3u;
     uint blockLight = (Packed >> 11u) & 0xFu;
-    vAo = mix(0.4, 1.0, float(ao) / 3.0);
+    vAo = mix(0.42, 1.0, float(ao) / 3.0);
     vBlockLight = float(blockLight) / 15.0;
     vFlags = vec4(
         (Packed & 0x20u) != 0u ? 1.0 : 0.0,
@@ -82,6 +87,9 @@ void main() {
         (Packed & 0x8000u) != 0u ? 1.0 : 0.0,
         (Packed & 0x10000u) != 0u ? 1.0 : 0.0
     );
+    uint waterDepth = (Packed >> 17u) & 0x1Fu;
+    uint matClass = (Packed >> 22u) & 0x7u;
+    vMatParams = vec2(float(waterDepth) / 31.0, float(matClass));
 
     // Packed color is little-endian ARGB (bytes B, G, R, A in memory), so the
     // normalized vec4 attribute arrives as (B, G, R, A); swap red and blue back.

@@ -45,7 +45,7 @@ public final class GlStateSnapshot {
     private int uniformBindingPoint0;
     private int uniformBindingPoint1;
     private int renderbufferBinding;
-    private static final int SAVED_TEXTURE_UNITS = 4;
+    private static final int SAVED_TEXTURE_UNITS = 3;
 
     private int activeTexture;
     private final int[] unitTextureBindings = new int[SAVED_TEXTURE_UNITS];
@@ -63,7 +63,6 @@ public final class GlStateSnapshot {
     private final int[] colorWriteMask = new int[4];
     private int cullFaceMode;
     private int frontFace;
-    private final int[] scissorBox = new int[4];
     private int blendSrcRgb;
     private int blendDstRgb;
     private int blendSrcAlpha;
@@ -109,10 +108,12 @@ public final class GlStateSnapshot {
         }
         final int activeUnitIdx = activeTexture - GL13.GL_TEXTURE0;
         if (activeUnitIdx < 0 || activeUnitIdx >= SAVED_TEXTURE_UNITS) {
-            GL13.glActiveTexture(activeTexture);
-            activeUnitTextureBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-            activeUnitSamplerBinding =
-                samplerObjectsSupported ? GL11.glGetInteger(GL33.GL_SAMPLER_BINDING) : 0;
+            if (activeUnitIdx >= 0) {
+                GL13.glActiveTexture(activeTexture);
+                activeUnitTextureBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+                activeUnitSamplerBinding =
+                    samplerObjectsSupported ? GL11.glGetInteger(GL33.GL_SAMPLER_BINDING) : 0;
+            }
         } else {
             activeUnitTextureBinding = unitTextureBindings[activeUnitIdx];
             activeUnitSamplerBinding = unitSamplerBindings[activeUnitIdx];
@@ -128,7 +129,6 @@ public final class GlStateSnapshot {
         getInt(GL11.GL_COLOR_WRITEMASK, colorWriteMask);
         cullFaceMode = GL11.glGetInteger(GL11.GL_CULL_FACE_MODE);
         frontFace = GL11.glGetInteger(GL11.GL_FRONT_FACE);
-        getInt(GL11.GL_SCISSOR_BOX, scissorBox);
         blendSrcRgb = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB);
         blendDstRgb = GL11.glGetInteger(GL14.GL_BLEND_DST_RGB);
         blendSrcAlpha = GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA);
@@ -146,12 +146,11 @@ public final class GlStateSnapshot {
         GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, drawFramebufferBinding);
         GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, readFramebufferBinding);
         GL11.glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-        GL11.glScissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
         setEnabled(GL11.GL_SCISSOR_TEST, scissorTest);
         GL20.glUseProgram(currentProgram);
 
         final int activeUnitIdx = activeTexture - GL13.GL_TEXTURE0;
-        if (activeUnitIdx < 0 || activeUnitIdx >= SAVED_TEXTURE_UNITS) {
+        if (activeUnitIdx >= SAVED_TEXTURE_UNITS) {
             GL13.glActiveTexture(activeTexture);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, activeUnitTextureBinding);
             if (samplerObjectsSupported) {
@@ -165,7 +164,9 @@ public final class GlStateSnapshot {
                 GL33.glBindSampler(u, unitSamplerBindings[u]);
             }
         }
-        GL13.glActiveTexture(activeTexture);
+        if (activeUnitIdx >= 0) {
+            GL13.glActiveTexture(activeTexture);
+        }
 
         GL30.glBindVertexArray(vertexArrayBinding);
         GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, uniformBindingPoint0);

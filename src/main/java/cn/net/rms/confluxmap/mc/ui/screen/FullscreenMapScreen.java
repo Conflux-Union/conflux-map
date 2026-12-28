@@ -380,8 +380,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private volatile ObliqueM2MeshFeed obliqueMeshFeed;
     private volatile long obliqueMeshSessionToken = Long.MIN_VALUE;
     private WorldIdentity obliqueMeshWorld;
-    private DimensionId obliqueMeshDimension;
-    private MapLayer obliqueMeshLayer;
+    private volatile DimensionId obliqueMeshDimension;
+    private volatile MapLayer obliqueMeshLayer;
     private boolean obliqueMeshTerrainDiff;
     private boolean obliqueMeshShowPrediction;
     private ChunkShell.QualityTier obliqueMeshQualityTier;
@@ -389,6 +389,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private Object obliqueMeshViewSignature;
     private boolean obliqueMeshMutationSubscribed;
     private final WorldMutationListener obliqueMeshMutationListener = new WorldMutationListener() {
+        private boolean matchesMeshTarget(final DimensionId dimension, final MapLayer.Type layerType) {
+            final DimensionId activeDim = obliqueMeshDimension;
+            final MapLayer activeLayer = obliqueMeshLayer;
+            return activeDim != null && activeLayer != null
+                && activeDim.equals(dimension)
+                && activeLayer.type() == layerType;
+        }
+
         @Override
         public void onChunksChanged(
             final long sessionToken,
@@ -397,7 +405,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             final List<ChunkDelta> chunks
         ) {
             final ObliqueM2MeshFeed feed = obliqueMeshFeed;
-            if (feed == null || !matchesMeshSession(sessionToken) || layer == null) {
+            if (feed == null || !matchesMeshSession(sessionToken) || layer == null
+                || !matchesMeshTarget(dimension, layer.type())) {
                 return;
             }
             feed.invalidateChunks(dimension, layer.type(), chunks, false);
@@ -411,7 +420,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             final List<ChunkDelta> chunks
         ) {
             final ObliqueM2MeshFeed feed = obliqueMeshFeed;
-            if (feed == null || !matchesMeshSession(sessionToken) || layer == null) {
+            if (feed == null || !matchesMeshSession(sessionToken) || layer == null
+                || !matchesMeshTarget(dimension, layer.type())) {
                 return;
             }
             feed.invalidateChunks(dimension, layer.type(), chunks, true);
@@ -425,7 +435,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             final List<RegionCoord> regions
         ) {
             final ObliqueM2MeshFeed feed = obliqueMeshFeed;
-            if (feed == null || !matchesMeshSession(sessionToken) || layer == null || regions == null) {
+            if (feed == null || !matchesMeshSession(sessionToken) || layer == null || regions == null
+                || !matchesMeshTarget(dimension, layer.type())) {
                 return;
             }
             for (int i = 0; i < regions.size(); i++) {
@@ -445,7 +456,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             final int regionZ
         ) {
             final ObliqueM2MeshFeed feed = obliqueMeshFeed;
-            if (feed == null || !matchesMeshSession(sessionToken) || layerType == null) {
+            if (feed == null || !matchesMeshSession(sessionToken) || layerType == null
+                || !matchesMeshTarget(dimension, layerType)) {
                 return;
             }
             feed.invalidateRegionWithBorder(dimension, layerType, regionX, regionZ, true);
@@ -460,7 +472,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             final int regionZ
         ) {
             final ObliqueM2MeshFeed feed = obliqueMeshFeed;
-            if (feed == null || !matchesMeshSession(sessionToken) || layerType == null) {
+            if (feed == null || !matchesMeshSession(sessionToken) || layerType == null
+                || !matchesMeshTarget(dimension, layerType)) {
                 return;
             }
             feed.invalidateRegionWithBorder(dimension, layerType, regionX, regionZ, false);
@@ -1954,14 +1967,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final boolean confirmingDelete = timeline != null && timeline.isConfirmingDelete();
         if (!childTransition && coordinateJump == null && !confirmingDelete) {
             releaseMapView();
-            try {
-                obliqueBackend.close();
-            } catch (final Throwable ignored) {
-            }
-            try {
-                resetObliqueMeshFeed();
-            } catch (final Throwable ignored) {
-            }
         }
         if (coordinateJump == null && !confirmingDelete) {
             detachMapScreen();
@@ -2158,7 +2163,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     setObliqueMode(!isObliqueMode());
                     return true;
                 }
-                if (isObliqueMode()) {
+                if (isObliqueMode() && !camera.isAuto2dSettled()) {
                     if (keyCode == Keys.Q) {
                         if (isFull3dActive()) {
                             rotateOrbitYaw(false);
@@ -2177,7 +2182,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     }
                 }
             }
-            if (isObliqueMode() && controlDown && !shiftActive && !altDown && keyCode == Keys.R) {
+            if (isObliqueMode() && !camera.isAuto2dSettled() && controlDown && !shiftActive && !altDown && keyCode == Keys.R) {
                 keyboard.cancelShift(shiftActive);
                 if (isFull3dActive()) {
                     resetOrbitYawNorth();
@@ -2554,6 +2559,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         if (button == MouseButtons.RIGHT && regionSelectPress) {
             if (isFull3dActive()) {
+                if (!camera.canOrbitDrag()) {
+                    orbitDragActive = false;
+                    return true;
+                }
                 if (!orbitDragActive
                     && Math.hypot(mouseX - regionSelectPressX, mouseY - regionSelectPressY)
                         >= CLICK_DRAG_TOLERANCE_PX) {

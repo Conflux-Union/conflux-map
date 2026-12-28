@@ -19,7 +19,9 @@ import java.nio.ByteOrder;
  *   [208..223] vec4 uClipParams          x = isZZeroToOne ? 1 : 0, y = 1/shadowSize,
  *                                        z = shadowsEnabled ? 1 : 0, w = fogStartDist
  *   [224..239] vec4 uGlowFogEnd          rgb = block-light warm glow, w = fogEndDist
- *   [240..255] vec4 uReserved            zeros
+ *   [240..255] vec4 uAtmosParams         x = timeSeconds, y = seaLevelY, z = warmFactor, w = blocksPerPixel
+ *   [256..271] vec4 uSkyZenithExposure   rgb = sky zenith tint, w = exposure
+ *   [272..287] vec4 uShadowTintGround    rgb = colored sky shadow tint, w = groundBounceScale
  *
  * ObliqueDraw (binding 1, {@value #DRAW_UBO_BYTES} bytes)
  *   [  0.. 15] vec4 uChunkOrigin         xyz = chunk world origin, w = 0
@@ -31,7 +33,7 @@ import java.nio.ByteOrder;
  */
 public final class ObliqueUniforms {
     /** Total byte size of the {@code ObliqueFrame} std140 UBO block. */
-    public static final int FRAME_UBO_BYTES = 256;
+    public static final int FRAME_UBO_BYTES = 288;
     /** Total byte size of the {@code ObliqueDraw} std140 UBO block. */
     public static final int DRAW_UBO_BYTES = 16;
 
@@ -45,7 +47,11 @@ public final class ObliqueUniforms {
     public static final int OFFSET_CAMERA_POS_PITCH = 192;
     public static final int OFFSET_CLIP_PARAMS = 208;
     public static final int OFFSET_GLOW_FOG_END = 224;
-    public static final int OFFSET_RESERVED = 240;
+    public static final int OFFSET_ATMOS_PARAMS = 240;
+    /** Legacy alias for {@link #OFFSET_ATMOS_PARAMS}. */
+    public static final int OFFSET_RESERVED = OFFSET_ATMOS_PARAMS;
+    public static final int OFFSET_SKY_ZENITH_EXPOSURE = 256;
+    public static final int OFFSET_SHADOW_TINT_GROUND = 272;
 
     // ObliqueDraw field byte offsets
     public static final int OFFSET_CHUNK_ORIGIN = 0;
@@ -58,25 +64,8 @@ public final class ObliqueUniforms {
     }
 
     /**
-     * Packs the complete 256-byte {@code ObliqueFrame} UBO into {@code dst} at absolute byte
-     * offsets {@code 0..255}.
-     *
-     * @param dst              destination buffer with at least {@value #FRAME_UBO_BYTES} bytes
-     * @param viewProj         column-major camera view-projection matrix (16 floats)
-     * @param lightViewProj    column-major light view-projection matrix (16 floats)
-     * @param sun              continuous sun/moon state from {@link ContinuousSun}
-     * @param shadowBias       depth bias applied in the shadow pass
-     * @param fogDensity       fog density in {@code [0..1]}
-     * @param fogStartDist     distance where fog begins, in blocks
-     * @param fogEndDist       distance where fog is full, in blocks
-     * @param camX             camera world X
-     * @param camY             camera world Y
-     * @param camZ             camera world Z
-     * @param pitchRad         camera pitch in radians
-     * @param isZZeroToOne     {@code true} for a {@code [0, 1]} depth range (DirectX/Vulkan),
-     *                         {@code false} for OpenGL {@code [-1, 1]}
-     * @param shadowSize       shadow map edge length in texels (must be positive)
-     * @param shadowsEnabled   whether shadows are enabled
+     * Backward-compatible overload packing the 288-byte {@code ObliqueFrame} UBO with default
+     * atmospheric animation parameters ({@code timeSeconds = 0, seaLevelY = 63, blocksPerPixel = 1}).
      */
     public static void packFrame(
         final ByteBuffer dst,
@@ -94,6 +83,39 @@ public final class ObliqueUniforms {
         final boolean isZZeroToOne,
         final int shadowSize,
         final boolean shadowsEnabled
+    ) {
+        packFrame(
+            dst, viewProj, lightViewProj, sun, shadowBias,
+            fogDensity, fogStartDist, fogEndDist,
+            camX, camY, camZ, pitchRad,
+            isZZeroToOne, shadowSize, shadowsEnabled,
+            0.0f, 63.0f, 1.0f
+        );
+    }
+
+    /**
+     * Packs the complete 288-byte {@code ObliqueFrame} UBO into {@code dst} at absolute byte
+     * offsets {@code 0..287}.
+     */
+    public static void packFrame(
+        final ByteBuffer dst,
+        final float[] viewProj,
+        final float[] lightViewProj,
+        final ContinuousSun.State sun,
+        final float shadowBias,
+        final float fogDensity,
+        final float fogStartDist,
+        final float fogEndDist,
+        final float camX,
+        final float camY,
+        final float camZ,
+        final float pitchRad,
+        final boolean isZZeroToOne,
+        final int shadowSize,
+        final boolean shadowsEnabled,
+        final float timeSeconds,
+        final float seaLevelY,
+        final float blocksPerPixel
     ) {
         if (dst == null) {
             throw new NullPointerException("dst");
@@ -129,11 +151,27 @@ public final class ObliqueUniforms {
         for (int i = 0; i < MAT4_FLOATS; i++) {
             b.putFloat(off + i * Float.BYTES, lightViewProj[i]);
         }
-        // 128..143: vec4 uSunDirStrength
+        // 128..143: vec4 uSunDirStrength (pre-normalized unit vector on CPU so fragment shader skips normalize)
+        final double sx = sun.dirX();
+        final double sy = sun.dirY();
+        final double sz = sun.dirZ();
+        final double sLen = Math.sqrt(sx * sx + sy * sy + sz * sz);
+        final float nx;
+        final float ny;
+        final float nz;
+        if (sLen > 1e-9) {
+            nx = (float) (sx / sLen);
+            ny = (float) (sy / sLen);
+            nz = (float) (sz / sLen);
+        } else {
+            nx = 0.0f;
+            ny = 1.0f;
+            nz = 0.0f;
+        }
         off = OFFSET_SUN_DIR_STRENGTH;
-        b.putFloat(off, sun.dirX());
-        b.putFloat(off + 4, sun.dirY());
-        b.putFloat(off + 8, sun.dirZ());
+        b.putFloat(off, nx);
+        b.putFloat(off + 4, ny);
+        b.putFloat(off + 8, nz);
         b.putFloat(off + 12, sun.shadowStrength());
         // 144..159: vec4 uSunColor (rgb = sun tint, w = shadowBias)
         off = OFFSET_SUN_COLOR;
@@ -171,12 +209,24 @@ public final class ObliqueUniforms {
         b.putFloat(off + 4, sun.glowG());
         b.putFloat(off + 8, sun.glowB());
         b.putFloat(off + 12, fogEndDist);
-        // 240..255: vec4 uReserved (zeros)
-        off = OFFSET_RESERVED;
-        b.putFloat(off, 0.0f);
-        b.putFloat(off + 4, 0.0f);
-        b.putFloat(off + 8, 0.0f);
-        b.putFloat(off + 12, 0.0f);
+        // 240..255: vec4 uAtmosParams (timeSeconds, seaLevelY, warmFactor, blocksPerPixel)
+        off = OFFSET_ATMOS_PARAMS;
+        b.putFloat(off, timeSeconds);
+        b.putFloat(off + 4, seaLevelY);
+        b.putFloat(off + 8, sun.warmFactor());
+        b.putFloat(off + 12, Math.max(0.01f, blocksPerPixel));
+        // 256..271: vec4 uSkyZenithExposure (rgb = zenith sky tint, w = exposure)
+        off = OFFSET_SKY_ZENITH_EXPOSURE;
+        b.putFloat(off, sun.zenithR());
+        b.putFloat(off + 4, sun.zenithG());
+        b.putFloat(off + 8, sun.zenithB());
+        b.putFloat(off + 12, sun.exposure());
+        // 272..287: vec4 uShadowTintGround (rgb = colored shadow tint, w = groundBounceScale)
+        off = OFFSET_SHADOW_TINT_GROUND;
+        b.putFloat(off, sun.shadowTintR());
+        b.putFloat(off + 4, sun.shadowTintG());
+        b.putFloat(off + 8, sun.shadowTintB());
+        b.putFloat(off + 12, sun.groundBounceScale());
     }
 
     /**

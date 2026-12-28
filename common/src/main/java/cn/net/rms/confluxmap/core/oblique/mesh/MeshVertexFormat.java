@@ -17,7 +17,7 @@ package cn.net.rms.confluxmap.core.oblique.mesh;
  *   uint32 vertex index
  * </pre>
  *
- * <p>Packed attribute bit layout (low 17 bits used, upper bits zero):
+ * <p>Packed attribute bit layout (low 25 bits used, upper 7 bits zero):
  * <pre>
  *   bits  0..3  : face direction / normal slot (0..5 axis aligned, 6..9 diagonal quads)
  *   bit      4  : double-sided primitive (emitted twice with opposite winding)
@@ -29,11 +29,13 @@ package cn.net.rms.confluxmap.core.oblique.mesh;
  *   bits 11..14 : block light (0..15) for nighttime warm glow
  *   bit     15  : cutout quad local U corner (0 or 1)
  *   bit     16  : cutout quad local V corner (0 or 1, 0 = bottom, 1 = top)
+ *   bits 17..21 : quantized water depth (0..31 blocks) for fluid Beer-Lambert absorption
+ *   bits 22..24 : material class (0 = default, 1 = foliage, 2 = water, 3 = snow/ice)
  * </pre>
  *
  * <p>Face shading is deterministic and baked into the vertex color: {@code +Y} 1.00, {@code -Y}
- * 0.50, {@code +/-Z} 0.80, {@code +/-X} 0.60, diagonal cutout quads 0.90. Ambient occlusion and
- * block light are supplied separately in the packed attributes.
+ * 0.72, {@code +/-Z} 0.94, {@code +/-X} 0.88, diagonal cutout quads 0.96. Softening directional
+ * shading keeps cliffs natural when combined with physical hemisphere + sun lighting.
  */
 public final class MeshVertexFormat {
     public static final int VERTEX_BYTES = 20;
@@ -45,6 +47,7 @@ public final class MeshVertexFormat {
     public static final int OFFSET_COLOR = 16;
 
     public static final int INDEX_BYTES = 4;
+    public static final int SHORT_INDEX_BYTES = 2;
 
     // ---- Face direction / normal slots -------------------------------------------------
     public static final int FACE_POS_X = 0;
@@ -81,14 +84,22 @@ public final class MeshVertexFormat {
     public static final int QUAD_V_SHIFT = 16;
     public static final int QUAD_U_BIT = 1 << QUAD_U_SHIFT;
     public static final int QUAD_V_BIT = 1 << QUAD_V_SHIFT;
-    public static final int RESERVED_MASK = ~0x1FFFF;
+    public static final int WATER_DEPTH_SHIFT = 17;
+    public static final int WATER_DEPTH_MASK = 0x1F;
+    public static final int MAT_CLASS_SHIFT = 22;
+    public static final int MAT_CLASS_MASK = 0x7;
+    public static final int MAT_DEFAULT = 0;
+    public static final int MAT_FOLIAGE = 1;
+    public static final int MAT_WATER = 2;
+    public static final int MAT_SNOW_ICE = 3;
+    public static final int RESERVED_MASK = ~0x1FFFFFF;
 
-    // ---- Deterministic face shading ----------------------------------------------------
+    // ---- Deterministic face shading (softened for PBR hemisphere + sun lighting) -------
     public static final float SHADE_TOP = 1.00f;
-    public static final float SHADE_BOTTOM = 0.50f;
-    public static final float SHADE_Z = 0.80f;
-    public static final float SHADE_X = 0.60f;
-    public static final float SHADE_QUAD = 0.90f;
+    public static final float SHADE_BOTTOM = 0.72f;
+    public static final float SHADE_Z = 0.94f;
+    public static final float SHADE_X = 0.88f;
+    public static final float SHADE_QUAD = 0.96f;
 
     private static final float INV_SQRT2 = 0.70710678f;
 
@@ -119,22 +130,38 @@ public final class MeshVertexFormat {
     private MeshVertexFormat() {
     }
 
-    /** Packs the attribute word from its fields. Out-of-range values are clamped defensively. */
+    /** Packs the attribute word from its core fields. Out-of-range values are clamped defensively. */
     public static int packAttributes(
         final int faceDir,
         final int ao,
         final int blockLight,
         final int attrFlags
     ) {
+        return packAttributes(faceDir, ao, blockLight, attrFlags, 0, MAT_DEFAULT);
+    }
+
+    /** Packs the attribute word including quantized water depth (0..31) and material class (0..7). */
+    public static int packAttributes(
+        final int faceDir,
+        final int ao,
+        final int blockLight,
+        final int attrFlags,
+        final int waterDepth,
+        final int matClass
+    ) {
         if (faceDir < 0 || faceDir >= FACE_DIR_COUNT) {
             throw new IllegalArgumentException("Invalid faceDir: " + faceDir);
         }
         final int safeAo = Math.max(0, Math.min(3, ao));
         final int safeLight = Math.max(0, Math.min(15, blockLight));
+        final int safeDepth = Math.max(0, Math.min(WATER_DEPTH_MASK, waterDepth));
+        final int safeMat = Math.max(0, Math.min(MAT_CLASS_MASK, matClass));
         return (faceDir & FACE_DIR_MASK)
             | (attrFlags & ATTR_FLAG_MASK)
             | (safeAo << AO_SHIFT)
-            | (safeLight << BLOCK_LIGHT_SHIFT);
+            | (safeLight << BLOCK_LIGHT_SHIFT)
+            | (safeDepth << WATER_DEPTH_SHIFT)
+            | (safeMat << MAT_CLASS_SHIFT);
     }
 
     /** Packs the attribute word including 1-bit local {@code (quadU, quadV)} cutout corner coordinates. */
@@ -146,7 +173,20 @@ public final class MeshVertexFormat {
         final int quadU,
         final int quadV
     ) {
-        return packAttributes(faceDir, ao, blockLight, attrFlags)
+        return packQuadAttributes(faceDir, ao, blockLight, attrFlags, quadU, quadV, MAT_DEFAULT);
+    }
+
+    /** Packs cutout quad attributes including material class (e.g. {@link #MAT_FOLIAGE}). */
+    public static int packQuadAttributes(
+        final int faceDir,
+        final int ao,
+        final int blockLight,
+        final int attrFlags,
+        final int quadU,
+        final int quadV,
+        final int matClass
+    ) {
+        return packAttributes(faceDir, ao, blockLight, attrFlags, 0, matClass)
             | ((quadU & 1) << QUAD_U_SHIFT)
             | ((quadV & 1) << QUAD_V_SHIFT);
     }
@@ -157,6 +197,14 @@ public final class MeshVertexFormat {
 
     public static int quadV(final int packedAttributes) {
         return (packedAttributes >>> QUAD_V_SHIFT) & 1;
+    }
+
+    public static int waterDepth(final int packedAttributes) {
+        return (packedAttributes >>> WATER_DEPTH_SHIFT) & WATER_DEPTH_MASK;
+    }
+
+    public static int matClass(final int packedAttributes) {
+        return (packedAttributes >>> MAT_CLASS_SHIFT) & MAT_CLASS_MASK;
     }
 
     public static int faceDir(final int packedAttributes) {

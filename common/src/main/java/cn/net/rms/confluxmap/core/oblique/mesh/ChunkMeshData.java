@@ -7,22 +7,26 @@ import java.nio.ByteOrder;
  * Immutable, GPU-ready mesh payload for one chunk or coarse tile.
  *
  * <p>Vertex data uses the tightly interleaved 20-byte layout described in
- * {@link MeshVertexFormat}, and index data is a tightly packed little-endian {@code uint32}
- * stream. Both buffers are read-only and ready for direct {@code glBufferData} / RenderPearl
- * upload without per-vertex reformatting.
+ * {@link MeshVertexFormat}, and index data is a tightly packed little-endian stream using
+ * {@code uint16} whenever {@link #vertexCount()} fits in 16 bits (50% memory/VRAM savings) and
+ * {@code uint32} otherwise. Both buffers are read-only and ready for direct {@code glBufferData} /
+ * RenderPearl upload without per-vertex reformatting.
  *
- * <p>Opaque and cutout geometry is rendered first; translucent fluid geometry second. Indices are
- * ordered so {@code [0, opaqueIndexCount())} selects opaque + cutout triangles and
- * {@code [opaqueIndexCount(), indexCount())} selects translucent water triangles. Backends can
- * therefore issue two {@code glDrawElements} calls with the same vertex buffer (offsetting the
- * translucent call by {@code opaqueIndexCount() * 4} bytes).
+ * <p>Indices are ordered in three contiguous segments so backends can bind a dedicated Early-Z
+ * no-{@code discard} opaque shader, a cutout shader, and a translucent water shader against the
+ * same vertex/index buffer:
+ * <ol>
+ *   <li>{@code [0, solidOpaqueIndexCount())} — pure opaque solid terrain (Early-Z safe)</li>
+ *   <li>{@code [solidOpaqueIndexCount(), opaqueIndexCount())} — alpha-tested cutout foliage</li>
+ *   <li>{@code [opaqueIndexCount(), indexCount())} — translucent water / glass</li>
+ * </ol>
  *
  * <p>Vertex positions are stored relative to {@link #originX()}/{@link #originY()}/
  * {@link #originZ()}; add the origin to recover world coordinates.
  */
 public final class ChunkMeshData {
     /** Estimated fixed object/header overhead included in {@link #estimatedHeapBytes()}. */
-    public static final int OBJECT_OVERHEAD_BYTES = 160;
+    public static final int OBJECT_OVERHEAD_BYTES = 168;
 
     private static final ByteBuffer EMPTY_BUFFER =
         ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN).asReadOnlyBuffer();
@@ -35,7 +39,9 @@ public final class ChunkMeshData {
     private final int maxY;
     private final int vertexCount;
     private final int indexCount;
+    private final int solidOpaqueIndexCount;
     private final int opaqueIndexCount;
+    private final boolean shortIndices;
     private final ByteBuffer vertexBuffer;
     private final ByteBuffer indexBuffer;
     private final int estimatedHeapBytes;
@@ -49,7 +55,9 @@ public final class ChunkMeshData {
         final int maxY,
         final int vertexCount,
         final int indexCount,
+        final int solidOpaqueIndexCount,
         final int opaqueIndexCount,
+        final boolean shortIndices,
         final ByteBuffer vertexBuffer,
         final ByteBuffer indexBuffer
     ) {
@@ -61,7 +69,9 @@ public final class ChunkMeshData {
         this.maxY = maxY;
         this.vertexCount = vertexCount;
         this.indexCount = indexCount;
+        this.solidOpaqueIndexCount = solidOpaqueIndexCount;
         this.opaqueIndexCount = opaqueIndexCount;
+        this.shortIndices = shortIndices;
         this.vertexBuffer = vertexBuffer;
         this.indexBuffer = indexBuffer;
         this.estimatedHeapBytes = OBJECT_OVERHEAD_BYTES
@@ -77,15 +87,11 @@ public final class ChunkMeshData {
         final int lod
     ) {
         return new ChunkMeshData(
-            originX, originY, originZ, lod, 0, 0, 0, 0, 0, EMPTY_BUFFER, EMPTY_BUFFER
+            originX, originY, originZ, lod, 0, 0, 0, 0, 0, 0, true, EMPTY_BUFFER, EMPTY_BUFFER
         );
     }
 
-    /**
-     * Builds an immutable mesh from scratch-array storage. Vertex integers follow
-     * {@link MeshVertexFormat#VERTEX_INTS}: three raw float bit patterns, packed attributes,
-     * ARGB. Indices are concatenated as opaque+cutout first, then translucent.
-     */
+    /** Backward-compatible 2-bucket builder (treats all opaque indices as solid opaque). */
     static ChunkMeshData build(
         final int originX,
         final int originY,
@@ -98,9 +104,43 @@ public final class ChunkMeshData {
         final int[] translucentIndices,
         final int translucentIndexCount
     ) {
-        if (vertexCount < 0 || opaqueIndexCount < 0 || translucentIndexCount < 0) {
+        return build(
+            originX, originY, originZ, lod,
+            vertexInts, vertexCount,
+            opaqueIndices, opaqueIndexCount,
+            null, 0,
+            translucentIndices, translucentIndexCount,
+            Float.NaN, Float.NaN
+        );
+    }
+
+    /**
+     * Builds an immutable mesh from scratch-array storage with three index buckets
+     * (solid opaque -> cutout -> translucent) and optional precomputed relative Y bounds.
+     */
+    static ChunkMeshData build(
+        final int originX,
+        final int originY,
+        final int originZ,
+        final int lod,
+        final int[] vertexInts,
+        final int vertexCount,
+        final int[] solidOpaqueIndices,
+        final int solidOpaqueIndexCount,
+        final int[] cutoutIndices,
+        final int cutoutIndexCount,
+        final int[] translucentIndices,
+        final int translucentIndexCount,
+        final float precomputedMinRelY,
+        final float precomputedMaxRelY
+    ) {
+        if (vertexCount < 0
+            || solidOpaqueIndexCount < 0
+            || cutoutIndexCount < 0
+            || translucentIndexCount < 0) {
             throw new IllegalArgumentException("Negative mesh count");
         }
+        final int opaqueIndexCount = solidOpaqueIndexCount + cutoutIndexCount;
         final int indexCount = opaqueIndexCount + translucentIndexCount;
         if (vertexCount == 0 || indexCount == 0) {
             return empty(originX, originY, originZ, lod);
@@ -110,8 +150,13 @@ public final class ChunkMeshData {
         if (vertexInts == null || vertexInts.length < expectedVertsInts) {
             throw new IllegalArgumentException("Vertex storage too small");
         }
-        if (opaqueIndexCount > 0 && (opaqueIndices == null || opaqueIndices.length < opaqueIndexCount)) {
-            throw new IllegalArgumentException("Opaque index storage too small");
+        if (solidOpaqueIndexCount > 0
+            && (solidOpaqueIndices == null || solidOpaqueIndices.length < solidOpaqueIndexCount)) {
+            throw new IllegalArgumentException("Solid opaque index storage too small");
+        }
+        if (cutoutIndexCount > 0
+            && (cutoutIndices == null || cutoutIndices.length < cutoutIndexCount)) {
+            throw new IllegalArgumentException("Cutout index storage too small");
         }
         if (translucentIndexCount > 0
             && (translucentIndices == null || translucentIndices.length < translucentIndexCount)) {
@@ -124,33 +169,60 @@ public final class ChunkMeshData {
         vb.position(0).limit(vertexBytes);
         final ByteBuffer readOnlyVb = vb.asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN);
 
-        final int indexBytes = indexCount * MeshVertexFormat.INDEX_BYTES;
+        final boolean useShortIndices = vertexCount <= 65_535;
+        final int indexBytes = indexCount
+            * (useShortIndices ? MeshVertexFormat.SHORT_INDEX_BYTES : MeshVertexFormat.INDEX_BYTES);
         final ByteBuffer ib = ByteBuffer.allocate(indexBytes).order(ByteOrder.LITTLE_ENDIAN);
-        final java.nio.IntBuffer ibInts = ib.asIntBuffer();
-        if (opaqueIndexCount > 0) {
-            ibInts.put(opaqueIndices, 0, opaqueIndexCount);
-        }
-        if (translucentIndexCount > 0) {
-            ibInts.put(translucentIndices, 0, translucentIndexCount);
+        if (useShortIndices) {
+            final java.nio.ShortBuffer ibShorts = ib.asShortBuffer();
+            for (int i = 0; i < solidOpaqueIndexCount; i++) {
+                ibShorts.put((short) solidOpaqueIndices[i]);
+            }
+            for (int i = 0; i < cutoutIndexCount; i++) {
+                ibShorts.put((short) cutoutIndices[i]);
+            }
+            for (int i = 0; i < translucentIndexCount; i++) {
+                ibShorts.put((short) translucentIndices[i]);
+            }
+        } else {
+            final java.nio.IntBuffer ibInts = ib.asIntBuffer();
+            if (solidOpaqueIndexCount > 0) {
+                ibInts.put(solidOpaqueIndices, 0, solidOpaqueIndexCount);
+            }
+            if (cutoutIndexCount > 0) {
+                ibInts.put(cutoutIndices, 0, cutoutIndexCount);
+            }
+            if (translucentIndexCount > 0) {
+                ibInts.put(translucentIndices, 0, translucentIndexCount);
+            }
         }
         ib.position(0).limit(indexBytes);
         final ByteBuffer readOnlyIb = ib.asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN);
 
-        // World-space vertical bounds derived from the emitted vertices.
-        float minWorldY = Float.POSITIVE_INFINITY;
-        float maxWorldY = Float.NEGATIVE_INFINITY;
-        for (int v = 0; v < vertexCount; v++) {
-            final float relY = Float.intBitsToFloat(vertexInts[v * MeshVertexFormat.VERTEX_INTS + 1]);
-            final float worldY = relY + originY;
-            if (worldY < minWorldY) minWorldY = worldY;
-            if (worldY > maxWorldY) maxWorldY = worldY;
+        // World-space vertical bounds (fast path uses precomputed bounds from mesher Scratch).
+        final float minWorldY;
+        final float maxWorldY;
+        if (Float.isFinite(precomputedMinRelY) && Float.isFinite(precomputedMaxRelY)) {
+            minWorldY = precomputedMinRelY + originY;
+            maxWorldY = precomputedMaxRelY + originY;
+        } else {
+            float lo = Float.POSITIVE_INFINITY;
+            float hi = Float.NEGATIVE_INFINITY;
+            for (int v = 0; v < vertexCount; v++) {
+                final float worldY =
+                    Float.intBitsToFloat(vertexInts[v * MeshVertexFormat.VERTEX_INTS + 1]) + originY;
+                if (worldY < lo) lo = worldY;
+                if (worldY > hi) hi = worldY;
+            }
+            minWorldY = lo;
+            maxWorldY = hi;
         }
         final int minY = (int) Math.floor(minWorldY);
         final int maxY = (int) Math.ceil(maxWorldY);
 
         return new ChunkMeshData(
             originX, originY, originZ, lod, minY, maxY,
-            vertexCount, indexCount, opaqueIndexCount,
+            vertexCount, indexCount, solidOpaqueIndexCount, opaqueIndexCount, useShortIndices,
             readOnlyVb, readOnlyIb
         );
     }
@@ -168,13 +240,19 @@ public final class ChunkMeshData {
 
     public int vertexCount() { return vertexCount; }
 
-    /** Total number of indices (opaque + cutout + translucent). */
+    /** Total number of indices (solid opaque + cutout + translucent). */
     public int indexCount() { return indexCount; }
 
-    /** Number of opaque + cutout indices occupying the first index range. */
+    /** Number of pure solid opaque indices occupying {@code [0, solidOpaqueIndexCount())}. */
+    public int solidOpaqueIndexCount() { return solidOpaqueIndexCount; }
+
+    /** Number of cutout foliage indices occupying {@code [solidOpaqueIndexCount(), opaqueIndexCount())}. */
+    public int cutoutIndexCount() { return opaqueIndexCount - solidOpaqueIndexCount; }
+
+    /** Number of opaque + cutout indices occupying {@code [0, opaqueIndexCount())}. */
     public int opaqueIndexCount() { return opaqueIndexCount; }
 
-    /** Number of translucent water indices occupying the trailing index range. */
+    /** Number of translucent water/glass indices occupying {@code [opaqueIndexCount(), indexCount())}. */
     public int translucentIndexCount() { return indexCount - opaqueIndexCount; }
 
     /** Number of opaque + cutout triangle indices. */
@@ -183,12 +261,20 @@ public final class ChunkMeshData {
     /** Number of translucent water triangle indices. */
     public int translucentTriangleCount() { return translucentIndexCount() / 3; }
 
+    /** True when indices are packed as unsigned 16-bit ({@code uint16}) instead of {@code uint32}. */
+    public boolean shortIndices() { return shortIndices; }
+
+    /** Byte size of one index element: {@code 2} for {@code uint16}, {@code 4} for {@code uint32}. */
+    public int indexBytesPerElement() {
+        return shortIndices ? MeshVertexFormat.SHORT_INDEX_BYTES : MeshVertexFormat.INDEX_BYTES;
+    }
+
     public boolean isEmpty() { return vertexCount == 0 || indexCount == 0; }
 
     /** Read-only little-endian interleaved vertex buffer (20 bytes per vertex). */
     public ByteBuffer vertexBuffer() { return vertexBuffer; }
 
-    /** Read-only little-endian uint32 index buffer (opaque range first, translucent range last). */
+    /** Read-only little-endian index buffer ({@code uint16} when {@link #shortIndices()}, else {@code uint32}). */
     public ByteBuffer indexBuffer() { return indexBuffer; }
 
     /** Estimated resident heap footprint including buffer capacity and fixed object overhead. */
@@ -220,6 +306,9 @@ public final class ChunkMeshData {
     }
 
     public int index(final int indexOffset) {
+        if (shortIndices) {
+            return indexBuffer.getShort(indexOffset * MeshVertexFormat.SHORT_INDEX_BYTES) & 0xFFFF;
+        }
         return indexBuffer.getInt(indexOffset * MeshVertexFormat.INDEX_BYTES);
     }
 
@@ -232,12 +321,19 @@ public final class ChunkMeshData {
         return out;
     }
 
-    /** Copies all indices in draw order (opaque first, then translucent). */
+    /** Copies all indices in draw order (solid opaque -> cutout -> translucent). */
     public int[] copyIndices() {
         final int[] out = new int[indexCount];
         final ByteBuffer dup = indexBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN);
         dup.position(0);
-        dup.asIntBuffer().get(out);
+        if (shortIndices) {
+            final java.nio.ShortBuffer sb = dup.asShortBuffer();
+            for (int i = 0; i < indexCount; i++) {
+                out[i] = sb.get() & 0xFFFF;
+            }
+        } else {
+            dup.asIntBuffer().get(out);
+        }
         return out;
     }
 
@@ -245,7 +341,9 @@ public final class ChunkMeshData {
     public String toString() {
         return "ChunkMeshData{origin=(" + originX + "," + originY + "," + originZ + ")"
             + ", lod=" + lod + ", verts=" + vertexCount + ", indices=" + indexCount
-            + ", opaqueIdx=" + opaqueIndexCount + ", translucentIdx=" + translucentIndexCount()
+            + ", solidIdx=" + solidOpaqueIndexCount + ", cutoutIdx=" + cutoutIndexCount()
+            + ", translucentIdx=" + translucentIndexCount()
+            + ", idxBits=" + (shortIndices ? 16 : 32)
             + ", y=[" + minY + ".." + maxY + "], bytes=" + estimatedHeapBytes + "}";
     }
 }

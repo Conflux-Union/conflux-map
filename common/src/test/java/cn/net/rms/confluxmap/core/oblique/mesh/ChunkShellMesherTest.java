@@ -296,7 +296,7 @@ class ChunkShellMesherTest {
         assertTrue(mesh.translucentIndexCount() > 0, "Water translucent geometry present");
         assertEquals(mesh.vertexCount() * MeshVertexFormat.VERTEX_BYTES,
             mesh.vertexBuffer().capacity());
-        assertEquals(mesh.indexCount() * MeshVertexFormat.INDEX_BYTES,
+        assertEquals(mesh.indexCount() * mesh.indexBytesPerElement(),
             mesh.indexBuffer().capacity());
 
         int translucentQuads = 0, cutoutQuads = 0, doubleSidedCutoutQuads = 0, emissiveVerts = 0;
@@ -742,6 +742,91 @@ class ChunkShellMesherTest {
                 }
             }
         }
+    }
+
+    @Test
+    void flatSnowAndSlabsHaveUnoccludedAoAndThreeSegmentAdaptiveShortIndicesPackMaterialMeta() {
+        final ChunkShell.Builder b = newBuilder();
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                // Flat snow carpet at y=65 on top of full solid ground at y=64 (P1-1 regression test).
+                b.addSegment(lx, lz, 64, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                    GROUND_TOP, GROUND_SIDE, 15, 0, 16);
+                if (lx < 8 && lz < 8) {
+                    // 2-layer flat snow (height=4/16 -> meta=1).
+                    b.addSegment(lx, lz, 65, 1, ShellShape.SNOW_LAYER, (short) 1, (byte) 0,
+                        0xFFF5F8FF, 0xFFE8EEF8, 15, 0, 16);
+                } else if (lx >= 8 && lz < 8) {
+                    // Flat bottom slab (height=0.5).
+                    b.addSegment(lx, lz, 65, 1, ShellShape.SLAB_BOTTOM, ShellShape.slabBottomMeta(8), (byte) 0,
+                        WALL_TOP, WALL_SIDE, 15, 0, 16);
+                } else if (lx == 2 && lz == 12) {
+                    // Cross plant cutout (must land in cutoutIndexCount segment & carry MAT_FOLIAGE).
+                    b.addSegment(lx, lz, 65, 1, ShellShape.CROSS_PLANT, (short) 0,
+                        ChunkShell.FLAG_TRANSLUCENT, 0xFF4CA832, 0xFF4CA832, 15, 0, 16);
+                } else if (lx >= 10 && lz >= 10) {
+                    // Fluid surface with depth bucket encoded (must carry MAT_WATER & waterDepth > 0).
+                    final short fluidMeta = ShellShape.fluidSurfaceMeta(14, false, 3);
+                    b.addSegment(lx, lz, 65, 1, ShellShape.FLUID_SURFACE, fluidMeta,
+                        (byte) (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT),
+                        WATER_TOP, WATER_SIDE, 15, 0, 16);
+                }
+            }
+        }
+        final ChunkMeshData mesh = ChunkShellMesher.meshChunk(singleChunkView(b.build()), 0, 0, 0);
+        assertValidMesh(mesh);
+        assertTrue(mesh.shortIndices(), "Normal chunk (<65536 verts) must use 16-bit indices");
+        assertEquals(MeshVertexFormat.SHORT_INDEX_BYTES, mesh.indexBytesPerElement());
+        assertEquals(mesh.indexCount() * MeshVertexFormat.SHORT_INDEX_BYTES, mesh.indexBuffer().capacity());
+        assertTrue(mesh.solidOpaqueIndexCount() > 0, "Solid terrain present");
+        assertTrue(mesh.cutoutIndexCount() > 0, "Cutout cross plant must occupy dedicated cutout segment");
+        assertEquals(mesh.solidOpaqueIndexCount() + mesh.cutoutIndexCount(), mesh.opaqueIndexCount());
+        assertTrue(mesh.translucentIndexCount() > 0, "Fluid surface occupies translucent segment");
+
+        boolean sawInteriorSnowTop = false;
+        boolean sawInteriorSlabTop = false;
+        boolean sawFoliageCutout = false;
+        boolean sawWaterDepthMeta = false;
+        for (int i = 0; i < mesh.indexCount(); i += 6) {
+            final int v0 = mesh.index(i);
+            final int attrs = mesh.vertexAttributes(v0);
+            final int dir = MeshVertexFormat.faceDir(attrs);
+            final int matClass = MeshVertexFormat.matClass(attrs);
+            final float x0 = mesh.vertexX(v0);
+            final float z0 = mesh.vertexZ(v0);
+            if (dir == MeshVertexFormat.FACE_POS_Y && matClass == MeshVertexFormat.MAT_SNOW_ICE
+                && x0 >= 2.0f && x0 <= 6.0f && z0 >= 2.0f && z0 <= 6.0f) {
+                sawInteriorSnowTop = true;
+                for (int k : new int[] { 0, 1, 2, 5 }) {
+                    assertEquals(3, MeshVertexFormat.ao(mesh.vertexAttributes(mesh.index(i + k))),
+                        "Interior coplanar SNOW_LAYER must never self-occlude (AO == 3)");
+                }
+            }
+            if (dir == MeshVertexFormat.FACE_POS_Y && Math.abs(mesh.vertexY(v0) - 65.5f) < 1e-3f
+                && x0 >= 10.0f && x0 <= 14.0f && z0 >= 2.0f && z0 <= 6.0f) {
+                sawInteriorSlabTop = true;
+                for (int k : new int[] { 0, 1, 2, 5 }) {
+                    assertEquals(3, MeshVertexFormat.ao(mesh.vertexAttributes(mesh.index(i + k))),
+                        "Interior coplanar SLAB_BOTTOM must never self-occlude (AO == 3)");
+                }
+            }
+            if (i >= mesh.solidOpaqueIndexCount() && i < mesh.opaqueIndexCount()) {
+                assertTrue(MeshVertexFormat.isCutout(attrs), "Cutout range vertices must have ATTR_CUTOUT");
+                if (matClass == MeshVertexFormat.MAT_FOLIAGE) {
+                    sawFoliageCutout = true;
+                }
+            }
+            if (i >= mesh.opaqueIndexCount() && MeshVertexFormat.isFluid(attrs)) {
+                assertEquals(MeshVertexFormat.MAT_WATER, matClass);
+                if (MeshVertexFormat.waterDepth(attrs) > 0) {
+                    sawWaterDepthMeta = true;
+                }
+            }
+        }
+        assertTrue(sawInteriorSnowTop, "Expected interior snow top quads");
+        assertTrue(sawInteriorSlabTop, "Expected interior slab top quads");
+        assertTrue(sawFoliageCutout, "Expected MAT_FOLIAGE cutout quads");
+        assertTrue(sawWaterDepthMeta, "Expected MAT_WATER quads with positive waterDepth");
     }
 
     private static void assertEmpty(final ChunkMeshData mesh, final int originX, final int originZ) {

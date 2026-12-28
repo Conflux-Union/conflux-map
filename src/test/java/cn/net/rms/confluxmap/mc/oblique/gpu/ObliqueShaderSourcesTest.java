@@ -26,6 +26,16 @@ class ObliqueShaderSourcesTest {
         "assets/confluxmap/shaders/core/oblique_terrain.vsh";
     private static final String NATIVE_FRAGMENT_RESOURCE =
         "assets/confluxmap/shaders/core/oblique_terrain.fsh";
+    private static final String NATIVE_OPAQUE_FRAGMENT_RESOURCE =
+        "assets/confluxmap/shaders/core/oblique_terrain_opaque.fsh";
+    private static final String NATIVE_SHADOW_OPAQUE_VERTEX_RESOURCE =
+        "assets/confluxmap/shaders/core/oblique_shadow_opaque.vsh";
+    private static final String NATIVE_SHADOW_OPAQUE_FRAGMENT_RESOURCE =
+        "assets/confluxmap/shaders/core/oblique_shadow_opaque.fsh";
+    private static final String NATIVE_SHADOW_CUTOUT_VERTEX_RESOURCE =
+        "assets/confluxmap/shaders/core/oblique_shadow_cutout.vsh";
+    private static final String NATIVE_SHADOW_CUTOUT_FRAGMENT_RESOURCE =
+        "assets/confluxmap/shaders/core/oblique_shadow_cutout.fsh";
 
     private static final List<String> FRAME_MEMBERS = Arrays.asList(
         "mat4 uViewProj",
@@ -37,13 +47,14 @@ class ObliqueShaderSourcesTest {
         "vec4 uCameraPosPitch",
         "vec4 uClipParams",
         "vec4 uGlowFogEnd",
-        "vec4 uReserved"
+        "vec4 uAtmosParams",
+        "vec4 uSkyZenithExposure",
+        "vec4 uShadowTintGround"
     );
 
     private static final List<String> REQUIRED_NAMES = Arrays.asList(
         "ObliqueFrame",
         "ObliqueDraw",
-        "ShadowMap",
         "uViewProj",
         "uLightViewProj",
         "uChunkOrigin"
@@ -53,19 +64,18 @@ class ObliqueShaderSourcesTest {
     void glSourcesDeclareMeshFormatAndUniformContract() {
         final String vertex = ObliqueShaderSources.GL_VERTEX;
         final String fragment = ObliqueShaderSources.GL_FRAGMENT;
+        final String opaqueFragment = ObliqueShaderSources.GL_FRAGMENT_OPAQUE;
 
         assertNotNull(vertex);
         assertNotNull(fragment);
+        assertNotNull(opaqueFragment);
         assertTrue(vertex.startsWith("#version 150 core\n"), "GL vertex must be GLSL 150 core");
         assertTrue(fragment.startsWith("#version 150 core\n"), "GL fragment must be GLSL 150 core");
-        assertFalse(
-            vertex.contains("layout(location ="),
-            "GL 3.2 vertex shader must not use layout(location)"
-        );
-        assertFalse(
-            fragment.contains("layout(location ="),
-            "GL 3.2 fragment shader must not use layout(location)"
-        );
+        assertTrue(opaqueFragment.startsWith("#version 150 core\n"), "GL opaque fragment must be GLSL 150 core");
+        assertFalse(vertex.contains("layout(location ="), "GL 3.2 vertex must not use layout(location)");
+        assertFalse(fragment.contains("layout(location ="), "GL 3.2 fragment must not use layout(location)");
+        assertFalse(opaqueFragment.contains("layout(location ="), "GL 3.2 opaque fragment must not use layout(location)");
+        assertFalse(opaqueFragment.contains("discard;"), "Early-Z opaque fragment shader must not discard");
 
         assertTrue(vertex.contains("in vec3 Position;"));
         assertTrue(vertex.contains("in uint Packed;"));
@@ -76,10 +86,13 @@ class ObliqueShaderSourcesTest {
         assertTrue(fragment.contains("layout(std140) uniform ObliqueDraw {"));
         assertTrue(fragment.contains("uniform sampler2D ShadowMap;"));
         assertTrue(fragment.contains("out vec4 fragColor;"));
+        assertTrue(opaqueFragment.contains("uniform sampler2D ShadowMap;"));
+        assertTrue(opaqueFragment.contains("out vec4 fragColor;"));
 
         for (final String name : REQUIRED_NAMES) {
             assertTrue(vertex.contains(name), "GL vertex shader missing " + name);
             assertTrue(fragment.contains(name), "GL fragment shader missing " + name);
+            assertTrue(opaqueFragment.contains(name), "GL opaque fragment shader missing " + name);
         }
     }
 
@@ -87,14 +100,17 @@ class ObliqueShaderSourcesTest {
     void nativeResourcesLoadAndDeclareSameContract() throws IOException {
         final String vertex = readResource(NATIVE_VERTEX_RESOURCE);
         final String fragment = readResource(NATIVE_FRAGMENT_RESOURCE);
+        final String opaqueFragment = readResource(NATIVE_OPAQUE_FRAGMENT_RESOURCE);
 
         assertTrue(vertex.startsWith("#version 450\n"), "Native vertex must be GLSL 450");
         assertTrue(fragment.startsWith("#version 450\n"), "Native fragment must be GLSL 450");
+        assertTrue(opaqueFragment.startsWith("#version 450\n"), "Native opaque fragment must be GLSL 450");
+        assertFalse(opaqueFragment.contains("discard;"), "Native Early-Z opaque fragment must not discard");
         // 26.2 uses #moj_import while 26.3+ uses #include; standalone sources work on all three.
-        assertFalse(vertex.contains("#moj_import"));
-        assertFalse(vertex.contains("#include"));
-        assertFalse(fragment.contains("#moj_import"));
-        assertFalse(fragment.contains("#include"));
+        for (final String src : Arrays.asList(vertex, fragment, opaqueFragment)) {
+            assertFalse(src.contains("#moj_import"));
+            assertFalse(src.contains("#include"));
+        }
 
         assertTrue(vertex.contains("layout(location = 0) in vec3 Position;"));
         assertTrue(vertex.contains("layout(location = 1) in uint Packed;"));
@@ -105,10 +121,13 @@ class ObliqueShaderSourcesTest {
         assertTrue(fragment.contains("layout(std140) uniform ObliqueDraw {"));
         assertTrue(fragment.contains("uniform sampler2D ShadowMap;"));
         assertTrue(fragment.contains("layout(location = 0) out vec4 fragColor;"));
+        assertTrue(opaqueFragment.contains("uniform sampler2D ShadowMap;"));
+        assertTrue(opaqueFragment.contains("layout(location = 0) out vec4 fragColor;"));
 
         for (final String name : REQUIRED_NAMES) {
             assertTrue(vertex.contains(name), "Native vertex shader missing " + name);
             assertTrue(fragment.contains(name), "Native fragment shader missing " + name);
+            assertTrue(opaqueFragment.contains(name), "Native opaque fragment shader missing " + name);
         }
 
         // Vertex outputs and fragment inputs must agree on locations, types and names.
@@ -118,25 +137,65 @@ class ObliqueShaderSourcesTest {
             "layout\\(location = (\\d+)\\) in (\\w+) (\\w+);");
         final List<String> outputs = collect(outPattern, vertex);
         final List<String> inputs = collect(inPattern, fragment);
+        final List<String> opaqueInputs = collect(inPattern, opaqueFragment);
         assertEquals(outputs, inputs);
+        assertEquals(outputs, opaqueInputs);
         assertFalse(outputs.isEmpty());
+    }
+
+    @Test
+    void minimalShadowShadersDeclareMatchingContracts() throws IOException {
+        final String glShOpV = ObliqueShaderSources.GL_SHADOW_OPAQUE_VERTEX;
+        final String glShOpF = ObliqueShaderSources.GL_SHADOW_OPAQUE_FRAGMENT;
+        final String glShCutV = ObliqueShaderSources.GL_SHADOW_CUTOUT_VERTEX;
+        final String glShCutF = ObliqueShaderSources.GL_SHADOW_CUTOUT_FRAGMENT;
+        final String natShOpV = readResource(NATIVE_SHADOW_OPAQUE_VERTEX_RESOURCE);
+        final String natShOpF = readResource(NATIVE_SHADOW_OPAQUE_FRAGMENT_RESOURCE);
+        final String natShCutV = readResource(NATIVE_SHADOW_CUTOUT_VERTEX_RESOURCE);
+        final String natShCutF = readResource(NATIVE_SHADOW_CUTOUT_FRAGMENT_RESOURCE);
+
+        for (final String gl : Arrays.asList(glShOpV, glShOpF, glShCutV, glShCutF)) {
+            assertTrue(gl.startsWith("#version 150 core\n"));
+            assertFalse(gl.contains("layout(location ="));
+        }
+        for (final String nat : Arrays.asList(natShOpV, natShOpF, natShCutV, natShCutF)) {
+            assertTrue(nat.startsWith("#version 450\n"));
+            assertFalse(nat.contains("#include"));
+            assertFalse(nat.contains("#moj_import"));
+        }
+        for (final String src : Arrays.asList(glShOpV, glShCutV, natShOpV, natShCutV)) {
+            assertEquals(FRAME_MEMBERS, blockMembers(src, "ObliqueFrame"));
+            assertEquals(Arrays.asList("vec4 uChunkOrigin"), blockMembers(src, "ObliqueDraw"));
+            assertTrue(src.contains("uLightViewProj * vec4(worldPos, 1.0)"));
+        }
+        assertFalse(glShOpF.contains("discard;"));
+        assertFalse(natShOpF.contains("discard;"));
+        assertTrue(glShCutF.contains("plantCutoutOpaque(vQuadUv)"));
+        assertTrue(natShCutF.contains("plantCutoutOpaque(vQuadUv)"));
+
+        final Pattern outPattern = Pattern.compile("layout\\(location = (\\d+)\\) out (\\w+) (\\w+);");
+        final Pattern inPattern = Pattern.compile("layout\\(location = (\\d+)\\) in (\\w+) (\\w+);");
+        assertEquals(collect(outPattern, natShCutV), collect(inPattern, natShCutF));
     }
 
     @Test
     void uniformBlocksMatchStd140Contract() throws IOException {
         final String nativeVertex = readResource(NATIVE_VERTEX_RESOURCE);
         final String nativeFragment = readResource(NATIVE_FRAGMENT_RESOURCE);
+        final String nativeOpaqueFragment = readResource(NATIVE_OPAQUE_FRAGMENT_RESOURCE);
         final List<String> sources = Arrays.asList(
             ObliqueShaderSources.GL_VERTEX,
             ObliqueShaderSources.GL_FRAGMENT,
+            ObliqueShaderSources.GL_FRAGMENT_OPAQUE,
             nativeVertex,
-            nativeFragment
+            nativeFragment,
+            nativeOpaqueFragment
         );
 
         for (final String source : sources) {
             final List<String> frameMembers = blockMembers(source, "ObliqueFrame");
             assertEquals(FRAME_MEMBERS, frameMembers);
-            assertEquals(256, std140Size(frameMembers), "ObliqueFrame must be 256 bytes");
+            assertEquals(288, std140Size(frameMembers), "ObliqueFrame must be 288 bytes");
 
             final List<String> drawMembers = blockMembers(source, "ObliqueDraw");
             assertEquals(Arrays.asList("vec4 uChunkOrigin"), drawMembers);
@@ -163,10 +222,6 @@ class ObliqueShaderSourcesTest {
                 "blockLight shift/mask mismatch"
             );
             assertTrue(
-                vertex.contains(hexMask(MeshVertexFormat.ATTR_DOUBLE_SIDED)),
-                "doubleSided bit mismatch"
-            );
-            assertTrue(
                 vertex.contains(hexMask(MeshVertexFormat.ATTR_CUTOUT)),
                 "cutout bit mismatch"
             );
@@ -190,8 +245,19 @@ class ObliqueShaderSourcesTest {
                 vertex.contains(hexMask(MeshVertexFormat.QUAD_V_BIT)),
                 "cutout quadV bit mismatch"
             );
+            assertTrue(
+                vertex.contains("(Packed >> " + MeshVertexFormat.WATER_DEPTH_SHIFT + "u) & "
+                    + hexMask(MeshVertexFormat.WATER_DEPTH_MASK)),
+                "waterDepth shift/mask mismatch"
+            );
+            assertTrue(
+                vertex.contains("(Packed >> " + MeshVertexFormat.MAT_CLASS_SHIFT + "u) & "
+                    + hexMask(MeshVertexFormat.MAT_CLASS_MASK)),
+                "matClass shift/mask mismatch"
+            );
             assertTrue(vertex.contains("vQuadUv"), "vertex shader must output vQuadUv");
-            assertEquals(~0x1FFFF, MeshVertexFormat.RESERVED_MASK);
+            assertTrue(vertex.contains("vMatParams"), "vertex shader must output vMatParams");
+            assertEquals(~0x1FFFFFF, MeshVertexFormat.RESERVED_MASK);
             assertTrue(vertex.contains("float(ao) / 3.0"), "AO must map 4 levels");
             assertTrue(
                 vertex.contains("float(blockLight) / " + formatFloat(MeshVertexFormat.BLOCK_LIGHT_MASK)),
@@ -217,18 +283,34 @@ class ObliqueShaderSourcesTest {
     @Test
     void fragmentShadingFeaturesMatchContract() throws IOException {
         final String nativeFragment = readResource(NATIVE_FRAGMENT_RESOURCE);
+        final String nativeOpaqueFragment = readResource(NATIVE_OPAQUE_FRAGMENT_RESOURCE);
         for (final String fragment : Arrays.asList(
             ObliqueShaderSources.GL_FRAGMENT, nativeFragment
         )) {
-        assertTrue(fragment.contains("vColor.a < 0.1"), "cutout alpha discard");
+            assertTrue(fragment.contains("vColor.a < 0.1"), "cutout alpha discard");
             assertTrue(fragment.contains("plantCutoutOpaque(vQuadUv)"), "botanical cutout silhouette discard");
-            assertTrue(fragment.contains("smoothstep(0.0, 0.08, edgeDist)"), "shadow frustum edge fade");
             assertTrue(fragment.contains("discard;"));
+            assertTrue(
+                fragment.contains("vFlags.y > 0.5 ? vColor.a : 1.0"),
+                "opaque/cutout fragments must clamp alpha to 1.0"
+            );
+            assertTrue(
+                fragment.contains("fragColor = vec4(linToSrgb(mapped), waterAlpha);"),
+                "water fragments must output depth+Fresnel alpha"
+            );
+        }
+        for (final String fragment : Arrays.asList(
+            ObliqueShaderSources.GL_FRAGMENT,
+            ObliqueShaderSources.GL_FRAGMENT_OPAQUE,
+            nativeFragment,
+            nativeOpaqueFragment
+        )) {
+            assertTrue(fragment.contains("smoothstep(0.0, 0.08, edgeDist)"), "shadow frustum edge fade");
             assertTrue(fragment.contains("uClipParams.z > 0.5 && uSunDirStrength.w > 0.001"));
             assertTrue(fragment.contains("uClipParams.y"), "shadow map texel size");
             assertTrue(fragment.contains("uSunColor.w"), "shadow bias");
             assertTrue(fragment.contains("texture(ShadowMap"), "shadow map sampling");
-            assertTrue(fragment.contains("return lit / 9.0;"), "3x3 PCF");
+            assertTrue(fragment.contains("VOGEL_OFFSETS"), "10-tap Vogel PCF");
             assertTrue(fragment.contains("uAmbientColor.w"), "night factor");
             assertTrue(fragment.contains("uGlowFogEnd.rgb"), "warm block light glow");
             assertTrue(fragment.contains("uFogColorDensity.rgb"), "fog color");
@@ -237,12 +319,11 @@ class ObliqueShaderSourcesTest {
             assertTrue(fragment.contains("uGlowFogEnd.w"), "fog end");
             assertTrue(fragment.contains("uCameraPosPitch.xyz"), "camera position");
             assertTrue(fragment.contains("uCameraPosPitch.w"), "camera pitch");
+            assertTrue(fragment.contains("toneMapACESSoft("), "ACES soft filmic tonemap");
+            assertTrue(fragment.contains("uSkyZenithExposure"), "sky zenith & exposure");
+            assertTrue(fragment.contains("uShadowTintGround"), "colored sky shadow tint & ground bounce");
             assertTrue(
-                fragment.contains("vFlags.y > 0.5 ? vColor.a : 1.0"),
-                "opaque/cutout fragments must clamp alpha to 1.0"
-            );
-            assertTrue(
-                fragment.contains("dot(vWorldPos - uCameraPosPitch.xyz, camForward)"),
+                fragment.contains("dot(worldPos - uCameraPosPitch.xyz, camForward)"),
                 "fog distance must project along camera forward axis"
             );
         }
@@ -276,7 +357,7 @@ class ObliqueShaderSourcesTest {
             "vec4 uGridOriginStride",
             "vec4 uHeightParams",
             "vec4 uNearParams",
-            "vec4 uReservedHf"
+            "vec4 uAtlasBounds"
         );
         for (final String frag : Arrays.asList(glFrag, nativeFrag)) {
             assertEquals(FRAME_MEMBERS, blockMembers(frag, "ObliqueFrame"));
@@ -285,9 +366,9 @@ class ObliqueShaderSourcesTest {
             assertEquals(128, std140Size(hfMembers), "ObliqueHeightfield must be 128 bytes");
             assertTrue(frag.contains("uniform sampler2D HeightTex;"));
             assertTrue(frag.contains("uniform sampler2D ColorTex;"));
-            assertTrue(frag.contains("gl_FragDepth ="));
             assertTrue(frag.contains("traceHeightfieldShadow("));
-            assertTrue(frag.contains("fragColor = vec4(color, 1.0);"));
+            assertTrue(frag.contains("toneMapACESSoft("));
+            assertTrue(frag.contains("fragColor = vec4(linToSrgb(mapped), 1.0);"));
         }
     }
 

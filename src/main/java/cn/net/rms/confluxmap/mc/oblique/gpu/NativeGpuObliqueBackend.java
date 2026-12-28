@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //#if MC>=260200
 //$$ import cn.net.rms.confluxmap.compat.Ids;
 //$$ import cn.net.rms.confluxmap.core.config.ConfluxConfig;
+//$$ import cn.net.rms.confluxmap.core.model.DimensionId;
 //$$ import cn.net.rms.confluxmap.core.model.MapLayer;
 //$$ import cn.net.rms.confluxmap.core.oblique.ContinuousSun;
 //$$ import cn.net.rms.confluxmap.core.oblique.DaylightAtmosphere;
@@ -27,6 +28,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$ import java.nio.ByteBuffer;
 //$$ import java.nio.ByteOrder;
 //$$ import java.util.ArrayList;
+//$$ import java.util.Arrays;
 //$$ import java.util.Iterator;
 //$$ import java.util.LinkedHashMap;
 //$$ import java.util.List;
@@ -94,9 +96,9 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$  * Native RenderPearl Full-3D oblique terrain backend for Minecraft 26.2-26.4.
 //$$  *
 //$$  * <p>Owns the RenderPearl pipelines, uniform buffers, shadow target and offscreen scene
-//$$  * target; at near zoom ({@code lod == 0}) renders full-screen LOD0 shadow, opaque+cutout, and
-//$$  * translucent water passes, and at mid/far zoom ({@code lod > 0}, replacing legacy LOD 1-4
-//$$  * coarse meshes) switches to full-screen GPU Heightfield DDA raymarching through
+//$$  * target; at near zoom ({@code lod == 0}) renders full-screen LOD0 shadow, Early-Z opaque,
+//$$  * cutout, and translucent water passes, and at mid/far zoom ({@code lod > 0}, replacing legacy
+//$$  * LOD 1-4 coarse meshes) switches to full-screen GPU Heightfield DDA raymarching through
 //$$  * {@code CommandEncoder}/{@code RenderPass}, then composites the offscreen color view onto
 //$$  * the GUI through {@link ObliqueComposite}. All GPU resources are render-thread owned;
 //$$  * planner resets and closes requested from other threads are deferred safely.
@@ -104,25 +106,32 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$ public final class NativeGpuObliqueBackend implements ObliqueRenderBackend {
 //$$     private static final String BACKEND_ID = "native-gpu";
 //$$     private static final int SHADOW_SIZE = 2048;
+//$$     private static final int MAX_DDA_TARGET_EDGE_PX = 1920;
 //$$     private static final float FOG_DENSITY = 0.35f;
 //$$     private static final int MIN_WORLD_Y = -64;
 //$$     private static final int MAX_WORLD_Y = 320;
 //$$     private static final long MESH_CACHE_CAP_BYTES = 192L * 1024L * 1024L;
 //$$     private static final int MAX_UPLOADS_PER_FRAME = 128;
 //$$     private static final String SHADER_ID = "core/oblique_terrain";
+//$$     private static final String OPAQUE_FRAGMENT_SHADER_ID = "core/oblique_terrain_opaque";
+//$$     private static final String SHADOW_OPAQUE_SHADER_ID = "core/oblique_shadow_opaque";
+//$$     private static final String SHADOW_CUTOUT_SHADER_ID = "core/oblique_shadow_cutout";
 //$$     private static final String HEIGHTFIELD_SHADER_ID = "core/oblique_heightfield";
 //$$
-//$$     private static final RenderPipeline OPAQUE_PIPELINE = buildPipeline(false, false);
-//$$     private static final RenderPipeline TRANSLUCENT_PIPELINE = buildPipeline(true, false);
-//$$     private static final RenderPipeline SHADOW_PIPELINE = buildPipeline(false, true);
+//$$     private static final RenderPipeline OPAQUE_PIPELINE = buildTerrainPipeline(false, false);
+//$$     private static final RenderPipeline CUTOUT_PIPELINE = buildTerrainPipeline(false, true);
+//$$     private static final RenderPipeline TRANSLUCENT_PIPELINE = buildTerrainPipeline(true, false);
+//$$     private static final RenderPipeline SHADOW_OPAQUE_PIPELINE = buildShadowPipeline(false);
+//$$     private static final RenderPipeline SHADOW_CUTOUT_PIPELINE = buildShadowPipeline(true);
 //$$     private static final RenderPipeline HEIGHTFIELD_PIPELINE = buildHeightfieldPipeline();
 //$$
 //$$     private final float[] shadowDepthSpanScratch = new float[1];
+//$$     private final List<ObliqueMeshFeed.MeshEntry> entriesScratch = new ArrayList<>(256);
+//$$     private final List<GpuMesh> activeMeshesScratch = new ArrayList<>(256);
+//$$     private final List<GpuMesh> cutoutMeshesScratch = new ArrayList<>(128);
+//$$     private final List<GpuMesh> translucentMeshesScratch = new ArrayList<>(128);
 //$$
 //$$     private final ByteBuffer frameBytes = ByteBuffer
-//$$         .allocateDirect(ObliqueUniforms.FRAME_UBO_BYTES)
-//$$         .order(ByteOrder.LITTLE_ENDIAN);
-//$$     private final ByteBuffer shadowFrameBytes = ByteBuffer
 //$$         .allocateDirect(ObliqueUniforms.FRAME_UBO_BYTES)
 //$$         .order(ByteOrder.LITTLE_ENDIAN);
 //$$     private final ByteBuffer heightfieldBytes = ByteBuffer
@@ -143,7 +152,6 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$     private GpuSampler shadowSampler;
 //$$     private boolean ownsShadowSampler;
 //$$     private GpuBuffer frameBuffer;
-//$$     private GpuBuffer shadowFrameBuffer;
 //$$     private GpuBuffer heightfieldUniformBuffer;
 //$$     private GpuBuffer heightfieldVertexBuffer;
 //$$     private GpuBuffer heightfieldIndexBuffer;
@@ -168,6 +176,11 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$     private long meshCacheBytes;
 //$$     private int frameSerial;
 //$$     private long lastSessionToken = Long.MIN_VALUE;
+//$$     private final long startNanos = System.nanoTime();
+//$$     private boolean asyncBuildsPaused;
+//$$     private boolean shadowMapValid;
+//$$     private long cachedShadowFingerprint;
+//$$     private final float[] cachedLightViewProj = new float[16];
 //$$     private volatile boolean pendingMeshClear;
 //$$     private volatile boolean pendingClose;
 //$$     private volatile boolean operational;
@@ -226,17 +239,18 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         this.zZeroToOne = gpuDevice.getDeviceInfo().isZZeroToOne();
 //$$
 //$$         precompilePipelines(
-//$$             gpuDevice, OPAQUE_PIPELINE, TRANSLUCENT_PIPELINE, SHADOW_PIPELINE, HEIGHTFIELD_PIPELINE
+//$$             gpuDevice,
+//$$             OPAQUE_PIPELINE,
+//$$             CUTOUT_PIPELINE,
+//$$             TRANSLUCENT_PIPELINE,
+//$$             SHADOW_OPAQUE_PIPELINE,
+//$$             SHADOW_CUTOUT_PIPELINE,
+//$$             HEIGHTFIELD_PIPELINE
 //$$         );
 //$$
 //$$         initShadowSampler(gpuDevice);
 //$$         this.frameBuffer = gpuDevice.createBuffer(
 //$$             () -> "Conflux oblique frame",
-//$$             GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST,
-//$$             ObliqueUniforms.FRAME_UBO_BYTES
-//$$         );
-//$$         this.shadowFrameBuffer = gpuDevice.createBuffer(
-//$$             () -> "Conflux oblique shadow frame",
 //$$             GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST,
 //$$             ObliqueUniforms.FRAME_UBO_BYTES
 //$$         );
@@ -319,24 +333,32 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$     private static void precompilePipelines(
 //$$         final GpuDevice device,
 //$$         final RenderPipeline opaque,
+//$$         final RenderPipeline cutout,
 //$$         final RenderPipeline translucent,
-//$$         final RenderPipeline shadow,
+//$$         final RenderPipeline shadowOpaque,
+//$$         final RenderPipeline shadowCutout,
 //$$         final RenderPipeline heightfield
 //$$     ) {
 //#if MC>=260400
 //$$         RenderSystem.getCompiledPipeline(opaque, RenderPassLayouts.COLOR_DEPTH.subpass(0));
+//$$         RenderSystem.getCompiledPipeline(cutout, RenderPassLayouts.COLOR_DEPTH.subpass(0));
 //$$         RenderSystem.getCompiledPipeline(translucent, RenderPassLayouts.COLOR_DEPTH.subpass(0));
-//$$         RenderSystem.getCompiledPipeline(shadow, RenderPassLayouts.DEPTH_ONLY.subpass(0));
+//$$         RenderSystem.getCompiledPipeline(shadowOpaque, RenderPassLayouts.DEPTH_ONLY.subpass(0));
+//$$         RenderSystem.getCompiledPipeline(shadowCutout, RenderPassLayouts.DEPTH_ONLY.subpass(0));
 //$$         RenderSystem.getCompiledPipeline(heightfield, RenderPassLayouts.COLOR_DEPTH.subpass(0));
 //#elseif MC>=260300
 //$$         RenderSystem.fallbackPipelineCache.get(opaque);
+//$$         RenderSystem.fallbackPipelineCache.get(cutout);
 //$$         RenderSystem.fallbackPipelineCache.get(translucent);
-//$$         RenderSystem.fallbackPipelineCache.get(shadow);
+//$$         RenderSystem.fallbackPipelineCache.get(shadowOpaque);
+//$$         RenderSystem.fallbackPipelineCache.get(shadowCutout);
 //$$         RenderSystem.fallbackPipelineCache.get(heightfield);
 //#else
 //$$         device.precompilePipeline(opaque);
+//$$         device.precompilePipeline(cutout);
 //$$         device.precompilePipeline(translucent);
-//$$         device.precompilePipeline(shadow);
+//$$         device.precompilePipeline(shadowOpaque);
+//$$         device.precompilePipeline(shadowCutout);
 //$$         device.precompilePipeline(heightfield);
 //#endif
 //$$     }
@@ -369,9 +391,9 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         }
 //$$     }
 //$$
-//$$     private static RenderPipeline buildPipeline(
+//$$     private static RenderPipeline buildTerrainPipeline(
 //$$         final boolean translucent,
-//$$         final boolean shadow
+//$$         final boolean cutout
 //$$     ) {
 //$$         final BindGroupLayout layout;
 //#if MC>=260300
@@ -387,33 +409,54 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             .withSampler("ShadowMap")
 //$$             .build();
 //#endif
+//$$         final String fragId = (!translucent && !cutout) ? OPAQUE_FRAGMENT_SHADER_ID : SHADER_ID;
+//$$         final String suffix = translucent ? "translucent" : (cutout ? "cutout" : "opaque");
 //$$         final RenderPipeline.Builder builder = RenderPipeline.builder()
-//$$             .withLocation(
-//$$                 "pipeline/confluxmap_oblique_"
-//$$                     + (shadow ? "shadow" : translucent ? "translucent" : "opaque")
-//$$             )
+//$$             .withLocation("pipeline/confluxmap_oblique_" + suffix)
 //$$             .withVertexShader(Ids.of("confluxmap", SHADER_ID))
-//$$             .withFragmentShader(Ids.of("confluxmap", SHADER_ID))
+//$$             .withFragmentShader(Ids.of("confluxmap", fragId))
 //$$             .withBindGroupLayout(layout)
 //$$             .withPolygonMode(PolygonMode.FILL)
-//$$             .withCull(!shadow)
-//$$             .withDepthStencilState(shadow
-//$$                 ? new DepthStencilState(CompareOp.LESS_THAN, true, 1.1f, 2.0f)
-//$$                 : new DepthStencilState(CompareOp.LESS_THAN_OR_EQUAL, !translucent))
+//$$             .withCull(true)
+//$$             .withDepthStencilState(new DepthStencilState(CompareOp.LESS_THAN_OR_EQUAL, !translucent))
 //$$             .withVertexBinding(0, vertexFormat())
 //$$             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
 //#if MC>=260400
-//$$         if (!shadow) {
-//$$             builder.withColorTargetState(new ColorTargetState(
-//$$                 translucent ? Optional.of(BlendFunction.TRANSLUCENT) : Optional.empty(),
-//$$                 ColorTargetState.WRITE_ALL
-//$$             ));
-//$$         }
+//$$         builder.withColorTargetState(new ColorTargetState(
+//$$             translucent ? Optional.of(BlendFunction.TRANSLUCENT) : Optional.empty(),
+//$$             ColorTargetState.WRITE_ALL
+//$$         ));
 //#else
+//$$         builder.withColorTargetState(new ColorTargetState(
+//$$             translucent ? Optional.of(BlendFunction.TRANSLUCENT) : Optional.empty(),
+//$$             GpuFormat.RGBA8_UNORM,
+//$$             ColorTargetState.WRITE_ALL
+//$$         ));
+//#endif
+//$$         return builder.build();
+//$$     }
+//$$
+//$$     private static RenderPipeline buildShadowPipeline(final boolean cutout) {
+//$$         final BindGroupLayout layout = BindGroupLayout.builder()
+//$$             .withUniform("ObliqueFrame", UniformType.UNIFORM_BUFFER)
+//$$             .withUniform("ObliqueDraw", UniformType.UNIFORM_BUFFER)
+//$$             .build();
+//$$         final String shaderId = cutout ? SHADOW_CUTOUT_SHADER_ID : SHADOW_OPAQUE_SHADER_ID;
+//$$         final RenderPipeline.Builder builder = RenderPipeline.builder()
+//$$             .withLocation("pipeline/confluxmap_oblique_shadow_" + (cutout ? "cutout" : "opaque"))
+//$$             .withVertexShader(Ids.of("confluxmap", shaderId))
+//$$             .withFragmentShader(Ids.of("confluxmap", shaderId))
+//$$             .withBindGroupLayout(layout)
+//$$             .withPolygonMode(PolygonMode.FILL)
+//$$             .withCull(false)
+//$$             .withDepthStencilState(new DepthStencilState(CompareOp.LESS_THAN, true, 1.1f, 2.0f))
+//$$             .withVertexBinding(0, vertexFormat())
+//$$             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
+//#if MC<260400
 //$$         // 26.2/26.3 shadow passes bind a matching dummy RGBA8 color attachment, so every pipeline
 //$$         // declares one ColorTargetState to match the render pass color attachment count.
 //$$         builder.withColorTargetState(new ColorTargetState(
-//$$             (!shadow && translucent) ? Optional.of(BlendFunction.TRANSLUCENT) : Optional.empty(),
+//$$             Optional.empty(),
 //$$             GpuFormat.RGBA8_UNORM,
 //$$             ColorTargetState.WRITE_ALL
 //$$         ));
@@ -445,7 +488,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             .withBindGroupLayout(layout)
 //$$             .withPolygonMode(PolygonMode.FILL)
 //$$             .withCull(false)
-//$$             .withDepthStencilState(new DepthStencilState(CompareOp.LESS_THAN_OR_EQUAL, true))
+//$$             .withDepthStencilState(new DepthStencilState(CompareOp.LESS_THAN_OR_EQUAL, false))
 //$$             .withVertexBinding(0, heightfieldVertexFormat())
 //$$             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
 //#if MC>=260400
@@ -533,15 +576,18 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         }
 //$$         if (pendingClose) {
 //$$             releaseAllQuietly();
-//$$             return;
+//$$             throw new IllegalStateException("NativeGpuObliqueBackend is closed");
 //$$         }
 //$$         if (!operational || closed) {
 //$$             throw new IllegalStateException("NativeGpuObliqueBackend is not operational");
 //$$         }
-//$$         if (request == null || !request.full3d()) {
+//$$         if (request == null || !request.full3d() || request.freeOrbit() == null || request.meshFeed() == null) {
 //$$             throw new IllegalArgumentException(
 //$$                 "NativeGpuObliqueBackend requires a full-3D request"
 //$$             );
+//$$         }
+//$$         if (request.viewportWidth() <= 0 || request.viewportHeight() <= 0) {
+//$$             return;
 //$$         }
 //$$         try {
 //$$             if (pendingMeshClear) {
@@ -549,6 +595,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                 clearMeshesQuietly();
 //$$                 heightfield.clear();
 //$$                 heightfieldInvalidationCursor = -1L;
+//$$                 shadowMapValid = false;
 //$$             }
 //$$             renderFrame(request);
 //$$         } catch (final RuntimeException | Error error) {
@@ -576,30 +623,13 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             clearMeshesQuietly();
 //$$             heightfield.clear();
 //$$             heightfieldInvalidationCursor = -1L;
+//$$             shadowMapValid = false;
 //$$         }
 //$$         final FreeOrbitProjection freeOrbit = request.freeOrbit();
 //$$         final FreeOrbitCamera camera = freeOrbit.camera();
 //$$         final ConfluxConfig config = request.config();
 //$$         final ObliqueTileService obliqueService = request.obliqueService();
 //$$         final Minecraft client = Minecraft.getInstance();
-//$$
-//$$         final int[] targetPixels = targetPixelDimensions(
-//$$             request.viewportWidth(), request.viewportHeight(), client
-//$$         );
-//$$         final int pixelWidth = targetPixels[0];
-//$$         final int pixelHeight = targetPixels[1];
-//$$         final int maxTextureSize = Math.max(
-//$$             1, device.getDeviceInfo().limits().maxTextureSize()
-//$$         );
-//$$         int targetWidth = pixelWidth;
-//$$         int targetHeight = pixelHeight;
-//$$         if (targetWidth > maxTextureSize || targetHeight > maxTextureSize) {
-//$$             final double shrink = maxTextureSize
-//$$                 / (double) Math.max(targetWidth, targetHeight);
-//$$             targetWidth = Math.max(1, (int) Math.floor(targetWidth * shrink));
-//$$             targetHeight = Math.max(1, (int) Math.floor(targetHeight * shrink));
-//$$         }
-//$$         ensureTarget(targetWidth, targetHeight);
 //$$
 //$$         final ObliqueMeshFeed meshFeed = request.meshFeed();
 //$$         final int lod = ObliqueRenderBackend.selectGpuObliqueLod(
@@ -609,7 +639,8 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         final int terrainMaxY = meshFeed.terrainMaxY(MAX_WORLD_Y);
 //$$
 //$$         final ClientLevel mcWorld = client != null ? client.level : null;
-//$$         final long nowMs = System.nanoTime() / 1_000_000L;
+//$$         final long nowNanos = System.nanoTime();
+//$$         final long nowMs = nowNanos / 1_000_000L;
 //$$         final long dayTime = mcWorld != null
 //$$             ? McChunkShellExtractor.currentDayTime(mcWorld) : 8000L;
 //$$         final float tickRate = mcWorld != null
@@ -652,7 +683,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             final boolean fadingTo2d = request.compositeOpacity() < 0.999f;
 //$$             final int tileBudget = fadingTo2d
 //$$                 ? 4
-//$$                 : (!heightfield.hasValidData() ? 64 : ObliqueHeightfieldField.DEFAULT_TILES_PER_FRAME);
+//$$                 : (!heightfield.hasValidData() ? 256 : ObliqueHeightfieldField.DEFAULT_TILES_PER_FRAME);
 //$$             heightfield.update(
 //$$                 columnSource,
 //$$                 freeOrbit,
@@ -663,24 +694,50 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             );
 //$$         }
 //$$
-//$$         final List<ObliqueMeshFeed.MeshEntry> entries = new ArrayList<>();
+//$$         entriesScratch.clear();
+//$$         final DimensionId dimension = request.session() != null && request.session().dimension() != null
+//$$             ? request.session().dimension()
+//$$             : DimensionId.OVERWORLD;
+//$$         final MapLayer.Type layerType = request.baseLayer() != null && request.baseLayer().type() != null
+//$$             ? request.baseLayer().type()
+//$$             : MapLayer.Type.SURFACE;
 //$$         if (useNearMeshes) {
+//$$             asyncBuildsPaused = false;
 //$$             meshFeed.collectVisible(
-//$$                 request.session().dimension(),
-//$$                 request.baseLayer().type(),
+//$$                 dimension,
+//$$                 layerType,
 //$$                 freeOrbit,
 //$$                 lod,
 //$$                 terrainMinY,
 //$$                 terrainMaxY,
 //$$                 sessionToken,
 //$$                 0,
-//$$                 entries::add
+//$$                 entriesScratch::add
 //$$             );
-//$$         } else {
+//$$         } else if (!asyncBuildsPaused) {
 //$$             meshFeed.pauseAsyncBuilds();
+//$$             asyncBuildsPaused = true;
 //$$         }
 //$$         final boolean drawHeightfield = useHeightfieldDda && heightfield.hasValidData();
-//$$         final boolean shadowPassActive = shadowsEnabled && !entries.isEmpty();
+//$$
+//$$         final int[] targetPixels = targetPixelDimensions(
+//$$             request.viewportWidth(), request.viewportHeight(), client
+//$$         );
+//$$         final int maxTextureSize = Math.max(
+//$$             1, device.getDeviceInfo().limits().maxTextureSize()
+//$$         );
+//$$         final int effectiveCap = drawHeightfield && entriesScratch.isEmpty()
+//$$             ? Math.min(maxTextureSize, MAX_DDA_TARGET_EDGE_PX)
+//$$             : maxTextureSize;
+//$$         int targetWidth = targetPixels[0];
+//$$         int targetHeight = targetPixels[1];
+//$$         final int maxDim = Math.max(targetWidth, targetHeight);
+//$$         if (maxDim > effectiveCap) {
+//$$             final double shrink = effectiveCap / (double) maxDim;
+//$$             targetWidth = Math.max(1, (int) Math.floor(targetWidth * shrink));
+//$$             targetHeight = Math.max(1, (int) Math.floor(targetHeight * shrink));
+//$$         }
+//$$         ensureTarget(targetWidth, targetHeight);
 //$$
 //$$         shadowDepthSpanScratch[0] = 512.0f;
 //$$         final float[] lightViewProj = ObliqueShadowMath.computeStableSceneShadowMatrix(
@@ -698,6 +755,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         final float fogStart = (float) (radius * 0.9);
 //$$         final float fogEnd = (float) Math.max(fogStart + 16.0, radius * 2.2);
 //$$         final float pitchRad = (float) Math.toRadians(camera.pitchDeg());
+//$$         final float timeSeconds = (float) (((nowNanos - startNanos) * 1e-9) % 3600.0);
 //$$
 //$$         frameBytes.clear();
 //$$         ObliqueUniforms.packFrame(
@@ -715,25 +773,10 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             pitchRad,
 //$$             zZeroToOne,
 //$$             shadowSize,
-//$$             shadowsEnabled
-//$$         );
-//$$         shadowFrameBytes.clear();
-//$$         ObliqueUniforms.packFrame(
-//$$             shadowFrameBytes,
-//$$             lightViewProj,
-//$$             lightViewProj,
-//$$             sun,
-//$$             shadowBias,
-//$$             FOG_DENSITY,
-//$$             fogStart,
-//$$             fogEnd,
-//$$             (float) camera.centerX(),
-//$$             (float) camera.centerY(),
-//$$             (float) camera.centerZ(),
-//$$             pitchRad,
-//$$             zZeroToOne,
-//$$             shadowSize,
-//$$             false
+//$$             shadowsEnabled,
+//$$             timeSeconds,
+//$$             63.0f,
+//$$             (float) camera.blocksPerPixel()
 //$$         );
 //$$         if (drawHeightfield) {
 //$$             heightfield.packUniforms(
@@ -747,9 +790,10 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         }
 //$$
 //$$         final int serial = ++frameSerial;
-//$$         final List<GpuMesh> activeMeshes = new ArrayList<>(entries.size());
+//$$         activeMeshesScratch.clear();
 //$$         int uploadsRemaining = MAX_UPLOADS_PER_FRAME;
-//$$         for (final ObliqueMeshFeed.MeshEntry entry : entries) {
+//$$         for (int i = 0; i < entriesScratch.size(); i++) {
+//$$             final ObliqueMeshFeed.MeshEntry entry = entriesScratch.get(i);
 //$$             if (entry == null || entry.key() == null || entry.data() == null) {
 //$$                 continue;
 //$$             }
@@ -766,7 +810,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                     || existing.indexCount != data.indexCount())) {
 //$$                 if (!existing.closed && uploadsRemaining <= 0) {
 //$$                     existing.lastFrame = serial;
-//$$                     activeMeshes.add(existing);
+//$$                     activeMeshesScratch.add(existing);
 //$$                     continue;
 //$$                 }
 //$$                 meshes.remove(key);
@@ -776,16 +820,18 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             }
 //$$             if (existing != null) {
 //$$                 existing.lastFrame = serial;
-//$$                 activeMeshes.add(existing);
+//$$                 activeMeshesScratch.add(existing);
 //$$             } else if (uploadsRemaining > 0) {
 //$$                 uploadsRemaining--;
 //$$                 final GpuMesh uploaded = uploadMesh(entry, serial);
 //$$                 meshes.put(key, uploaded);
 //$$                 meshCacheBytes += uploaded.byteSize;
-//$$                 activeMeshes.add(uploaded);
+//$$                 activeMeshesScratch.add(uploaded);
 //$$             }
 //$$         }
 //$$         evictMeshCache(serial);
+//$$
+//$$         final boolean shadowPassActive = shadowsEnabled && !activeMeshesScratch.isEmpty();
 //$$
 //$$         if (drawHeightfield && heightfield.needsGpuUpload()) {
 //$$             heightfieldHeightTexture.writeArgbPixelsAndUpload(
@@ -805,11 +851,6 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         frameBytes.position(0);
 //$$         frameBytes.limit(ObliqueUniforms.FRAME_UBO_BYTES);
 //$$         encoder.writeToBuffer(frameBuffer.slice(), frameBytes);
-//$$         if (shadowPassActive) {
-//$$             shadowFrameBytes.position(0);
-//$$             shadowFrameBytes.limit(ObliqueUniforms.FRAME_UBO_BYTES);
-//$$             encoder.writeToBuffer(shadowFrameBuffer.slice(), shadowFrameBytes);
-//$$         }
 //$$         if (drawHeightfield) {
 //$$             heightfieldBytes.position(0);
 //$$             heightfieldBytes.limit(ObliqueHeightfieldField.UNIFORM_BYTES);
@@ -817,65 +858,130 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         }
 //$$
 //$$         final int background = request.backgroundColorArgb();
-//$$         final float bgR = ((background >> 16) & 0xFF) / 255.0f;
-//$$         final float bgG = ((background >> 8) & 0xFF) / 255.0f;
-//$$         final float bgB = (background & 0xFF) / 255.0f;
+//$$         final float baseR = ((background >> 16) & 0xFF) / 255.0f;
+//$$         final float baseG = ((background >> 8) & 0xFF) / 255.0f;
+//$$         final float baseB = (background & 0xFF) / 255.0f;
+//$$         final float horizonBlend = computeHorizonClearBlend(camera.pitchDeg());
+//$$         final float bgR = baseR + (sun.fogR() - baseR) * horizonBlend;
+//$$         final float bgG = baseG + (sun.fogG() - baseG) * horizonBlend;
+//$$         final float bgB = baseB + (sun.fogB() - baseB) * horizonBlend;
 //$$         encoder.clearColorAndDepthTextures(
 //$$             colorTexture,
 //$$             new Vector4f(bgR, bgG, bgB, 1.0f),
 //$$             depthTexture,
 //$$             1.0
 //$$         );
-//$$         if (shadowPassActive) {
-//$$             encoder.clearDepthTexture(shadowTexture, 1.0);
-//$$         }
 //$$
 //$$         if (shadowPassActive) {
-//$$             try (RenderPass pass = createShadowPass(encoder)) {
-//$$                 setPipeline(pass, SHADOW_PIPELINE);
-//$$                 pass.setUniform("ObliqueFrame", shadowFrameBuffer);
-//$$                 bindShadow(pass, dummyView, shadowSampler);
-//$$                 for (final GpuMesh mesh : activeMeshes) {
-//$$                     if (mesh.opaqueIndexCount <= 0) {
-//$$                         continue;
+//$$             final long shadowFingerprint = computeShadowFingerprint(activeMeshesScratch, lightViewProj);
+//$$             final boolean needsShadowRedraw = !shadowMapValid
+//$$                 || shadowFingerprint != cachedShadowFingerprint
+//$$                 || !Arrays.equals(cachedLightViewProj, lightViewProj);
+//$$             if (needsShadowRedraw) {
+//$$                 encoder.clearDepthTexture(shadowTexture, 1.0);
+//$$                 cutoutMeshesScratch.clear();
+//$$                 try (RenderPass pass = createShadowPass(encoder)) {
+//$$                     setPipeline(pass, SHADOW_OPAQUE_PIPELINE);
+//$$                     pass.setUniform("ObliqueFrame", frameBuffer);
+//$$                     for (int i = 0; i < activeMeshesScratch.size(); i++) {
+//$$                         final GpuMesh mesh = activeMeshesScratch.get(i);
+//$$                         if (mesh.opaqueIndexCount <= 0) {
+//$$                             continue;
+//$$                         }
+//$$                         if (!ObliqueRenderBackend.intersectsClipFrustum(
+//$$                             lightViewProj,
+//$$                             mesh.originX, mesh.minY, mesh.originZ,
+//$$                             mesh.originX + 16.0, mesh.maxY, mesh.originZ + 16.0
+//$$                         )) {
+//$$                             continue;
+//$$                         }
+//$$                         if (mesh.cutoutIndexCount > 0) {
+//$$                             cutoutMeshesScratch.add(mesh);
+//$$                         }
+//$$                         if (mesh.solidOpaqueIndexCount <= 0) {
+//$$                             continue;
+//$$                         }
+//$$                         pass.setUniform("ObliqueDraw", mesh.originBuffer);
+//$$                         pass.setVertexBuffer(0, mesh.vertexBuffer.slice());
+//$$                         pass.setIndexBuffer(mesh.indexBuffer, mesh.indexType);
+//$$                         pass.drawIndexed(mesh.solidOpaqueIndexCount, 1, 0, 0, 0);
 //$$                     }
-//$$                     if (!ObliqueRenderBackend.intersectsClipFrustum(
-//$$                         lightViewProj,
-//$$                         mesh.originX, mesh.minY, mesh.originZ,
-//$$                         mesh.originX + 16.0, mesh.maxY, mesh.originZ + 16.0
-//$$                     )) {
-//$$                         continue;
+//$$                     if (!cutoutMeshesScratch.isEmpty()) {
+//$$                         setPipeline(pass, SHADOW_CUTOUT_PIPELINE);
+//$$                         pass.setUniform("ObliqueFrame", frameBuffer);
+//$$                         for (int i = 0; i < cutoutMeshesScratch.size(); i++) {
+//$$                             final GpuMesh mesh = cutoutMeshesScratch.get(i);
+//$$                             pass.setUniform("ObliqueDraw", mesh.originBuffer);
+//$$                             pass.setVertexBuffer(0, mesh.vertexBuffer.slice());
+//$$                             pass.setIndexBuffer(mesh.indexBuffer, mesh.indexType);
+//$$                             pass.drawIndexed(
+//$$                                 mesh.cutoutIndexCount, 1, mesh.solidOpaqueIndexCount, 0, 0
+//$$                             );
+//$$                         }
+//$$                         cutoutMeshesScratch.clear();
 //$$                     }
-//$$                     pass.setUniform("ObliqueDraw", mesh.originBuffer);
-//$$                     pass.setVertexBuffer(0, mesh.vertexBuffer.slice());
-//$$                     pass.setIndexBuffer(mesh.indexBuffer, IndexType.INT);
-//$$                     pass.drawIndexed(mesh.opaqueIndexCount, 1, 0, 0, 0);
 //$$                 }
+//$$                 System.arraycopy(lightViewProj, 0, cachedLightViewProj, 0, 16);
+//$$                 cachedShadowFingerprint = shadowFingerprint;
+//$$                 shadowMapValid = true;
 //$$             }
+//$$         } else {
+//$$             shadowMapValid = false;
 //$$         }
 //$$
+//$$         cutoutMeshesScratch.clear();
+//$$         translucentMeshesScratch.clear();
 //$$         try (RenderPass pass = createScenePass(encoder)) {
-//$$             final List<GpuMesh> translucentMeshes = new ArrayList<>();
-//$$             if (!activeMeshes.isEmpty()) {
+//$$             if (!activeMeshesScratch.isEmpty()) {
+//$$                 final double fx = camera.forward().x();
+//$$                 final double fz = camera.forward().z();
+//$$                 for (int i = 0; i < activeMeshesScratch.size(); i++) {
+//$$                     final GpuMesh mesh = activeMeshesScratch.get(i);
+//$$                     mesh.forwardDepth = (mesh.originX + 8.0) * fx + (mesh.originZ + 8.0) * fz;
+//$$                 }
+//$$                 // Front-to-back sort maximizes Early-Z hardware rejection for solid opaque terrain.
+//$$                 activeMeshesScratch.sort(NativeGpuObliqueBackend::compareFrontToBack);
+//$$
+//$$                 // Sub-pass 1: Pure solid opaque terrain (Early-Z safe shader with zero discard).
 //$$                 setPipeline(pass, OPAQUE_PIPELINE);
 //$$                 pass.setUniform("ObliqueFrame", frameBuffer);
 //$$                 bindShadow(
 //$$                     pass, shadowPassActive ? shadowView : dummyView, shadowSampler
 //$$                 );
-//$$                 final double fx = camera.forward().x();
-//$$                 final double fz = camera.forward().z();
-//$$                 for (final GpuMesh mesh : activeMeshes) {
-//$$                     if (mesh.translucentIndexCount > 0) {
-//$$                         mesh.forwardDepth = (mesh.originX + 8.0) * fx + (mesh.originZ + 8.0) * fz;
-//$$                         translucentMeshes.add(mesh);
+//$$                 for (int i = 0; i < activeMeshesScratch.size(); i++) {
+//$$                     final GpuMesh mesh = activeMeshesScratch.get(i);
+//$$                     if (mesh.cutoutIndexCount > 0) {
+//$$                         cutoutMeshesScratch.add(mesh);
 //$$                     }
-//$$                     if (mesh.opaqueIndexCount <= 0) {
+//$$                     if (mesh.translucentIndexCount > 0) {
+//$$                         translucentMeshesScratch.add(mesh);
+//$$                     }
+//$$                     if (mesh.solidOpaqueIndexCount <= 0) {
 //$$                         continue;
 //$$                     }
 //$$                     pass.setUniform("ObliqueDraw", mesh.originBuffer);
 //$$                     pass.setVertexBuffer(0, mesh.vertexBuffer.slice());
-//$$                     pass.setIndexBuffer(mesh.indexBuffer, IndexType.INT);
-//$$                     pass.drawIndexed(mesh.opaqueIndexCount, 1, 0, 0, 0);
+//$$                     pass.setIndexBuffer(mesh.indexBuffer, mesh.indexType);
+//$$                     pass.drawIndexed(mesh.solidOpaqueIndexCount, 1, 0, 0, 0);
+//$$                 }
+//$$
+//$$                 // Sub-pass 2: Cutout foliage (alpha-tested silhouette shader).
+//$$                 if (!cutoutMeshesScratch.isEmpty()) {
+//$$                     setPipeline(pass, CUTOUT_PIPELINE);
+//$$                     pass.setUniform("ObliqueFrame", frameBuffer);
+//$$                     bindShadow(
+//$$                         pass, shadowPassActive ? shadowView : dummyView, shadowSampler
+//$$                     );
+//$$                     for (int i = 0; i < cutoutMeshesScratch.size(); i++) {
+//$$                         final GpuMesh mesh = cutoutMeshesScratch.get(i);
+//$$                         pass.setUniform("ObliqueDraw", mesh.originBuffer);
+//$$                         pass.setVertexBuffer(0, mesh.vertexBuffer.slice());
+//$$                         pass.setIndexBuffer(mesh.indexBuffer, mesh.indexType);
+//$$                         pass.drawIndexed(
+//$$                             mesh.cutoutIndexCount, 1, mesh.solidOpaqueIndexCount, 0, 0
+//$$                         );
+//$$                     }
+//$$                     cutoutMeshesScratch.clear();
 //$$                 }
 //$$             }
 //$$             if (drawHeightfield) {
@@ -892,21 +998,23 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                     pass.drawIndexed(3, 1, 0, 0, 0);
 //$$                 }
 //$$             }
-//$$             if (!translucentMeshes.isEmpty()) {
-//$$                 translucentMeshes.sort(NativeGpuObliqueBackend::compareTranslucentBackToFront);
+//$$             if (!translucentMeshesScratch.isEmpty()) {
+//$$                 translucentMeshesScratch.sort(NativeGpuObliqueBackend::compareTranslucentBackToFront);
 //$$                 setPipeline(pass, TRANSLUCENT_PIPELINE);
 //$$                 pass.setUniform("ObliqueFrame", frameBuffer);
 //$$                 bindShadow(
 //$$                     pass, shadowPassActive ? shadowView : dummyView, shadowSampler
 //$$                 );
-//$$                 for (final GpuMesh mesh : translucentMeshes) {
+//$$                 for (int i = 0; i < translucentMeshesScratch.size(); i++) {
+//$$                     final GpuMesh mesh = translucentMeshesScratch.get(i);
 //$$                     pass.setUniform("ObliqueDraw", mesh.originBuffer);
 //$$                     pass.setVertexBuffer(0, mesh.vertexBuffer.slice());
-//$$                     pass.setIndexBuffer(mesh.indexBuffer, IndexType.INT);
+//$$                     pass.setIndexBuffer(mesh.indexBuffer, mesh.indexType);
 //$$                     pass.drawIndexed(
 //$$                         mesh.translucentIndexCount, 1, mesh.translucentOffset, 0, 0
 //$$                     );
 //$$                 }
+//$$                 translucentMeshesScratch.clear();
 //$$             }
 //$$         }
 //$$
@@ -918,7 +1026,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             request.compositeOpacity()
 //$$         );
 //$$
-//$$         final int visibleCount = activeMeshes.size() + (drawHeightfield ? 1 : 0);
+//$$         final int visibleCount = activeMeshesScratch.size() + (drawHeightfield ? 1 : 0);
 //$$         this.lastStats = new FrameStats(
 //$$             activePreset,
 //$$             displayShadowSlot,
@@ -927,6 +1035,44 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             visibleCount,
 //$$             shadowsEnabled ? visibleCount : 0
 //$$         );
+//$$     }
+//$$
+//$$     private static float computeHorizonClearBlend(final double pitchDeg) {
+//$$         final double t = Math.max(0.0, Math.min(1.0, (55.0 - pitchDeg) / 37.0));
+//$$         return (float) (t * t * (3.0 - 2.0 * t) * 0.58);
+//$$     }
+//$$
+//$$     private long computeShadowFingerprint(final List<GpuMesh> drawList, final float[] lightViewProj) {
+//$$         long h = 0x9E3779B97F4A7C15L ^ shadowSize;
+//$$         for (int i = 0; i < drawList.size(); i++) {
+//$$             final GpuMesh mesh = drawList.get(i);
+//$$             if (mesh.opaqueIndexCount <= 0) {
+//$$                 continue;
+//$$             }
+//$$             if (!ObliqueRenderBackend.intersectsClipFrustum(
+//$$                 lightViewProj,
+//$$                 mesh.originX, mesh.minY, mesh.originZ,
+//$$                 mesh.originX + 16.0, mesh.maxY, mesh.originZ + 16.0
+//$$             )) {
+//$$                 continue;
+//$$             }
+//$$             long entryHash = mesh.revision * 0xBF58476D1CE4E5B9L;
+//$$             entryHash ^= ((long) System.identityHashCode(mesh.vertexBuffer) << 32)
+//$$                 ^ (mesh.opaqueIndexCount & 0xFFFFFFFFL);
+//$$             entryHash ^= Float.floatToRawIntBits(mesh.originX) * 0x94D049BB133111EBL;
+//$$             entryHash ^= Float.floatToRawIntBits(mesh.originZ) * 0x517CC1B727220A95L;
+//$$             h += entryHash ^ (entryHash >>> 31);
+//$$         }
+//$$         return h;
+//$$     }
+//$$
+//$$     private static int compareFrontToBack(final GpuMesh a, final GpuMesh b) {
+//$$         final int cmp = Double.compare(a.forwardDepth, b.forwardDepth);
+//$$         if (cmp != 0) {
+//$$             return cmp;
+//$$         }
+//$$         final int cx = Float.compare(a.originX, b.originX);
+//$$         return cx != 0 ? cx : Float.compare(a.originZ, b.originZ);
 //$$     }
 //$$
 //$$     private static int compareTranslucentBackToFront(final GpuMesh a, final GpuMesh b) {
@@ -1029,7 +1175,8 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$     ) {
 //$$         final ChunkMeshData data = entry.data();
 //$$         final int vertexBytes = data.vertexCount() * MeshVertexFormat.VERTEX_BYTES;
-//$$         final int indexBytes = data.indexCount() * MeshVertexFormat.INDEX_BYTES;
+//$$         final int indexBytes = data.indexCount() * data.indexBytesPerElement();
+//$$         final IndexType indexType = data.shortIndices() ? IndexType.SHORT : IndexType.INT;
 //$$         GpuBuffer vertexBuffer = null;
 //$$         GpuBuffer indexBuffer = null;
 //$$         GpuBuffer originBuffer = null;
@@ -1060,9 +1207,12 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                 entry.originZ(),
 //$$                 data.minY(),
 //$$                 data.maxY(),
+//$$                 data.solidOpaqueIndexCount(),
+//$$                 data.cutoutIndexCount(),
 //$$                 data.opaqueIndexCount(),
 //$$                 data.translucentIndexCount(),
 //$$                 data.opaqueIndexCount(),
+//$$                 indexType,
 //$$                 vertexBytes + indexBytes + ObliqueUniforms.DRAW_UBO_BYTES,
 //$$                 serial
 //$$             );
@@ -1131,6 +1281,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             mesh.closeQuietly();
 //$$         }
 //$$         meshCacheBytes = 0L;
+//$$         shadowMapValid = false;
 //$$     }
 //$$
 //$$     private void releaseAllQuietly() {
@@ -1172,8 +1323,6 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         depthTexture = null;
 //$$         closeQuietly(frameBuffer);
 //$$         frameBuffer = null;
-//$$         closeQuietly(shadowFrameBuffer);
-//$$         shadowFrameBuffer = null;
 //$$         closeQuietly(heightfieldUniformBuffer);
 //$$         heightfieldUniformBuffer = null;
 //$$         closeQuietly(heightfieldVertexBuffer);
@@ -1186,6 +1335,8 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         heightfieldColorTexture = null;
 //$$         heightfield.clear();
 //$$         heightfieldInvalidationCursor = -1L;
+//$$         shadowMapValid = false;
+//$$         asyncBuildsPaused = false;
 //$$         if (ownsShadowSampler) {
 //$$             closeQuietly(shadowSampler);
 //$$             ownsShadowSampler = false;
@@ -1343,9 +1494,12 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         final float originZ;
 //$$         final int minY;
 //$$         final int maxY;
+//$$         final int solidOpaqueIndexCount;
+//$$         final int cutoutIndexCount;
 //$$         final int opaqueIndexCount;
 //$$         final int translucentIndexCount;
 //$$         final int translucentOffset;
+//$$         final IndexType indexType;
 //$$         final long byteSize;
 //$$         int lastFrame;
 //$$         double forwardDepth;
@@ -1362,9 +1516,12 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             final float originZ,
 //$$             final int minY,
 //$$             final int maxY,
+//$$             final int solidOpaqueIndexCount,
+//$$             final int cutoutIndexCount,
 //$$             final int opaqueIndexCount,
 //$$             final int translucentIndexCount,
 //$$             final int translucentOffset,
+//$$             final IndexType indexType,
 //$$             final long byteSize,
 //$$             final int lastFrame
 //$$         ) {
@@ -1378,9 +1535,12 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             this.originZ = originZ;
 //$$             this.minY = minY;
 //$$             this.maxY = maxY;
+//$$             this.solidOpaqueIndexCount = solidOpaqueIndexCount;
+//$$             this.cutoutIndexCount = cutoutIndexCount;
 //$$             this.opaqueIndexCount = opaqueIndexCount;
 //$$             this.translucentIndexCount = translucentIndexCount;
 //$$             this.translucentOffset = translucentOffset;
+//$$             this.indexType = indexType;
 //$$             this.byteSize = byteSize;
 //$$             this.lastFrame = lastFrame;
 //$$         }

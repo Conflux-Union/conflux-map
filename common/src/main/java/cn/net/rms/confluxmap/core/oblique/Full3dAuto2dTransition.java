@@ -42,6 +42,9 @@ public final class Full3dAuto2dTransition {
     private double targetBlend;
     private double blend;
     private long lastUpdateNanos;
+    private boolean yawArcLatched;
+    private double lastUserYawDeg;
+    private double continuousDeltaToNorthDeg;
 
     public Full3dAuto2dTransition() {
         this(DEFAULT_ENTER_2D_BPP, DEFAULT_ENTER_2D_BPP * RAMP_START_RATIO, DEFAULT_DURATION_NANOS);
@@ -96,6 +99,7 @@ public final class Full3dAuto2dTransition {
         targetBlend = 0.0;
         blend = 0.0;
         lastUpdateNanos = 0L;
+        yawArcLatched = false;
     }
 
     /**
@@ -135,6 +139,9 @@ public final class Full3dAuto2dTransition {
             initialized = true;
             lastUpdateNanos = nowNanos;
             blend = targetBlend;
+            if (blend <= 1e-6 || blend >= 1.0 - 1e-6) {
+                yawArcLatched = false;
+            }
             return;
         }
         final long rawDt = Math.max(0L, nowNanos - lastUpdateNanos);
@@ -146,6 +153,9 @@ public final class Full3dAuto2dTransition {
             blend = targetBlend;
         } else {
             blend += Math.copySign(maxStep, diff);
+        }
+        if (blend <= 1e-6 || blend >= 1.0 - 1e-6) {
+            yawArcLatched = false;
         }
     }
 
@@ -209,16 +219,30 @@ public final class Full3dAuto2dTransition {
 
     /**
      * Effective camera yaw in degrees, smoothly rotating along the shortest angular arc to North
-     * ({@code 0°}) as zoom increases so the 3D render aligns seamlessly with North-up 2D tiles.
+     * ({@code 0°}) as zoom increases. While {@code 0 < blend < 1}, continuous user-yaw deltas are
+     * tracked so dragging across the {@code 180°} branch cut never flips the camera instantaneously.
      */
     public double effectiveYawDeg(final double userYawDeg) {
         final double normalized = FreeOrbitCamera.normalizeYawDeg(userYawDeg);
-        if (blend <= 0.0) {
+        if (blend <= 1e-6) {
+            yawArcLatched = false;
             return normalized;
         }
-        final double deltaToNorth = shortestAngleDeltaDeg(normalized, 0.0);
+        if (blend >= 1.0 - 1e-6) {
+            yawArcLatched = false;
+            return 0.0;
+        }
+        if (!yawArcLatched) {
+            yawArcLatched = true;
+            lastUserYawDeg = normalized;
+            continuousDeltaToNorthDeg = shortestAngleDeltaDeg(normalized, 0.0);
+        } else if (Math.abs(normalized - lastUserYawDeg) > 1e-9) {
+            final double userStep = shortestAngleDeltaDeg(lastUserYawDeg, normalized);
+            lastUserYawDeg = normalized;
+            continuousDeltaToNorthDeg -= userStep;
+        }
         final double eased = smoothstep(blend);
-        return FreeOrbitCamera.normalizeYawDeg(normalized + deltaToNorth * eased);
+        return FreeOrbitCamera.normalizeYawDeg(normalized + continuousDeltaToNorthDeg * eased);
     }
 
     /** Signed shortest angular difference {@code to - from} in {@code (-180, 180]} degrees. */

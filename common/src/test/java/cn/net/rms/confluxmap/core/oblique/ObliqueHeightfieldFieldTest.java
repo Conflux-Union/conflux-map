@@ -134,5 +134,81 @@ final class ObliqueHeightfieldFieldTest {
         field.invalidateRegion(0, 0);
         final int rebuiltAfterInvalidate = field.update(view, new FreeOrbitProjection(tilted), -64, 320, 256, true);
         assertTrue(rebuiltAfterInvalidate > 0 && rebuiltAfterInvalidate < 256);
+        assertFalse(field.requiresFullGpuUpload(), "Incremental invalidation should use subrect upload");
+        assertTrue(field.dirtyMinTileX() <= field.dirtyMaxTileX());
+        assertTrue(field.dirtyMinTileZ() <= field.dirtyMaxTileZ());
+    }
+
+    @Test
+    void strideChangeResamplesExistingAtlasWithoutBlankFlashAndPacksWaterAndAo() {
+        final CompositeColumnView view = new CompositeColumnView();
+        view.setPredictedSource(new CompositeColumnView.PredictedSource() {
+            @Override
+            public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
+                final boolean isWater = wx < 0;
+                final short topY = isWater ? (short) 62 : (short) (64 + Math.max(0, Math.min(20, wx)));
+                final int waterDepth = isWater ? Math.min(24, -wx) : 0;
+                return new CompositeColumnView.K1Column(
+                    true, false, topY,
+                    isWater ? 0xFF3F76E4 : 0xFF5B8C3A,
+                    0xFF4A6B2E,
+                    isWater,
+                    waterDepth,
+                    isWater ? topY - waterDepth : topY,
+                    0,
+                    0
+                );
+            }
+
+            @Override
+            public int defaultMinY() {
+                return -64;
+            }
+
+            @Override
+            public int defaultMaxY() {
+                return 320;
+            }
+        });
+
+        final FreeOrbitCamera camNear = FreeOrbitCamera.of(0.0, 66.0, 0.0, 0.0, 40.0, 1280.0, 720.0, 2.0);
+        final ObliqueHeightfieldField field = new ObliqueHeightfieldField();
+        field.update(view, new FreeOrbitProjection(camNear), -64, 320, 256);
+        assertTrue(field.hasValidData());
+        assertTrue(field.atlasMaxY() >= 64, "atlasMaxY should track actual sampled maximum height");
+        final int nearStride = field.strideBlocks();
+        field.markGpuUploaded();
+
+        // Pack uniforms and check uAtlasBounds.x carries atlasMaxY.
+        final ByteBuffer ubo = ByteBuffer.allocateDirect(ObliqueHeightfieldField.UNIFORM_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN);
+        field.packUniforms(ubo, camNear, 0.0f, 0.0f, 0.0f, 0.0f);
+        assertEquals((float) field.atlasMaxY(), ubo.getFloat(112), 1e-4f, "uAtlasBounds.x = atlasMaxY");
+
+        // Zoom out enough to increase stride; with budget=0, resampled atlas must still be valid (P1-3).
+        final FreeOrbitCamera camFar = FreeOrbitCamera.of(0.0, 66.0, 0.0, 0.0, 40.0, 1280.0, 720.0, 10.0);
+        field.update(view, new FreeOrbitProjection(camFar), -64, 320, 0);
+        assertTrue(field.strideBlocks() > nearStride, "Zooming out should increase grid stride");
+        assertTrue(field.hasValidData(), "Resampled atlas must remain valid with zero blank flash");
+        assertTrue(field.requiresFullGpuUpload(), "Stride change triggers full texture upload");
+
+        // Check that water texels carry FLAG_WATER and encoded Beer-Lambert depth in ColorTex.a.
+        final int[] hAtlas = field.heightAtlasArgb();
+        final int[] cAtlas = field.colorAtlasArgb();
+        int waterCount = 0;
+        int deepWaterAlphaSeen = 0;
+        for (int i = 0; i < ObliqueHeightfieldField.GRID_SIZE * ObliqueHeightfieldField.GRID_SIZE; i++) {
+            final int flags = (hAtlas[i] >>> 24) & 0xFF;
+            if ((flags & ObliqueHeightfieldField.FLAG_VALID) != 0
+                && (flags & ObliqueHeightfieldField.FLAG_WATER) != 0) {
+                waterCount++;
+                final int a = (cAtlas[i] >>> 24) & 0xFF;
+                if (a > 10) {
+                    deepWaterAlphaSeen++;
+                }
+            }
+        }
+        assertTrue(waterCount > 0, "Expected water texels in resampled atlas");
+        assertTrue(deepWaterAlphaSeen > 0, "Water texels should encode positive water depth in ColorTex.a");
     }
 }

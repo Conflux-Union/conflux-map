@@ -756,13 +756,18 @@ class ObliqueM2MeshFeedTest {
         assertEquals(0, feed.knownEmptyCount(), "Worker failure must not poison knownEmpty");
         assertTrue(feed.asyncFailureCount() >= 1L);
 
-        // Once source recovers, the chunk builds cleanly on retry.
+        // Exponential backoff holds back immediate retry on the next frame (prevents retry storms),
+        // then retries cleanly once the backoff window elapses.
         shouldFail[0] = false;
+        collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, EPOCH);
+        assertEquals(0, queue.pendingCount(), "Immediate next collect must respect exponential backoff");
+        // Advance past the 2-call initial backoff window to re-enqueue and build.
+        collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, EPOCH);
         queue.runAll();
         final List<ObliqueMeshFeed.MeshEntry> recovered = collect(
             feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, EPOCH
         );
-        assertEquals(1, recovered.size(), "Chunk must succeed once transient error clears");
+        assertEquals(1, recovered.size(), "Chunk must succeed once transient error clears after backoff");
     }
 
     @Test

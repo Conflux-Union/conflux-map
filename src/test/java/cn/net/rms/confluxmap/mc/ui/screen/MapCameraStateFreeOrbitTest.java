@@ -314,4 +314,34 @@ final class MapCameraStateFreeOrbitTest {
         assertEquals(0.0, camera.effectiveOrbitYawDeg(), 1e-6);
         assertEquals(FreeOrbitCamera.DEFAULT_PITCH_DEG, camera.effectiveOrbitPitchDeg(), 1e-6);
     }
+
+    @Test
+    void disablingRememberOrbitWhileSettledIn2dResetsImmediatelyAndGatesOrbitDrag() {
+        final MapCameraState camera = liteCamera(CardinalYaw.NORTH);
+        camera.setFull3dMode(true);
+        camera.setFull3dAuto2dEnabled(true);
+        camera.setFull3dAuto2dThreshold(8.0);
+        camera.setFull3dRememberOrbit(true);
+        camera.setOrbitAngles(120.0, 30.0);
+
+        long t = 1_000_000L;
+        camera.setScale(1.0);
+        camera.updateAuto2dTransition(true, t);
+        assertTrue(camera.canOrbitDrag(), "Orbit drag allowed in pure 3D");
+
+        // Zoom out to settle in 2D while rememberOrbit=true.
+        camera.setScale(12.0);
+        for (int i = 0; i < 8; i++) {
+            t += 40_000_000L;
+            camera.updateAuto2dTransition(true, t);
+        }
+        assertTrue(camera.isAuto2dSettled());
+        assertFalse(camera.canOrbitDrag(), "Orbit drag must be locked while settled in 2D");
+        assertEquals(120.0, camera.orbitYawDeg(), 1e-6);
+
+        // Toggling rememberOrbit=false while already settled must reset orbit immediately (P2-2).
+        camera.setFull3dRememberOrbit(false);
+        assertEquals(0.0, camera.orbitYawDeg(), 1e-6);
+        assertEquals(FreeOrbitCamera.DEFAULT_PITCH_DEG, camera.orbitPitchDeg(), 1e-6);
+    }
 }

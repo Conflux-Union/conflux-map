@@ -171,6 +171,9 @@ final class MapCameraState {
 
     void setFull3dRememberOrbit(final boolean remember) {
         this.full3dRememberOrbit = remember;
+        if (!remember && auto2dTransition.isFully2d()) {
+            resetOrbitToDefault();
+        }
     }
 
     /** Restores exact free-orbit yaw and pitch (used when reopening with orbit memory enabled). */
@@ -210,6 +213,13 @@ final class MapCameraState {
 
     void resetAuto2dTransition() {
         auto2dTransition.reset();
+        invalidatePickCache();
+    }
+
+    /** True when manual right-drag orbiting is permitted (locked once 2D cross-fade begins). */
+    boolean canOrbitDrag() {
+        return obliqueMode && full3dMode && !gpuFallbackActive
+            && auto2dTransition.blend() < Full3dAuto2dTransition.FADE_START_BLEND;
     }
 
     boolean isAuto2dSettled() {

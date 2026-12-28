@@ -105,11 +105,16 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         new ConcurrentLinkedQueue<>();
     private int activeWorkers;
     private long feedGeneration;
+    private long collectCallSerial;
     private long asyncFailureCount;
+    private long lastFailureLogNanos;
+    private final Map<ChunkMeshKey, Integer> failureCounts = new HashMap<>();
+    private final Map<ChunkMeshKey, Long> failedRetryAfterCall = new HashMap<>();
+    private final Map<Long, List<ChunkMeshKey>> knownEmptyByChunk = new HashMap<>();
     private int lastNearFocusChunkX;
     private int lastNearFocusChunkZ;
     private int lastNearReadyChunkRadius = -1;
-    private static final int REGION_INVALIDATION_RING_SIZE = 64;
+    private static final int REGION_INVALIDATION_RING_SIZE = 256;
     private final long[] recentInvalidatedRegions = new long[REGION_INVALIDATION_RING_SIZE];
     private long regionInvalidationSerial;
 
@@ -211,9 +216,37 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
 
             @Override
             protected boolean removeEldestEntry(final Map.Entry<ChunkMeshKey, Boolean> eldest) {
-                return size() > ObliqueM2MeshFeed.this.emptyKeyCacheSize;
+                if (size() > ObliqueM2MeshFeed.this.emptyKeyCacheSize) {
+                    unindexKnownEmptyLocked(eldest.getKey());
+                    return true;
+                }
+                return false;
             }
         };
+    }
+
+    private void markKnownEmptyLocked(final ChunkMeshKey key) {
+        if (knownEmpty.put(key, Boolean.TRUE) == null) {
+            final long chunkCoord = packCoords(key.chunkX(), key.chunkZ());
+            knownEmptyByChunk.computeIfAbsent(chunkCoord, ignored -> new ArrayList<>(2)).add(key);
+        }
+    }
+
+    private void unmarkKnownEmptyLocked(final ChunkMeshKey key) {
+        if (knownEmpty.remove(key) != null) {
+            unindexKnownEmptyLocked(key);
+        }
+    }
+
+    private void unindexKnownEmptyLocked(final ChunkMeshKey key) {
+        final long chunkCoord = packCoords(key.chunkX(), key.chunkZ());
+        final List<ChunkMeshKey> bucket = knownEmptyByChunk.get(chunkCoord);
+        if (bucket != null) {
+            bucket.remove(key);
+            if (bucket.isEmpty()) {
+                knownEmptyByChunk.remove(chunkCoord);
+            }
+        }
     }
 
     public ObliqueColumnSource view() {
@@ -337,8 +370,17 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     }
 
     private void recordInvalidatedRegionLocked(final int regionX, final int regionZ) {
+        final long packed = packCoords(regionX, regionZ);
+        if (regionInvalidationSerial > 0L) {
+            final long prev = recentInvalidatedRegions[
+                (int) ((regionInvalidationSerial - 1L) % REGION_INVALIDATION_RING_SIZE)
+            ];
+            if (prev == packed) {
+                return;
+            }
+        }
         recentInvalidatedRegions[(int) (regionInvalidationSerial % REGION_INVALIDATION_RING_SIZE)] =
-            packCoords(regionX, regionZ);
+            packed;
         regionInvalidationSerial++;
     }
 
@@ -383,6 +425,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             ChunkShellMesher.MIN_LOD, Math.min(ChunkShellMesher.MAX_LOD, lod)
         );
 
+        collectCallSerial++;
         buildsThisFrame = 0;
         lastNearReadyChunkRadius = -1;
         visitedRegions.clear();
@@ -573,9 +616,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                 if (upgraded != null && !upgraded.isEmpty()) {
                     final long revision = nextMeshRevision.incrementAndGet();
                     emittedThisFrame.add(key);
-                    cache.putRetaining(key, upgraded, emittedThisFrame, evictionListener);
                     populatedKeys.add(key);
                     meshRevisions.put(key, revision);
+                    cache.putRetaining(key, upgraded, emittedThisFrame, evictionListener);
                     sink.accept(new MeshEntry(
                         key, upgraded,
                         upgraded.originX(), upgraded.originY(), upgraded.originZ(),
@@ -586,7 +629,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                     cache.remove(key);
                     populatedKeys.remove(key);
                     meshRevisions.remove(key);
-                    knownEmpty.put(key, Boolean.TRUE);
+                    markKnownEmptyLocked(key);
                     continue;
                 }
             }
@@ -643,7 +686,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                 frameView, cx, cz, effectiveLod
             );
             if (built == null || built.isEmpty()) {
-                knownEmpty.put(key, Boolean.TRUE);
+                markKnownEmptyLocked(key);
                 k1FallbackKeys.remove(key);
                 continue;
             }
@@ -654,9 +697,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             }
             final long revision = nextMeshRevision.incrementAndGet();
             emittedThisFrame.add(key);
-            cache.putRetaining(key, built, emittedThisFrame, evictionListener);
             populatedKeys.add(key);
             meshRevisions.put(key, revision);
+            cache.putRetaining(key, built, emittedThisFrame, evictionListener);
             sink.accept(new MeshEntry(
                 key, built,
                 built.originX(), built.originY(), built.originZ(),
@@ -811,8 +854,14 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
 
     private void enqueueAsyncKey(final ChunkMeshKey key) {
         if (asyncQueue.size() >= MAX_ASYNC_QUEUE_SIZE
-            || inFlightKeys.contains(key)
-            || !asyncQueuedSet.add(key)) {
+            || inFlightKeys.contains(key)) {
+            return;
+        }
+        final Long retryAfter = failedRetryAfterCall.get(key);
+        if (retryAfter != null && collectCallSerial < retryAfter) {
+            return;
+        }
+        if (!asyncQueuedSet.add(key)) {
             return;
         }
         asyncQueue.addLast(key);
@@ -854,6 +903,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                 ChunkMeshData built = null;
                 boolean hadShell = false;
                 boolean failed = false;
+                Throwable failure = null;
                 try {
                     final ObliqueColumnSource workerView = view.freshReader();
                     hadShell = nextKey.lod() == 0
@@ -866,20 +916,31 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                         throw vmError;
                     }
                     failed = true;
-                    LOGGER.warn(
-                        "ConfluxMap async oblique mesh build failed for chunk ({}, {}) lod {}",
-                        nextKey.chunkX(), nextKey.chunkZ(), nextKey.lod(), t
-                    );
+                    failure = t;
                 }
 
+                boolean shouldLogFailure = false;
                 synchronized (this) {
                     inFlightKeys.remove(nextKey);
                     final boolean cancelled = cancelledInFlightKeys.remove(nextKey);
+                    if (failed) {
+                        final long nowNanos = System.nanoTime();
+                        if (asyncFailureCount < 5L || nowNanos - lastFailureLogNanos >= 5_000_000_000L) {
+                            lastFailureLogNanos = nowNanos;
+                            shouldLogFailure = true;
+                        }
+                    }
                     if (!cancelled && feedGeneration == expectedGeneration) {
                         completedAsyncBuilds.offer(
                             new CompletedBuild(nextKey, built, hadShell, expectedGeneration, failed)
                         );
                     }
+                }
+                if (shouldLogFailure && failure != null) {
+                    LOGGER.warn(
+                        "ConfluxMap async oblique mesh build failed for chunk ({}, {}) lod {}",
+                        nextKey.chunkX(), nextKey.chunkZ(), nextKey.lod(), failure
+                    );
                 }
                 batchBuilt++;
             }
@@ -914,10 +975,16 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             final ChunkMeshKey key = done.key();
             if (done.failed()) {
                 asyncFailureCount++;
+                final int count = failureCounts.getOrDefault(key, 0) + 1;
+                failureCounts.put(key, count);
+                final long backoffCalls = Math.min(300L, 1L << Math.min(8, count));
+                failedRetryAfterCall.put(key, collectCallSerial + backoffCalls);
                 // Do NOT evict any existing cached mesh and do NOT poison knownEmpty on transient
-                // worker failures; future visibility passes can retry cleanly.
+                // worker failures; future visibility passes can retry after exponential backoff.
                 continue;
             }
+            failureCounts.remove(key);
+            failedRetryAfterCall.remove(key);
             totalBuilds++;
             final ChunkMeshData built = done.mesh();
             staleKeys.remove(key);
@@ -925,20 +992,20 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                 cache.remove(key);
                 populatedKeys.remove(key);
                 meshRevisions.remove(key);
-                knownEmpty.put(key, Boolean.TRUE);
+                markKnownEmptyLocked(key);
                 k1FallbackKeys.remove(key);
                 continue;
             }
-            knownEmpty.remove(key);
+            unmarkKnownEmptyLocked(key);
             if (key.lod() == 0 && !done.hadShellBeforeMesh()) {
                 k1FallbackKeys.add(key);
             } else {
                 k1FallbackKeys.remove(key);
             }
             final long revision = nextMeshRevision.incrementAndGet();
-            cache.putRetaining(key, built, emittedThisFrame, evictionListener);
             populatedKeys.add(key);
             meshRevisions.put(key, revision);
+            cache.putRetaining(key, built, emittedThisFrame, evictionListener);
         }
     }
 
@@ -1061,7 +1128,10 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             }
             for (int dz = -1; dz <= 1; dz++) {
                 for (int dx = -1; dx <= 1; dx++) {
-                    dirtyChunkCoords.add(packCoords(c.chunkX() + dx, c.chunkZ() + dz));
+                    final long coord = packCoords(c.chunkX() + dx, c.chunkZ() + dz);
+                    if (dirtyChunkCoords.add(coord)) {
+                        pruneKnownEmptyChunkLocked(coord, dimension, layerType, detailOnly);
+                    }
                 }
             }
         }
@@ -1069,7 +1139,31 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             && key.layerType() == layerType
             && (!detailOnly || key.lod() == 0)
             && dirtyChunkCoords.contains(packCoords(key.chunkX(), key.chunkZ()));
-        invalidateMatchingLocked(predicate, asyncExecutor != null && maxBuildsPerFrame == 0);
+        invalidateMatchingLocked(predicate, asyncExecutor != null && maxBuildsPerFrame == 0, false);
+    }
+
+    private void pruneKnownEmptyChunkLocked(
+        final long chunkCoord,
+        final DimensionId dimension,
+        final MapLayer.Type layerType,
+        final boolean detailOnly
+    ) {
+        final List<ChunkMeshKey> bucket = knownEmptyByChunk.get(chunkCoord);
+        if (bucket == null) {
+            return;
+        }
+        for (int i = bucket.size() - 1; i >= 0; i--) {
+            final ChunkMeshKey key = bucket.get(i);
+            if (key.dimension().equals(dimension)
+                && key.layerType() == layerType
+                && (!detailOnly || key.lod() == 0)) {
+                knownEmpty.remove(key);
+                bucket.remove(i);
+            }
+        }
+        if (bucket.isEmpty()) {
+            knownEmptyByChunk.remove(chunkCoord);
+        }
     }
 
     @Override
@@ -1095,7 +1189,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             && (!detailOnly || key.lod() == 0)
             && key.chunkX() >= minCx && key.chunkX() <= maxCx
             && key.chunkZ() >= minCz && key.chunkZ() <= maxCz;
-        invalidateMatchingLocked(predicate, asyncExecutor != null && maxBuildsPerFrame == 0);
+        invalidateMatchingLocked(predicate, asyncExecutor != null && maxBuildsPerFrame == 0, true);
     }
 
     @Override
@@ -1109,12 +1203,15 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         Objects.requireNonNull(layerType, "layerType");
         drainCompletedAsyncBuilds();
         recordInvalidatedRegionLocked(regionX, regionZ);
-        invalidateMatchingLocked(k -> matchesRegion(k, dimension, layerType, regionX, regionZ), false);
+        invalidateMatchingLocked(
+            k -> matchesRegion(k, dimension, layerType, regionX, regionZ), false, true
+        );
     }
 
     private void invalidateMatchingLocked(
         final Predicate<ChunkMeshKey> predicate,
-        final boolean keepResidentStale
+        final boolean keepResidentStale,
+        final boolean scanKnownEmpty
     ) {
         terrainYBoundsCached = false;
         if (keepResidentStale) {
@@ -1134,7 +1231,20 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             k1FallbackKeys.removeIf(predicate);
             staleKeys.removeIf(predicate);
         }
-        knownEmpty.keySet().removeIf(predicate);
+        if (scanKnownEmpty && !knownEmpty.isEmpty()) {
+            final Iterator<ChunkMeshKey> it = knownEmpty.keySet().iterator();
+            while (it.hasNext()) {
+                final ChunkMeshKey key = it.next();
+                if (predicate.test(key)) {
+                    it.remove();
+                    unindexKnownEmptyLocked(key);
+                }
+            }
+        }
+        if (!failureCounts.isEmpty()) {
+            failureCounts.keySet().removeIf(predicate);
+            failedRetryAfterCall.keySet().removeIf(predicate);
+        }
         for (final ChunkMeshKey inFlight : inFlightKeys) {
             if (predicate.test(inFlight)) {
                 cancelledInFlightKeys.add(inFlight);
@@ -1164,6 +1274,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         populatedKeys.clear();
         meshRevisions.clear();
         knownEmpty.clear();
+        knownEmptyByChunk.clear();
+        failureCounts.clear();
+        failedRetryAfterCall.clear();
         k1FallbackKeys.clear();
         staleKeys.clear();
         emittedThisFrame.clear();

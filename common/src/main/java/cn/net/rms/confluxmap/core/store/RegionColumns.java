@@ -745,6 +745,94 @@ public final class RegionColumns {
     }
 
     /**
+     * Batch-samples a strided sub-grid of columns inside this region under a single monitor
+     * acquisition with zero heap allocations. Writes raw column fields into the caller-provided
+     * tile-sized scratch arrays at {@code outIndex = (dstZ0 + iz) * dstStride + (dstX0 + ix)}:
+     * {@code outStatus} gets {@code 0} (unexplored/missing v7 — caller may check shell or
+     * prediction), {@code 1} (void), {@code 2} (solid land), or {@code 3} (water).
+     */
+    public synchronized void sampleHeightfieldSubgrid(
+        final int startLx,
+        final int startLz,
+        final int step,
+        final int countX,
+        final int countZ,
+        final int dstX0,
+        final int dstZ0,
+        final int dstStride,
+        final boolean useXaero,
+        final byte[] outStatus,
+        final short[] outSurfaceY,
+        final short[] outFloorY,
+        final int[] outTopRgb,
+        final int[] outFloorRgb,
+        final byte[] outBlockLight
+    ) {
+        final int[] baseArr = useXaero ? xaeroBaseArgb : baseArgb;
+        final int[] overlayArr = useXaero ? xaeroOverlayArgb : overlayArgb;
+        final int unknownOrd = SurfaceKind.UNKNOWN.ordinal();
+        final int voidOrd = SurfaceKind.VOID.ordinal();
+        final int waterOrd = SurfaceKind.WATER.ordinal();
+        final int iceOrd = SurfaceKind.ICE.ordinal();
+        for (int iz = 0; iz < countZ; iz++) {
+            final int lz = startLz + iz * step;
+            final int rowBase = lz * SIZE;
+            final int chunkRowBase = (lz >> 4) * CHUNKS;
+            final int dstRow = (dstZ0 + iz) * dstStride + dstX0;
+            for (int ix = 0; ix < countX; ix++) {
+                final int lx = startLx + ix * step;
+                final int dst = dstRow + ix;
+                if (!SampleSource.byOrdinal(chunkSource[chunkRowBase + (lx >> 4)]).isExplored()) {
+                    outStatus[dst] = 0;
+                    continue;
+                }
+                final int idx = rowBase + lx;
+                final int k = kind[idx] & 0xFF;
+                if (k == unknownOrd) {
+                    outStatus[dst] = 0;
+                    continue;
+                }
+                final short sy = surfaceY[idx];
+                if (k == voidOrd || sy == ChunkSnapshot.NO_SURFACE) {
+                    outStatus[dst] = 1;
+                    continue;
+                }
+                final int rawBase = baseArr[idx];
+                final int tint = tintArgb[idx];
+                final int rawOverlay = overlayArr[idx];
+                outSurfaceY[dst] = sy;
+                outBlockLight[dst] = (byte) (light[idx] & 0xF);
+                final int mul = cn.net.rms.confluxmap.core.util.Argb.multiply(rawBase, tint);
+                if (k == waterOrd) {
+                    final int depth = Math.max(1, fluidDepth[idx] & 0xFF);
+                    outStatus[dst] = 3;
+                    outFloorY[dst] = (short) (sy - depth);
+                    outTopRgb[dst] = mul & 0x00FFFFFF;
+                    outFloorRgb[dst] = cn.net.rms.confluxmap.core.util.Argb.alpha(rawOverlay) > 0
+                        ? (rawOverlay & 0x00FFFFFF)
+                        : 0xC2A876;
+                } else {
+                    int top = mul;
+                    if (k == iceOrd) {
+                        if (cn.net.rms.confluxmap.core.util.Argb.alpha(rawOverlay) > 0) {
+                            top = cn.net.rms.confluxmap.core.util.Argb.blendOver(
+                                0xFF000000 | (rawOverlay & 0x00FFFFFF),
+                                (0xC8 << 24) | (top & 0x00FFFFFF)
+                            );
+                        }
+                    } else if (cn.net.rms.confluxmap.core.util.Argb.alpha(rawOverlay) > 0) {
+                        top = cn.net.rms.confluxmap.core.util.Argb.blendOver(top, rawOverlay);
+                    }
+                    outStatus[dst] = 2;
+                    outFloorY[dst] = sy;
+                    outTopRgb[dst] = top & 0x00FFFFFF;
+                    outFloorRgb[dst] = top & 0x00FFFFFF;
+                }
+            }
+        }
+    }
+
+    /**
      * Atomically captures every column row, chunk table, immutable {@link ChunkShell} array,
      * {@link ShellLoadState}, and {@link #version()} under a single region monitor acquisition
      * (Section 3.2.1).

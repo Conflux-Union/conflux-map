@@ -169,9 +169,12 @@ public final class ChunkShellMesher {
                         final float boxY1 = shape == ShellShape.SLAB_TOP
                             ? (shell.nodeYTop(i) + 1.0f)
                             : (shell.nodeYTop(i) + h);
+                        final int slabMat = shape == ShellShape.SNOW_LAYER
+                            ? MeshVertexFormat.MAT_SNOW_ICE
+                            : MeshVertexFormat.MAT_DEFAULT;
                         s.emitShellHorizontalSlab(
                             shell, start, end, i, wx, wz,
-                            boxY0, boxY1, topArgb, sideArgb, flags, blockLight
+                            boxY0, boxY1, topArgb, sideArgb, flags, blockLight, slabMat
                         );
                     } else if (shape == ShellShape.CROSS_PLANT && !waterlogged) {
                         s.emitShellCrossPlant(
@@ -375,12 +378,20 @@ public final class ChunkShellMesher {
 
         private static final int COARSE_MAX_GRID = 10 * 10; // LOD 1: (8 + 2)^2
 
+        static final int BUCKET_SOLID = 0;
+        static final int BUCKET_CUTOUT = 1;
+        static final int BUCKET_TRANSLUCENT = 2;
+
         int[] vertexInts = new int[256 * MeshVertexFormat.VERTEX_INTS];
         int vertexCount;
         int[] opaqueIndices = new int[512];
         int opaqueIndexCount;
+        int[] cutoutIndices = new int[128];
+        int cutoutIndexCount;
         int[] translucentIndices = new int[256];
         int translucentIndexCount;
+        float minRelY = Float.POSITIVE_INFINITY;
+        float maxRelY = Float.NEGATIVE_INFINITY;
 
         ObliqueColumnSource view;
         int mode;
@@ -427,7 +438,10 @@ public final class ChunkShellMesher {
             this.originZ = chunkZ * 16;
             this.vertexCount = 0;
             this.opaqueIndexCount = 0;
+            this.cutoutIndexCount = 0;
             this.translucentIndexCount = 0;
+            this.minRelY = Float.POSITIVE_INFINITY;
+            this.maxRelY = Float.NEGATIVE_INFINITY;
             this.centerShell = null;
             Arrays.fill(aoShellLoaded, false);
             Arrays.fill(aoShells, null);
@@ -449,7 +463,9 @@ public final class ChunkShellMesher {
                 originX, originY, originZ, lod,
                 vertexInts, vertexCount,
                 opaqueIndices, opaqueIndexCount,
-                translucentIndices, translucentIndexCount
+                cutoutIndices, cutoutIndexCount,
+                translucentIndices, translucentIndexCount,
+                minRelY, maxRelY
             );
         }
 
@@ -470,8 +486,11 @@ public final class ChunkShellMesher {
                     Math.max(vertexInts.length * 2, base + MeshVertexFormat.VERTEX_INTS)
                 );
             }
+            final float relY = worldY - originY;
+            if (relY < minRelY) minRelY = relY;
+            if (relY > maxRelY) maxRelY = relY;
             vertexInts[base] = Float.floatToRawIntBits(worldX - originX);
-            vertexInts[base + 1] = Float.floatToRawIntBits(worldY - originY);
+            vertexInts[base + 1] = Float.floatToRawIntBits(relY);
             vertexInts[base + 2] = Float.floatToRawIntBits(worldZ - originZ);
             vertexInts[base + 3] = attributes;
             vertexInts[base + 4] = argb;
@@ -479,13 +498,13 @@ public final class ChunkShellMesher {
         }
 
         private void appendQuadIndices(
-            final boolean translucent,
+            final int bucket,
             final int v0,
             final int v1,
             final int v2,
             final int v3
         ) {
-            if (translucent) {
+            if (bucket == BUCKET_TRANSLUCENT) {
                 if (translucentIndexCount + 6 > translucentIndices.length) {
                     translucentIndices = Arrays.copyOf(
                         translucentIndices, Math.max(translucentIndices.length * 2, translucentIndexCount + 6)
@@ -499,6 +518,20 @@ public final class ChunkShellMesher {
                 translucentIndices[c + 4] = v2;
                 translucentIndices[c + 5] = v3;
                 translucentIndexCount = c + 6;
+            } else if (bucket == BUCKET_CUTOUT) {
+                if (cutoutIndexCount + 6 > cutoutIndices.length) {
+                    cutoutIndices = Arrays.copyOf(
+                        cutoutIndices, Math.max(cutoutIndices.length * 2, cutoutIndexCount + 6)
+                    );
+                }
+                final int c = cutoutIndexCount;
+                cutoutIndices[c] = v0;
+                cutoutIndices[c + 1] = v1;
+                cutoutIndices[c + 2] = v2;
+                cutoutIndices[c + 3] = v0;
+                cutoutIndices[c + 4] = v2;
+                cutoutIndices[c + 5] = v3;
+                cutoutIndexCount = c + 6;
             } else {
                 if (opaqueIndexCount + 6 > opaqueIndices.length) {
                     opaqueIndices = Arrays.copyOf(
@@ -516,6 +549,16 @@ public final class ChunkShellMesher {
             }
         }
 
+        private static int bucketForAttrFlags(final int attrFlags) {
+            if ((attrFlags & MeshVertexFormat.ATTR_TRANSLUCENT) != 0) {
+                return BUCKET_TRANSLUCENT;
+            }
+            if ((attrFlags & MeshVertexFormat.ATTR_CUTOUT) != 0) {
+                return BUCKET_CUTOUT;
+            }
+            return BUCKET_SOLID;
+        }
+
         /**
          * Emits one axis-aligned face of the box {@code [x0..x1] x [y0..y1] x [z0..z1]} with
          * per-vertex ambient occlusion and deterministic face shading. Top faces use
@@ -530,10 +573,27 @@ public final class ChunkShellMesher {
             final int blockLight,
             final int attrFlags
         ) {
+            emitFace(
+                faceDir, x0, y0, z0, x1, y1, z1, topArgb, sideArgb, blockLight, attrFlags,
+                0, MeshVertexFormat.MAT_DEFAULT
+            );
+        }
+
+        void emitFace(
+            final int faceDir,
+            final float x0, final float y0, final float z0,
+            final float x1, final float y1, final float z1,
+            final int topArgb,
+            final int sideArgb,
+            final int blockLight,
+            final int attrFlags,
+            final int waterDepth,
+            final int matClass
+        ) {
             final int baseColor = faceDir == MeshVertexFormat.FACE_POS_Y ? topArgb : sideArgb;
             final int shaded = MeshVertexFormat.shadeArgbForFace(baseColor, faceDir);
             final int light = Math.max(0, Math.min(15, blockLight));
-            final boolean translucent = (attrFlags & MeshVertexFormat.ATTR_TRANSLUCENT) != 0;
+            final int bucket = bucketForAttrFlags(attrFlags);
 
             final int v0;
             final int v1;
@@ -541,45 +601,135 @@ public final class ChunkShellMesher {
             final int v3;
             switch (faceDir) {
                 case MeshVertexFormat.FACE_POS_X:
-                    v0 = addFaceVertex(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v1 = addFaceVertex(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v2 = addFaceVertex(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v3 = addFaceVertex(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
+                    v0 = addFaceVertex(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v1 = addFaceVertex(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v2 = addFaceVertex(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v3 = addFaceVertex(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
                     break;
                 case MeshVertexFormat.FACE_NEG_X:
-                    v0 = addFaceVertex(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v1 = addFaceVertex(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v2 = addFaceVertex(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v3 = addFaceVertex(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
+                    v0 = addFaceVertex(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v1 = addFaceVertex(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v2 = addFaceVertex(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v3 = addFaceVertex(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
                     break;
                 case MeshVertexFormat.FACE_POS_Y:
-                    v0 = addFaceVertex(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v1 = addFaceVertex(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v2 = addFaceVertex(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v3 = addFaceVertex(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
+                    v0 = addFaceVertex(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v1 = addFaceVertex(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v2 = addFaceVertex(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v3 = addFaceVertex(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
                     break;
                 case MeshVertexFormat.FACE_NEG_Y:
-                    v0 = addFaceVertex(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v1 = addFaceVertex(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v2 = addFaceVertex(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v3 = addFaceVertex(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
+                    v0 = addFaceVertex(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v1 = addFaceVertex(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v2 = addFaceVertex(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v3 = addFaceVertex(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
                     break;
                 case MeshVertexFormat.FACE_POS_Z:
-                    v0 = addFaceVertex(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v1 = addFaceVertex(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v2 = addFaceVertex(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v3 = addFaceVertex(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
+                    v0 = addFaceVertex(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v1 = addFaceVertex(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v2 = addFaceVertex(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v3 = addFaceVertex(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
                     break;
                 case MeshVertexFormat.FACE_NEG_Z:
-                    v0 = addFaceVertex(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v1 = addFaceVertex(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v2 = addFaceVertex(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
-                    v3 = addFaceVertex(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags);
+                    v0 = addFaceVertex(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v1 = addFaceVertex(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v2 = addFaceVertex(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    v3 = addFaceVertex(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
                     break;
                 default:
                     throw new IllegalArgumentException("Invalid box faceDir: " + faceDir);
             }
-            appendQuadIndices(translucent, v0, v1, v2, v3);
+            appendQuadIndices(bucket, v0, v1, v2, v3);
+        }
+
+        /** Integer-grid fast path for axis-aligned full-cube / K1 solid faces (avoids Math.rint). */
+        void emitIntFace(
+            final int faceDir,
+            final int x0, final int y0, final int z0,
+            final int x1, final int y1, final int z1,
+            final int topArgb,
+            final int sideArgb,
+            final int blockLight,
+            final int attrFlags,
+            final int matClass
+        ) {
+            final int baseColor = faceDir == MeshVertexFormat.FACE_POS_Y ? topArgb : sideArgb;
+            final int shaded = MeshVertexFormat.shadeArgbForFace(baseColor, faceDir);
+            final int light = Math.max(0, Math.min(15, blockLight));
+            final int bucket = bucketForAttrFlags(attrFlags);
+
+            final int v0;
+            final int v1;
+            final int v2;
+            final int v3;
+            switch (faceDir) {
+                case MeshVertexFormat.FACE_POS_X:
+                    v0 = addIntFaceVertex(faceDir, x1, y0, z1, x1, y0, -1, z1 - 1, 1, shaded, light, attrFlags, matClass);
+                    v1 = addIntFaceVertex(faceDir, x1, y0, z0, x1, y0, -1, z0, -1, shaded, light, attrFlags, matClass);
+                    v2 = addIntFaceVertex(faceDir, x1, y1, z0, x1, y1 - 1, 1, z0, -1, shaded, light, attrFlags, matClass);
+                    v3 = addIntFaceVertex(faceDir, x1, y1, z1, x1, y1 - 1, 1, z1 - 1, 1, shaded, light, attrFlags, matClass);
+                    break;
+                case MeshVertexFormat.FACE_NEG_X:
+                    v0 = addIntFaceVertex(faceDir, x0, y0, z0, x0 - 1, y0, -1, z0, -1, shaded, light, attrFlags, matClass);
+                    v1 = addIntFaceVertex(faceDir, x0, y0, z1, x0 - 1, y0, -1, z1 - 1, 1, shaded, light, attrFlags, matClass);
+                    v2 = addIntFaceVertex(faceDir, x0, y1, z1, x0 - 1, y1 - 1, 1, z1 - 1, 1, shaded, light, attrFlags, matClass);
+                    v3 = addIntFaceVertex(faceDir, x0, y1, z0, x0 - 1, y1 - 1, 1, z0, -1, shaded, light, attrFlags, matClass);
+                    break;
+                case MeshVertexFormat.FACE_POS_Y:
+                    v0 = addIntFaceVertex(faceDir, x0, y1, z0, y1, x0, -1, z0, -1, shaded, light, attrFlags, matClass);
+                    v1 = addIntFaceVertex(faceDir, x0, y1, z1, y1, x0, -1, z1 - 1, 1, shaded, light, attrFlags, matClass);
+                    v2 = addIntFaceVertex(faceDir, x1, y1, z1, y1, x1 - 1, 1, z1 - 1, 1, shaded, light, attrFlags, matClass);
+                    v3 = addIntFaceVertex(faceDir, x1, y1, z0, y1, x1 - 1, 1, z0, -1, shaded, light, attrFlags, matClass);
+                    break;
+                case MeshVertexFormat.FACE_NEG_Y:
+                    v0 = addIntFaceVertex(faceDir, x0, y0, z0, y0 - 1, x0, -1, z0, -1, shaded, light, attrFlags, matClass);
+                    v1 = addIntFaceVertex(faceDir, x1, y0, z0, y0 - 1, x1 - 1, 1, z0, -1, shaded, light, attrFlags, matClass);
+                    v2 = addIntFaceVertex(faceDir, x1, y0, z1, y0 - 1, x1 - 1, 1, z1 - 1, 1, shaded, light, attrFlags, matClass);
+                    v3 = addIntFaceVertex(faceDir, x0, y0, z1, y0 - 1, x0, -1, z1 - 1, 1, shaded, light, attrFlags, matClass);
+                    break;
+                case MeshVertexFormat.FACE_POS_Z:
+                    v0 = addIntFaceVertex(faceDir, x0, y0, z1, z1, x0, -1, y0, -1, shaded, light, attrFlags, matClass);
+                    v1 = addIntFaceVertex(faceDir, x1, y0, z1, z1, x1 - 1, 1, y0, -1, shaded, light, attrFlags, matClass);
+                    v2 = addIntFaceVertex(faceDir, x1, y1, z1, z1, x1 - 1, 1, y1 - 1, 1, shaded, light, attrFlags, matClass);
+                    v3 = addIntFaceVertex(faceDir, x0, y1, z1, z1, x0, -1, y1 - 1, 1, shaded, light, attrFlags, matClass);
+                    break;
+                case MeshVertexFormat.FACE_NEG_Z:
+                    v0 = addIntFaceVertex(faceDir, x1, y0, z0, z0 - 1, x1 - 1, 1, y0, -1, shaded, light, attrFlags, matClass);
+                    v1 = addIntFaceVertex(faceDir, x0, y0, z0, z0 - 1, x0, -1, y0, -1, shaded, light, attrFlags, matClass);
+                    v2 = addIntFaceVertex(faceDir, x0, y1, z0, z0 - 1, x0, -1, y1 - 1, 1, shaded, light, attrFlags, matClass);
+                    v3 = addIntFaceVertex(faceDir, x1, y1, z0, z0 - 1, x1 - 1, 1, y1 - 1, 1, shaded, light, attrFlags, matClass);
+                    break;
+                default:
+                    throw new IllegalArgumentException("Invalid box faceDir: " + faceDir);
+            }
+            appendQuadIndices(bucket, v0, v1, v2, v3);
+        }
+
+        private int addIntFaceVertex(
+            final int faceDir,
+            final int vx, final int vy, final int vz,
+            final int outN, final int b1, final int o1, final int b2, final int o2,
+            final int shaded, final int light, final int attrFlags, final int matClass
+        ) {
+            final boolean s1;
+            final boolean s2;
+            final boolean corner;
+            if (faceDir <= MeshVertexFormat.FACE_NEG_X) {
+                s1 = isSolid(outN, b1 + o1, b2);
+                s2 = isSolid(outN, b1, b2 + o2);
+                corner = isSolid(outN, b1 + o1, b2 + o2);
+            } else if (faceDir <= MeshVertexFormat.FACE_NEG_Y) {
+                s1 = isSolid(b1 + o1, outN, b2);
+                s2 = isSolid(b1, outN, b2 + o2);
+                corner = isSolid(b1 + o1, outN, b2 + o2);
+            } else {
+                s1 = isSolid(b1 + o1, b2, outN);
+                s2 = isSolid(b1, b2 + o2, outN);
+                corner = isSolid(b1 + o1, b2 + o2, outN);
+            }
+            final int ao = (s1 && s2) ? 0 : (3 - ((s1 ? 1 : 0) + (s2 ? 1 : 0) + (corner ? 1 : 0)));
+            final int attrs = MeshVertexFormat.packAttributes(faceDir, ao, light, attrFlags, 0, matClass);
+            return appendVertex(vx, vy, vz, attrs, shaded);
         }
 
         private int addFaceVertex(
@@ -589,10 +739,14 @@ public final class ChunkShellMesher {
             final float boxX1, final float boxY1, final float boxZ1,
             final int shaded,
             final int light,
-            final int attrFlags
+            final int attrFlags,
+            final int waterDepth,
+            final int matClass
         ) {
             final int ao = computeAo(faceDir, vx, vy, vz, boxX0, boxY0, boxZ0, boxX1, boxY1, boxZ1);
-            final int attrs = MeshVertexFormat.packAttributes(faceDir, ao, light, attrFlags);
+            final int attrs = MeshVertexFormat.packAttributes(
+                faceDir, ao, light, attrFlags, waterDepth, matClass
+            );
             return appendVertex(vx, vy, vz, attrs, shaded);
         }
 
@@ -616,12 +770,13 @@ public final class ChunkShellMesher {
                 case MeshVertexFormat.FACE_POS_Z: nAxis = 2; nSign = 1; plane = maxZ; break;
                 default: nAxis = 2; nSign = -1; plane = minZ; break;
             }
+            final boolean integerPlane = isIntegerBoundary(plane);
             final int outN;
-            if (isIntegerBoundary(plane)) {
+            if (integerPlane) {
                 outN = nSign > 0 ? Math.round(plane) : (Math.round(plane) - 1);
             } else {
                 // Partial-height faces (slabs, snow layers, stairs, fluid surfaces) sit inside
-                // voxel floor(plane), so adjacent occluders live in that same voxel slice.
+                // voxel floor(plane); adjacent occluders only count if they rise beyond the plane.
                 outN = (int) Math.floor(plane);
             }
 
@@ -674,9 +829,16 @@ public final class ChunkShellMesher {
                 s2 = isSolid(outN, b1, b2 + o2);
                 corner = isSolid(outN, b1 + o1, b2 + o2);
             } else if (nAxis == 1) {
-                s1 = isSolid(b1 + o1, outN, b2);
-                s2 = isSolid(b1, outN, b2 + o2);
-                corner = isSolid(b1 + o1, outN, b2 + o2);
+                if (integerPlane) {
+                    s1 = isSolid(b1 + o1, outN, b2);
+                    s2 = isSolid(b1, outN, b2 + o2);
+                    corner = isSolid(b1 + o1, outN, b2 + o2);
+                } else {
+                    final boolean above = nSign > 0;
+                    s1 = isSolidBeyondHorizontalPlane(b1 + o1, outN, b2, plane, above);
+                    s2 = isSolidBeyondHorizontalPlane(b1, outN, b2 + o2, plane, above);
+                    corner = isSolidBeyondHorizontalPlane(b1 + o1, outN, b2 + o2, plane, above);
+                }
             } else {
                 s1 = isSolid(b1 + o1, b2, outN);
                 s2 = isSolid(b1, b2 + o2, outN);
@@ -703,6 +865,85 @@ public final class ChunkShellMesher {
                 return isSolidK1(wx, wy, wz);
             }
             return isSolidCoarse(wx, wy, wz);
+        }
+
+        /**
+         * Height-aware AO occlusion query for partial-height horizontal faces (snow layers,
+         * bottom/top slabs, water surfaces). Adjacent coplanar snow/slab nodes do not self-occlude,
+         * while taller adjacent slabs or full blocks (including riverbanks beside water) properly
+         * cast AO onto the vertex.
+         */
+        private boolean isSolidBeyondHorizontalPlane(
+            final int wx,
+            final int wy,
+            final int wz,
+            final float planeY,
+            final boolean above
+        ) {
+            if (mode == MODE_SHELL) {
+                final int cx = Math.floorDiv(wx, 16);
+                final int cz = Math.floorDiv(wz, 16);
+                final ChunkShell shell = shellFor(cx, cz);
+                if (shell == null) {
+                    if (cx == chunkX && cz == chunkZ) {
+                        return false;
+                    }
+                    return isK1ColumnSolidBeyondPlane(sampleNeighborK1(wx, wz), wy, planeY, above);
+                }
+                if (shell.isEmpty()) {
+                    return false;
+                }
+                final int lx = Math.floorMod(wx, 16);
+                final int lz = Math.floorMod(wz, 16);
+                final int colIdx = (lz << 4) | lx;
+                final int start = shell.columnStart(colIdx);
+                final int end = shell.columnEnd(colIdx);
+                for (int i = start; i < end; i++) {
+                    final int yTop = shell.nodeYTop(i);
+                    if (wy > yTop) {
+                        return false;
+                    }
+                    final int yBot = shell.nodeYBottom(i);
+                    if (wy >= yBot) {
+                        if (!isOccluderNode(shell, i)) {
+                            return false;
+                        }
+                        final ShellShape shape = shell.nodeShape(i);
+                        final float nBot;
+                        final float nTop;
+                        if (shape == ShellShape.SLAB_BOTTOM || shape == ShellShape.SNOW_LAYER) {
+                            nBot = yBot;
+                            nTop = yTop + ((shell.nodeMeta(i) & 0xF) + 1) * INV16;
+                        } else if (shape == ShellShape.SLAB_TOP) {
+                            final float h = ((shell.nodeMeta(i) & 0xF) + 1) * INV16;
+                            nBot = yTop + 1.0f - h;
+                            nTop = yTop + 1.0f;
+                        } else {
+                            nBot = yBot;
+                            nTop = yTop + 1.0f;
+                        }
+                        return above ? (nTop > planeY + EPS) : (nBot < planeY - EPS);
+                    }
+                }
+                return false;
+            }
+            if (mode == MODE_K1) {
+                return isK1ColumnSolidBeyondPlane(sampleNeighborK1(wx, wz), wy, planeY, above);
+            }
+            return isSolidCoarse(wx, wy, wz);
+        }
+
+        private static boolean isK1ColumnSolidBeyondPlane(
+            final CompositeColumnView.K1Column col,
+            final int wy,
+            final float planeY,
+            final boolean above
+        ) {
+            if (!isK1ColumnSolidAt(col, wy)) {
+                return false;
+            }
+            // K=1 solid columns always occupy full integer voxels [wy .. wy + 1].
+            return above ? ((wy + 1.0f) > planeY + EPS) : (wy < planeY - EPS);
         }
 
         private static boolean isK1ColumnSolidAt(
@@ -747,7 +988,11 @@ public final class ChunkShellMesher {
             final int start = shell.columnStart(colIdx);
             final int end = shell.columnEnd(colIdx);
             for (int i = start; i < end; i++) {
-                if (wy >= shell.nodeYBottom(i) && wy <= shell.nodeYTop(i)) {
+                final int yTop = shell.nodeYTop(i);
+                if (wy > yTop) {
+                    return false;
+                }
+                if (wy >= shell.nodeYBottom(i)) {
                     return isOccluderNode(shell, i);
                 }
             }
@@ -895,16 +1140,20 @@ public final class ChunkShellMesher {
             final byte nodeFlags,
             final int blockLight
         ) {
-            final float x0 = wx;
-            final float x1 = wx + 1.0f;
-            final float z0 = wz;
-            final float z1 = wz + 1.0f;
+            final int x0 = wx;
+            final int x1 = wx + 1;
+            final int z0 = wz;
+            final int z1 = wz + 1;
             final int y0 = shell.nodeYBottom(nodeIndex);
             final int y1 = shell.nodeYTop(nodeIndex) + 1;
             final int attrFlags = attrFlagsForShellFlags(nodeFlags, topArgb);
             final boolean opaque = (nodeFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) == 0;
             final boolean selfBlendedTranslucent =
                 (attrFlags & MeshVertexFormat.ATTR_TRANSLUCENT) != 0;
+            // Opaque-alpha FLAG_TRANSLUCENT full cubes represent leaves/foliage blocks.
+            final int matClass = (!opaque && !selfBlendedTranslucent)
+                ? MeshVertexFormat.MAT_FOLIAGE
+                : MeshVertexFormat.MAT_DEFAULT;
 
             boolean cullTop = false;
             boolean cullBottom = false;
@@ -927,12 +1176,12 @@ public final class ChunkShellMesher {
                 }
             }
             if (!cullTop) {
-                emitFace(MeshVertexFormat.FACE_POS_Y, x0, y0, z0, x1, y1, z1,
-                    topArgb, sideArgb, blockLight, attrFlags);
+                emitIntFace(MeshVertexFormat.FACE_POS_Y, x0, y0, z0, x1, y1, z1,
+                    topArgb, sideArgb, blockLight, attrFlags, matClass);
             }
             if (!cullBottom) {
-                emitFace(MeshVertexFormat.FACE_NEG_Y, x0, y0, z0, x1, y1, z1,
-                    topArgb, sideArgb, blockLight, attrFlags);
+                emitIntFace(MeshVertexFormat.FACE_NEG_Y, x0, y0, z0, x1, y1, z1,
+                    topArgb, sideArgb, blockLight, attrFlags, matClass);
             }
 
             for (int d = 0; d < 4; d++) {
@@ -992,16 +1241,16 @@ public final class ChunkShellMesher {
                     final int a = coverA[p];
                     final int b = coverB[p];
                     if (a > cursor) {
-                        emitFace(faceDir, x0, cursor, z0, x1, a, z1,
-                            topArgb, sideArgb, blockLight, attrFlags);
+                        emitIntFace(faceDir, x0, cursor, z0, x1, a, z1,
+                            topArgb, sideArgb, blockLight, attrFlags, matClass);
                     }
                     if (b > cursor) {
                         cursor = b;
                     }
                 }
                 if (cursor < y1) {
-                    emitFace(faceDir, x0, cursor, z0, x1, y1, z1,
-                        topArgb, sideArgb, blockLight, attrFlags);
+                    emitIntFace(faceDir, x0, cursor, z0, x1, y1, z1,
+                        topArgb, sideArgb, blockLight, attrFlags, matClass);
                 }
             }
         }
@@ -1057,6 +1306,7 @@ public final class ChunkShellMesher {
             final float z0 = wz;
             final float z1 = wz + 1.0f;
             final int attrFlags = attrFlagsForShellFlags(fluidFlags, topArgb);
+            final int waterDepth = Math.max(1, Math.min(MeshVertexFormat.WATER_DEPTH_MASK, Math.round(y1 - y0)));
             final int nodeTop = shell.nodeYTop(nodeIndex);
             final boolean reachesFullTop = y1 >= nodeTop + 1.0f - EPS;
 
@@ -1081,11 +1331,11 @@ public final class ChunkShellMesher {
 
             if (!cullTop) {
                 emitFace(MeshVertexFormat.FACE_POS_Y, x0, y0, z0, x1, y1, z1,
-                    topArgb, sideArgb, blockLight, attrFlags);
+                    topArgb, sideArgb, blockLight, attrFlags, waterDepth, MeshVertexFormat.MAT_WATER);
             }
             if (!cullBottom) {
                 emitFace(MeshVertexFormat.FACE_NEG_Y, x0, y0, z0, x1, y1, z1,
-                    topArgb, sideArgb, blockLight, attrFlags);
+                    topArgb, sideArgb, blockLight, attrFlags, waterDepth, MeshVertexFormat.MAT_WATER);
             }
 
             if (skipSides) {
@@ -1104,7 +1354,7 @@ public final class ChunkShellMesher {
                 final int count = collectFluidSideCovers(wx + dx, wz + dz, y0, y1);
                 emitUncoveredSideIntervals(
                     faceDir, x0, z0, x1, z1, y0, y1, count,
-                    topArgb, sideArgb, blockLight, attrFlags
+                    topArgb, sideArgb, blockLight, attrFlags, waterDepth, MeshVertexFormat.MAT_WATER
                 );
             }
         }
@@ -1137,7 +1387,7 @@ public final class ChunkShellMesher {
                 skipSides = true;
             } else if (hostShape == ShellShape.SLAB_BOTTOM || hostShape == ShellShape.SNOW_LAYER) {
                 final float h = ((hostMeta & 0xF) + 1) * INV16;
-                final float slabTop = yTopFloat(wx, fy0, shell.nodeYTop(nodeIndex)) + h;
+                final float slabTop = shell.nodeYTop(nodeIndex) + h;
                 if (slabTop >= fy0 - EPS) {
                     fy0 = Math.max(fy0, slabTop);
                     cullHostBottom = true;
@@ -1172,10 +1422,6 @@ public final class ChunkShellMesher {
                 fy0, fy1, waterBox.topArgb(), waterBox.sideArgb(), waterBox.flags(), blockLight,
                 cullHostTop, cullHostBottom, skipSides
             );
-        }
-
-        private static float yTopFloat(final int unusedWx, final float fallback, final int nodeYTop) {
-            return (float) nodeYTop;
         }
 
         private int collectFluidSideCovers(
@@ -1260,7 +1506,8 @@ public final class ChunkShellMesher {
             final int topArgb,
             final int sideArgb,
             final byte nodeFlags,
-            final int blockLight
+            final int blockLight,
+            final int matClass
         ) {
             if (y1 <= y0 + EPS) {
                 return;
@@ -1290,11 +1537,11 @@ public final class ChunkShellMesher {
             }
             if (!cullTop) {
                 emitFace(MeshVertexFormat.FACE_POS_Y, x0, y0, z0, x1, y1, z1,
-                    topArgb, sideArgb, blockLight, attrFlags);
+                    topArgb, sideArgb, blockLight, attrFlags, 0, matClass);
             }
             if (!cullBottom) {
                 emitFace(MeshVertexFormat.FACE_NEG_Y, x0, y0, z0, x1, y1, z1,
-                    topArgb, sideArgb, blockLight, attrFlags);
+                    topArgb, sideArgb, blockLight, attrFlags, 0, matClass);
             }
 
             for (int d = 0; d < 4; d++) {
@@ -1310,7 +1557,7 @@ public final class ChunkShellMesher {
                 final int count = collectOpaqueSlabSideCovers(wx + dx, wz + dz, y0, y1, opaque);
                 emitUncoveredSideIntervals(
                     faceDir, x0, z0, x1, z1, y0, y1, count,
-                    topArgb, sideArgb, blockLight, attrFlags
+                    topArgb, sideArgb, blockLight, attrFlags, 0, matClass
                 );
             }
         }
@@ -1392,7 +1639,9 @@ public final class ChunkShellMesher {
             final int topArgb,
             final int sideArgb,
             final int blockLight,
-            final int attrFlags
+            final int attrFlags,
+            final int waterDepth,
+            final int matClass
         ) {
             float cursor = y0;
             for (int p = 0; p < coverCount; p++) {
@@ -1400,7 +1649,7 @@ public final class ChunkShellMesher {
                 final float b = fCoverB[p];
                 if (a > cursor + EPS) {
                     emitFace(faceDir, x0, cursor, z0, x1, a, z1,
-                        topArgb, sideArgb, blockLight, attrFlags);
+                        topArgb, sideArgb, blockLight, attrFlags, waterDepth, matClass);
                 }
                 if (b > cursor) {
                     cursor = b;
@@ -1408,7 +1657,7 @@ public final class ChunkShellMesher {
             }
             if (cursor < y1 - EPS) {
                 emitFace(faceDir, x0, cursor, z0, x1, y1, z1,
-                    topArgb, sideArgb, blockLight, attrFlags);
+                    topArgb, sideArgb, blockLight, attrFlags, waterDepth, matClass);
             }
         }
 
@@ -1583,35 +1832,35 @@ public final class ChunkShellMesher {
             final byte qFlags,
             final int blockLight
         ) {
-            // Cutout plants belong in the depth-writing opaque+cutout pass (never translucent)
-            // so they cast shadows and are not overwritten by water.
-            int attrFlags = MeshVertexFormat.ATTR_DOUBLE_SIDED | MeshVertexFormat.ATTR_CUTOUT
+            // Cutout plants belong in the depth-writing cutout segment of opaque indices
+            // so they cast shadows, allow Early-Z on pure solid terrain, and aren't overwritten by water.
+            final int attrFlags = MeshVertexFormat.ATTR_DOUBLE_SIDED | MeshVertexFormat.ATTR_CUTOUT
                 | (attrFlagsForShellFlags(qFlags, argb) & ~MeshVertexFormat.ATTR_TRANSLUCENT);
-            final boolean translucent = false;
             final int light = Math.max(0, Math.min(15, blockLight));
+            final int matClass = MeshVertexFormat.MAT_FOLIAGE;
 
             final int frontColor = MeshVertexFormat.shadeArgbForFace(argb, frontDir);
             final int f0 = appendVertex(x0, y0, z0,
-                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 0, 0), frontColor);
+                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 0, 0, matClass), frontColor);
             final int f1 = appendVertex(x1, y1, z1,
-                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 1, 0), frontColor);
+                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 1, 0, matClass), frontColor);
             final int f2 = appendVertex(x2, y2, z2,
-                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 1, 1), frontColor);
+                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 1, 1, matClass), frontColor);
             final int f3 = appendVertex(x3, y3, z3,
-                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 0, 1), frontColor);
-            appendQuadIndices(translucent, f0, f1, f2, f3);
+                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 0, 1, matClass), frontColor);
+            appendQuadIndices(BUCKET_CUTOUT, f0, f1, f2, f3);
 
             final int backDir = MeshVertexFormat.oppositeFaceDir(frontDir);
             final int backColor = MeshVertexFormat.shadeArgbForFace(argb, backDir);
             final int b0 = appendVertex(x0, y0, z0,
-                MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 0, 0), backColor);
+                MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 0, 0, matClass), backColor);
             final int b1 = appendVertex(x3, y3, z3,
-                MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 0, 1), backColor);
+                MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 0, 1, matClass), backColor);
             final int b2 = appendVertex(x2, y2, z2,
-                MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 1, 1), backColor);
+                MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 1, 1, matClass), backColor);
             final int b3 = appendVertex(x1, y1, z1,
-                MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 1, 0), backColor);
-            appendQuadIndices(translucent, b0, b1, b2, b3);
+                MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 1, 0, matClass), backColor);
+            appendQuadIndices(BUCKET_CUTOUT, b0, b1, b2, b3);
         }
 
         void emitShellQuad(final ShellShapeGeometry.Quad quad, final int blockLight) {
@@ -1636,33 +1885,36 @@ public final class ChunkShellMesher {
                 attrFlags |= MeshVertexFormat.ATTR_CUTOUT;
                 attrFlags &= ~MeshVertexFormat.ATTR_TRANSLUCENT;
             }
-            final boolean translucent = (attrFlags & MeshVertexFormat.ATTR_TRANSLUCENT) != 0;
+            final int bucket = bucketForAttrFlags(attrFlags);
+            final int matClass = quad.cutout()
+                ? MeshVertexFormat.MAT_FOLIAGE
+                : MeshVertexFormat.MAT_DEFAULT;
             final int light = Math.max(0, Math.min(15, blockLight));
 
             final int frontDir = dir;
             final int frontColor = MeshVertexFormat.shadeArgbForFace(quad.argb(), frontDir);
             final int f0 = appendVertex(quad.x0(), quad.y0(), quad.z0(),
-                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 0, 0), frontColor);
+                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 0, 0, matClass), frontColor);
             final int f1 = appendVertex(quad.x1(), quad.y1(), quad.z1(),
-                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 1, 0), frontColor);
+                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 1, 0, matClass), frontColor);
             final int f2 = appendVertex(quad.x2(), quad.y2(), quad.z2(),
-                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 1, 1), frontColor);
+                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 1, 1, matClass), frontColor);
             final int f3 = appendVertex(quad.x3(), quad.y3(), quad.z3(),
-                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 0, 1), frontColor);
-            appendQuadIndices(translucent, f0, f1, f2, f3);
+                MeshVertexFormat.packQuadAttributes(frontDir, 3, light, attrFlags, 0, 1, matClass), frontColor);
+            appendQuadIndices(bucket, f0, f1, f2, f3);
 
             if (quad.doubleSided()) {
                 final int backDir = MeshVertexFormat.oppositeFaceDir(frontDir);
                 final int backColor = MeshVertexFormat.shadeArgbForFace(quad.argb(), backDir);
                 final int b0 = appendVertex(quad.x0(), quad.y0(), quad.z0(),
-                    MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 0, 0), backColor);
+                    MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 0, 0, matClass), backColor);
                 final int b1 = appendVertex(quad.x3(), quad.y3(), quad.z3(),
-                    MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 0, 1), backColor);
+                    MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 0, 1, matClass), backColor);
                 final int b2 = appendVertex(quad.x2(), quad.y2(), quad.z2(),
-                    MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 1, 1), backColor);
+                    MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 1, 1, matClass), backColor);
                 final int b3 = appendVertex(quad.x1(), quad.y1(), quad.z1(),
-                    MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 1, 0), backColor);
-                appendQuadIndices(translucent, b0, b1, b2, b3);
+                    MeshVertexFormat.packQuadAttributes(backDir, 3, light, attrFlags, 1, 0, matClass), backColor);
+                appendQuadIndices(bucket, b0, b1, b2, b3);
             }
         }
 
@@ -1688,17 +1940,19 @@ public final class ChunkShellMesher {
             // 2. Floating leafy canopy crown (top 2-3 blocks of the stylized tree).
             final int canopyThickness = treeHeight >= 5 ? 3 : 2;
             final int canopyBottomY = Math.max(groundY + 2, canopyTopY - canopyThickness + 1);
-            final float x0 = wx;
-            final float x1 = wx + 1.0f;
-            final float z0 = wz;
-            final float z1 = wz + 1.0f;
-            final float y0 = Math.min(canopyBottomY, canopyTopY);
-            final float y1 = canopyTopY + 1.0f;
+            final int x0 = wx;
+            final int x1 = wx + 1;
+            final int z0 = wz;
+            final int z1 = wz + 1;
+            final int y0 = Math.min(canopyBottomY, canopyTopY);
+            final int y1 = canopyTopY + 1;
             final int topArgb = col.topArgb();
             final int sideArgb = col.sideArgb();
             final int light = col.blockLight();
-            emitFace(MeshVertexFormat.FACE_POS_Y, x0, y0, z0, x1, y1, z1, topArgb, sideArgb, light, 0);
-            emitFace(MeshVertexFormat.FACE_NEG_Y, x0, y0, z0, x1, y1, z1, sideArgb, sideArgb, light, 0);
+            emitIntFace(MeshVertexFormat.FACE_POS_Y, x0, y0, z0, x1, y1, z1,
+                topArgb, sideArgb, light, 0, MeshVertexFormat.MAT_FOLIAGE);
+            emitIntFace(MeshVertexFormat.FACE_NEG_Y, x0, y0, z0, x1, y1, z1,
+                sideArgb, sideArgb, light, 0, MeshVertexFormat.MAT_FOLIAGE);
             for (int d = 0; d < 4; d++) {
                 final int dx;
                 final int dz;
@@ -1713,29 +1967,30 @@ public final class ChunkShellMesher {
                 if (isPredictedTreeColumn(nb)) {
                     final int nbHeight = nb.surfaceY() - nb.floorY();
                     final int nbThickness = nbHeight >= 5 ? 3 : 2;
-                    final float nbY0 = Math.min(
+                    final int nbY0 = Math.min(
                         Math.max(nb.floorY() + 2, nb.surfaceY() - nbThickness + 1), nb.surfaceY()
                     );
-                    final float nbY1 = nb.surfaceY() + 1.0f;
+                    final int nbY1 = nb.surfaceY() + 1;
                     if (nbY0 <= y0 && nbY1 >= y1) {
                         continue;
                     }
                 }
-                emitFace(faceDir, x0, y0, z0, x1, y1, z1, topArgb, sideArgb, light, 0);
+                emitIntFace(faceDir, x0, y0, z0, x1, y1, z1,
+                    topArgb, sideArgb, light, 0, MeshVertexFormat.MAT_FOLIAGE);
             }
 
             // 3. Visible 1x1 wooden trunk beneath canopy centers / sparse grid anchors.
-            if (y0 > groundY + 1.0f && isPredictedTrunkColumn(lx, lz, wx, wz, canopyTopY)) {
-                final float trunkY0 = groundY + 1.0f;
-                final float trunkY1 = y0;
-                emitFace(MeshVertexFormat.FACE_POS_X, x0, trunkY0, z0, x1, trunkY1, z1,
-                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0);
-                emitFace(MeshVertexFormat.FACE_NEG_X, x0, trunkY0, z0, x1, trunkY1, z1,
-                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0);
-                emitFace(MeshVertexFormat.FACE_POS_Z, x0, trunkY0, z0, x1, trunkY1, z1,
-                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0);
-                emitFace(MeshVertexFormat.FACE_NEG_Z, x0, trunkY0, z0, x1, trunkY1, z1,
-                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0);
+            if (y0 > groundY + 1 && isPredictedTrunkColumn(lx, lz, wx, wz, canopyTopY)) {
+                final int trunkY0 = groundY + 1;
+                final int trunkY1 = y0;
+                emitIntFace(MeshVertexFormat.FACE_POS_X, x0, trunkY0, z0, x1, trunkY1, z1,
+                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0, MeshVertexFormat.MAT_DEFAULT);
+                emitIntFace(MeshVertexFormat.FACE_NEG_X, x0, trunkY0, z0, x1, trunkY1, z1,
+                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0, MeshVertexFormat.MAT_DEFAULT);
+                emitIntFace(MeshVertexFormat.FACE_POS_Z, x0, trunkY0, z0, x1, trunkY1, z1,
+                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0, MeshVertexFormat.MAT_DEFAULT);
+                emitIntFace(MeshVertexFormat.FACE_NEG_Z, x0, trunkY0, z0, x1, trunkY1, z1,
+                    PREDICTED_TRUNK_TOP_ARGB, PREDICTED_TRUNK_SIDE_ARGB, 0, 0, MeshVertexFormat.MAT_DEFAULT);
             }
         }
 
@@ -1781,13 +2036,13 @@ public final class ChunkShellMesher {
             final int sideArgb,
             final int blockLight
         ) {
-            final float x0 = wx;
-            final float x1 = wx + 1.0f;
-            final float z0 = wz;
-            final float z1 = wz + 1.0f;
-            final float topY = topBlockY + 1.0f;
-            emitFace(MeshVertexFormat.FACE_POS_Y, x0, topBlockY, z0, x1, topY, z1,
-                topArgb, sideArgb, blockLight, 0);
+            final int x0 = wx;
+            final int x1 = wx + 1;
+            final int z0 = wz;
+            final int z1 = wz + 1;
+            final int topY = topBlockY + 1;
+            emitIntFace(MeshVertexFormat.FACE_POS_Y, x0, topBlockY, z0, x1, topY, z1,
+                topArgb, sideArgb, blockLight, 0, MeshVertexFormat.MAT_DEFAULT);
             for (int d = 0; d < 4; d++) {
                 final int dx;
                 final int dz;
@@ -1799,18 +2054,18 @@ public final class ChunkShellMesher {
                     default: dx = 0; dz = -1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
                 }
                 final CompositeColumnView.K1Column ncol = k1GridCell(lx + dx, lz + dz);
-                final float base;
+                final int base;
                 if (ncol != null && ncol.valid() && !ncol.voidColumn()) {
-                    final float nTop = k1SolidTopY(ncol);
-                    if (topY <= nTop + EPS) {
+                    final int nTop = Math.round(k1SolidTopY(ncol));
+                    if (topY <= nTop) {
                         continue;
                     }
                     base = nTop;
                 } else {
-                    base = topY - K1_SKIRT_DEPTH;
+                    base = topY - (int) K1_SKIRT_DEPTH;
                 }
-                emitFace(faceDir, x0, base, z0, x1, topY, z1,
-                    topArgb, sideArgb, blockLight, 0);
+                emitIntFace(faceDir, x0, base, z0, x1, topY, z1,
+                    topArgb, sideArgb, blockLight, 0, MeshVertexFormat.MAT_DEFAULT);
             }
         }
 
@@ -1834,10 +2089,13 @@ public final class ChunkShellMesher {
             if (waterTop <= waterBottom) {
                 waterTop = waterBottom + 0.0625f;
             }
+            final int waterDepth = Math.max(
+                1, Math.min(MeshVertexFormat.WATER_DEPTH_MASK, Math.round(waterTop - waterBottom))
+            );
             final int attrFlags =
                 MeshVertexFormat.ATTR_TRANSLUCENT | MeshVertexFormat.ATTR_FLUID;
             emitFace(MeshVertexFormat.FACE_POS_Y, x0, waterBottom, z0, x1, waterTop, z1,
-                topArgb, sideArgb, blockLight, attrFlags);
+                topArgb, sideArgb, blockLight, attrFlags, waterDepth, MeshVertexFormat.MAT_WATER);
             for (int d = 0; d < 4; d++) {
                 final int dx;
                 final int dz;
@@ -1863,7 +2121,7 @@ public final class ChunkShellMesher {
                 }
                 if (base < waterTop - EPS) {
                     emitFace(faceDir, x0, base, z0, x1, waterTop, z1,
-                        topArgb, sideArgb, blockLight, attrFlags);
+                        topArgb, sideArgb, blockLight, attrFlags, waterDepth, MeshVertexFormat.MAT_WATER);
                 }
             }
         }
@@ -1916,13 +2174,16 @@ public final class ChunkShellMesher {
                 if (waterTop <= floorTop) {
                     waterTop = floorTop + 0.0625f;
                 }
+                final int waterDepth = Math.max(
+                    1, Math.min(MeshVertexFormat.WATER_DEPTH_MASK, Math.round(waterTop - floorTop))
+                );
                 final int waterFlags =
                     MeshVertexFormat.ATTR_TRANSLUCENT | MeshVertexFormat.ATTR_FLUID;
                 final int light = col.blockLight();
                 final int topArgb = col.topArgb();
                 final int sideArgb = col.sideArgb();
                 emitFace(MeshVertexFormat.FACE_POS_Y, x0, floorTop, z0, x1, waterTop, z1,
-                    topArgb, sideArgb, light, waterFlags);
+                    topArgb, sideArgb, light, waterFlags, waterDepth, MeshVertexFormat.MAT_WATER);
                 for (int d = 0; d < 4; d++) {
                     final int di = d == 0 ? 1 : (d == 1 ? -1 : 0);
                     final int dj = d == 2 ? 1 : (d == 3 ? -1 : 0);
@@ -1944,7 +2205,7 @@ public final class ChunkShellMesher {
                     }
                     if (base < waterTop - EPS) {
                         emitFace(faceDir, x0, base, z0, x1, waterTop, z1,
-                            topArgb, sideArgb, light, waterFlags);
+                            topArgb, sideArgb, light, waterFlags, waterDepth, MeshVertexFormat.MAT_WATER);
                     }
                 }
                 return;

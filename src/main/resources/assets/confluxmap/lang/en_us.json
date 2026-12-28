@@ -515,6 +515,7 @@
   "confluxmap.config.map.25d_full3d_auto_2d_threshold.tooltip": "Zoom scale (blocks/px) where Full 3D finishes leveling into 2D tiles. Continuous auto-leveling begins at 25% of this threshold; raise it to view larger areas in 3D.",
   "confluxmap.config.map.25d_full3d_remember_orbit": "Remember Manual 3D Orbit: %s",
   "confluxmap.config.map.25d_full3d_remember_orbit.tooltip": "When on, manual yaw and pitch rotations are preserved across Auto-2D zoom cycles and map reopens. When off, zooming out to 2D and back into 3D always resets to the default 3D viewing angle.",
+  "confluxmap.value.full3d_bpp_unit": "%s bpp",
   "confluxmap.config.map.25d_quality": "2.5D Terrain Detail: %s",
   "confluxmap.config.map.25d_quality.tooltip": "Surface layers kept per chunk for the 2.5D view. Deeper tiers keep more stacked surfaces such as cave floors and the ground under trees, and read further below the surface. Changing the tier re-reads the loaded chunks.",
   "confluxmap.config.map.25d_shadows": "2.5D Shadows: %s",
