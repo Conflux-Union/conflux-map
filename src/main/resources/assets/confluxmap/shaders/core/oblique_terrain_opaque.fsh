@@ -1,7 +1,7 @@
 #version 450
 
 // Native 26.2-26.4 RenderPearl Early-Z-safe opaque fragment shader (zero discard).
-// Must stay in sync with ObliqueShaderSources.GL_FRAGMENT_OPAQUE.
+// Synced with ObliqueShaderSources.GL_FRAGMENT_OPAQUE + AgX filmic tonemapping.
 
 layout(std140) uniform ObliqueFrame {
     mat4 uViewProj;
@@ -36,106 +36,217 @@ layout(location = 8) in vec2 vMatParams;
 
 layout(location = 0) out vec4 fragColor;
 
-vec3 srgbToLin(vec3 c) {
-    return pow(max(c, vec3(0.0)), vec3(2.2));
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
 }
 
-vec3 linToSrgb(vec3 c) {
-    return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+float hash13(vec3 p3) {
+    p3 = fract(p3 * 0.1031);
+    p3 += dot(p3, p3.zyx + 31.32);
+    return fract((p3.x + p3.y) * p3.z);
 }
 
-vec3 toneMapACESSoft(vec3 x) {
-    x *= 0.88;
-    vec3 num = x * (2.51 * x + 0.03);
-    vec3 den = x * (2.43 * x + 0.59) + 0.14;
-    return clamp(num / den, 0.0, 1.0);
+float valueNoise2D(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash12(i);
+    float b = hash12(i + vec2(1.0, 0.0));
+    float c = hash12(i + vec2(0.0, 1.0));
+    float d = hash12(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-vec3 applyVibrance(vec3 rgb, float amount) {
-    float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-    float maxC = max(rgb.r, max(rgb.g, rgb.b));
-    float minC = min(rgb.r, min(rgb.g, rgb.b));
-    float sat = maxC - minC;
-    float boost = amount * (1.0 - sat);
-    return clamp(mix(vec3(luma), rgb, 1.0 + boost), 0.0, 1.0);
+float fbmCloudsFast(vec2 p) {
+    float v = 0.62 * valueNoise2D(p);
+    v += 0.38 * valueNoise2D(p * 2.13 + vec2(11.3, 27.9));
+    return v;
 }
 
-vec3 evalHemisphere(vec3 n, vec3 zenithLin, vec3 horizLin, float groundScale) {
-    vec3 groundLin = horizLin * vec3(0.84, 0.78, 0.68) * groundScale;
-    if (n.y >= 0.0) {
-        return mix(horizLin, zenithLin, clamp(n.y, 0.0, 1.0));
+float evalCloudShadow(vec3 worldPos, vec3 sunDir, float timeSec, float nightFactor) {
+    if (nightFactor > 0.92) {
+        return 1.0;
     }
-    return mix(horizLin, groundLin, clamp(-n.y, 0.0, 1.0));
+    float dy = max(sunDir.y, 0.22);
+    float altDelta = max(0.0, 210.0 - worldPos.y);
+    vec2 cloudP = (worldPos.xz + sunDir.xz * (altDelta / dy)) * 0.0082 + vec2(timeSec * 0.018, timeSec * 0.007);
+    float n = fbmCloudsFast(cloudP);
+    float cov = smoothstep(0.50, 0.80, n);
+    return 1.0 - cov * ((1.0 - nightFactor) * 0.30);
 }
-
-vec3 evalNightGlow(float blockGlow, float nightFactor, vec3 glowTintLin) {
-    float g = clamp(blockGlow, 0.0, 1.0);
-    float curve = pow(g, 1.75);
-    vec3 coreWarm = vec3(1.00, 0.80, 0.44);
-    vec3 outerAmber = vec3(0.98, 0.42, 0.12);
-    vec3 tempCol = mix(outerAmber, coreWarm, smoothstep(0.25, 0.92, g)) * glowTintLin;
-    return tempCol * (curve * mix(0.28, 1.55, nightFactor));
-}
-
-vec3 applyAtmosphericFog(
-    vec3 litLin,
-    vec3 worldPos,
-    vec3 sunDir,
-    vec3 fogLin,
-    vec3 sunLin
-) {
-    vec3 fwdRow = vec3(uViewProj[0][2], uViewProj[1][2], uViewProj[2][2]);
-    float fwdLen = length(fwdRow);
-    vec3 camForward = fwdLen > 1e-7 ? fwdRow / fwdLen : vec3(0.0, -1.0, 0.0);
-    float viewDistance = max(0.0, dot(worldPos - uCameraPosPitch.xyz, camForward));
-    float fogStart = uClipParams.w;
-    float fogEnd = max(uGlowFogEnd.w, fogStart + 1e-3);
-    float fogRange = clamp((viewDistance - fogStart) / (fogEnd - fogStart), 0.0, 1.0);
-    float pitch = clamp(uCameraPosPitch.w, -1.5707963, 1.5707963);
-    float horizonFacing = 1.0 - smoothstep(0.0, 1.5707963, abs(pitch));
-    float baseFog = 1.0 - exp(-fogRange * fogRange * 2.15);
-    float valleyHeight = max(0.0, worldPos.y - uAtmosParams.y);
-    float valleyMist = exp(-valleyHeight * 0.028) * 0.22 * fogRange;
-    float fogAmount = clamp(
-        (baseFog + valleyMist) * uFogColorDensity.w * mix(0.22, 1.0, horizonFacing),
-        0.0,
-        0.95
-    );
-    float mie = pow(max(dot(camForward, sunDir), 0.0), 6.0) * (0.28 + 0.55 * uAtmosParams.z);
-    vec3 fogWithMie = fogLin + sunLin * (mie * (1.0 - clamp(uAmbientColor.w, 0.0, 1.0)) * 0.42);
-    return mix(litLin, fogWithMie, fogAmount);
-}
-
-const vec2 VOGEL_OFFSETS[10] = vec2[10](
-    vec2( 0.2236,  0.0000),
-    vec2(-0.2846,  0.2623),
-    vec2( 0.0439, -0.4981),
-    vec2( 0.3404,  0.4839),
-    vec2(-0.6251, -0.2431),
-    vec2( 0.6518, -0.3545),
-    vec2(-0.3490,  0.7267),
-    vec2(-0.1803, -0.8473),
-    vec2( 0.7209,  0.5746),
-    vec2(-0.9675, -0.0972)
-);
 
 float interleavedGradientNoise(vec2 p) {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
+vec3 srgbToLin(vec3 c) {
+    return pow(max(c, vec3(0.0)), vec3(2.2));
+}
+
+vec3 agxDefaultContrastApprox(vec3 x) {
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    return + 15.5     * x4 * x2
+           - 40.14    * x4 * x
+           + 31.96    * x4
+           - 6.868    * x2 * x
+           + 0.4298   * x2
+           + 0.1191   * x
+           - 0.00232;
+}
+
+vec3 toneMapAgX(vec3 val) {
+    const mat3 agxMat = mat3(
+        0.842479062253094,  0.0423282422610123, 0.0423756549057051,
+        0.0784335999999992, 0.878468636469772,  0.0784336,
+        0.0792237451477643, 0.0791661274605434, 0.879142973793104
+    );
+    const mat3 agxMatInv = mat3(
+         1.19687900512017,   -0.0528968517574562, -0.0529716355144438,
+        -0.0980208811401368,  1.15190312990417,   -0.0980434501171241,
+        -0.0990297440797205, -0.0989611768448433,  1.15107367264116
+    );
+    const float minEv = -12.47393;
+    const float maxEv = 4.026069;
+    val = agxMat * max(val, vec3(0.0));
+    val = clamp(log2(max(val, vec3(1e-6))), minEv, maxEv);
+    val = (val - minEv) / (maxEv - minEv);
+    val = agxDefaultContrastApprox(val);
+    val = agxMatInv * val;
+    val = clamp(val, 0.0, 1.0);
+    val = pow(val, vec3(1.16));
+    float luma = dot(val, vec3(0.2126, 0.7152, 0.0722));
+    return clamp(mix(vec3(luma), val, 1.18), 0.0, 1.0);
+}
+
+vec3 applySrgbVibrance(vec3 srgb, float amount) {
+    float luma = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
+    float maxC = max(srgb.r, max(srgb.g, srgb.b));
+    float minC = min(srgb.r, min(srgb.g, srgb.b));
+    float sat = maxC - minC;
+    return clamp(mix(vec3(luma), srgb, 1.0 + amount * (1.0 - sat)), 0.0, 1.0);
+}
+
+vec3 evalHemisphere(vec3 n, vec3 zenithLin, vec3 horizLin, float groundScale) {
+    vec3 groundLin = horizLin * vec3(0.88, 0.80, 0.68) * groundScale;
+    if (n.y >= 0.0) {
+        return mix(horizLin, zenithLin, pow(clamp(n.y, 0.0, 1.0), 0.72));
+    }
+    return mix(horizLin, groundLin, clamp(-n.y, 0.0, 1.0));
+}
+
+vec3 evalNightGlow(float blockGlow, float nightFactor) {
+    float g = clamp(blockGlow, 0.0, 1.0);
+    if (g <= 0.001) {
+        return vec3(0.0);
+    }
+    float curve = pow(g, 1.92);
+    vec3 outerAmber = vec3(1.00, 0.48, 0.12);
+    vec3 midGold = vec3(1.00, 0.72, 0.28);
+    vec3 coreWarm = vec3(1.00, 0.90, 0.60);
+    vec3 tempCol = mix(outerAmber, midGold, smoothstep(0.15, 0.65, g));
+    tempCol = mix(tempCol, coreWarm, smoothstep(0.65, 1.0, g));
+    return tempCol * (curve * mix(0.22, 2.35, nightFactor));
+}
+
+float evalVoxelMicroDetail(vec3 worldPos, vec3 normal, float blocksPerPx, bool isFoliage, bool isSnowIce) {
+    float closeFade = smoothstep(1.25, 0.35, blocksPerPx);
+    vec3 blockId = floor(worldPos - normal * 0.015);
+    float blockVar = (hash13(blockId) - 0.5) * (isFoliage ? 0.11 : (isSnowIce ? 0.035 : 0.065));
+    float result = 1.0 + blockVar;
+    if (closeFade <= 0.01) {
+        return result;
+    }
+    vec2 faceUv = abs(normal.y) > 0.5 ? worldPos.xz : (abs(normal.x) > 0.5 ? worldPos.zy : worldPos.xy);
+    vec2 texFw = fwidth(faceUv * 16.0);
+    float texAa = 1.0 - smoothstep(0.65, 2.2, max(texFw.x, texFw.y));
+    if (texAa > 0.01) {
+        vec2 texCell = floor(faceUv * 16.0);
+        float grain = hash12(texCell + blockId.xz * 7.13 + blockId.y * 3.71) - 0.5;
+        float amp = isFoliage ? 0.11 : (isSnowIce ? 0.035 : 0.070);
+        result += grain * amp * texAa * closeFade;
+    }
+    vec3 bf = fract(worldPos);
+    vec3 edgeD = min(bf, 1.0 - bf);
+    vec3 fw = max(fwidth(worldPos), vec3(1e-4));
+    vec3 mask = 1.0 - abs(normal);
+    vec3 edgeW = smoothstep(vec3(0.0), fw * 1.35 + vec3(0.032), edgeD);
+    float nearEdge = 1.0 - min(mix(1.0, edgeW.x, mask.x), min(mix(1.0, edgeW.y, mask.y), mix(1.0, edgeW.z, mask.z)));
+    result *= 1.0 + closeFade * nearEdge * (normal.y > 0.5 ? 0.042 : -0.048);
+    return result;
+}
+
+vec3 applyAtmosphericFog(vec3 litLin, vec3 worldPos, vec3 sunDir, vec3 fogLin, vec3 sunLin) {
+    vec3 fwdRow = vec3(uViewProj[0][2], uViewProj[1][2], uViewProj[2][2]);
+    float fwdLen = length(fwdRow);
+    vec3 camForward = fwdLen > 1e-7 ? fwdRow / fwdLen : vec3(0.0, -1.0, 0.0);
+    float relDist = dot(worldPos - uCameraPosPitch.xyz, camForward);
+    float viewDistance = max(0.0, relDist);
+    float warmFactor = clamp(uAtmosParams.z, 0.0, 1.0);
+    float nightFactor = clamp(uAmbientColor.w, 0.0, 1.0);
+    float fogStart = uClipParams.w * mix(1.0, 0.62, warmFactor);
+    float fogEnd = max(uGlowFogEnd.w, fogStart + 16.0);
+    float fogRange = clamp((viewDistance - fogStart) / (fogEnd - fogStart), 0.0, 1.0);
+    float pitch = clamp(uCameraPosPitch.w, -1.5707963, 1.5707963);
+    float horizonFacing = 1.0 - smoothstep(0.0, 1.5707963, abs(pitch));
+    float baseFog = 1.0 - exp(-fogRange * fogRange * 2.1);
+    float valleyHeight = max(0.0, worldPos.y - (uAtmosParams.y - 2.0));
+    float distRamp = smoothstep(-24.0, 72.0, relDist);
+    float valleyMist = exp(-valleyHeight * 0.058) * (0.04 + 0.42 * warmFactor + 0.14 * nightFactor) * distRamp;
+    float fogAmount = clamp((baseFog * uFogColorDensity.w + valleyMist) * mix(0.20, 1.0, horizonFacing), 0.0, 0.90);
+    float mie = pow(max(dot(camForward, sunDir), 0.0), 4.0) * (0.22 + 0.65 * warmFactor);
+    vec3 fogWithMie = fogLin + sunLin * (mie * (1.0 - nightFactor) * 0.45);
+    return mix(litLin, fogWithMie, fogAmount);
+}
+
+const vec2 VOGEL_OFFSETS[12] = vec2[12](
+    vec2( 0.2041,  0.0000),
+    vec2(-0.2598,  0.2394),
+    vec2( 0.0401, -0.4547),
+    vec2( 0.3108,  0.4417),
+    vec2(-0.5706, -0.2219),
+    vec2( 0.5950, -0.3236),
+    vec2(-0.3186,  0.6634),
+    vec2(-0.1646, -0.7735),
+    vec2( 0.6581,  0.5246),
+    vec2(-0.8832, -0.0887),
+    vec2( 0.7204, -0.6428),
+    vec2(-0.2412,  0.9420)
+);
+
 float sampleShadowPCF(vec3 coord, float bias) {
-    float radius = max(uClipParams.y, 1e-6) * 1.65;
+    float texel = max(uClipParams.y, 1e-6);
     float angle = interleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
     float sa = sin(angle);
     float ca = cos(angle);
     mat2 rot = mat2(ca, -sa, sa, ca);
+    float blockerSum = 0.0;
+    float blockerCount = 0.0;
+    float searchRadius = texel * 3.2;
+    for (int b = 0; b < 4; b++) {
+        vec2 uv = coord.xy + (rot * VOGEL_OFFSETS[b * 3]) * searchRadius;
+        float d = texture(ShadowMap, uv).r;
+        if (d < coord.z - bias) {
+            blockerSum += d;
+            blockerCount += 1.0;
+        }
+    }
+    float penumbra = 1.0;
+    if (blockerCount > 0.5) {
+        float avgBlocker = blockerSum / blockerCount;
+        float receiverDist = max(0.0, coord.z - avgBlocker);
+        penumbra = clamp(0.85 + receiverDist * 42.0, 0.85, 3.0);
+    }
+    float radius = texel * 1.45 * penumbra;
     float lit = 0.0;
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < 12; i++) {
         vec2 uv = coord.xy + (rot * VOGEL_OFFSETS[i]) * radius;
         float stored = texture(ShadowMap, uv).r;
         lit += (coord.z - bias <= stored) ? 1.0 : 0.0;
     }
-    return lit * 0.1;
+    return lit / 12.0;
 }
 
 void main() {
@@ -168,73 +279,70 @@ void main() {
     }
 
     float nightFactor = clamp(uAmbientColor.w, 0.0, 1.0);
+    float warmFactor = clamp(uAtmosParams.z, 0.0, 1.0);
     float blockGlow = clamp(vBlockLight, 0.0, 1.0);
     if (emissive > 0.5) {
         blockGlow = 1.0;
     }
 
-    float shadowDarkening = uSunDirStrength.w * (1.0 - shadowVisibility);
+    float cloudShadow = evalCloudShadow(vWorldPos, sunDir, uAtmosParams.x, nightFactor);
+    float shadowDarkening = uSunDirStrength.w * (1.0 - shadowVisibility * cloudShadow);
     shadowDarkening *= 1.0 - 0.72 * blockGlow;
     float directVis = 1.0 - shadowDarkening;
 
     vec3 albedoLin = srgbToLin(vColor.rgb);
-    vec3 sunLin = srgbToLin(uSunColor.rgb) * mix(1.52, 0.44, nightFactor);
-    vec3 skyHorizLin = srgbToLin(uAmbientColor.rgb);
-    vec3 skyZenithLin = srgbToLin(uSkyZenithExposure.rgb);
+    float sunStrength = mix(2.90, 0.58, nightFactor) + warmFactor * 0.55;
+    vec3 sunLin = srgbToLin(uSunColor.rgb) * sunStrength;
+    vec3 skyHorizLin = srgbToLin(uAmbientColor.rgb) * mix(0.76, 1.15, nightFactor);
+    vec3 skyZenithLin = srgbToLin(uSkyZenithExposure.rgb) * mix(0.78, 1.15, nightFactor);
     vec3 shadowTintLin = srgbToLin(uShadowTintGround.rgb);
     vec3 fogLin = srgbToLin(uFogColorDensity.rgb);
-    vec3 glowTintLin = srgbToLin(uGlowFogEnd.rgb);
     float exposure = max(uSkyZenithExposure.w, 0.5);
 
     float ao = clamp(vAo, 0.0, 1.0);
     vec3 hemi = evalHemisphere(normal, skyZenithLin, skyHorizLin, uShadowTintGround.w);
-    vec3 ambientTerm = hemi * mix(shadowTintLin, vec3(1.0), 0.36 + 0.64 * directVis) * mix(pow(ao, 1.12), 1.0, 0.06);
-    vec3 warmGlow = evalNightGlow(blockGlow, nightFactor, glowTintLin);
+    vec3 bounceDir = normalize(vec3(-sunDir.x, 0.35, -sunDir.z));
+    float bounceNdl = max(dot(normal, bounceDir), 0.0);
+    vec3 giBounce = sunLin * vec3(0.08, 0.075, 0.055) * bounceNdl * (1.0 - nightFactor * 0.85) * ao;
+    vec3 ambientTerm = hemi * mix(shadowTintLin, vec3(1.0), 0.34 + 0.66 * directVis) * mix(pow(ao, 1.12), 1.0, 0.06) + giBounce;
+    vec3 warmGlow = evalNightGlow(blockGlow, nightFactor);
 
     vec3 fwdRow = vec3(uViewProj[0][2], uViewProj[1][2], uViewProj[2][2]);
     float fwdLen = length(fwdRow);
     vec3 camForward = fwdLen > 1e-7 ? fwdRow / fwdLen : vec3(0.0, -1.0, 0.0);
 
-    float diffTerm = isFoliage ? clamp((rawNdl + 0.35) / 1.35, 0.0, 1.0) : ndl;
+    float diffTerm = isFoliage ? clamp((rawNdl + 0.32) / 1.32, 0.0, 1.0) : ndl;
     vec3 directTerm = sunLin * (diffTerm * directVis);
     vec3 sssTerm = vec3(0.0);
     if (isFoliage) {
-        float backScatter = pow(clamp(dot(camForward, sunDir), 0.0, 1.0), 3.0) * 0.28 + 0.14 * (1.0 - ndl);
-        sssTerm = sunLin * (backScatter * directVis * mix(1.0, 0.25, nightFactor));
+        float backScatter = pow(clamp(dot(camForward, sunDir), 0.0, 1.0), 3.0) * 0.36 + 0.16 * (1.0 - ndl);
+        sssTerm = sunLin * (backScatter * directVis * mix(1.0, 0.20, nightFactor));
     }
 
-    float bevelMul = 1.0;
-    float bevelFade = smoothstep(1.35, 0.55, uAtmosParams.w);
-    if (bevelFade > 0.01 && vFlags.x < 0.5 && vFlags.y < 0.5) {
-        vec3 bf = fract(vWorldPos);
-        vec3 edgeD = min(bf, 1.0 - bf);
-        vec3 fw = max(fwidth(vWorldPos), vec3(1e-4));
-        vec3 mask = 1.0 - abs(normal);
-        vec3 edgeW = smoothstep(vec3(0.0), fw * 1.4 + vec3(0.035), edgeD);
-        float nearEdge = 1.0 - min(mix(1.0, edgeW.x, mask.x), min(mix(1.0, edgeW.y, mask.y), mix(1.0, edgeW.z, mask.z)));
-        bevelMul = 1.0 + bevelFade * nearEdge * (normal.y > 0.5 ? 0.038 : -0.042);
-    }
+    float microDetail = evalVoxelMicroDetail(vWorldPos, normal, uAtmosParams.w, isFoliage, isSnowIce);
+    vec3 lighting = (directTerm + sssTerm) * mix(0.74, 1.0, ao) + ambientTerm + warmGlow;
+    vec3 litLin = albedoLin * lighting * microDetail;
 
-    vec3 lighting = (directTerm + sssTerm) * mix(0.75, 1.0, ao) + ambientTerm + warmGlow;
     if (isSnowIce) {
         vec3 viewDir = normalize(-camForward);
         vec3 halfVec = normalize(sunDir + viewDir);
-        float snowSpec = pow(max(dot(normal, halfVec), 0.0), 28.0) * 0.14 * directVis;
-        lighting += sunLin * snowSpec;
+        float snowSpec = pow(max(dot(normal, halfVec), 0.0), 36.0) * 0.24 * directVis;
+        float sparkle = step(0.965, hash12(floor(vWorldPos.xz * 8.0 + vWorldPos.y * 5.0))) * directVis * 0.65;
+        litLin += sunLin * (snowSpec + sparkle * smoothstep(0.8, 0.2, uAtmosParams.w));
     }
     if (emissive > 0.5) {
-        lighting += glowTintLin * 0.55;
+        litLin += vec3(1.00, 0.88, 0.56) * mix(1.65, 5.40, nightFactor);
     }
-    vec3 litLin = albedoLin * lighting * bevelMul;
 
     if (nightFactor > 0.05) {
         float luma = dot(litLin, vec3(0.2126, 0.7152, 0.0722));
-        vec3 lunarCool = vec3(luma * 0.84, luma * 0.94, luma * 1.18);
-        float purkinje = nightFactor * 0.24 * (1.0 - blockGlow);
+        vec3 lunarCool = vec3(luma * 0.82, luma * 0.96, luma * 1.22);
+        float purkinje = nightFactor * 0.22 * (1.0 - smoothstep(0.08, 0.45, blockGlow));
         litLin = mix(litLin, lunarCool, purkinje);
     }
 
     litLin = applyAtmosphericFog(litLin, vWorldPos, sunDir, fogLin, sunLin);
-    vec3 mapped = applyVibrance(toneMapACESSoft(litLin * exposure), 0.14);
-    fragColor = vec4(linToSrgb(mapped), 1.0);
+    vec3 srgb = applySrgbVibrance(toneMapAgX(litLin * exposure), 0.065);
+    float dither = (interleavedGradientNoise(gl_FragCoord.xy) - 0.5) / 255.0;
+    fragColor = vec4(clamp(srgb + vec3(dither), 0.0, 1.0), 1.0);
 }

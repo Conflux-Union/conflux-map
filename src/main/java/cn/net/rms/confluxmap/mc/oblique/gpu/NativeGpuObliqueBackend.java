@@ -862,9 +862,12 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         final float baseG = ((background >> 8) & 0xFF) / 255.0f;
 //$$         final float baseB = (background & 0xFF) / 255.0f;
 //$$         final float horizonBlend = computeHorizonClearBlend(camera.pitchDeg());
-//$$         final float bgR = baseR + (sun.fogR() - baseR) * horizonBlend;
-//$$         final float bgG = baseG + (sun.fogG() - baseG) * horizonBlend;
-//$$         final float bgB = baseB + (sun.fogB() - baseB) * horizonBlend;
+//$$         final float skyTargetR = sun.zenithR() * 0.62f + sun.fogR() * 0.38f;
+//$$         final float skyTargetG = sun.zenithG() * 0.62f + sun.fogG() * 0.38f;
+//$$         final float skyTargetB = sun.zenithB() * 0.62f + sun.fogB() * 0.38f;
+//$$         final float bgR = baseR + (skyTargetR - baseR) * horizonBlend;
+//$$         final float bgG = baseG + (skyTargetG - baseG) * horizonBlend;
+//$$         final float bgB = baseB + (skyTargetB - baseB) * horizonBlend;
 //$$         encoder.clearColorAndDepthTextures(
 //$$             colorTexture,
 //$$             new Vector4f(bgR, bgG, bgB, 1.0f),

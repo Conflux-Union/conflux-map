@@ -54,16 +54,23 @@ import com.mojang.blaze3d.platform.GlStateManager;
 /**
  * OpenGL 3.3 oblique terrain backend for Full Mode 3D (MC 1.17.1-26.1.2).
  *
- * <p>Renders the visible M2 chunk meshes offscreen into a vanilla {@link SimpleFramebuffer} color
- * texture through raw GL passes:
+ * <p>Renders visible M2 chunk meshes and/or the GPU Heightfield DDA into an offscreen RGBA16F HDR
+ * pipeline (with automatic RGBA8 fallback), then resolves via AgX filmic tonemapping into the
+ * vanilla {@link SimpleFramebuffer} color texture:
  * <ol>
- *   <li>when {@code lod == 0} (near zoom): cached shadow depth pass using dedicated minimal
- *       opaque/cutout shadow shaders into a {@code 2048x2048} (or {@code 1024x1024}) depth texture
- *       when shadows are enabled, followed by full-screen LOD0 {@code ChunkShell} Early-Z opaque,
- *       cutout foliage, and translucent water passes;</li>
- *   <li>when {@code lod > 0} (mid/far zoom, replacing legacy LOD 1-4 coarse meshes): full-screen
- *       GPU Heightfield DDA raymarching pass (hierarchical max-height mipmap traversal and analytic
- *       soft-penumbra shadow raymarching) with zero CPU chunk meshing.</li>
+ *   <li>Pass 0: cached shadow depth pass using dedicated minimal opaque/cutout shadow shaders
+ *       into a {@code 2048x2048} (or {@code 1024x1024}) depth texture when shadows are enabled;</li>
+ *   <li>Pass 1: procedural Rayleigh/Mie atmospheric sky, raymarched 3D volumetric cumulus clouds,
+ *       and pinpoint night starfield backdrop;</li>
+ *   <li>Pass 2: Early-Z opaque terrain, cutout foliage, and/or GPU Heightfield DDA raymarching
+ *       (writing exact {@code gl_FragDepth}) into the HDR scene framebuffer;</li>
+ *   <li>Pass 3: conditional opaque color+depth blit and physical water pass (exact optical depth
+ *       refraction, Voronoi caustics, Beer-Lambert absorption, 14-step SSR, GGX sparkles, shoreline
+ *       foam);</li>
+ *   <li>Pass 4: depth-space SSAO + shadow-map raymarched volumetric god-rays &amp; height-based
+ *       valley mist + aerial perspective;</li>
+ *   <li>Pass 5-6: 4-level Karis-averaged Dual-Kawase HDR Bloom and Troy Sobotka AgX filmic
+ *       tonemapping + IGN dithering into the vanilla RGBA8 target.</li>
  * </ol>
  * Every raw GL call is bracketed by {@link GlStateSnapshot} capture/restore so vanilla
  * {@code GlStateManager}, Sodium, and Iris observe the exact state they had on entry. After the
@@ -82,19 +89,37 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private static final float FOG_DENSITY = 0.38f;
     private static final float SHADOW_POLYGON_OFFSET_FACTOR = 1.1f;
     private static final float SHADOW_POLYGON_OFFSET_UNITS = 2.0f;
+    private static final int BLOOM_LEVELS = 4;
 
     private int opaqueProgram;
     private int opaqueShadowLoc = -1;
     private int program;
     private int shadowLoc = -1;
+    private int opaqueColorLoc = -1;
+    private int opaqueDepthLoc = -1;
     private int shadowOpaqueProgram;
     private int shadowCutoutProgram;
     private int heightfieldProgram;
     private int hfHeightTexLoc = -1;
     private int hfColorTexLoc = -1;
+    private int skyProgram;
+    private int postAtmosProgram;
+    private int postHdrTexLoc = -1;
+    private int postDepthTexLoc = -1;
+    private int postShadowTexLoc = -1;
+    private int bloomDownProgram;
+    private int bloomDownSrcLoc = -1;
+    private int bloomDownParamsLoc = -1;
+    private int bloomUpProgram;
+    private int bloomUpSrcLoc = -1;
+    private int bloomUpParamsLoc = -1;
+    private int tonemapProgram;
+    private int tonemapHdrLoc = -1;
+    private int tonemapBloomLoc = -1;
     private int frameUbo;
     private int drawUbo;
     private int heightfieldUbo;
+    private int postUbo;
     private int heightfieldVao;
     private int heightfieldVbo;
     private int heightfieldHeightTex;
@@ -105,6 +130,18 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private int dummyFbo;
     private int sceneFbo;
     private int sceneDepthRbo;
+    private int hdrFbo;
+    private int hdrColorTex;
+    private int hdrDepthTex;
+    private int opaqueCopyFbo;
+    private int opaqueCopyColorTex;
+    private int opaqueCopyDepthTex;
+    private int postHdrFbo;
+    private int postHdrColorTex;
+    private final int[] bloomFbos = new int[BLOOM_LEVELS];
+    private final int[] bloomTexs = new int[BLOOM_LEVELS];
+    private final int[] bloomWidths = new int[BLOOM_LEVELS];
+    private final int[] bloomHeights = new int[BLOOM_LEVELS];
     private SimpleFramebuffer target;
     private int targetW;
     private int targetH;
@@ -138,6 +175,9 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         .order(ByteOrder.LITTLE_ENDIAN);
     private final ByteBuffer heightfieldUniformBytes = BufferUtils
         .createByteBuffer(ObliqueHeightfieldField.UNIFORM_BYTES)
+        .order(ByteOrder.LITTLE_ENDIAN);
+    private final ByteBuffer postUniformBytes = BufferUtils
+        .createByteBuffer(ObliqueShaderSources.POST_UBO_BYTES)
         .order(ByteOrder.LITTLE_ENDIAN);
     private ByteBuffer heightfieldUploadScratch;
     private ByteBuffer drawRingBytes = BufferUtils
@@ -182,8 +222,10 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             && opaqueProgram != 0 && program != 0
             && shadowOpaqueProgram != 0 && shadowCutoutProgram != 0
             && heightfieldProgram != 0 && heightfieldUbo != 0
+            && skyProgram != 0 && postAtmosProgram != 0
+            && bloomDownProgram != 0 && bloomUpProgram != 0 && tonemapProgram != 0
             && heightfieldHeightTex != 0 && heightfieldColorTex != 0
-            && frameUbo != 0 && drawUbo != 0
+            && frameUbo != 0 && drawUbo != 0 && postUbo != 0
             && shadowFbo != 0 && shadowDepthTex != 0 && dummyDepthTex != 0
             && sceneFbo != 0;
     }
@@ -589,6 +631,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             true
         );
         shadowLoc = GL20.glGetUniformLocation(program, "ShadowMap");
+        opaqueColorLoc = GL20.glGetUniformLocation(program, "OpaqueColorTex");
+        opaqueDepthLoc = GL20.glGetUniformLocation(program, "OpaqueDepthTex");
         shadowOpaqueProgram = linkTerrainProgram(
             ObliqueShaderSources.GL_SHADOW_OPAQUE_VERTEX,
             ObliqueShaderSources.GL_SHADOW_OPAQUE_FRAGMENT,
@@ -601,6 +645,111 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             "shadow cutout",
             false
         );
+        skyProgram = linkFullscreenProgram(
+            ObliqueShaderSources.GL_POST_VERTEX,
+            ObliqueShaderSources.GL_SKY_FRAGMENT,
+            "sky/clouds",
+            "ObliqueFrame",
+            "ObliquePost"
+        );
+        postAtmosProgram = linkFullscreenProgram(
+            ObliqueShaderSources.GL_POST_VERTEX,
+            ObliqueShaderSources.GL_POST_ATMOS_FRAGMENT,
+            "post atmos",
+            "ObliqueFrame",
+            "ObliquePost"
+        );
+        postHdrTexLoc = GL20.glGetUniformLocation(postAtmosProgram, "HdrColorTex");
+        postDepthTexLoc = GL20.glGetUniformLocation(postAtmosProgram, "SceneDepthTex");
+        postShadowTexLoc = GL20.glGetUniformLocation(postAtmosProgram, "ShadowMap");
+        bloomDownProgram = linkFullscreenProgram(
+            ObliqueShaderSources.GL_POST_VERTEX,
+            ObliqueShaderSources.GL_BLOOM_DOWN_FRAGMENT,
+            "bloom down",
+            null,
+            null
+        );
+        bloomDownSrcLoc = GL20.glGetUniformLocation(bloomDownProgram, "SrcTex");
+        bloomDownParamsLoc = GL20.glGetUniformLocation(bloomDownProgram, "uBloomParams");
+        bloomUpProgram = linkFullscreenProgram(
+            ObliqueShaderSources.GL_POST_VERTEX,
+            ObliqueShaderSources.GL_BLOOM_UP_FRAGMENT,
+            "bloom up",
+            null,
+            null
+        );
+        bloomUpSrcLoc = GL20.glGetUniformLocation(bloomUpProgram, "SrcTex");
+        bloomUpParamsLoc = GL20.glGetUniformLocation(bloomUpProgram, "uBloomParams");
+        tonemapProgram = linkFullscreenProgram(
+            ObliqueShaderSources.GL_POST_VERTEX,
+            ObliqueShaderSources.GL_TONEMAP_FRAGMENT,
+            "tonemap",
+            "ObliqueFrame",
+            null
+        );
+        tonemapHdrLoc = GL20.glGetUniformLocation(tonemapProgram, "HdrColorTex");
+        tonemapBloomLoc = GL20.glGetUniformLocation(tonemapProgram, "BloomTex");
+    }
+
+    private static int linkFullscreenProgram(
+        final String vertexSource,
+        final String fragmentSource,
+        final String label,
+        final String block0,
+        final String block1
+    ) {
+        final int vertex = compileShader(GL20.GL_VERTEX_SHADER, vertexSource, label + " vertex");
+        final int fragment;
+        try {
+            fragment = compileShader(GL20.GL_FRAGMENT_SHADER, fragmentSource, label + " fragment");
+        } catch (final RuntimeException | Error error) {
+            GL20.glDeleteShader(vertex);
+            throw error;
+        }
+        int linked = 0;
+        try {
+            linked = GL20.glCreateProgram();
+            if (linked == 0) {
+                throw new IllegalStateException("glCreateProgram failed for " + label);
+            }
+            GL20.glAttachShader(linked, vertex);
+            GL20.glAttachShader(linked, fragment);
+            GL20.glBindAttribLocation(linked, 0, "Position");
+            GL30.glBindFragDataLocation(linked, 0, "fragColor");
+            GL20.glLinkProgram(linked);
+            final int[] status = new int[1];
+            GL20.glGetProgramiv(linked, GL20.GL_LINK_STATUS, status);
+            if (status[0] == 0) {
+                throw new IllegalStateException(
+                    "GL33 " + label + " program link failed: " + GL20.glGetProgramInfoLog(linked, 8192)
+                );
+            }
+            GL20.glDetachShader(linked, vertex);
+            GL20.glDetachShader(linked, fragment);
+            if (block0 != null) {
+                final int idx0 = GL31.glGetUniformBlockIndex(linked, block0);
+                if (idx0 == GL31.GL_INVALID_INDEX) {
+                    throw new IllegalStateException("GL33 " + label + " shader missing " + block0);
+                }
+                GL31.glUniformBlockBinding(linked, idx0, 0);
+            }
+            if (block1 != null) {
+                final int idx1 = GL31.glGetUniformBlockIndex(linked, block1);
+                if (idx1 == GL31.GL_INVALID_INDEX) {
+                    throw new IllegalStateException("GL33 " + label + " shader missing " + block1);
+                }
+                GL31.glUniformBlockBinding(linked, idx1, 1);
+            }
+            final int result = linked;
+            linked = 0;
+            return result;
+        } finally {
+            if (linked != 0) {
+                GL20.glDeleteProgram(linked);
+            }
+            GL20.glDeleteShader(vertex);
+            GL20.glDeleteShader(fragment);
+        }
     }
 
     private static int linkTerrainProgram(
@@ -821,6 +970,14 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         GL15.glBufferData(
             GL31.GL_UNIFORM_BUFFER, drawUboCapacityBytes, GL15.GL_STREAM_DRAW
         );
+        postUbo = GL15.glGenBuffers();
+        if (postUbo == 0) {
+            throw new IllegalStateException("glGenBuffers failed for post UBO");
+        }
+        GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, postUbo);
+        GL15.glBufferData(
+            GL31.GL_UNIFORM_BUFFER, ObliqueShaderSources.POST_UBO_BYTES, GL15.GL_DYNAMIC_DRAW
+        );
     }
 
     private void createShadowResources() {
@@ -884,6 +1041,53 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         // Manual PCF comparison in the shader: never enable hardware depth compare mode.
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL14.GL_TEXTURE_COMPARE_MODE, GL11.GL_NONE);
         return texture;
+    }
+
+    private static int createColorTexture(final int width, final int height, final boolean hdr) {
+        final int texture = GL11.glGenTextures();
+        if (texture == 0) {
+            throw new IllegalStateException("glGenTextures failed for offscreen color target");
+        }
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
+        GL11.glTexImage2D(
+            GL11.GL_TEXTURE_2D, 0,
+            hdr ? GL30.GL_RGBA16F : GL11.GL_RGBA8,
+            width, height, 0,
+            GL11.GL_RGBA,
+            hdr ? GL30.GL_HALF_FLOAT : GL11.GL_UNSIGNED_BYTE,
+            (ByteBuffer) null
+        );
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+        return texture;
+    }
+
+    private static int createFboForColor(final int colorTex, final int depthTex, final String label) {
+        final int fbo = GL30.glGenFramebuffers();
+        if (fbo == 0) {
+            throw new IllegalStateException("glGenFramebuffers failed for " + label);
+        }
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+        GL30.glFramebufferTexture2D(
+            GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, colorTex, 0
+        );
+        if (depthTex != 0) {
+            GL30.glFramebufferTexture2D(
+                GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT, GL11.GL_TEXTURE_2D, depthTex, 0
+            );
+        }
+        GL11.glDrawBuffer(GL30.GL_COLOR_ATTACHMENT0);
+        GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+        final int status = GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
+        if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
+            GL30.glDeleteFramebuffers(fbo);
+            throw new IllegalStateException(
+                "GL33 " + label + " framebuffer incomplete: 0x" + Integer.toHexString(status)
+            );
+        }
+        return fbo;
     }
 
     // ------------------------------------------------------------------------------------
@@ -980,14 +1184,6 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 throw new IllegalStateException("glGenFramebuffers failed for scene target");
             }
         }
-        sceneDepthRbo = GL30.glGenRenderbuffers();
-        if (sceneDepthRbo == 0) {
-            throw new IllegalStateException("glGenRenderbuffers failed for scene depth");
-        }
-        GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, sceneDepthRbo);
-        GL30.glRenderbufferStorage(
-            GL30.GL_RENDERBUFFER, GL14.GL_DEPTH_COMPONENT24, pxW, pxH
-        );
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, sceneFbo);
         GL30.glFramebufferTexture2D(
             GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0,
@@ -995,7 +1191,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         );
         GL30.glFramebufferRenderbuffer(
             GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_ATTACHMENT,
-            GL30.GL_RENDERBUFFER, sceneDepthRbo
+            GL30.GL_RENDERBUFFER, 0
         );
         GL11.glDrawBuffer(GL30.GL_COLOR_ATTACHMENT0);
         GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
@@ -1004,6 +1200,37 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             throw new IllegalStateException(
                 "GL33 scene framebuffer incomplete: 0x" + Integer.toHexString(status)
             );
+        }
+
+        // Allocate HDR RGBA16F (with automatic RGBA8 fallback) scene, opaque-copy, post, and bloom targets.
+        boolean useHdr = true;
+        hdrDepthTex = createDepthTexture(pxW, pxH);
+        hdrColorTex = createColorTexture(pxW, pxH, true);
+        try {
+            hdrFbo = createFboForColor(hdrColorTex, hdrDepthTex, "hdr scene");
+        } catch (final RuntimeException fallback) {
+            GL11.glDeleteTextures(hdrColorTex);
+            hdrColorTex = createColorTexture(pxW, pxH, false);
+            useHdr = false;
+            hdrFbo = createFboForColor(hdrColorTex, hdrDepthTex, "ldr scene");
+        }
+
+        opaqueCopyColorTex = createColorTexture(pxW, pxH, useHdr);
+        opaqueCopyDepthTex = createDepthTexture(pxW, pxH);
+        opaqueCopyFbo = createFboForColor(opaqueCopyColorTex, opaqueCopyDepthTex, "opaque copy");
+
+        postHdrColorTex = createColorTexture(pxW, pxH, useHdr);
+        postHdrFbo = createFboForColor(postHdrColorTex, 0, "post atmos");
+
+        int bw = Math.max(2, pxW / 2);
+        int bh = Math.max(2, pxH / 2);
+        for (int i = 0; i < BLOOM_LEVELS; i++) {
+            bloomWidths[i] = bw;
+            bloomHeights[i] = bh;
+            bloomTexs[i] = createColorTexture(bw, bh, useHdr);
+            bloomFbos[i] = createFboForColor(bloomTexs[i], 0, "bloom " + i);
+            bw = Math.max(2, bw / 2);
+            bh = Math.max(2, bh / 2);
         }
         checkGlError("attachSceneFbo");
     }
@@ -1021,6 +1248,54 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         if (sceneDepthRbo != 0) {
             GL30.glDeleteRenderbuffers(sceneDepthRbo);
             sceneDepthRbo = 0;
+        }
+        deletePostTargetsRaw();
+    }
+
+    private void deletePostTargetsRaw() {
+        if (hdrFbo != 0) {
+            GL30.glDeleteFramebuffers(hdrFbo);
+            hdrFbo = 0;
+        }
+        if (hdrColorTex != 0) {
+            GL11.glDeleteTextures(hdrColorTex);
+            hdrColorTex = 0;
+        }
+        if (hdrDepthTex != 0) {
+            GL11.glDeleteTextures(hdrDepthTex);
+            hdrDepthTex = 0;
+        }
+        if (opaqueCopyFbo != 0) {
+            GL30.glDeleteFramebuffers(opaqueCopyFbo);
+            opaqueCopyFbo = 0;
+        }
+        if (opaqueCopyColorTex != 0) {
+            GL11.glDeleteTextures(opaqueCopyColorTex);
+            opaqueCopyColorTex = 0;
+        }
+        if (opaqueCopyDepthTex != 0) {
+            GL11.glDeleteTextures(opaqueCopyDepthTex);
+            opaqueCopyDepthTex = 0;
+        }
+        if (postHdrFbo != 0) {
+            GL30.glDeleteFramebuffers(postHdrFbo);
+            postHdrFbo = 0;
+        }
+        if (postHdrColorTex != 0) {
+            GL11.glDeleteTextures(postHdrColorTex);
+            postHdrColorTex = 0;
+        }
+        for (int i = 0; i < BLOOM_LEVELS; i++) {
+            if (bloomFbos[i] != 0) {
+                GL30.glDeleteFramebuffers(bloomFbos[i]);
+                bloomFbos[i] = 0;
+            }
+            if (bloomTexs[i] != 0) {
+                GL11.glDeleteTextures(bloomTexs[i]);
+                bloomTexs[i] = 0;
+            }
+            bloomWidths[i] = 0;
+            bloomHeights[i] = 0;
         }
     }
 
@@ -1220,7 +1495,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         final int backgroundColorArgb
     ) {
         uploadDrawUniformRing(drawList);
-        // Upload ObliqueFrame once per frame; shadow, opaque, cutout/water, and DDA all share binding 0.
+        // Upload ObliqueFrame once per frame; sky, shadow, terrain, DDA, and post all share binding 0.
         GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, frameUbo);
         GL15.glBufferSubData(GL31.GL_UNIFORM_BUFFER, 0L, frameBytes);
         GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, frameUbo);
@@ -1244,8 +1519,37 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             GL15.glBufferSubData(GL31.GL_UNIFORM_BUFFER, 0L, heightfieldUniformBytes);
             heightfieldUniformBytes.clear();
         }
-        drawScenePass(drawList, camera, sun, shadowPassActive, drawHeightfield, backgroundColorArgb);
+        uploadPostUniforms(camera, shadowPassActive, backgroundColorArgb);
+        drawScenePass(drawList, camera, shadowPassActive, drawHeightfield);
+        drawPostPipelineRaw(shadowPassActive);
         GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 1, 0);
+    }
+
+    private void uploadPostUniforms(
+        final FreeOrbitCamera camera,
+        final boolean shadowPassActive,
+        final int backgroundColorArgb
+    ) {
+        final float[] invViewProj = camera.inverseViewProjectionMatrix();
+        final float baseR = ((backgroundColorArgb >> 16) & 0xFF) / 255.0f;
+        final float baseG = ((backgroundColorArgb >> 8) & 0xFF) / 255.0f;
+        final float baseB = (backgroundColorArgb & 0xFF) / 255.0f;
+        postUniformBytes.clear();
+        for (int i = 0; i < 16; i++) {
+            postUniformBytes.putFloat(invViewProj[i]);
+        }
+        postUniformBytes.putFloat(1.0f / Math.max(1, targetW));
+        postUniformBytes.putFloat(1.0f / Math.max(1, targetH));
+        postUniformBytes.putFloat((float) camera.pitchDeg());
+        postUniformBytes.putFloat(shadowPassActive ? 1.0f : 0.0f);
+        postUniformBytes.putFloat(baseR);
+        postUniformBytes.putFloat(baseG);
+        postUniformBytes.putFloat(baseB);
+        postUniformBytes.putFloat(1.0f);
+        postUniformBytes.flip();
+        GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, postUbo);
+        GL15.glBufferSubData(GL31.GL_UNIFORM_BUFFER, 0L, postUniformBytes);
+        postUniformBytes.clear();
     }
 
     private long computeShadowFingerprint(final List<GpuMesh> drawList, final float[] lightViewProj) {
@@ -1380,16 +1684,30 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private void drawScenePass(
         final List<GpuMesh> drawList,
         final FreeOrbitCamera camera,
-        final ContinuousSun.State sun,
         final boolean shadowPassActive,
-        final boolean drawHeightfield,
-        final int backgroundColorArgb
+        final boolean drawHeightfield
     ) {
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, sceneFbo);
+        // Pass 1: Clear HDR depth and render procedural Rayleigh/Mie sky + volumetric cumulus clouds.
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, hdrFbo);
         GL11.glViewport(0, 0, targetW, targetH);
         GL11.glDisable(GL11.GL_SCISSOR_TEST);
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
         GL11.glColorMask(true, true, true, true);
+        GL11.glDepthMask(true);
+        GL11.glClearDepth(1.0);
+        GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
+        GL11.glDisable(GL11.GL_DEPTH_TEST);
+        GL11.glDepthMask(false);
+        GL11.glDisable(GL11.GL_CULL_FACE);
+        GL11.glDisable(GL11.GL_BLEND);
+
+        GL20.glUseProgram(skyProgram);
+        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, frameUbo);
+        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 1, postUbo);
+        GL30.glBindVertexArray(heightfieldVao);
+        GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+
+        // Pass 2: Solid opaque terrain & cutout foliage into HDR FBO.
         GL11.glDepthMask(true);
         GL11.glEnable(GL11.GL_DEPTH_TEST);
         GL11.glDepthFunc(GL11.GL_LEQUAL);
@@ -1397,18 +1715,6 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         GL11.glCullFace(GL11.GL_BACK);
         GL11.glFrontFace(GL11.GL_CCW);
         GL11.glDisable(GL11.GL_BLEND);
-
-        // Dynamic atmospheric clear color blends smoothly toward the horizon sky at low pitch.
-        final float baseR = ((backgroundColorArgb >> 16) & 0xFF) / 255.0f;
-        final float baseG = ((backgroundColorArgb >> 8) & 0xFF) / 255.0f;
-        final float baseB = (backgroundColorArgb & 0xFF) / 255.0f;
-        final float horizonBlend = computeHorizonClearBlend(camera.pitchDeg());
-        final float bgR = baseR + (sun.fogR() - baseR) * horizonBlend;
-        final float bgG = baseG + (sun.fogG() - baseG) * horizonBlend;
-        final float bgB = baseB + (sun.fogB() - baseB) * horizonBlend;
-        GL11.glClearColor(bgR, bgG, bgB, 1.0f);
-        GL11.glClearDepth(1.0);
-        GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
 
         cutoutMeshesScratch.clear();
         translucentMeshesScratch.clear();
@@ -1455,6 +1761,16 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 if (shadowLoc >= 0) {
                     GL20.glUniform1i(shadowLoc, 0);
                 }
+                if (opaqueColorLoc >= 0) {
+                    GL20.glUniform1i(opaqueColorLoc, 1);
+                }
+                if (opaqueDepthLoc >= 0) {
+                    GL20.glUniform1i(opaqueDepthLoc, 2);
+                }
+                GL13.glActiveTexture(GL13.GL_TEXTURE1);
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, dummyDepthTex);
+                GL13.glActiveTexture(GL13.GL_TEXTURE2);
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, dummyDepthTex);
                 for (int i = 0; i < cutoutMeshesScratch.size(); i++) {
                     final GpuMesh mesh = cutoutMeshesScratch.get(i);
                     GL30.glBindVertexArray(mesh.vao);
@@ -1474,7 +1790,18 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             drawHeightfieldPassRaw(drawList.isEmpty());
         }
 
+        // Pass 3: Conditional opaque color+depth snapshot blit + physical SSR/refraction water.
         if (!translucentMeshesScratch.isEmpty()) {
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, hdrFbo);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, opaqueCopyFbo);
+            GL30.glBlitFramebuffer(
+                0, 0, targetW, targetH,
+                0, 0, targetW, targetH,
+                GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT,
+                GL11.GL_NEAREST
+            );
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, hdrFbo);
+
             // Sort translucent water back-to-front along camera forward so alpha blending is
             // 100% deterministic and never flips order when centerChunkX/Z crosses a border.
             translucentMeshesScratch.sort(Gl33ObliqueBackend::compareTranslucentBackToFront);
@@ -1482,12 +1809,23 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             if (shadowLoc >= 0) {
                 GL20.glUniform1i(shadowLoc, 0);
             }
+            if (opaqueColorLoc >= 0) {
+                GL20.glUniform1i(opaqueColorLoc, 1);
+            }
+            if (opaqueDepthLoc >= 0) {
+                GL20.glUniform1i(opaqueDepthLoc, 2);
+            }
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
             GL11.glBindTexture(
                 GL11.GL_TEXTURE_2D, shadowPassActive ? shadowDepthTex : dummyDepthTex
             );
+            GL13.glActiveTexture(GL13.GL_TEXTURE1);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, opaqueCopyColorTex);
+            GL13.glActiveTexture(GL13.GL_TEXTURE2);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, opaqueCopyDepthTex);
             GL11.glEnable(GL11.GL_CULL_FACE);
             GL11.glEnable(GL11.GL_DEPTH_TEST);
+            GL11.glDepthFunc(GL11.GL_LEQUAL);
             GL11.glEnable(GL11.GL_BLEND);
             GL14.glBlendFuncSeparate(
                 GL11.GL_SRC_ALPHA,
@@ -1496,7 +1834,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 GL11.GL_ONE_MINUS_SRC_ALPHA
             );
             GL20.glBlendEquationSeparate(GL14.GL_FUNC_ADD, GL14.GL_FUNC_ADD);
-            GL11.glDepthMask(false);
+            // Write water surface depth so Pass 4 SSAO & volumetric fog resolve on the water plane.
+            GL11.glDepthMask(true);
             for (int i = 0; i < translucentMeshesScratch.size(); i++) {
                 final GpuMesh mesh = translucentMeshesScratch.get(i);
                 GL30.glBindVertexArray(mesh.vao);
@@ -1508,14 +1847,115 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                     (long) mesh.translucentOffset * mesh.indexBytesPerElement
                 );
             }
-            GL11.glDepthMask(true);
+            GL11.glDisable(GL11.GL_BLEND);
             translucentMeshesScratch.clear();
         }
     }
 
-    private static float computeHorizonClearBlend(final double pitchDeg) {
-        final double t = Math.max(0.0, Math.min(1.0, (55.0 - pitchDeg) / 37.0));
-        return (float) (t * t * (3.0 - 2.0 * t) * 0.58);
+    private void drawPostPipelineRaw(final boolean shadowPassActive) {
+        GL11.glDisable(GL11.GL_SCISSOR_TEST);
+        GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
+        GL11.glColorMask(true, true, true, true);
+        GL11.glDisable(GL11.GL_DEPTH_TEST);
+        GL11.glDepthMask(false);
+        GL11.glDisable(GL11.GL_CULL_FACE);
+        GL11.glDisable(GL11.GL_BLEND);
+        GL30.glBindVertexArray(heightfieldVao);
+
+        // Pass 4: Depth-Space SSAO + Shadow-Map Raymarched Volumetric God-Rays & Valley Mist.
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, postHdrFbo);
+        GL11.glViewport(0, 0, targetW, targetH);
+        GL20.glUseProgram(postAtmosProgram);
+        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, frameUbo);
+        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 1, postUbo);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, hdrColorTex);
+        GL13.glActiveTexture(GL13.GL_TEXTURE1);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, hdrDepthTex);
+        GL13.glActiveTexture(GL13.GL_TEXTURE2);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, shadowPassActive ? shadowDepthTex : dummyDepthTex);
+        if (postHdrTexLoc >= 0) {
+            GL20.glUniform1i(postHdrTexLoc, 0);
+        }
+        if (postDepthTexLoc >= 0) {
+            GL20.glUniform1i(postDepthTexLoc, 1);
+        }
+        if (postShadowTexLoc >= 0) {
+            GL20.glUniform1i(postShadowTexLoc, 2);
+        }
+        GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+
+        // Pass 5a: 4-level Karis-averaged Dual-Kawase Bloom Downsample.
+        GL20.glUseProgram(bloomDownProgram);
+        if (bloomDownSrcLoc >= 0) {
+            GL20.glUniform1i(bloomDownSrcLoc, 0);
+        }
+        int srcTex = postHdrColorTex;
+        int srcW = targetW;
+        int srcH = targetH;
+        for (int i = 0; i < BLOOM_LEVELS; i++) {
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, bloomFbos[i]);
+            GL11.glViewport(0, 0, bloomWidths[i], bloomHeights[i]);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, srcTex);
+            if (bloomDownParamsLoc >= 0) {
+                GL20.glUniform4f(
+                    bloomDownParamsLoc,
+                    1.0f / Math.max(1, srcW),
+                    1.0f / Math.max(1, srcH),
+                    i == 0 ? 1.0f : 0.0f,
+                    1.02f
+                );
+            }
+            GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+            srcTex = bloomTexs[i];
+            srcW = bloomWidths[i];
+            srcH = bloomHeights[i];
+        }
+
+        // Pass 5b: Dual-Kawase 9-tap Additive Tent Upsample.
+        GL20.glUseProgram(bloomUpProgram);
+        if (bloomUpSrcLoc >= 0) {
+            GL20.glUniform1i(bloomUpSrcLoc, 0);
+        }
+        GL11.glEnable(GL11.GL_BLEND);
+        GL14.glBlendFuncSeparate(GL11.GL_ONE, GL11.GL_ONE, GL11.GL_ONE, GL11.GL_ONE);
+        GL20.glBlendEquationSeparate(GL14.GL_FUNC_ADD, GL14.GL_FUNC_ADD);
+        for (int i = BLOOM_LEVELS - 1; i > 0; i--) {
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, bloomFbos[i - 1]);
+            GL11.glViewport(0, 0, bloomWidths[i - 1], bloomHeights[i - 1]);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, bloomTexs[i]);
+            if (bloomUpParamsLoc >= 0) {
+                GL20.glUniform4f(
+                    bloomUpParamsLoc,
+                    1.0f / Math.max(1, bloomWidths[i]),
+                    1.0f / Math.max(1, bloomHeights[i]),
+                    1.15f,
+                    0.0f
+                );
+            }
+            GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+        }
+        GL11.glDisable(GL11.GL_BLEND);
+
+        // Pass 6: Final HDR + Bloom composite -> Troy Sobotka AgX tonemapping into RGBA8 target.
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, sceneFbo);
+        GL11.glViewport(0, 0, targetW, targetH);
+        GL20.glUseProgram(tonemapProgram);
+        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, frameUbo);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, postHdrColorTex);
+        GL13.glActiveTexture(GL13.GL_TEXTURE1);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, bloomTexs[0]);
+        if (tonemapHdrLoc >= 0) {
+            GL20.glUniform1i(tonemapHdrLoc, 0);
+        }
+        if (tonemapBloomLoc >= 0) {
+            GL20.glUniform1i(tonemapBloomLoc, 1);
+        }
+        GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+        GL11.glDepthMask(true);
     }
 
     private void drawHeightfieldPassRaw(final boolean fullScreenOnly) {
@@ -1534,14 +1974,11 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, heightfieldColorTex);
         GL11.glDisable(GL11.GL_CULL_FACE);
         GL11.glDisable(GL11.GL_BLEND);
-        if (fullScreenOnly) {
-            GL11.glDisable(GL11.GL_DEPTH_TEST);
-            GL11.glDepthMask(false);
-        } else {
-            GL11.glEnable(GL11.GL_DEPTH_TEST);
-            GL11.glDepthMask(false);
-            GL11.glDepthFunc(GL11.GL_LEQUAL);
-        }
+        // Enable depth test + depth writes so GL_HEIGHTFIELD_FRAGMENT populates hdrDepthTex via
+        // gl_FragDepth for Pass 4 SSAO & volumetric valley mist/god-rays.
+        GL11.glEnable(GL11.GL_DEPTH_TEST);
+        GL11.glDepthMask(true);
+        GL11.glDepthFunc(fullScreenOnly ? GL11.GL_ALWAYS : GL11.GL_LEQUAL);
         GL30.glBindVertexArray(heightfieldVao);
         GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
     }
@@ -1839,6 +2276,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         snapshot.capture();
         try {
             clearGpuMeshesRaw();
+            deletePostTargetsRaw();
             // Delete raw FBOs before the vanilla target they may reference.
             if (sceneFbo != 0) {
                 GL30.glDeleteFramebuffers(sceneFbo);
@@ -1884,6 +2322,26 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 GL20.glDeleteProgram(heightfieldProgram);
                 heightfieldProgram = 0;
             }
+            if (skyProgram != 0) {
+                GL20.glDeleteProgram(skyProgram);
+                skyProgram = 0;
+            }
+            if (postAtmosProgram != 0) {
+                GL20.glDeleteProgram(postAtmosProgram);
+                postAtmosProgram = 0;
+            }
+            if (bloomDownProgram != 0) {
+                GL20.glDeleteProgram(bloomDownProgram);
+                bloomDownProgram = 0;
+            }
+            if (bloomUpProgram != 0) {
+                GL20.glDeleteProgram(bloomUpProgram);
+                bloomUpProgram = 0;
+            }
+            if (tonemapProgram != 0) {
+                GL20.glDeleteProgram(tonemapProgram);
+                tonemapProgram = 0;
+            }
             if (heightfieldVao != 0) {
                 GL30.glDeleteVertexArrays(heightfieldVao);
                 heightfieldVao = 0;
@@ -1912,10 +2370,25 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 GL15.glDeleteBuffers(drawUbo);
                 drawUbo = 0;
             }
+            if (postUbo != 0) {
+                GL15.glDeleteBuffers(postUbo);
+                postUbo = 0;
+            }
             opaqueShadowLoc = -1;
             shadowLoc = -1;
+            opaqueColorLoc = -1;
+            opaqueDepthLoc = -1;
             hfHeightTexLoc = -1;
             hfColorTexLoc = -1;
+            postHdrTexLoc = -1;
+            postDepthTexLoc = -1;
+            postShadowTexLoc = -1;
+            bloomDownSrcLoc = -1;
+            bloomDownParamsLoc = -1;
+            bloomUpSrcLoc = -1;
+            bloomUpParamsLoc = -1;
+            tonemapHdrLoc = -1;
+            tonemapBloomLoc = -1;
             shadowMapValid = false;
             asyncBuildsPaused = false;
             heightfield.clear();

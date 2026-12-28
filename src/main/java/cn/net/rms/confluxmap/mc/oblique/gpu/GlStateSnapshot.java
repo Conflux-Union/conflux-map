@@ -45,7 +45,7 @@ public final class GlStateSnapshot {
     private int uniformBindingPoint0;
     private int uniformBindingPoint1;
     private int renderbufferBinding;
-    private static final int SAVED_TEXTURE_UNITS = 3;
+    private static final int SAVED_TEXTURE_UNITS = 5;
 
     private int activeTexture;
     private final int[] unitTextureBindings = new int[SAVED_TEXTURE_UNITS];

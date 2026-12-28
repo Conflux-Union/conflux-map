@@ -85,6 +85,8 @@ class ObliqueShaderSourcesTest {
         assertTrue(fragment.contains("layout(std140) uniform ObliqueFrame {"));
         assertTrue(fragment.contains("layout(std140) uniform ObliqueDraw {"));
         assertTrue(fragment.contains("uniform sampler2D ShadowMap;"));
+        assertTrue(fragment.contains("uniform sampler2D OpaqueColorTex;"));
+        assertTrue(fragment.contains("uniform sampler2D OpaqueDepthTex;"));
         assertTrue(fragment.contains("out vec4 fragColor;"));
         assertTrue(opaqueFragment.contains("uniform sampler2D ShadowMap;"));
         assertTrue(opaqueFragment.contains("out vec4 fragColor;"));
@@ -282,11 +284,12 @@ class ObliqueShaderSourcesTest {
 
     @Test
     void fragmentShadingFeaturesMatchContract() throws IOException {
+        final String glFragment = ObliqueShaderSources.GL_FRAGMENT;
+        final String glOpaqueFragment = ObliqueShaderSources.GL_FRAGMENT_OPAQUE;
         final String nativeFragment = readResource(NATIVE_FRAGMENT_RESOURCE);
         final String nativeOpaqueFragment = readResource(NATIVE_OPAQUE_FRAGMENT_RESOURCE);
-        for (final String fragment : Arrays.asList(
-            ObliqueShaderSources.GL_FRAGMENT, nativeFragment
-        )) {
+
+        for (final String fragment : Arrays.asList(glFragment, nativeFragment)) {
             assertTrue(fragment.contains("vColor.a < 0.1"), "cutout alpha discard");
             assertTrue(fragment.contains("plantCutoutOpaque(vQuadUv)"), "botanical cutout silhouette discard");
             assertTrue(fragment.contains("discard;"));
@@ -294,39 +297,110 @@ class ObliqueShaderSourcesTest {
                 fragment.contains("vFlags.y > 0.5 ? vColor.a : 1.0"),
                 "opaque/cutout fragments must clamp alpha to 1.0"
             );
-            assertTrue(
-                fragment.contains("fragColor = vec4(linToSrgb(mapped), waterAlpha);"),
-                "water fragments must output depth+Fresnel alpha"
-            );
+            assertTrue(fragment.contains("evalWaterNormal("), "physical multi-octave water normals");
+            assertTrue(fragment.contains("evalCaustics("), "animated underwater caustics");
+            assertTrue(fragment.contains("evalGGX("), "GGX water sun/moon specular");
+            assertTrue(fragment.contains("evalProceduralSky("), "procedural sky/cloud reflection");
         }
+        // GL33 water outputs linear HDR (resolved via post-processing + AgX); native outputs AgX sRGB directly.
+        assertTrue(glFragment.contains("fragColor = vec4(waterLit, 1.0);"), "GL33 HDR physical refracted water output");
+        assertTrue(glFragment.contains("texture(OpaqueDepthTex"), "GL33 water samples opaque depth for optical depth & SSR");
+        assertTrue(glFragment.contains("texture(OpaqueColorTex"), "GL33 water samples opaque color for refraction & SSR");
+        assertTrue(nativeFragment.contains("fragColor = vec4(srgbWater, waterAlpha);"), "native water depth+Fresnel alpha");
+
         for (final String fragment : Arrays.asList(
-            ObliqueShaderSources.GL_FRAGMENT,
-            ObliqueShaderSources.GL_FRAGMENT_OPAQUE,
-            nativeFragment,
-            nativeOpaqueFragment
+            glFragment, glOpaqueFragment, nativeFragment, nativeOpaqueFragment
         )) {
             assertTrue(fragment.contains("smoothstep(0.0, 0.08, edgeDist)"), "shadow frustum edge fade");
             assertTrue(fragment.contains("uClipParams.z > 0.5 && uSunDirStrength.w > 0.001"));
             assertTrue(fragment.contains("uClipParams.y"), "shadow map texel size");
             assertTrue(fragment.contains("uSunColor.w"), "shadow bias");
             assertTrue(fragment.contains("texture(ShadowMap"), "shadow map sampling");
-            assertTrue(fragment.contains("VOGEL_OFFSETS"), "10-tap Vogel PCF");
+            assertTrue(fragment.contains("VOGEL_OFFSETS"), "12-tap PCSS-lite Vogel PCF");
+            assertTrue(fragment.contains("evalCloudShadow("), "projected volumetric cloud shadows");
+            assertTrue(fragment.contains("evalNightGlow("), "calibrated blackbody night glow");
+            assertTrue(fragment.contains("evalHemisphere("), "3-part hemisphere sky + ground bounce");
             assertTrue(fragment.contains("uAmbientColor.w"), "night factor");
-            assertTrue(fragment.contains("uGlowFogEnd.rgb"), "warm block light glow");
             assertTrue(fragment.contains("uFogColorDensity.rgb"), "fog color");
-            assertTrue(fragment.contains("uFogColorDensity.w"), "fog density");
-            assertTrue(fragment.contains("uClipParams.w"), "fog start");
-            assertTrue(fragment.contains("uGlowFogEnd.w"), "fog end");
-            assertTrue(fragment.contains("uCameraPosPitch.xyz"), "camera position");
-            assertTrue(fragment.contains("uCameraPosPitch.w"), "camera pitch");
-            assertTrue(fragment.contains("toneMapACESSoft("), "ACES soft filmic tonemap");
             assertTrue(fragment.contains("uSkyZenithExposure"), "sky zenith & exposure");
             assertTrue(fragment.contains("uShadowTintGround"), "colored sky shadow tint & ground bounce");
+        }
+
+        // Single-pass native 26.2-26.4 shaders apply atmospheric fog and AgX tonemapping directly.
+        for (final String nativeFrag : Arrays.asList(nativeFragment, nativeOpaqueFragment)) {
+            assertTrue(nativeFrag.contains("uFogColorDensity.w"), "native fog density");
+            assertTrue(nativeFrag.contains("uClipParams.w"), "native fog start");
+            assertTrue(nativeFrag.contains("uGlowFogEnd.w"), "native fog end");
+            assertTrue(nativeFrag.contains("uCameraPosPitch.xyz"), "native camera position");
+            assertTrue(nativeFrag.contains("uCameraPosPitch.w"), "native camera pitch");
+            assertTrue(nativeFrag.contains("applyAtmosphericFog("), "native atmospheric fog + valley mist");
+            assertTrue(nativeFrag.contains("toneMapAgX("), "native AgX filmic tonemap");
             assertTrue(
-                fragment.contains("dot(worldPos - uCameraPosPitch.xyz, camForward)"),
-                "fog distance must project along camera forward axis"
+                nativeFrag.contains("dot(worldPos - uCameraPosPitch.xyz, camForward)"),
+                "native fog distance must project along camera forward axis"
             );
         }
+    }
+
+    @Test
+    void glPostProcessingShadersMatchHdrPipelineContract() {
+        final String postVert = ObliqueShaderSources.GL_POST_VERTEX;
+        final String skyFrag = ObliqueShaderSources.GL_SKY_FRAGMENT;
+        final String atmosFrag = ObliqueShaderSources.GL_POST_ATMOS_FRAGMENT;
+        final String bloomDown = ObliqueShaderSources.GL_BLOOM_DOWN_FRAGMENT;
+        final String bloomUp = ObliqueShaderSources.GL_BLOOM_UP_FRAGMENT;
+        final String tonemap = ObliqueShaderSources.GL_TONEMAP_FRAGMENT;
+
+        for (final String src : Arrays.asList(postVert, skyFrag, atmosFrag, bloomDown, bloomUp, tonemap)) {
+            assertTrue(src.startsWith("#version 150 core\n"), "Post shader must be GLSL 150 core");
+            assertFalse(src.contains("layout(location ="), "GL 3.2 post shader must not use layout(location)");
+        }
+
+        final List<String> expectedPostMembers = Arrays.asList(
+            "mat4 uInvViewProj",
+            "vec4 uPostParams",
+            "vec4 uPostExtra"
+        );
+        for (final String postUboShader : Arrays.asList(skyFrag, atmosFrag)) {
+            assertEquals(FRAME_MEMBERS, blockMembers(postUboShader, "ObliqueFrame"));
+            final List<String> postMembers = blockMembers(postUboShader, "ObliquePost");
+            assertEquals(expectedPostMembers, postMembers);
+            assertEquals(ObliqueShaderSources.POST_UBO_BYTES, std140Size(postMembers), "ObliquePost must be 96 bytes");
+        }
+        assertEquals(FRAME_MEMBERS, blockMembers(tonemap, "ObliqueFrame"));
+
+        assertTrue(skyFrag.contains("evalProceduralSky("), "sky shader evaluates Rayleigh/Mie sky");
+        assertTrue(skyFrag.contains("sampleCloudVolume("), "sky shader raymarches 3D volumetric clouds");
+        assertTrue(skyFrag.contains("hgPhase("), "sky shader uses Henyey-Greenstein phase function");
+
+        assertTrue(atmosFrag.contains("uniform sampler2D HdrColorTex;"));
+        assertTrue(atmosFrag.contains("uniform sampler2D SceneDepthTex;"));
+        assertTrue(atmosFrag.contains("uniform sampler2D ShadowMap;"));
+        assertTrue(atmosFrag.contains("AO_DIRS"), "post atmos implements 8-tap depth-space SSAO");
+        assertTrue(atmosFrag.contains("VOL_STEPS"), "post atmos raymarches volumetric god-rays & valley mist");
+        assertTrue(atmosFrag.contains("uFogColorDensity.w"), "post atmos fog density");
+        assertTrue(atmosFrag.contains("uClipParams.w"), "post atmos fog start");
+        assertTrue(atmosFrag.contains("uGlowFogEnd.w"), "post atmos fog end");
+        assertTrue(atmosFrag.contains("uCameraPosPitch.xyz"), "post atmos camera position");
+        assertTrue(atmosFrag.contains("uCameraPosPitch.w"), "post atmos camera pitch");
+        assertTrue(
+            atmosFrag.contains("dot(hitPos - uCameraPosPitch.xyz, rayDir)"),
+            "post atmos fog distance must project along view ray"
+        );
+
+        assertTrue(bloomDown.contains("uniform sampler2D SrcTex;"));
+        assertTrue(bloomDown.contains("uniform vec4 uBloomParams;"));
+        assertTrue(bloomDown.contains("karisWeight("), "bloom prefilter uses Karis average");
+        assertTrue(bloomDown.contains("softThreshold("), "bloom prefilter uses soft knee threshold");
+
+        assertTrue(bloomUp.contains("uniform sampler2D SrcTex;"));
+        assertTrue(bloomUp.contains("uniform vec4 uBloomParams;"));
+
+        assertTrue(tonemap.contains("uniform sampler2D HdrColorTex;"));
+        assertTrue(tonemap.contains("uniform sampler2D BloomTex;"));
+        assertTrue(tonemap.contains("toneMapAgX("), "final pass applies AgX filmic tonemap");
+        assertTrue(tonemap.contains("applySrgbVibrance("), "final pass applies gentle display-space vibrance");
+        assertTrue(tonemap.contains("interleavedGradientNoise("), "final pass applies 1/255 IGN dithering");
     }
 
     @Test
@@ -367,9 +441,14 @@ class ObliqueShaderSourcesTest {
             assertTrue(frag.contains("uniform sampler2D HeightTex;"));
             assertTrue(frag.contains("uniform sampler2D ColorTex;"));
             assertTrue(frag.contains("traceHeightfieldShadow("));
-            assertTrue(frag.contains("toneMapACESSoft("));
-            assertTrue(frag.contains("fragColor = vec4(linToSrgb(mapped), 1.0);"));
+            assertTrue(frag.contains("evalCloudShadow("));
+            assertTrue(frag.contains("computeSlopeNormal("));
         }
+        assertTrue(glFrag.contains("gl_FragDepth ="), "GL33 DDA must write depth for SSAO & volumetric fog");
+        assertTrue(glFrag.contains("fragColor = vec4(litLin, 1.0);"), "GL33 DDA must output linear HDR");
+        assertTrue(nativeFrag.contains("applyAtmosphericFog("), "native DDA applies atmospheric fog & valley mist");
+        assertTrue(nativeFrag.contains("toneMapAgX("), "native DDA applies AgX filmic tonemapping");
+        assertTrue(nativeFrag.contains("fragColor = vec4(clamp(srgb + vec3(dither), 0.0, 1.0), 1.0);"));
     }
 
     private static String readResource(final String path) throws IOException {
