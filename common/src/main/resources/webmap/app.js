@@ -58,9 +58,9 @@ let limits = requestLimits(manifest);
 let modeChosen = false;
 const presentation = manifest.presentation ?? {};
 const displayName = presentation.serverDisplayName;
-if (displayName && document.title === 'Conflux Map') {
+if (displayName) {
   document.querySelector('.controls strong').textContent = displayName;
-  document.title = displayName;
+  if (document.title === 'Conflux Map') document.title = displayName;
 }
 applyDefaultMode(presentation.defaultMode);
 const mapRenderer = createMapRenderer(manifest);

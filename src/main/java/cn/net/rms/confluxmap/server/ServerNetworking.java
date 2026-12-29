@@ -446,7 +446,8 @@ public final class ServerNetworking {
         if (!service.subscribe(
             server, player.getUuid(), request,
             delta -> {
-                if (peerSessions.get(player.getUuid()) == null
+                if (!companion.chunkLoadStatesEnabled()
+                    || peerSessions.get(player.getUuid()) == null
                     || server.getPlayerManager().getPlayer(player.getUuid()) != player) {
                     return;
                 }
@@ -522,9 +523,11 @@ public final class ServerNetworking {
 
     void refreshSessions(final MinecraftServer server, final String key) {
         final ServerConfig config = companion.config();
-        final boolean stopSync = !companion.isEnabled() || !config.shareCorrections;
-        final boolean cancel = stopSync || (key.equals("fullSyncEnabled") && !config.fullSyncEnabled);
-        if (cancel) fullSyncGeneration++;
+        final var plan = cn.net.rms.confluxmap.server.web.ServerSettingEffect.sessionRefresh(
+            key, config, companion.isEnabled()
+        );
+        if (plan.cancelFullSync()) fullSyncGeneration++;
+        final ChunkLoadStateService loadStates = companion.chunkLoadStates();
         for (final var player : server.getPlayerManager().getPlayerList()) {
             final UUID id = player.getUuid();
             if (!PlayNetworking.canSendServer(player, CHANNEL)) continue;
@@ -535,11 +538,12 @@ public final class ServerNetworking {
             }
             final NegotiatedMapSync session = peerSessions.get(id);
             if (session == null) continue;
-            if (cancel) cancelFullSync(player);
-            if (stopSync && companion.summaries() != null) companion.summaries().remove(id);
+            if (plan.cancelFullSync()) cancelFullSync(player);
+            if (plan.stopSync() && companion.summaries() != null) companion.summaries().remove(id);
+            if (plan.clearRemoteLoadStates() && loadStates != null) loadStates.remove(id);
             // POLICY_UPDATE lacks dimension seed data. Re-send the negotiated policy,
             // including zeroed descriptors on revocation, without reconnecting the player.
-            if (!key.equals("fullSyncEnabled")) send(player, buildPolicy(server, session));
+            if (plan.resendPolicy()) send(player, buildPolicy(server, session));
         }
     }
 

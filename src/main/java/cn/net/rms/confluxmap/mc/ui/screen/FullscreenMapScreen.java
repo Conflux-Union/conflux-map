@@ -241,7 +241,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     );
     static final int TEXT_COLOR = 0xFFFFFFFF;
     /** Measure overlay: teal line reads over green/brown terrain without clashing with the amber annotation palette. */
-    /** Region selection: amber stays distinct from the teal measure and blue export overlays. */
     private static final int REGION_SELECT_LABEL_BACKGROUND = 0xD0181822;
     private static final int REGION_SELECT_LABEL_PADDING = 3;
     private static final int REGION_SELECT_LABEL_LINE_GAP = 2;

@@ -321,13 +321,18 @@ final class PaperNetworking implements PluginMessageListener {
 
     void broadcastSettings() {
         final ServerConfig config = companion.config();
+        final FeatureRestrictionsS2C restrictions = CompanionPolicy.configuredRestrictions(config);
         CompanionPolicy.forEachNegotiatedPolicyUpdate(
             Bukkit.getOnlinePlayers(),
             Player::getUniqueId,
             sessions,
             CompanionPolicy.configuredFlags(config),
             CompanionPolicy.budgets(config),
-            this::sendNegotiated
+            (player, session, update) -> {
+                // A live update must also clear the last restriction without a reconnect.
+                send(player, restrictions.isEmpty() ? FeatureRestrictionsS2C.none() : restrictions);
+                sendNegotiated(player, session, update);
+            }
         );
     }
 

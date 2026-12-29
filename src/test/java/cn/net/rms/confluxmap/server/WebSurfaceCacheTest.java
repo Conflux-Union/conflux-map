@@ -27,14 +27,17 @@ class WebSurfaceCacheTest {
         //#endif
         var dispatcher = new com.mojang.brigadier.CommandDispatcher<ServerCommandSource>();
         var root = com.mojang.brigadier.builder.LiteralArgumentBuilder.<ServerCommandSource>literal("confluxmap");
+        var operatorAllowed = new java.util.concurrent.atomic.AtomicBoolean(true);
         // The named jars listed below need Fabric access changes to initialise the example dimension registry.
         // Use the vanilla ID reader here. The actual dimension lookup needs a running server.
         //#if MC==11802 || MC==12001 || MC==12109 || MC==12111
         //$$ com.mojang.brigadier.arguments.ArgumentType<net.minecraft.util.Identifier> id =
         //$$     net.minecraft.util.Identifier::fromCommandInput;
-        //$$ root.then(WebSurfaceCommands.node(null, id));
+        //$$ assertNotSame(root.getRequirement(), WebSurfaceCommands.node(null, id).getRequirement());
+        //$$ root.then(WebSurfaceCommands.node(null, id, ignored -> operatorAllowed.get()));
         //#else
-        root.then(WebSurfaceCommands.node(null));
+        assertNotSame(root.getRequirement(), WebSurfaceCommands.node(null).getRequirement());
+        root.then(WebSurfaceCommands.nodeWithRequirement(null, ignored -> operatorAllowed.get()));
         //#endif
         dispatcher.register(root);
         for (var args : List.of("generate all full", "generate minecraft:overworld radius 0 0 512",
@@ -44,6 +47,10 @@ class WebSurfaceCacheTest {
             assertFalse(parsed.getReader().canRead(), args);
             assertNotNull(parsed.getContext().getCommand(), args);
         }
+        operatorAllowed.set(false);
+        assertNull(dispatcher.parse("confluxmap surface status", null).getContext().getCommand());
+        assertNull(dispatcher.parse("confluxmap surface generate all full", null).getContext().getCommand());
+        operatorAllowed.set(true);
         for (var args : List.of("generate all radius 0 0 -1", "generate all rect 0 1", "export")) {
             var parsed = dispatcher.parse("confluxmap surface " + args, null);
             assertNull(parsed.getContext().getCommand(), args);
@@ -106,7 +113,10 @@ class WebSurfaceCacheTest {
         var started = new java.util.concurrent.CompletableFuture<Void>();
         var proceed = new java.util.concurrent.CompletableFuture<Integer>();
         var finished = new java.util.concurrent.CompletableFuture<String>();
+        var runtimeFailed = new java.util.concurrent.CompletableFuture<String>();
+        var errorFailed = new java.util.concurrent.CompletableFuture<String>();
         var retried = new java.util.concurrent.CompletableFuture<String>();
+        var exported = new java.util.concurrent.CompletableFuture<String>();
         // Synchronize on the rate callback, independently of idle-CPU scheduling on busy build hosts.
         var jobs = new WebSurfaceJobs(Thread.NORM_PRIORITY);
         try (jobs) {
@@ -119,8 +129,24 @@ class WebSurfaceCacheTest {
             assertTrue(jobs.cancel());
             proceed.complete(4000);
             assertTrue(finished.get(10, java.util.concurrent.TimeUnit.SECONDS).startsWith("Cancelled"));
+
+            // RuntimeException and Error must both clear running in finally so the worker never wedges.
+            List<String> failingDims = new java.util.AbstractList<>() {
+                @Override public String get(int index) { throw new IllegalStateException("boom"); }
+                @Override public int size() { return 1; }
+            };
+            assertTrue(jobs.submit(cache,failingDims,WebSurfaceCache.Area.ALL,()->4000,runtimeFailed::complete));
+            assertTrue(runtimeFailed.get(10, java.util.concurrent.TimeUnit.SECONDS).startsWith("Failed"));
+            assertTrue(jobs.submit(cache,dims,WebSurfaceCache.Area.ALL,()->{
+                throw new AssertionError("fatal");
+            },errorFailed::complete));
+            assertTrue(errorFailed.get(10, java.util.concurrent.TimeUnit.SECONDS).startsWith("Failed"));
+            assertTrue(jobs.status().startsWith("Failed"));
+
             assertTrue(jobs.submit(cache,dims,WebSurfaceCache.Area.ALL,()->4000,retried::complete));
             assertTrue(retried.get(10, java.util.concurrent.TimeUnit.SECONDS).contains("chunks 4"));
+            assertTrue(jobs.submit(cache,dims,null,()->4000,exported::complete));
+            assertTrue(exported.get(10, java.util.concurrent.TimeUnit.SECONDS).contains("<world>/confluxmap/exports/"));
         } finally {
             proceed.complete(4000);
         }

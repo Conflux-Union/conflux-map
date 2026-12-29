@@ -86,6 +86,7 @@ final class PaperWebMapBackend extends AbstractWebMapBackend {
                 companion.config().webMap.allowWaypointSearch
             )
         );
+        features.setPresentation(manifest);
     }
 
     @Override

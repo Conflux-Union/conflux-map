@@ -160,13 +160,13 @@ final class WebSurfaceCache {
                             if (c.generated()) updates.put(n, chunks[n]);
                         }
                         if (updates.isEmpty()) continue;
-                        synchronized (disk) {
-                            if (RegionStoragePaths.mcaMtimeMs(world, dim, region.rx(), region.rz()) != stamp) {
-                                progress.skipped++;
-                                break;
-                            }
-                            if (complete[i]) disk.save(dim, new SummaryCodec.Region(region.rx(),region.rz(),stamp,chunks));
-                            else disk.saveLiveChunks(dim, region.rx(), region.rz(), stamp, updates);
+                        final boolean saved = disk.saveIfCurrent(
+                            dim, region.rx(), region.rz(), stamp, complete[i], chunks, updates,
+                            () -> RegionStoragePaths.mcaMtimeMs(world, dim, region.rx(), region.rz()) == stamp
+                        );
+                        if (!saved) {
+                            progress.skipped++;
+                            break;
                         }
                         progress.chunks += updates.size();
                         progress.written++;

@@ -397,6 +397,14 @@ final class PaperCorrectionService implements AutoCloseable {
         return channel == null ? List.of() : channel.performanceSnapshots();
     }
 
+    void refreshLimits() {
+        for (final PlayerChannel channel : channels.values()) {
+            channel.budget.applySettings(config.maxBytesPerSecondPerPlayer, config.minRequestIntervalMs);
+            channel.tiles.setMaxPending(config.maxPendingTilesPerPlayer);
+            channel.regions.setMaxPending(config.maxPendingTilesPerPlayer);
+        }
+    }
+
     void remove(final UUID playerId) {
         channels.remove(playerId);
         sync.remove(playerId);

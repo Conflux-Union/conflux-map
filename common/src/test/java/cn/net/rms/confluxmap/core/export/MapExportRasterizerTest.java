@@ -260,6 +260,64 @@ final class MapExportRasterizerTest {
         assertEquals(0xFFF1C40F, argbAt(spool, 4, 2, 1));
     }
 
+    @Test
+    void chunkLoadStateExportUsesRequestTransparencyOnServerPagedTiles() throws Exception {
+        final SessionGuard.Session session = new SessionGuard.Session(
+            14L, new WorldIdentity("server", "world"), DimensionId.OVERWORLD
+        );
+        // Server-paged tiles carry bands built with the default transparency; the export request
+        // owns the user's selected transparency palette.
+        final MapExportLoadState pagedBands = new MapExportLoadState(List.of(
+            new cn.net.rms.confluxmap.core.net.LoadStateDeltaS2C.Entry(
+                0, 0, 31, cn.net.rms.confluxmap.core.net.ChunkLoadBand.ENTITY_TICKING
+            )
+        ));
+        final MapExportTileSource source = key -> CompletableFuture.completedFuture(
+            new MapExportTile(new int[256 * 256], null, pagedBands)
+        );
+        final int background = 0xFF203040;
+        final MapExportRequest opaqueRequest = new MapExportRequest(
+            session,
+            MapLayer.SURFACE,
+            MapExportBounds.between(0, 0, 15, 15),
+            MapExportResolution.ONE_BLOCK,
+            FullscreenDisplayMode.CHUNK_LOAD_STATE,
+            false,
+            PredictionViewMode.EVERYWHERE,
+            0xFFFFFFFF,
+            background,
+            false,
+            1.0f,
+            new MapExportLoadState(List.of(), 0)
+        );
+        final MapExportRequest hiddenRequest = new MapExportRequest(
+            session,
+            MapLayer.SURFACE,
+            MapExportBounds.between(0, 0, 15, 15),
+            MapExportResolution.ONE_BLOCK,
+            FullscreenDisplayMode.CHUNK_LOAD_STATE,
+            false,
+            PredictionViewMode.EVERYWHERE,
+            0xFFFFFFFF,
+            background,
+            false,
+            1.0f,
+            new MapExportLoadState(List.of(), 100)
+        );
+        final Path opaqueSpool = temp.resolve("load-opaque.argb");
+        final Path hiddenSpool = temp.resolve("load-hidden.argb");
+
+        MapExportRasterizer.rasterize(opaqueRequest, source, opaqueSpool, (done, total) -> {}, () -> false);
+        MapExportRasterizer.rasterize(hiddenRequest, source, hiddenSpool, (done, total) -> {}, () -> false);
+
+        // Opaque (0% transparency): chunk border pixel gets full outline, interior gets full entity fill.
+        assertEquals(0xFF101018, argbAt(opaqueSpool, 16, 0, 0));
+        assertEquals(0xFF48B85E, argbAt(opaqueSpool, 16, 1, 1));
+        // Hidden (100% transparency): neither outline nor fill alters the background pixel.
+        assertEquals(background, argbAt(hiddenSpool, 16, 0, 0));
+        assertEquals(background, argbAt(hiddenSpool, 16, 1, 1));
+    }
+
     private static Annotation annotation(
         final SessionGuard.Session session,
         final long id,

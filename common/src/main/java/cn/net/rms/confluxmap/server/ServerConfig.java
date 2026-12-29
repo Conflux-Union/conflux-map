@@ -29,7 +29,7 @@ public final class ServerConfig {
      */
     public volatile boolean fullSyncEnabled = false;
     /** Dedicated-server startup GitHub release probe; a newer version is announced on the console. */
-    public boolean checkForUpdates = true;
+    public volatile boolean checkForUpdates = true;
     /**
      * Whether to include the world seed in {@link HelloPolicyS2C}'s per-dim entries. Default OFF -
      * sending the seed reveals the world's PRNG to every unauthenticated player, which is

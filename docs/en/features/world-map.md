@@ -15,7 +15,8 @@ Press `M` to open the fullscreen world map for browsing explored terrain, predic
 - **Coordinate Jump**: Enter `X`/`Z` coordinates (within ±30,000,000) and jump there while the background map stays visible.
 - **Dynamic Lighting**: Map lighting follows the vanilla brightness setting, in-game time of day, and nearby block light.
 - **In-Place Restyle**: Appearance and lighting changes — **Map Color Style**, **Void Color**, the vanilla brightness setting, and the in-game time of day — re-colour the map where it stands: the old picture stays until each tile's restyled version is ready; nothing is cleared first.
-- **Context Menu**: Right-click anywhere on the map to create a waypoint or share coordinates; teleportation (including cross-dimension targets) is offered when permitted by the server.
+- **Context Menu & Quick Selection**: Right-click anywhere on the map to create a waypoint or share coordinates; teleportation (including cross-dimension targets) is offered when permitted by the server. Starting a right-drag dismisses an open context menu and immediately begins a fresh chunk-aligned selection; releasing opens the menu with **Export selection (PNG)** at the top.
+- **Quick Reset in Settings**: Right-click any supported option in **Conflux Map Settings** to restore its default value, or right-click again to undo the reset.
 
 ## Layers & Height Views
 
@@ -44,7 +45,7 @@ A compass sits at the top right, under the scale, in both the flat map and the 2
 - **Waypoints & Structures**: Toggle structure icons, nether portals, end gateways, and map screenshots independently. Waypoint photos get a map entry when **Show photos at waypoints** is on (see [Waypoints](waypoints.md)).
 - **View**: Toggle the real-map coverage highlight, the chunk grid, the load-level layer, and the 2.5D view. Right-click and drag a box on the map to show the chunk grid temporarily.
 
-In **Load Levels**, use **Display** to show both overlays (default), render distance alone, or load levels alone. The cyan outline follows your render distance. Without server load data only the outline is available.
+In **Load Levels**, use **Display** to show both overlays (default), render distance alone, or load levels alone. The cyan outline follows your render distance. Without server load data only the outline is available. Adjust **Load Level Transparency** (0–100%, default 65%) under **Settings → Map** — the chosen transparency applies to both the live overlay and PNG exports (including server-paged tiles), while the grid and render-distance outline thin automatically when zoomed out and the legend keeps full-opacity swatches.
 
 !!! tip "Real Map Coverage"
     The coverage highlight marks terrain the client has actually seen — predicted terrain never counts as covered. Choose **Dim Prediction and Blank Areas** or a **white solid-and-dashed outline**, and dim the unexplored underlay further with **Prediction and Blank Area Brightness** (0–100%); real terrain always keeps its own brightness.

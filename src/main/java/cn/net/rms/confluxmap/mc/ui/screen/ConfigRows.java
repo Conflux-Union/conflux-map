@@ -1126,8 +1126,8 @@ final class ConfigRows {
         y = enhancementToggle(y, "images", () -> (readingDefaults ? defaultOptions : options).images, v -> options.images = v);
         y = enhancementToggle(y, "list_photo_preview", () -> (readingDefaults ? defaultOptions : options).listPhotoPreview, v -> options.listPhotoPreview = v);
         y = enhancementToggle(y, "compact", () -> (readingDefaults ? defaultOptions : options).compact, v -> options.compact = v);
-        y = compactSizeRow(y, "confluxmap.enhancements.compact_width", options::compactWidthPercent, v -> { options.setCompactWidthPercent(v); memory.save(); });
-        y = compactSizeRow(y, "confluxmap.enhancements.compact_height", options::compactHeightPercent, v -> { options.setCompactHeightPercent(v); memory.save(); });
+        y = compactSizeRow(y, "confluxmap.enhancements.compact_width", () -> (readingDefaults ? defaultOptions : options).compactWidthPercent(), v -> { options.setCompactWidthPercent(v); memory.save(); });
+        y = compactSizeRow(y, "confluxmap.enhancements.compact_height", () -> (readingDefaults ? defaultOptions : options).compactHeightPercent(), v -> { options.setCompactHeightPercent(v); memory.save(); });
         y = enhancementToggle(y, "both", () -> (readingDefaults ? defaultOptions : options).both, v -> options.both = v);
         y = enhancementToggle(y, "hover_actions", () -> (readingDefaults ? defaultOptions : options).hoverActions, v -> options.hoverActions = v);
         y = enhancementToggle(y, "source_priority", () -> (readingDefaults ? defaultOptions : options).sourcePriority, v -> options.sourcePriority = v);

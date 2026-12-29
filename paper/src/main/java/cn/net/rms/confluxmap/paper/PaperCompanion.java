@@ -162,7 +162,7 @@ final class PaperCompanion implements Listener {
     }
 
     void enable() {
-        config = configIo.load();
+        config = configIo.load(true);
         GpuBackend.configure(config.predictionBackend);
         for (final World world : Bukkit.getWorlds()) {
             worlds.add(world);
@@ -238,8 +238,11 @@ final class PaperCompanion implements Listener {
                 java.util.function.Consumer<byte[]> reply = data -> sendWebMapPacket(player, data);
                 java.util.function.BooleanSupplier operator = () -> player.hasPermission("confluxmap.admin");
                 if (cn.net.rms.confluxmap.server.web.ServerConfigControl.handle(
-                    stable, config, operator.getAsBoolean(), this::saveWebMapConfig,
-                    this::applyServerSettings, reply
+                    stable, config,
+                    operator.getAsBoolean()
+                        ? cn.net.rms.confluxmap.server.web.ServerConfigControl.Actor.OPERATOR
+                        : cn.net.rms.confluxmap.server.web.ServerConfigControl.Actor.PLAYER,
+                    this::saveServerSetting, this::applyServerSettings, reply
                 )) return;
                 if (backend != null && backend == current) backend.features().handle(
                     player.getUniqueId(), player.getName(), operator,
@@ -265,17 +268,7 @@ final class PaperCompanion implements Listener {
         }
         tickTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
         if (config.enabled && config.webMap.enabled) {
-            try {
-                webMapBackend = new PaperWebMapBackend(plugin, this);
-                webMap = WebMapServer.startShared(config.webMap, webMapBackend, configIo.directory());
-                plugin.getSLF4JLogger().info(
-                    "Web map listening on {}:{}",
-                    config.webMap.bindAddress, config.webMap.port
-                );
-            } catch (final IOException e) {
-                webMapBackend = null;
-                plugin.getSLF4JLogger().error("Web map failed to start", e);
-            }
+            startWebMap();
         }
         plugin.getSLF4JLogger().info(
             "Paper companion ready (enabled={}, seed={}, corrections={}, loadState={}, waypoints={})",
@@ -285,11 +278,7 @@ final class PaperCompanion implements Listener {
     }
 
     void disable() {
-        if (webMap != null) {
-            webMap.close();
-            webMap = null;
-            webMapBackend = null;
-        }
+        stopWebMap();
         webMapPacketRateLimiter.clear();
         if (tickTask != null) {
             tickTask.cancel();
@@ -457,16 +446,94 @@ final class PaperCompanion implements Listener {
         if (recipient.listensTo(channel)) pluginMessages.send(recipient, channel, payload);
     }
 
-    private void applyServerSettings() {
-        if (config.shareChunkLoadState && chunkLoadStates == null) {
+    private boolean startWebMap() {
+        if (webMap != null) {
+            return true;
+        }
+        try {
+            webMapBackend = new PaperWebMapBackend(plugin, this);
+            webMap = WebMapServer.startShared(config.webMap, webMapBackend, configIo.directory());
+            plugin.getSLF4JLogger().info(
+                "Web map listening on {}:{}",
+                config.webMap.bindAddress, config.webMap.port
+            );
+            return true;
+        } catch (final IOException e) {
+            webMapBackend = null;
+            plugin.getSLF4JLogger().error("Web map failed to start", e);
+            return false;
+        }
+    }
+
+    private void stopWebMap() {
+        final WebMapServer currentWebMap = webMap;
+        webMap = null;
+        webMapBackend = null;
+        if (currentWebMap != null) {
+            currentWebMap.close();
+        }
+    }
+
+    private synchronized boolean saveServerSetting(final String key) {
+        final var plan = cn.net.rms.confluxmap.server.web.ServerSettingEffect.stage(
+            key, config, isEnabled(), false, sharedWaypoints != null, webMap != null
+        );
+        SharedWaypointService candidate = null;
+        if (plan.loadSharedWaypoints()) {
+            candidate = loadSharedWaypoints();
+            if (candidate == null) {
+                return false;
+            }
+        }
+        if (plan.startWebMap() && !startWebMap()) {
+            return false;
+        }
+        if (!saveWebMapConfig()) {
+            if (plan.startWebMap()) {
+                stopWebMap();
+            }
+            return false;
+        }
+        if (candidate != null) {
+            sharedWaypoints = candidate;
+        }
+        return true;
+    }
+
+    private void applyServerSettings(final String key) {
+        final var plan = cn.net.rms.confluxmap.server.web.ServerSettingEffect.apply(key, config);
+        if (plan.stopWebMapIfDisabled() && (!isEnabled() || !config.webMap.enabled)) {
+            stopWebMap();
+        }
+        if (plan.configurePredictionBackend()) {
+            GpuBackend.configure(config.predictionBackend);
+        }
+        if (plan.refreshSummaryLimits() && corrections != null) {
+            corrections.refreshLimits();
+        }
+        if (plan.refreshSessions() && !config.shareCorrections && corrections != null) {
+            for (final var player : Bukkit.getOnlinePlayers()) {
+                corrections.remove(player.getUniqueId());
+            }
+        }
+        if (plan.applyWebMapSettings() && webMap != null) {
+            webMap.applySettings(config.webMap);
+        }
+        if (config.enabled && config.shareChunkLoadState && chunkLoadStates == null) {
             chunkLoadStates = new PaperChunkLoadStateService();
-            liveChunks.forEach((key, chunk) -> chunkLoadStates.onChunkLoad(key.world(), chunk));
-        } else if (!config.shareChunkLoadState && chunkLoadStates != null) {
+            liveChunks.forEach((chunkKey, chunk) -> chunkLoadStates.onChunkLoad(chunkKey.world(), chunk));
+        } else if ((!config.enabled || !config.shareChunkLoadState) && chunkLoadStates != null) {
             chunkLoadStates.clear();
             chunkLoadStates = null;
         }
         if (sharedWaypoints != null) {
-            sharedWaypoints.applySettings(config.maxSharedWaypointsPerPlayer, config.sharedWaypointAccessPolicy());
+            sharedWaypoints.applySettings(new SharedWaypointService.Limits(
+                config.maxSharedWaypointsPerWorld,
+                config.maxSharedWaypointsPerPlayer,
+                config.sharedWaypointMutationsPerMinute
+            ), config.sharedWaypointAccessPolicy());
+        }
+        if (sharedNetworking != null) {
             sharedNetworking.featureStateChanged();
         }
         if (webMapBackend != null) {

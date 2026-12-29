@@ -370,19 +370,19 @@ public final class ConfluxMapCompanion {
 
     /** Stage services that can fail before acknowledging the new switch. */
     private boolean saveRuntimeSetting(final MinecraftServer server, final String key) {
-        final boolean resume = key.equals("enabled") && config.enabled;
-        final boolean active = isEnabled() || (resume && CompanionActivationPolicy.shouldActivate(
-            config.enabled, server.isDedicated(), server.getServerPort()));
+        final var plan = cn.net.rms.confluxmap.server.web.ServerSettingEffect.stage(
+            key, config, isEnabled(),
+            CompanionActivationPolicy.shouldActivate(config.enabled, server.isDedicated(), server.getServerPort()),
+            sharedWaypoints != null, webMap != null
+        );
         SharedWaypointService candidate = sharedWaypoints;
-        if (active && (resume || key.equals("shareWaypoints")) && config.shareWaypoints && candidate == null) {
+        if (plan.loadSharedWaypoints()) {
             candidate = loadSharedWaypoints(server);
             if (candidate == null) return false;
         }
-        final boolean open = active && (resume || key.equals("webMap.enabled"))
-            && config.webMap.enabled && webMap == null;
-        if (open && !startWebMap(server)) return false;
+        if (plan.startWebMap() && !startWebMap(server)) return false;
         if (!configIo.saveAtomically(config)) {
-            if (open) stopWebMap();
+            if (plan.startWebMap()) stopWebMap();
             return false;
         }
         sharedWaypoints = candidate;
@@ -390,29 +390,23 @@ public final class ConfluxMapCompanion {
     }
 
     private void applyRuntimeSetting(final MinecraftServer server, final String key) {
-        final boolean master = key.equals("enabled");
-        if (master && config.enabled) activateIfNeeded(server);
-        if (master) {
+        final var plan = cn.net.rms.confluxmap.server.web.ServerSettingEffect.apply(key, config);
+        if (plan.activateCompanion()) activateIfNeeded(server);
+        if (plan.refreshMasterLifecycle()) {
             ServerChunkDirtyHandler.bind(isEnabled() ? summaries : null);
             if (!isEnabled() && summaries != null) summaries.surfaceJobs.cancel();
             if (summaries != null) summaries.refreshCaptureState();
         }
-        if (master || key.equals("webMap.enabled")) {
-            if (!isEnabled() || !config.webMap.enabled) stopWebMap();
+        if (plan.stopWebMapIfDisabled() && (!isEnabled() || !config.webMap.enabled)) {
+            stopWebMap();
         }
-        if (key.equals("predictionBackend") && server.isDedicated()) GpuBackend.configure(config.predictionBackend);
-        if (key.equals("checkForUpdates")) checkForUpdates(server);
-        if (summaries != null && (key.equals("maxPendingTilesPerPlayer") ||
-            key.equals("maxBytesPerSecondPerPlayer") || key.equals("minRequestIntervalMs"))) {
-            summaries.refreshLimits();
+        if (plan.configurePredictionBackend() && server.isDedicated()) {
+            GpuBackend.configure(config.predictionBackend);
         }
-        if (webMap != null && (key.equals("title") || key.equals("maxConnections")
-                || key.equals("maxBytesPerSecondPerAddress") || key.equals("webMap.minRequestIntervalMs"))) {
-            webMap.applySettings(config.webMap);
-        }
-        if (master || key.equals("shareCorrections") || key.equals("fullSyncEnabled") || key.equals("shareSeed")) {
-            networking.refreshSessions(server, key);
-        }
+        if (plan.checkForUpdates()) checkForUpdates(server);
+        if (plan.refreshSummaryLimits() && summaries != null) summaries.refreshLimits();
+        if (plan.applyWebMapSettings() && webMap != null) webMap.applySettings(config.webMap);
+        if (plan.refreshSessions()) networking.refreshSessions(server, key);
         applyServerSettings(server);
         if (webMapBackend != null) webMapBackend.updatePlayers();
     }
@@ -421,7 +415,7 @@ public final class ConfluxMapCompanion {
         if (chunkLoadStates != null) {
             if (server.isDedicated()) {
                 chunkLoadStates.setSamplingEnabled(config.enabled && config.shareChunkLoadState);
-            } else if (!config.shareChunkLoadState) {
+            } else if (!config.enabled || !config.shareChunkLoadState) {
                 for (final var player : server.getPlayerManager().getPlayerList()) {
                     chunkLoadStates.remove(player.getUuid());
                 }

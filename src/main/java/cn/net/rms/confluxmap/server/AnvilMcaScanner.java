@@ -216,9 +216,6 @@ public final class AnvilMcaScanner {
                 if (slice != null && !contains(slice, mcaX, mcaZ, localX, localZ)) {
                     continue;
                 }
-                if (selected != null && !selected.include(mcaX * CHUNKS_PER_SIDE + localX, mcaZ * CHUNKS_PER_SIDE + localZ)) {
-                    continue;
-                }
                 final int regionIndex = (localZ >>> 4) * SUMMARY_REGIONS_PER_SIDE + (localX >>> 4);
                 final int regionChunkIndex = (localZ & 15) * 16 + (localX & 15);
                 if (cached != null && cached[regionIndex] != null) {
@@ -227,6 +224,9 @@ public final class AnvilMcaScanner {
                         chunks[regionIndex][regionChunkIndex] = previous;
                         continue;
                     }
+                }
+                if (selected != null && !selected.include(mcaX * CHUNKS_PER_SIDE + localX, mcaZ * CHUNKS_PER_SIDE + localZ)) {
+                    continue;
                 }
                 final SummaryCodec.SampledChunk summary = scanChunk(
                     file, fileSize, path.getParent(), mcaX, mcaZ, mcaChunkIndex,

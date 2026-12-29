@@ -193,6 +193,68 @@ public final class SummaryDiskCache {
         }
     }
 
+    /**
+     * Persists a complete or partial region summary under its per-path lock only when
+     * {@code stillCurrent} confirms the source {@code .mca} timestamp has not moved. Both complete
+     * and partial saves preserve any strictly newer live chunk already persisted for the same
+     * timestamp, and a partial save never downgrades an already-complete region back to partial.
+     */
+    public boolean saveIfCurrent(
+        final String dimension,
+        final int regionX,
+        final int regionZ,
+        final long sourceMcaMtimeMs,
+        final boolean complete,
+        final SummaryCodec.Chunk[] chunks,
+        final Map<Integer, SummaryCodec.Chunk> updates,
+        final java.util.function.BooleanSupplier stillCurrent
+    ) throws IOException {
+        if (sourceMcaMtimeMs <= 0L) {
+            return false;
+        }
+        final Path path = pathFor(dimension, regionX, regionZ);
+        synchronized (lockFor(path)) {
+            if (!stillCurrent.getAsBoolean()) {
+                return false;
+            }
+            final SummaryCodec.Region existing = load(dimension, regionX, regionZ);
+            final boolean sameMtime = existing != null
+                && absoluteMtime(existing.sourceMcaMtimeMs()) == sourceMcaMtimeMs;
+            if (complete) {
+                final SummaryCodec.Chunk[] merged = chunks.clone();
+                if (sameMtime) {
+                    for (int i = 0; i < merged.length; i++) {
+                        final SummaryCodec.Chunk prev = existing.chunks()[i];
+                        if (prev.generated() && (!merged[i].generated() || prev.revision() > merged[i].revision())) {
+                            merged[i] = prev;
+                        }
+                    }
+                }
+                save(dimension, new SummaryCodec.Region(regionX, regionZ, sourceMcaMtimeMs, merged));
+            } else if (updates != null && !updates.isEmpty()) {
+                final SummaryCodec.Chunk[] merged = new SummaryCodec.Chunk[SummaryCodec.CHUNKS];
+                if (sameMtime) {
+                    System.arraycopy(existing.chunks(), 0, merged, 0, merged.length);
+                } else {
+                    Arrays.fill(merged, SummaryCodec.Chunk.empty());
+                }
+                for (final Map.Entry<Integer, SummaryCodec.Chunk> update : updates.entrySet()) {
+                    final int index = update.getKey();
+                    final SummaryCodec.Chunk chunk = update.getValue();
+                    if (index >= 0 && index < merged.length && chunk != null && chunk.generated()
+                        && (!merged[index].generated() || chunk.revision() >= merged[index].revision())) {
+                        merged[index] = chunk;
+                    }
+                }
+                final long mtime = sameMtime && existing.sourceMcaMtimeMs() > 0L
+                    ? sourceMcaMtimeMs
+                    : -sourceMcaMtimeMs;
+                save(dimension, new SummaryCodec.Region(regionX, regionZ, mtime, merged));
+            }
+            return true;
+        }
+    }
+
     private static long absoluteMtime(final long value) {
         return value == Long.MIN_VALUE ? Long.MAX_VALUE : Math.abs(value);
     }

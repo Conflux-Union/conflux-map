@@ -52,7 +52,14 @@ public final class ServerConfigControl {
         byte[] payload, ServerConfig config, Actor actor, BooleanSupplier save,
         Runnable settingsChanged, Consumer<byte[]> reply
     ) {
-        return dispatch(payload, config, actor, false, key -> save.getAsBoolean(), key -> settingsChanged.run(), reply);
+        return handle(payload, config, actor, key -> save.getAsBoolean(), key -> settingsChanged.run(), reply);
+    }
+
+    public static boolean handle(
+        byte[] payload, ServerConfig config, Actor actor, Predicate<String> save,
+        Consumer<String> settingsChanged, Consumer<byte[]> reply
+    ) {
+        return dispatch(payload, config, actor, false, save, settingsChanged, reply);
     }
 
     /** Only platforms implementing the runtime transitions may expose the three master controls. */

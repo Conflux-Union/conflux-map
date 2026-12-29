@@ -9,6 +9,7 @@ import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.ServerCommandSource;
 
@@ -42,13 +43,24 @@ final class WebSurfaceCommands {
     }
 
     static LiteralArgumentBuilder<ServerCommandSource> node(ConfluxMapCompanion companion) {
-        return node(companion, dimension());
+        return node(companion, dimension(), ConfluxMapCommands.requireOperator());
+    }
+
+    static LiteralArgumentBuilder<ServerCommandSource> nodeWithRequirement(ConfluxMapCompanion companion,
+            Predicate<ServerCommandSource> operatorRequirement) {
+        return node(companion, dimension(), operatorRequirement);
     }
 
     static LiteralArgumentBuilder<ServerCommandSource> node(ConfluxMapCompanion companion,
             com.mojang.brigadier.arguments.ArgumentType<?> dimensionId) {
+        return node(companion, dimensionId, ConfluxMapCommands.requireOperator());
+    }
+
+    static LiteralArgumentBuilder<ServerCommandSource> node(ConfluxMapCompanion companion,
+            com.mojang.brigadier.arguments.ArgumentType<?> dimensionId,
+            Predicate<ServerCommandSource> operatorRequirement) {
         var admin = new WebSurfaceCommands(companion);
-        var root = literal("surface");
+        var root = literal("surface").requires(operatorRequirement);
         for (boolean export : new boolean[]{false, true}) {
             var action = literal(export ? "export" : "generate");
             for (boolean all : new boolean[]{false, true}) {

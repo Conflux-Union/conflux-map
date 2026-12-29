@@ -46,6 +46,13 @@ mappings.
   server's chunk, entity, and block-entity tick loops. Because the Paper plugin uses only the public
   Paper API, it does not collect chunk timings and does not advertise the chunk-timing capability
   during handshake.
+- **No `/confluxmap surface` cache commands**: Paper reads `.mca` files directly on demand without
+  a persistent `.cfs` summary cache, so `/confluxmap surface generate|export|status|cancel` is
+  Fabric-only.
+- **In-game master switches**: Fresh Paper installations default `webMap.allowOperatorClientConfig`
+  to `true` (matching Fabric dedicated servers) so operators can edit live map, sync, waypoint, and
+  web-map settings in game, while the three master switches (`enabled`, `fullSyncEnabled`,
+  `shareSeed`) remain file-only in `config/confluxmap/server.json`.
 
 ## Terrain access
 

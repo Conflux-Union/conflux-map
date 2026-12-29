@@ -35,11 +35,12 @@ final class WebSurfaceJobs implements AutoCloseable {
         running = progress;
         state = area == null ? "Exporting" : "Generating";
         worker.execute(() -> {
-            String result;
+            String result = "Failed, see server log";
             try {
                 if (area == null) {
                     var zip = cache.export(dimensions, progress);
-                    result = zip == null ? "No current cache to export" : "Saved confluxmap/exports/" + zip.getFileName();
+                    result = zip == null ? "No current cache to export"
+                        : "Saved <world>/confluxmap/exports/" + zip.getFileName();
                 } else {
                     cache.generate(dimensions, area, progress);
                     progress.check();
@@ -50,15 +51,22 @@ final class WebSurfaceJobs implements AutoCloseable {
             } catch (IOException | RuntimeException error) {
                 ConfluxMapMod.LOGGER.error("[ConfluxMap] web surface task failed", error);
                 result = "Failed, see server log";
+            } catch (Error error) {
+                ConfluxMapMod.LOGGER.error("[ConfluxMap] web surface task failed", error);
+                throw error;
+            } finally {
+                String message;
+                boolean deliver;
+                synchronized (this) {
+                    state = message = report(result, progress);
+                    running = null;
+                    deliver = !worker.isShutdown();
+                }
+                if (deliver) {
+                    ConfluxMapMod.LOGGER.info("[ConfluxMap] {}", message);
+                    notify.accept(message);
+                }
             }
-            String message;
-            synchronized (this) {
-                state = message = report(result, progress);
-                running = null;
-                if (worker.isShutdown()) return;
-            }
-            ConfluxMapMod.LOGGER.info("[ConfluxMap] {}", message);
-            notify.accept(message);
         });
         return true;
     }

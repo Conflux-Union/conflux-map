@@ -141,6 +141,7 @@ public final class WebMapServer implements AutoCloseable {
         private final WebMapConfig config;
         private final ConnectionLimit mapConnections;
         private volatile String title;
+        private volatile StaticAsset indexAsset;
         private final WebMapBranding.Icon favicon;
         private final ConcurrentHashMap<UUID, MapSocket> sockets = new ConcurrentHashMap<>();
         private final ConcurrentHashMap<String, AddressBudget> addressBudgets = new ConcurrentHashMap<>();
@@ -338,24 +339,41 @@ public final class WebMapServer implements AutoCloseable {
             final boolean gzip = path.endsWith(".wasm")
                 && acceptsGzip(session);
             final String assetKey = gzip ? path + "|gzip" : path;
-            // Render the small HTML shell with the current title. Cache scripts and WASM as before.
-            final boolean cache = !path.equals("/index.html");
-            StaticAsset asset = cache ? assets.get(assetKey) : null;
-            if (asset == null) {
-                try {
-                    asset = loadAsset(path, gzip);
-                } catch (final IOException e) {
-                    return secure(text(
-                        Response.Status.INTERNAL_ERROR,
-                        NanoHTTPD.MIME_PLAINTEXT,
-                        "asset unavailable"
-                    ));
-                }
+            StaticAsset asset;
+            if ("/index.html".equals(path)) {
+                asset = indexAsset;
                 if (asset == null) {
-                    return secure(text(Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "not found"));
+                    try {
+                        asset = loadIndexAsset();
+                    } catch (final IOException e) {
+                        return secure(text(
+                            Response.Status.INTERNAL_ERROR,
+                            NanoHTTPD.MIME_PLAINTEXT,
+                            "asset unavailable"
+                        ));
+                    }
+                    if (asset == null) {
+                        return secure(text(Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "not found"));
+                    }
                 }
-                final StaticAsset existing = cache ? assets.putIfAbsent(assetKey, asset) : null;
-                if (existing != null) asset = existing;
+            } else {
+                asset = assets.get(assetKey);
+                if (asset == null) {
+                    try {
+                        asset = loadAsset(path, gzip);
+                    } catch (final IOException e) {
+                        return secure(text(
+                            Response.Status.INTERNAL_ERROR,
+                            NanoHTTPD.MIME_PLAINTEXT,
+                            "asset unavailable"
+                        ));
+                    }
+                    if (asset == null) {
+                        return secure(text(Response.Status.NOT_FOUND, NanoHTTPD.MIME_PLAINTEXT, "not found"));
+                    }
+                    final StaticAsset existing = assets.putIfAbsent(assetKey, asset);
+                    if (existing != null) asset = existing;
+                }
             }
             if (asset.etag().equals(header(session, "if-none-match"))) {
                 final Response response = text(Response.Status.NOT_MODIFIED, asset.contentType(), "");
@@ -439,9 +457,19 @@ public final class WebMapServer implements AutoCloseable {
             );
         }
 
+        private synchronized StaticAsset loadIndexAsset() throws IOException {
+            if (indexAsset == null) {
+                indexAsset = loadAsset("/index.html", false);
+            }
+            return indexAsset;
+        }
+
         private synchronized void applySettings(WebMapConfig next) {
             // A shared gateway uses a separate loopback config. Never copy bind or credential fields.
-            title = next.title;
+            if (!java.util.Objects.equals(title, next.title)) {
+                title = next.title;
+                indexAsset = null;
+            }
             config.maxConnections = next.maxConnections;
             config.maxBytesPerSecondPerAddress = next.maxBytesPerSecondPerAddress;
             config.minRequestIntervalMs = next.minRequestIntervalMs;
