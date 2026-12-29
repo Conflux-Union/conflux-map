@@ -66,8 +66,7 @@ public interface ObliqueMeshFeed {
 
     /**
      * Collects visible meshes restricted to chunks within Chebyshev distance {@code maxChunkRadius}
-     * of the viewport focus chunk (or unbounded when {@code maxChunkRadius <= 0}). Used by hybrid
-     * near-mesh + far-heightfield-DDA rendering to keep LOD0 chunk work strictly near-field.
+     * of the viewport focus chunk (or unbounded when {@code maxChunkRadius <= 0}).
      */
     default void collectVisible(
         final DimensionId dimension,
@@ -81,14 +80,6 @@ public interface ObliqueMeshFeed {
         final Consumer<MeshEntry> sink
     ) {
         collectVisible(dimension, layerType, projection, lod, minY, maxY, contentEpoch, sink);
-    }
-
-    /**
-     * Optional underlying {@link ObliqueColumnSource} feeding this mesh feed, used by GPU
-     * heightfield DDA renderers to sample K=1 region terrain without creating a duplicate view.
-     */
-    default ObliqueColumnSource columnSource() {
-        return null;
     }
 
     /**

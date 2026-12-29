@@ -254,11 +254,6 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     }
 
     @Override
-    public ObliqueColumnSource columnSource() {
-        return view;
-    }
-
-    @Override
     public synchronized void pauseAsyncBuilds() {
         feedGeneration++;
         asyncQueue.clear();

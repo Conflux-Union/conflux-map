@@ -12,8 +12,8 @@ import net.minecraft.client.texture.SpriteAtlasTexture;
 import net.minecraft.util.Identifier;
 
 /**
- * Maintains a compact 128x64 RGBA8 GPU lookup table mapping {@link BlockTextureRegistry} slot IDs
- * ({@code 1..4095}) to exact normalized UV rectangles {@code (u0, v0, du, dv)} inside Minecraft's
+ * Maintains a compact 256x128 RGBA8 GPU lookup table mapping {@link BlockTextureRegistry} slot IDs
+ * ({@code 1..16383}) to exact normalized UV rectangles {@code (u0, v0, du, dv)} inside Minecraft's
  * live stitched {@code blocks.png} texture atlas.
  *
  * <p>Each sprite occupies two adjacent RGBA8 texels (16-bit fixed-point per coordinate,
@@ -21,8 +21,8 @@ import net.minecraft.util.Identifier;
  * uploads identically on OpenGL 3.3 and RenderPearl 26.2–26.4 without requiring float textures.
  */
 public final class BlockAtlasUvTable {
-    public static final int WIDTH = BlockTextureRegistry.UV_TABLE_WIDTH;   // 128
-    public static final int HEIGHT = BlockTextureRegistry.UV_TABLE_HEIGHT; // 64
+    public static final int WIDTH = BlockTextureRegistry.UV_TABLE_WIDTH;   // 256
+    public static final int HEIGHT = BlockTextureRegistry.UV_TABLE_HEIGHT; // 128
     public static final int RGBA_BYTES = WIDTH * HEIGHT * 4;
 
     private final ByteBuffer rgbaBuf = ByteBuffer
@@ -31,8 +31,12 @@ public final class BlockAtlasUvTable {
     private final int[] argbPixels = new int[WIDTH * HEIGHT];
 
     private long lastRegistryRevision = -1L;
+    private long lastReloadGeneration = -1L;
     private Object lastAtlasIdentity;
+    private Object lastMissingSpriteIdentity;
     private boolean dirty = true;
+    private boolean hasNonZeroEntries;
+    private boolean availabilityChanged;
 
     /**
      * Resolves Minecraft's live stitched block texture atlas across all supported versions.
@@ -57,7 +61,8 @@ public final class BlockAtlasUvTable {
 
     /**
      * Refreshes the CPU-side UV table if new sprites were registered in
-     * {@link BlockTextureRegistry} or if the live block atlas instance changed (resource reload).
+     * {@link BlockTextureRegistry}, if a resource-pack reload occurred, or if the live atlas
+     * restitched its sprites in-place. Also updates {@link BlockTextureRegistry} slot availability.
      * Returns {@code true} when the GPU lookup texture should be re-uploaded.
      */
     public boolean syncWithAtlas(final SpriteAtlasTexture atlas) {
@@ -65,15 +70,20 @@ public final class BlockAtlasUvTable {
             return false;
         }
         final long regRev = BlockTextureRegistry.revision();
-        if (!dirty && regRev == lastRegistryRevision && atlas == lastAtlasIdentity) {
+        final long reloadGen = BlockTextureRegistry.atlasReloadGeneration();
+        final Sprite missingSprite = lookupMissingSprite(atlas);
+        if (!dirty
+            && regRev == lastRegistryRevision
+            && reloadGen == lastReloadGeneration
+            && atlas == lastAtlasIdentity
+            && missingSprite == lastMissingSpriteIdentity) {
             return false;
         }
-        Arrays.fill(argbPixels, 0);
-        for (int i = 0; i < RGBA_BYTES; i++) {
-            rgbaBuf.put(i, (byte) 0);
-        }
+        clearArrays();
         final String[] sprites = BlockTextureRegistry.snapshotSprites();
         final int limit = Math.min(sprites.length, BlockTextureRegistry.MAX_SLOTS + 1);
+        final boolean[] available = new boolean[limit];
+        boolean anyWritten = false;
         for (int id = 1; id < limit; id++) {
             final String spriteStr = sprites[id];
             if (spriteStr == null || spriteStr.isEmpty()) {
@@ -100,14 +110,58 @@ public final class BlockAtlasUvTable {
                 continue;
             }
             writeSlot(id, u0, v0, du, dv);
+            available[id] = true;
+            anyWritten = true;
         }
+        if (BlockTextureRegistry.updateAtlasAvailability(available)) {
+            availabilityChanged = true;
+        }
+        hasNonZeroEntries = anyWritten;
         lastRegistryRevision = regRev;
+        lastReloadGeneration = reloadGen;
         lastAtlasIdentity = atlas;
+        lastMissingSpriteIdentity = missingSprite;
         dirty = false;
         return true;
     }
 
-    /** Packs one normalized UV rectangle {@code (u0, v0, du, dv)} into slot {@code id}. */
+    /**
+     * Returns and clears whether the last {@link #syncWithAtlas} changed any slot's availability
+     * in {@link BlockTextureRegistry} (meaning cached meshes referencing affected slots should be
+     * rebuilt so missing sprites cleanly fall back to their saved vertex colors).
+     */
+    public boolean consumeAvailabilityChanged() {
+        final boolean changed = availabilityChanged;
+        availabilityChanged = false;
+        return changed;
+    }
+
+    /**
+     * Zeroes all UV entries so shaders cleanly fall back to untextured vertex colors when the live
+     * block atlas is temporarily unavailable. Returns {@code true} if the GPU texture needs upload.
+     */
+    public boolean clearToZero() {
+        final boolean hadEntries = hasNonZeroEntries;
+        if (hadEntries) {
+            clearArrays();
+            hasNonZeroEntries = false;
+        }
+        dirty = true;
+        return hadEntries;
+    }
+
+    private void clearArrays() {
+        Arrays.fill(argbPixels, 0);
+        for (int i = 0; i < RGBA_BYTES; i++) {
+            rgbaBuf.put(i, (byte) 0);
+        }
+    }
+
+    /**
+     * Packs one normalized UV rectangle {@code (u0, v0, du, dv)} into slot {@code id} using inward
+     * 16-bit quantization ({@code ceil} for origin, {@code floor} for far edge) so decoded UVs
+     * never round outside the sprite's true bounds in the stitched atlas.
+     */
     public void writeSlot(
         final int id,
         final float u0,
@@ -118,14 +172,19 @@ public final class BlockAtlasUvTable {
         if (id <= 0 || id > BlockTextureRegistry.MAX_SLOTS) {
             return;
         }
-        final int row = id >>> 6;
-        final int col = (id & 63) << 1;
-        final int u0q = quantize16(u0);
-        final int v0q = quantize16(v0);
-        final int duq = quantize16(du);
-        final int dvq = quantize16(dv);
+        final int row = id >>> 7;
+        final int col = (id & 127) << 1;
+        final int u0q = quantize16Ceil(u0);
+        final int v0q = quantize16Ceil(v0);
+        final int u1q = quantize16Floor(u0 + du);
+        final int v1q = quantize16Floor(v0 + dv);
+        final int duq = Math.max(0, u1q - u0q);
+        final int dvq = Math.max(0, v1q - v0q);
         writeTexel(col, row, (u0q >>> 8) & 0xFF, u0q & 0xFF, (v0q >>> 8) & 0xFF, v0q & 0xFF);
         writeTexel(col + 1, row, (duq >>> 8) & 0xFF, duq & 0xFF, (dvq >>> 8) & 0xFF, dvq & 0xFF);
+        if (duq > 0 && dvq > 0) {
+            hasNonZeroEntries = true;
+        }
     }
 
     private void writeTexel(
@@ -162,9 +221,22 @@ public final class BlockAtlasUvTable {
         dirty = true;
     }
 
-    private static int quantize16(final float v) {
+    private static int quantize16Ceil(final float v) {
         final float clamped = Math.max(0.0f, Math.min(1.0f, v));
-        return Math.round(clamped * 65535.0f);
+        return Math.min(65535, (int) Math.ceil(clamped * 65535.0));
+    }
+
+    private static int quantize16Floor(final float v) {
+        final float clamped = Math.max(0.0f, Math.min(1.0f, v));
+        return Math.max(0, (int) Math.floor(clamped * 65535.0));
+    }
+
+    private static Sprite lookupMissingSprite(final SpriteAtlasTexture atlas) {
+        try {
+            return atlas.getSprite(MissingSprite.getMissingSpriteId());
+        } catch (final RuntimeException ignored) {
+            return null;
+        }
     }
 
     private static Sprite lookupSprite(final SpriteAtlasTexture atlas, final String spriteStr) {

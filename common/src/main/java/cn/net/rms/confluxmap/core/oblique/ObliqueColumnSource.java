@@ -32,49 +32,6 @@ public interface ObliqueColumnSource {
     }
 
     /**
-     * Batch-samples a {@code tileSize x tileSize} strided tile of K=1 columns into caller-owned
-     * primitive arrays to avoid per-texel lock acquisitions and record allocations.
-     *
-     * <p>{@code outStatus[i]} receives: {@code 0} = unknown/empty, {@code 1} = void, {@code 2} =
-     * solid land, {@code 3} = water.
-     */
-    default void sampleHeightfieldTile(
-        final int startWx,
-        final int startWz,
-        final int strideBlocks,
-        final int tileSize,
-        final int sampleLod,
-        final byte[] outStatus,
-        final short[] outSurfaceY,
-        final short[] outFloorY,
-        final int[] outTopRgb,
-        final int[] outFloorRgb,
-        final byte[] outBlockLight
-    ) {
-        for (int lz = 0; lz < tileSize; lz++) {
-            final int wz = startWz + lz * strideBlocks;
-            final int rowOff = lz * tileSize;
-            for (int lx = 0; lx < tileSize; lx++) {
-                final int wx = startWx + lx * strideBlocks;
-                final CompositeColumnView.K1Column col = sampleK1(wx, wz, sampleLod);
-                final int idx = rowOff + lx;
-                if (col == null || !col.valid()) {
-                    outStatus[idx] = 0;
-                } else if (col.voidColumn()) {
-                    outStatus[idx] = 1;
-                } else {
-                    outStatus[idx] = col.water() ? (byte) 3 : (byte) 2;
-                    outSurfaceY[idx] = (short) col.surfaceY();
-                    outFloorY[idx] = (short) col.floorY();
-                    outTopRgb[idx] = col.topArgb() & 0x00FFFFFF;
-                    outFloorRgb[idx] = col.floorArgb() & 0x00FFFFFF;
-                    outBlockLight[idx] = (byte) Math.max(0, Math.min(15, col.blockLight()));
-                }
-            }
-        }
-    }
-
-    /**
      * Returns an isolated single-threaded reader view with fresh per-frame/per-worker region
      * locality state so concurrent background mesh workers never share mutable caches or observe
      * stale {@code null} region lookups after disk hydration.

@@ -771,7 +771,7 @@ class ObliqueM2MeshFeedTest {
     }
 
     @Test
-    void multiThreadedAsyncBuildAndNearRadiusAndHeightfieldSyncWorkCleanly() throws Exception {
+    void multiThreadedAsyncBuildAndNearRadiusLimitWorkCleanly() throws Exception {
         final CompositeColumnView view = new CompositeColumnView();
         for (int cz = -2; cz <= 2; cz++) {
             for (int cx = -2; cx <= 2; cx++) {

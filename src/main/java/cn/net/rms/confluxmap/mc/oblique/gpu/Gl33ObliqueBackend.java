@@ -20,7 +20,6 @@ import cn.net.rms.confluxmap.mc.oblique.ObliqueRenderBackend;
 import cn.net.rms.confluxmap.mc.oblique.ObliqueRenderRequest;
 import cn.net.rms.confluxmap.mc.snapshot.McChunkShellExtractor;
 import com.mojang.blaze3d.systems.RenderSystem;
-import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -40,6 +39,7 @@ import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 //#if MC<12105
@@ -125,6 +125,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private int dummyFbo;
     private int spriteUvTex;
     private final BlockAtlasUvTable atlasUvTable = new BlockAtlasUvTable();
+    private boolean spriteUvGpuDirty = true;
     private int sceneFbo;
     private int sceneDepthRbo;
     private int hdrFbo;
@@ -305,6 +306,18 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         );
         final int terrainMinY = meshFeed.terrainMinY(MIN_TERRAIN_Y);
         final int terrainMaxY = meshFeed.terrainMaxY(MAX_TERRAIN_Y);
+
+        final SpriteAtlasTexture liveAtlas =
+            BlockAtlasUvTable.liveBlockAtlas(MinecraftClient.getInstance());
+        if (liveAtlas != null) {
+            if (atlasUvTable.syncWithAtlas(liveAtlas)) {
+                spriteUvGpuDirty = true;
+            }
+            if (atlasUvTable.consumeAvailabilityChanged()) {
+                meshFeed.clear();
+                clearGpuMeshesOnRenderThread();
+            }
+        }
 
         drawableEntriesScratch.clear();
         final DimensionId dimension = request.session() != null && request.session().dimension() != null
@@ -1149,139 +1162,152 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         }
     }
 
-    /**
-     * Resolves the raw GL texture name backing a vanilla framebuffer's color attachment across
-     * Yarn 1.21.5-1.21.11 ({@code getColorAttachment}, {@code getGlId()}) and unobfuscated
-     * 26.x ({@code getColorTexture}, {@code glId()}), including {@code GpuTextureView} indirection.
-     */
-    private static int rawGlTextureId(final Object framebuffer) {
-        if (framebuffer == null) {
-            return 0;
-        }
-        for (final String getter : new String[] {"getColorAttachment", "getColorTexture"}) {
-            final Object value = invokeNoArg(framebuffer, getter);
-            if (value == null) {
-                continue;
-            }
-            final int id = glIdOf(value);
-            if (id > 0) {
-                return id;
-            }
-            final int viaTexture = glIdOf(invokeNoArg(value, "texture"));
-            if (viaTexture > 0) {
-                return viaTexture;
-            }
-        }
-        for (final String getter : new String[] {"getColorAttachmentView", "getColorTextureView"}) {
-            final Object view = invokeNoArg(framebuffer, getter);
-            if (view == null) {
-                continue;
-            }
-            final int id = glIdOf(view);
-            if (id > 0) {
-                return id;
-            }
-            final int viaTexture = glIdOf(invokeNoArg(view, "texture"));
-            if (viaTexture > 0) {
-                return viaTexture;
-            }
-        }
-        return glIdOf(framebuffer);
-    }
-
-    private static int glIdOf(final Object object) {
-        if (object == null) {
-            return 0;
-        }
-        if (object instanceof Number) {
-            return ((Number) object).intValue();
-        }
-        Object value = invokeNoArg(object, "getGlId");
-        if (!(value instanceof Number)) {
-            value = invokeNoArg(object, "glId");
-        }
-        return value instanceof Number ? ((Number) value).intValue() : 0;
-    }
+    //#if MC>=12105
+    //$$ /**
+    //$$  * Resolves the raw GL texture name backing a vanilla framebuffer's color attachment using
+    //$$  * compile-time typed calls (remapped cleanly to intermediary in production Fabric jars).
+    //$$  */
+    //$$ private static int rawGlTextureId(final SimpleFramebuffer framebuffer) {
+    //$$     if (framebuffer == null) {
+    //$$         return 0;
+    //$$     }
+    //$$     try {
+    //#if MC>=260100
+    //$$         final com.mojang.blaze3d.textures.GpuTexture tex = framebuffer.getColorTexture();
+    //$$         return tex instanceof com.mojang.blaze3d.opengl.GlTexture
+    //$$             ? ((com.mojang.blaze3d.opengl.GlTexture) tex).glId()
+    //$$             : 0;
+    //#else
+    //$$         final com.mojang.blaze3d.textures.GpuTexture tex = framebuffer.getColorAttachment();
+    //$$         return tex instanceof net.minecraft.client.texture.GlTexture
+    //$$             ? ((net.minecraft.client.texture.GlTexture) tex).getGlId()
+    //$$             : 0;
+    //#endif
+    //$$     } catch (final RuntimeException ignored) {
+    //$$         return 0;
+    //$$     }
+    //$$ }
+    //#endif
 
     private void syncAndBindBlockAtlas() {
-        if (spriteUvTex == 0) {
-            spriteUvTex = GL11.glGenTextures();
-            GL13.glActiveTexture(GL13.GL_TEXTURE4);
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, spriteUvTex);
-            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
-            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
-            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
-            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
-            GL11.glTexImage2D(
-                GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8,
-                BlockAtlasUvTable.WIDTH, BlockAtlasUvTable.HEIGHT, 0,
-                GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, atlasUvTable.rgbaBytes()
-            );
-            atlasUvTable.invalidate();
-        }
         final SpriteAtlasTexture atlas =
             BlockAtlasUvTable.liveBlockAtlas(MinecraftClient.getInstance());
-        if (atlas != null && atlasUvTable.syncWithAtlas(atlas)) {
+        final int atlasGlId = resolveAtlasGlId(atlas);
+        if (atlas == null || atlasGlId <= 0) {
+            if (atlasUvTable.clearToZero()) {
+                spriteUvGpuDirty = true;
+            }
+        } else if (atlasUvTable.syncWithAtlas(atlas)) {
+            spriteUvGpuDirty = true;
+        }
+        if (spriteUvTex == 0) {
+            spriteUvTex = GL11.glGenTextures();
+            if (spriteUvTex != 0) {
+                GL13.glActiveTexture(GL13.GL_TEXTURE4);
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, spriteUvTex);
+                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+                uploadSpriteUvTexture(true);
+                spriteUvGpuDirty = false;
+            }
+        } else if (spriteUvGpuDirty) {
             GL13.glActiveTexture(GL13.GL_TEXTURE4);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, spriteUvTex);
-            GL11.glTexSubImage2D(
-                GL11.GL_TEXTURE_2D, 0, 0, 0,
-                BlockAtlasUvTable.WIDTH, BlockAtlasUvTable.HEIGHT,
-                GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, atlasUvTable.rgbaBytes()
-            );
+            uploadSpriteUvTexture(false);
+            spriteUvGpuDirty = false;
         }
-        final int atlasGlId = resolveAtlasGlId(atlas);
         GL13.glActiveTexture(GL13.GL_TEXTURE3);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, atlasGlId > 0 ? atlasGlId : dummyDepthTex);
         GL13.glActiveTexture(GL13.GL_TEXTURE4);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, spriteUvTex);
     }
 
-    private static int resolveAtlasGlId(final Object atlas) {
+    /**
+     * Uploads {@link #atlasUvTable} to {@link #spriteUvTex} while explicitly saving and resetting
+     * OpenGL pixel-unpack parameters so vanilla/modded {@code GL_UNPACK_ROW_LENGTH}, skip offsets,
+     * alignment, or PBO bindings cannot corrupt or crash the texture upload.
+     */
+    private void uploadSpriteUvTexture(final boolean allocate) {
+        final int prevUnpackBuf = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
+        final int prevRowLen = GL11.glGetInteger(GL11.GL_UNPACK_ROW_LENGTH);
+        final int prevSkipRows = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_ROWS);
+        final int prevSkipPixels = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_PIXELS);
+        final int prevAlignment = GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT);
+        try {
+            if (prevUnpackBuf != 0) {
+                GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
+            }
+            if (prevRowLen != 0) {
+                GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
+            }
+            if (prevSkipRows != 0) {
+                GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
+            }
+            if (prevSkipPixels != 0) {
+                GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
+            }
+            if (prevAlignment != 4) {
+                GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
+            }
+            if (allocate) {
+                GL11.glTexImage2D(
+                    GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8,
+                    BlockAtlasUvTable.WIDTH, BlockAtlasUvTable.HEIGHT, 0,
+                    GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, atlasUvTable.rgbaBytes()
+                );
+            } else {
+                GL11.glTexSubImage2D(
+                    GL11.GL_TEXTURE_2D, 0, 0, 0,
+                    BlockAtlasUvTable.WIDTH, BlockAtlasUvTable.HEIGHT,
+                    GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, atlasUvTable.rgbaBytes()
+                );
+            }
+        } finally {
+            if (prevAlignment != 4) {
+                GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, prevAlignment);
+            }
+            if (prevSkipPixels != 0) {
+                GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, prevSkipPixels);
+            }
+            if (prevSkipRows != 0) {
+                GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, prevSkipRows);
+            }
+            if (prevRowLen != 0) {
+                GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, prevRowLen);
+            }
+            if (prevUnpackBuf != 0) {
+                GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, prevUnpackBuf);
+            }
+        }
+    }
+
+    /**
+     * Resolves the raw OpenGL texture name of Minecraft's stitched {@code blocks.png} atlas using
+     * compile-time typed calls across MC 1.17.1-26.1.2 (zero string reflection, intermediary-safe).
+     */
+    private static int resolveAtlasGlId(final SpriteAtlasTexture atlas) {
         if (atlas == null) {
             return 0;
         }
-        int id = glIdOf(atlas);
-        if (id > 0) {
-            return id;
+        try {
+            //#if MC>=260100
+            //$$ final com.mojang.blaze3d.textures.GpuTexture tex = atlas.getTexture();
+            //$$ return tex instanceof com.mojang.blaze3d.opengl.GlTexture
+            //$$     ? ((com.mojang.blaze3d.opengl.GlTexture) tex).glId()
+            //$$     : 0;
+            //#elseif MC>=12105
+            //$$ final com.mojang.blaze3d.textures.GpuTexture tex = atlas.getGlTexture();
+            //$$ return tex instanceof net.minecraft.client.texture.GlTexture
+            //$$     ? ((net.minecraft.client.texture.GlTexture) tex).getGlId()
+            //$$     : 0;
+            //#else
+            return atlas.getGlId();
+            //#endif
+        } catch (final RuntimeException ignored) {
+            return 0;
         }
-        for (final String getter : new String[] { "getGlTexture", "getTexture", "getGlTextureView", "getTextureView" }) {
-            final Object inner = invokeNoArg(atlas, getter);
-            if (inner == null) {
-                continue;
-            }
-            id = glIdOf(inner);
-            if (id > 0) {
-                return id;
-            }
-            id = glIdOf(invokeNoArg(inner, "texture"));
-            if (id > 0) {
-                return id;
-            }
-        }
-        return 0;
-    }
-
-    private static Object invokeNoArg(final Object target, final String name) {
-        if (target == null) {
-            return null;
-        }
-        Class<?> type = target.getClass();
-        while (type != null) {
-            try {
-                final Method method = type.getDeclaredMethod(name);
-                try {
-                    method.setAccessible(true);
-                } catch (final Throwable ignored) {
-                }
-                return method.invoke(target);
-            } catch (final NoSuchMethodException ignored) {
-                type = type.getSuperclass();
-            } catch (final Throwable ignored) {
-                return null;
-            }
-        }
-        return null;
     }
 
     // ------------------------------------------------------------------------------------
@@ -2096,6 +2122,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 spriteUvTex = 0;
             }
             atlasUvTable.invalidate();
+            spriteUvGpuDirty = true;
             if (opaqueProgram != 0) {
                 GL20.glDeleteProgram(opaqueProgram);
                 opaqueProgram = 0;
@@ -2153,7 +2180,11 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 postUbo = 0;
             }
             opaqueShadowLoc = -1;
+            opaqueBlockAtlasLoc = -1;
+            opaqueSpriteUvLoc = -1;
             shadowLoc = -1;
+            blockAtlasLoc = -1;
+            spriteUvLoc = -1;
             opaqueColorLoc = -1;
             opaqueDepthLoc = -1;
             postHdrTexLoc = -1;

@@ -53,6 +53,7 @@ layout(location = 6) out float vBlockLight;
 layout(location = 7) out vec2 vQuadUv;
 layout(location = 8) out vec2 vMatParams;
 layout(location = 9) flat out uint vTexSlot;
+layout(location = 10) out vec3 vLocalPos;
 
 void main() {
     vec3 worldPos = uChunkOrigin.xyz + Position;
@@ -63,6 +64,7 @@ void main() {
     }
     gl_Position = clipPos;
     vWorldPos = worldPos;
+    vLocalPos = Position;
 
     // Packed attribute bits (see MeshVertexFormat):
     // bits 0..3 face/normal slot, bit 4 doubleSided (0x10u, host-side culling only),

@@ -80,6 +80,9 @@ class ObliqueShaderSourcesTest {
         assertTrue(vertex.contains("in vec3 Position;"));
         assertTrue(vertex.contains("in uint Packed;"));
         assertTrue(vertex.contains("in vec4 Color;"));
+        assertTrue(vertex.contains("in uint TexSlot;"));
+        assertTrue(vertex.contains("flat out uint vTexSlot;"));
+        assertTrue(vertex.contains("out vec3 vLocalPos;"));
         assertTrue(vertex.contains("layout(std140) uniform ObliqueFrame {"));
         assertTrue(vertex.contains("layout(std140) uniform ObliqueDraw {"));
         assertTrue(fragment.contains("layout(std140) uniform ObliqueFrame {"));
@@ -87,8 +90,16 @@ class ObliqueShaderSourcesTest {
         assertTrue(fragment.contains("uniform sampler2D ShadowMap;"));
         assertTrue(fragment.contains("uniform sampler2D OpaqueColorTex;"));
         assertTrue(fragment.contains("uniform sampler2D OpaqueDepthTex;"));
+        assertTrue(fragment.contains("uniform sampler2D BlockAtlas;"));
+        assertTrue(fragment.contains("uniform sampler2D SpriteUvTex;"));
+        assertTrue(fragment.contains("flat in uint vTexSlot;"));
+        assertTrue(fragment.contains("in vec3 vLocalPos;"));
         assertTrue(fragment.contains("out vec4 fragColor;"));
         assertTrue(opaqueFragment.contains("uniform sampler2D ShadowMap;"));
+        assertTrue(opaqueFragment.contains("uniform sampler2D BlockAtlas;"));
+        assertTrue(opaqueFragment.contains("uniform sampler2D SpriteUvTex;"));
+        assertTrue(opaqueFragment.contains("flat in uint vTexSlot;"));
+        assertTrue(opaqueFragment.contains("in vec3 vLocalPos;"));
         assertTrue(opaqueFragment.contains("out vec4 fragColor;"));
 
         for (final String name : REQUIRED_NAMES) {
@@ -117,13 +128,18 @@ class ObliqueShaderSourcesTest {
         assertTrue(vertex.contains("layout(location = 0) in vec3 Position;"));
         assertTrue(vertex.contains("layout(location = 1) in uint Packed;"));
         assertTrue(vertex.contains("layout(location = 2) in vec4 Color;"));
+        assertTrue(vertex.contains("layout(location = 3) in uint TexSlot;"));
         assertTrue(vertex.contains("layout(std140) uniform ObliqueFrame {"));
         assertTrue(vertex.contains("layout(std140) uniform ObliqueDraw {"));
         assertTrue(fragment.contains("layout(std140) uniform ObliqueFrame {"));
         assertTrue(fragment.contains("layout(std140) uniform ObliqueDraw {"));
         assertTrue(fragment.contains("uniform sampler2D ShadowMap;"));
+        assertTrue(fragment.contains("uniform sampler2D BlockAtlas;"));
+        assertTrue(fragment.contains("uniform sampler2D SpriteUvTex;"));
         assertTrue(fragment.contains("layout(location = 0) out vec4 fragColor;"));
         assertTrue(opaqueFragment.contains("uniform sampler2D ShadowMap;"));
+        assertTrue(opaqueFragment.contains("uniform sampler2D BlockAtlas;"));
+        assertTrue(opaqueFragment.contains("uniform sampler2D SpriteUvTex;"));
         assertTrue(opaqueFragment.contains("layout(location = 0) out vec4 fragColor;"));
 
         for (final String name : REQUIRED_NAMES) {
@@ -132,17 +148,18 @@ class ObliqueShaderSourcesTest {
             assertTrue(opaqueFragment.contains(name), "Native opaque fragment shader missing " + name);
         }
 
-        // Vertex outputs and fragment inputs must agree on locations, types and names.
+        // Vertex outputs and fragment inputs must agree on locations, qualifiers, types and names.
         final Pattern outPattern = Pattern.compile(
-            "layout\\(location = (\\d+)\\) out (\\w+) (\\w+);");
+            "layout\\(location = (\\d+)\\) (?:(flat) )?out (\\w+) (\\w+);");
         final Pattern inPattern = Pattern.compile(
-            "layout\\(location = (\\d+)\\) in (\\w+) (\\w+);");
+            "layout\\(location = (\\d+)\\) (?:(flat) )?in (\\w+) (\\w+);");
         final List<String> outputs = collect(outPattern, vertex);
         final List<String> inputs = collect(inPattern, fragment);
         final List<String> opaqueInputs = collect(inPattern, opaqueFragment);
         assertEquals(outputs, inputs);
         assertEquals(outputs, opaqueInputs);
-        assertFalse(outputs.isEmpty());
+        assertTrue(outputs.contains("9:flat uint vTexSlot"), "Expected flat uint vTexSlot at location 9");
+        assertTrue(outputs.contains("10:vec3 vLocalPos"), "Expected vec3 vLocalPos at location 10");
     }
 
     @Test
@@ -294,8 +311,8 @@ class ObliqueShaderSourcesTest {
             assertTrue(fragment.contains("plantCutoutOpaque(vQuadUv)"), "botanical cutout silhouette discard");
             assertTrue(fragment.contains("discard;"));
             assertTrue(
-                fragment.contains("vFlags.y > 0.5 ? vColor.a : 1.0"),
-                "opaque/cutout fragments must clamp alpha to 1.0"
+                fragment.contains("vFlags.y > 0.5 ? sampledColor.a : 1.0"),
+                "opaque/cutout fragments must clamp alpha to 1.0 and translucent must use sampledColor.a"
             );
             assertTrue(fragment.contains("evalWaterNormal("), "physical multi-octave water normals");
             assertTrue(fragment.contains("evalCaustics("), "animated underwater caustics");
@@ -311,6 +328,12 @@ class ObliqueShaderSourcesTest {
         for (final String fragment : Arrays.asList(
             glFragment, glOpaqueFragment, nativeFragment, nativeOpaqueFragment
         )) {
+            assertTrue(fragment.contains("fetchSpriteRect("), "atlas UV rect lookup");
+            assertTrue(fragment.contains("id <= 0 || id > 16383"), "256x128 UV table bounds check");
+            assertTrue(fragment.contains("sampleBlockAtlas("), "block atlas sampling helper");
+            assertTrue(fragment.contains("LEAF_FILL_OFFS"), "Fast-style leaf hole fill taps");
+            assertTrue(fragment.contains("vLocalPos"), "chunk-local coordinates for atlas UVs");
+            assertTrue(fragment.contains("vTexSlot"), "flat texture slot input");
             assertTrue(fragment.contains("smoothstep(0.0, 0.08, edgeDist)"), "shadow frustum edge fade");
             assertTrue(fragment.contains("uClipParams.z > 0.5 && uSunDirStrength.w > 0.001"));
             assertTrue(fragment.contains("uClipParams.y"), "shadow map texel size");
@@ -423,7 +446,13 @@ class ObliqueShaderSourcesTest {
         final Matcher matcher = pattern.matcher(source);
         final List<String> found = new ArrayList<>();
         while (matcher.find()) {
-            found.add(matcher.group(1) + ":" + matcher.group(2) + " " + matcher.group(3));
+            if (matcher.groupCount() == 4) {
+                final String qualifier = matcher.group(2);
+                final String prefix = qualifier != null ? qualifier + " " : "";
+                found.add(matcher.group(1) + ":" + prefix + matcher.group(3) + " " + matcher.group(4));
+            } else {
+                found.add(matcher.group(1) + ":" + matcher.group(2) + " " + matcher.group(3));
+            }
         }
         return found;
     }

@@ -7,6 +7,7 @@ import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL33;
@@ -23,8 +24,8 @@ import org.lwjgl.opengl.GLCapabilities;
  *
  * <ul>
  *   <li>FBO bindings (framebuffer, read, draw), viewport, renderbuffer binding;</li>
- *   <li>active program, VAO, array/element/uniform buffer bindings and UBO binding points 0/1;</li>
- *   <li>active texture unit plus the unit-0 and active-unit 2D texture and sampler bindings;</li>
+ *   <li>active program, VAO, array/element/uniform/pixel-unpack buffer bindings and UBO binding points 0/1;</li>
+ *   <li>active texture unit plus the unit-0..4 and active-unit 2D texture and sampler bindings;</li>
  *   <li>depth test/func/mask, color write mask, blend enable/func/equations, cull face/mode and
  *       front face, scissor test/box, polygon offset fill/factor/units, clear color and depth.</li>
  * </ul>
@@ -42,6 +43,7 @@ public final class GlStateSnapshot {
     private int arrayBufferBinding;
     private int elementArrayBufferBinding;
     private int uniformBufferBinding;
+    private int pixelUnpackBufferBinding;
     private int uniformBindingPoint0;
     private int uniformBindingPoint1;
     private int renderbufferBinding;
@@ -88,6 +90,10 @@ public final class GlStateSnapshot {
         arrayBufferBinding = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
         elementArrayBufferBinding = GL11.glGetInteger(GL15.GL_ELEMENT_ARRAY_BUFFER_BINDING);
         uniformBufferBinding = GL11.glGetInteger(GL31.GL_UNIFORM_BUFFER_BINDING);
+        pixelUnpackBufferBinding = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
+        if (pixelUnpackBufferBinding != 0) {
+            GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
+        }
         uniformBindingPoint0 = GL30.glGetIntegeri(GL31.GL_UNIFORM_BUFFER_BINDING, 0);
         uniformBindingPoint1 = GL30.glGetIntegeri(GL31.GL_UNIFORM_BUFFER_BINDING, 1);
         renderbufferBinding = GL11.glGetInteger(GL30.GL_RENDERBUFFER_BINDING);
@@ -101,7 +107,7 @@ public final class GlStateSnapshot {
             unitSamplerBindings[u] =
                 samplerObjectsSupported ? GL11.glGetInteger(GL33.GL_SAMPLER_BINDING) : 0;
             // Sampler objects override texture filter/wrap parameters; our raw passes sample
-            // shadow and heightfield textures with their own texture parameters.
+            // shadow, offscreen scene, block atlas, and UV lookup textures with their own parameters.
             if (samplerObjectsSupported) {
                 GL33.glBindSampler(u, 0);
             }
@@ -176,6 +182,7 @@ public final class GlStateSnapshot {
             GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, elementArrayBufferBinding);
         }
         GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, uniformBufferBinding);
+        GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, pixelUnpackBufferBinding);
         GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, renderbufferBinding);
 
         setEnabled(GL11.GL_BLEND, blend);

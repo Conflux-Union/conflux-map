@@ -93,16 +93,16 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$  * Native RenderPearl Full-3D oblique terrain backend for Minecraft 26.2-26.4.
 //$$  *
 //$$  * <p>Owns the RenderPearl pipelines, uniform buffers, shadow target and offscreen scene
-//$$  * target; at near zoom ({@code lod == 0}) renders full-screen LOD0 shadow, Early-Z opaque,
-//$$  * cutout, and translucent water passes across all active LOD meshes (LOD 0..4) through
-//$$  * {@code CommandEncoder}/{@code RenderPass}, then composites the offscreen color view onto
-//$$  * the GUI through {@link ObliqueComposite}. All GPU resources are render-thread owned;
-//$$  * planner resets and closes requested from other threads are deferred safely.
+//$$  * target; renders full-screen shadow, Early-Z opaque, cutout, and translucent water passes
+//$$  * across all active LOD meshes (LOD 0..4) through {@code CommandEncoder}/{@code RenderPass},
+//$$  * then composites the offscreen color view onto the GUI through {@link ObliqueComposite}.
+//$$  * All GPU resources are render-thread owned; planner resets and closes requested from other
+//$$  * threads are deferred safely.
 //$$  */
 //$$ public final class NativeGpuObliqueBackend implements ObliqueRenderBackend {
 //$$     private static final String BACKEND_ID = "native-gpu";
 //$$     private static final int SHADOW_SIZE = 2048;
-//$$     private static final float FOG_DENSITY = 0.35f;
+//$$     private static final float FOG_DENSITY = 0.38f;
 //$$     private static final int MIN_WORLD_Y = -64;
 //$$     private static final int MAX_WORLD_Y = 320;
 //$$     private static final long MESH_CACHE_CAP_BYTES = 192L * 1024L * 1024L;
@@ -150,6 +150,8 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$     private GpuTextureView dummyView;
 //$$     private final BlockAtlasUvTable atlasUvTable = new BlockAtlasUvTable();
 //$$     private cn.net.rms.confluxmap.mc.render.MutableTexture spriteUvTexture;
+//$$     private cn.net.rms.confluxmap.mc.render.MutableTexture dummyAtlasTexture;
+//$$     private boolean spriteUvGpuDirty = true;
 //$$     private GpuTexture colorTexture;
 //$$     private GpuTextureView colorView;
 //$$     private GpuTexture depthTexture;
@@ -277,7 +279,19 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             BlockAtlasUvTable.WIDTH,
 //$$             BlockAtlasUvTable.HEIGHT
 //$$         );
+//$$         this.spriteUvTexture.writeArgbPixelsAndUpload(
+//$$             atlasUvTable.argbPixels(),
+//$$             BlockAtlasUvTable.WIDTH,
+//$$             BlockAtlasUvTable.HEIGHT
+//$$         );
+//$$         this.dummyAtlasTexture = new cn.net.rms.confluxmap.mc.render.MutableTexture(
+//$$             "confluxmap/oblique_dummy_atlas",
+//$$             1,
+//$$             1
+//$$         );
+//$$         this.dummyAtlasTexture.writeArgbPixelsAndUpload(new int[] { 0xFFFFFFFF }, 1, 1);
 //$$         this.atlasUvTable.invalidate();
+//$$         this.spriteUvGpuDirty = true;
 //$$
 //$$         final CommandEncoder encoder = gpuDevice.createCommandEncoder();
 //$$         encoder.clearDepthTexture(shadowTexture, 1.0);
@@ -574,6 +588,18 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         final boolean shadowsEnabled =
 //$$             config.obliqueShowShadows && sun.shadowStrength() > 0.001f;
 //$$
+//$$         final net.minecraft.client.renderer.texture.TextureAtlas liveAtlas =
+//$$             BlockAtlasUvTable.liveBlockAtlas(client);
+//$$         if (liveAtlas != null) {
+//$$             if (atlasUvTable.syncWithAtlas(liveAtlas)) {
+//$$                 spriteUvGpuDirty = true;
+//$$             }
+//$$             if (atlasUvTable.consumeAvailabilityChanged()) {
+//$$                 meshFeed.clear();
+//$$                 clearMeshesQuietly();
+//$$             }
+//$$         }
+//$$
 //$$         entriesScratch.clear();
 //$$         final DimensionId dimension = request.session() != null && request.session().dimension() != null
 //$$             ? request.session().dimension()
@@ -773,24 +799,34 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             shadowMapValid = false;
 //$$         }
 //$$
-//$$         final net.minecraft.client.renderer.texture.TextureAtlas liveAtlas =
-//$$             BlockAtlasUvTable.liveBlockAtlas(client);
-//$$         if (liveAtlas != null && atlasUvTable.syncWithAtlas(liveAtlas)) {
+//#if MC>=260400
+//$$         final net.minecraft.client.renderer.texture.TextureResources atlasRes =
+//$$             liveAtlas != null ? liveAtlas.getTexture() : null;
+//$$         final GpuTextureView liveAtlasView = atlasRes != null ? atlasRes.textureView() : null;
+//$$         final GpuSampler liveAtlasSampler = atlasRes != null ? atlasRes.sampler() : null;
+//#else
+//$$         final GpuTextureView liveAtlasView = liveAtlas != null ? liveAtlas.getTextureView() : null;
+//$$         final GpuSampler liveAtlasSampler = liveAtlas != null ? liveAtlas.getSampler() : null;
+//#endif
+//$$         if (liveAtlasView == null) {
+//$$             if (atlasUvTable.clearToZero()) {
+//$$                 spriteUvGpuDirty = true;
+//$$             }
+//$$         }
+//$$         if (spriteUvGpuDirty) {
 //$$             spriteUvTexture.writeArgbPixelsAndUpload(
 //$$                 atlasUvTable.argbPixels(),
 //$$                 BlockAtlasUvTable.WIDTH,
 //$$                 BlockAtlasUvTable.HEIGHT
 //$$             );
+//$$             spriteUvGpuDirty = false;
 //$$         }
-//#if MC>=260400
-//$$         final GpuTextureView blockAtlasView = (liveAtlas != null && liveAtlas.getTexture() != null)
-//$$             ? liveAtlas.getTexture().textureView()
-//$$             : spriteUvTexture.gpuTextureView();
-//#else
-//$$         final GpuTextureView blockAtlasView = liveAtlas != null
-//$$             ? liveAtlas.getTextureView()
-//$$             : spriteUvTexture.gpuTextureView();
-//#endif
+//$$         final GpuTextureView blockAtlasView = liveAtlasView != null
+//$$             ? liveAtlasView
+//$$             : dummyAtlasTexture.gpuTextureView();
+//$$         final GpuSampler blockAtlasSampler = liveAtlasSampler != null
+//$$             ? liveAtlasSampler
+//$$             : shadowSampler;
 //$$         final GpuTextureView spriteUvView = spriteUvTexture.gpuTextureView();
 //$$
 //$$         cutoutMeshesScratch.clear();
@@ -812,7 +848,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                 bindShadow(
 //$$                     pass, shadowPassActive ? shadowView : dummyView, shadowSampler
 //$$                 );
-//$$                 bindTexture(pass, "BlockAtlas", blockAtlasView, shadowSampler);
+//$$                 bindTexture(pass, "BlockAtlas", blockAtlasView, blockAtlasSampler);
 //$$                 bindTexture(pass, "SpriteUvTex", spriteUvView, shadowSampler);
 //$$                 for (int i = 0; i < activeMeshesScratch.size(); i++) {
 //$$                     final GpuMesh mesh = activeMeshesScratch.get(i);
@@ -838,7 +874,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                     bindShadow(
 //$$                         pass, shadowPassActive ? shadowView : dummyView, shadowSampler
 //$$                     );
-//$$                     bindTexture(pass, "BlockAtlas", blockAtlasView, shadowSampler);
+//$$                     bindTexture(pass, "BlockAtlas", blockAtlasView, blockAtlasSampler);
 //$$                     bindTexture(pass, "SpriteUvTex", spriteUvView, shadowSampler);
 //$$                     for (int i = 0; i < cutoutMeshesScratch.size(); i++) {
 //$$                         final GpuMesh mesh = cutoutMeshesScratch.get(i);
@@ -859,7 +895,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                 bindShadow(
 //$$                     pass, shadowPassActive ? shadowView : dummyView, shadowSampler
 //$$                 );
-//$$                 bindTexture(pass, "BlockAtlas", blockAtlasView, shadowSampler);
+//$$                 bindTexture(pass, "BlockAtlas", blockAtlasView, blockAtlasSampler);
 //$$                 bindTexture(pass, "SpriteUvTex", spriteUvView, shadowSampler);
 //$$                 for (int i = 0; i < translucentMeshesScratch.size(); i++) {
 //$$                     final GpuMesh mesh = translucentMeshesScratch.get(i);
@@ -1175,7 +1211,10 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         dummyDepth = null;
 //$$         closeQuietly(spriteUvTexture);
 //$$         spriteUvTexture = null;
+//$$         closeQuietly(dummyAtlasTexture);
+//$$         dummyAtlasTexture = null;
 //$$         atlasUvTable.invalidate();
+//$$         spriteUvGpuDirty = true;
 //$$         closeQuietly(colorTexture);
 //$$         colorTexture = null;
 //$$         closeQuietly(depthTexture);

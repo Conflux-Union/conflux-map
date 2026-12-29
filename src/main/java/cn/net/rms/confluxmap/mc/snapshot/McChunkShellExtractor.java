@@ -342,6 +342,18 @@ public final class McChunkShellExtractor {
                         final int sideTint = sample.hasSideTinted() ? (0xFF000000 | (tint & 0x00FFFFFF)) : 0xFFFFFFFF;
                         final ClassifiedShape cs = classifyBlockState(state);
                         byte flags = cs.flags;
+                        final boolean isUntexturedDecor = cs.shape == ShellShape.DECOR_SMALL
+                            || (cs.shape == ShellShape.FENCE_POST
+                                && ((cs.meta >>> 4) & 0x7) == ShellShape.FENCE_CHAIN);
+                        if (sample.cutoutAlpha()
+                            && !(state.getBlock() instanceof LeavesBlock)
+                            && cs.shape != ShellShape.CROSS_PLANT
+                            && !isUntexturedDecor) {
+                            flags |= ChunkShell.FLAG_CUTOUT;
+                            if (((topArgb >>> 24) & 0xFF) >= 250) {
+                                flags &= (byte) ~ChunkShell.FLAG_TRANSLUCENT;
+                            }
+                        }
                         if (lum >= 8) {
                             flags |= ChunkShell.FLAG_EMISSIVE;
                         }

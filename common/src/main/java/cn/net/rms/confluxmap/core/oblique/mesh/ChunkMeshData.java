@@ -6,7 +6,7 @@ import java.nio.ByteOrder;
 /**
  * Immutable, GPU-ready mesh payload for one chunk or coarse tile.
  *
- * <p>Vertex data uses the tightly interleaved 20-byte layout described in
+ * <p>Vertex data uses the tightly interleaved 24-byte layout described in
  * {@link MeshVertexFormat}, and index data is a tightly packed little-endian stream using
  * {@code uint16} whenever {@link #vertexCount()} fits in 16 bits (50% memory/VRAM savings) and
  * {@code uint32} otherwise. Both buffers are read-only and ready for direct {@code glBufferData} /
@@ -271,7 +271,7 @@ public final class ChunkMeshData {
 
     public boolean isEmpty() { return vertexCount == 0 || indexCount == 0; }
 
-    /** Read-only little-endian interleaved vertex buffer (20 bytes per vertex). */
+    /** Read-only little-endian interleaved vertex buffer (24 bytes per vertex). */
     public ByteBuffer vertexBuffer() { return vertexBuffer; }
 
     /** Read-only little-endian index buffer ({@code uint16} when {@link #shortIndices()}, else {@code uint32}). */

@@ -536,7 +536,7 @@ public final class ConfluxConfig {
     public boolean obliqueFull3dMode = false;
     /**
      * Automatically tilt to top-down and cross-fade into the 2D tile pyramid when zoomed far out
-     * in Full 3D mode; off keeps GPU Heightfield DDA active at all zoom levels.
+     * in Full 3D mode; off keeps Full 3D multi-LOD mesh rendering active at all zoom levels.
      */
     public boolean obliqueFull3dAuto2d = true;
     /**

@@ -32,7 +32,8 @@ public final class ChunkShell {
     public static final byte FLAG_EMISSIVE = 1 << 3;
     public static final byte FLAG_TRUNCATED_BY_LAYER_LIMIT = 1 << 4;
     public static final byte FLAG_TRUNCATED_BY_SCAN_DEPTH = 1 << 5;
-    public static final byte FLAG_RESERVED_MASK = (byte) 0xC0;
+    public static final byte FLAG_CUTOUT = 1 << 6;
+    public static final byte FLAG_RESERVED_MASK = (byte) 0x80;
 
     // Chunk-level quality flags (byte)
     public static final byte CHUNK_FLAG_TIER_MASK = 0x03;
@@ -218,11 +219,7 @@ public final class ChunkShell {
     }
 
     private void validateInvariants() {
-        if ((chunkQualityFlags & CHUNK_FLAG_RESERVED_MASK) != 0) {
-            throw new IllegalArgumentException("Reserved chunkQualityFlags bits set");
-        }
-        QualityTier.byCode(chunkQualityFlags & CHUNK_FLAG_TIER_MASK);
-        if (paletteTopArgb.length != paletteSideArgb.length || paletteTopArgb.length > MAX_PALETTE_PER_CHUNK) {
+        if (paletteTopArgb.length != paletteSideArgb.length) {
             throw new IllegalArgumentException("Invalid palette size: " + paletteTopArgb.length);
         }
         if (paletteTopTexSlot != null) {
@@ -232,6 +229,33 @@ public final class ChunkShell {
                 || paletteSideTintArgb == null || paletteSideTintArgb.length != p) {
                 throw new IllegalArgumentException("Texture palette array length mismatch");
             }
+        }
+        validateRawInvariants(
+            chunkQualityFlags, paletteTopArgb.length, minY, maxY,
+            colOffsets, yTop, thicknessMinus1, shape, meta, flags, paletteIdx, light
+        );
+    }
+
+    static void validateRawInvariants(
+        final byte chunkQualityFlags,
+        final int paletteSize,
+        final short minY,
+        final short maxY,
+        final int[] colOffsets,
+        final short[] yTop,
+        final byte[] thicknessMinus1,
+        final byte[] shape,
+        final short[] meta,
+        final byte[] flags,
+        final short[] paletteIdx,
+        final byte[] light
+    ) {
+        if ((chunkQualityFlags & CHUNK_FLAG_RESERVED_MASK) != 0) {
+            throw new IllegalArgumentException("Reserved chunkQualityFlags bits set");
+        }
+        QualityTier.byCode(chunkQualityFlags & CHUNK_FLAG_TIER_MASK);
+        if (paletteSize < 0 || paletteSize > MAX_PALETTE_PER_CHUNK) {
+            throw new IllegalArgumentException("Invalid palette size: " + paletteSize);
         }
         if (colOffsets.length != COLUMNS + 1 || colOffsets[0] != 0) {
             throw new IllegalArgumentException("Invalid colOffsets array");
@@ -245,7 +269,7 @@ public final class ChunkShell {
             throw new IllegalArgumentException("Node SoA array length mismatch");
         }
         if (n == 0) {
-            if (paletteTopArgb.length != 0 || minY != ChunkSnapshot.NO_SURFACE || maxY != ChunkSnapshot.NO_SURFACE) {
+            if (paletteSize != 0 || minY != ChunkSnapshot.NO_SURFACE || maxY != ChunkSnapshot.NO_SURFACE) {
                 throw new IllegalArgumentException("Authoritative empty chunk must have empty palette and NO_SURFACE Y bounds");
             }
             for (int c = 0; c <= COLUMNS; c++) {
@@ -288,7 +312,7 @@ public final class ChunkShell {
                     throw new IllegalArgumentException("Reserved node flag bits set at node " + i);
                 }
                 final int pIdx = paletteIdx[i] & 0xFFFF;
-                if (pIdx >= paletteTopArgb.length) {
+                if (pIdx >= paletteSize) {
                     throw new IllegalArgumentException("paletteIdx out of range: " + pIdx);
                 }
                 prevBottom = bot;

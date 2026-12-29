@@ -1,5 +1,6 @@
 package cn.net.rms.confluxmap.core.oblique.mesh;
 
+import cn.net.rms.confluxmap.core.model.BlockTextureRegistry;
 import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.ShellShape;
 import cn.net.rms.confluxmap.core.model.ShellShapeGeometry;
@@ -138,7 +139,12 @@ public final class ChunkShellMesher {
                     final byte flags = shell.nodeFlags(i);
                     final int topArgb = shell.nodeTopArgb(i);
                     final int sideArgb = shell.nodeSideArgb(i);
-                    if ((flags & ChunkShell.FLAG_FLUID) != 0 || shape == ShellShape.FLUID_SURFACE) {
+                    final boolean untexturedShape = (flags & ChunkShell.FLAG_FLUID) != 0
+                        || shape == ShellShape.FLUID_SURFACE
+                        || shape == ShellShape.DECOR_SMALL
+                        || (shape == ShellShape.FENCE_POST
+                            && ((meta >>> 4) & 0x7) == ShellShape.FENCE_CHAIN);
+                    if (untexturedShape) {
                         s.clearNodeTexture();
                     } else {
                         s.setNodeTexture(
@@ -536,11 +542,20 @@ public final class ChunkShellMesher {
             if ((attributes & MeshVertexFormat.ATTR_FLUID) == 0) {
                 final int faceDir = attributes & MeshVertexFormat.FACE_DIR_MASK;
                 final boolean useTop = faceDir == MeshVertexFormat.FACE_POS_Y
-                    || faceDir == MeshVertexFormat.FACE_NEG_Y
                     || faceDir >= MeshVertexFormat.FACE_DIAG_NEG_X_POS_Z;
-                texSlot = useTop ? currentTopTexSlot : currentSideTexSlot;
-                if (texSlot != 0) {
-                    final int tint = useTop ? currentTopTintArgb : currentSideTintArgb;
+                final int rawSlot = useTop ? currentTopTexSlot : currentSideTexSlot;
+                final int baseId = BlockTextureRegistry.baseTexId(rawSlot);
+                if (baseId != BlockTextureRegistry.UNTEXTURED && BlockTextureRegistry.isSlotAvailable(baseId)) {
+                    final int rawOverId = BlockTextureRegistry.overlayTexId(rawSlot);
+                    final boolean hadOverlay = rawOverId != BlockTextureRegistry.UNTEXTURED;
+                    final boolean overAvail = hadOverlay && BlockTextureRegistry.isSlotAvailable(rawOverId);
+                    final int effectiveOverId = overAvail ? rawOverId : BlockTextureRegistry.UNTEXTURED;
+                    texSlot = BlockTextureRegistry.packTexSlot(baseId, effectiveOverId);
+                    // If a dual-layer overlay (e.g. grass_block_side_overlay) is missing from the live
+                    // atlas, do NOT apply the overlay's biome tint onto the untinted base sprite.
+                    final int tint = (hadOverlay && !overAvail)
+                        ? 0xFFFFFFFF
+                        : (useTop ? currentTopTintArgb : currentSideTintArgb);
                     final int tintedWithAlpha = (argb & 0xFF000000) | (tint & 0x00FFFFFF);
                     outArgb = MeshVertexFormat.shadeArgbForFace(tintedWithAlpha, faceDir);
                 }
@@ -1115,7 +1130,7 @@ public final class ChunkShellMesher {
 
         private static boolean isOccluderNode(final ChunkShell shell, final int i) {
             final byte flags = shell.nodeFlags(i);
-            if ((flags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) != 0) {
+            if ((flags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT | ChunkShell.FLAG_CUTOUT)) != 0) {
                 return false;
             }
             switch (shell.nodeShape(i)) {
@@ -1136,7 +1151,7 @@ public final class ChunkShellMesher {
                 return false;
             }
             final byte flags = shell.nodeFlags(i);
-            return (flags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) == 0;
+            return (flags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT | ChunkShell.FLAG_CUTOUT)) == 0;
         }
 
         private static boolean isFluidOrWaterloggedNode(final ChunkShell shell, final int i) {
@@ -1150,12 +1165,18 @@ public final class ChunkShellMesher {
         // ---- Shell emission ------------------------------------------------------------
 
         private static final int TRANSLUCENT_ALPHA_THRESHOLD = 250;
+        private static final int FULL_CUBE_OPAQUE = 0;
+        private static final int FULL_CUBE_CUTOUT = 1;
+        private static final int FULL_CUBE_BLENDED = 2;
+        private static final int FULL_CUBE_FOLIAGE = 3;
 
         private static int attrFlagsForShellFlags(final byte flags, final int argb) {
             int attrFlags = 0;
             final boolean isFluid = (flags & ChunkShell.FLAG_FLUID) != 0;
             if (isFluid) {
                 attrFlags |= MeshVertexFormat.ATTR_FLUID | MeshVertexFormat.ATTR_TRANSLUCENT;
+            } else if ((flags & ChunkShell.FLAG_CUTOUT) != 0) {
+                attrFlags |= MeshVertexFormat.ATTR_CUTOUT;
             } else if ((flags & ChunkShell.FLAG_TRANSLUCENT) != 0
                 && ((argb >>> 24) & 0xFF) < TRANSLUCENT_ALPHA_THRESHOLD) {
                 // Only genuinely semi-transparent blocks (water, stained glass, ice with alpha < 250)
@@ -1168,21 +1189,40 @@ public final class ChunkShellMesher {
             return attrFlags;
         }
 
-        private static boolean isSameNonFluidTranslucentFullCube(
+        private static int nonFluidFullCubeKind(final byte flags, final int topArgb) {
+            if ((flags & ChunkShell.FLAG_FLUID) != 0) {
+                return FULL_CUBE_OPAQUE;
+            }
+            if ((flags & ChunkShell.FLAG_CUTOUT) != 0) {
+                return FULL_CUBE_CUTOUT;
+            }
+            if ((flags & ChunkShell.FLAG_TRANSLUCENT) != 0) {
+                return ((topArgb >>> 24) & 0xFF) < TRANSLUCENT_ALPHA_THRESHOLD
+                    ? FULL_CUBE_BLENDED
+                    : FULL_CUBE_FOLIAGE;
+            }
+            return FULL_CUBE_OPAQUE;
+        }
+
+        private static boolean isSameNonOpaqueFullCube(
             final ChunkShell shell,
             final int nodeIndex,
-            final boolean selfBlendedTranslucent
+            final int selfKind,
+            final int selfTopArgb
         ) {
             if (shell.nodeShape(nodeIndex) != ShellShape.FULL_CUBE) {
                 return false;
             }
             final byte nf = shell.nodeFlags(nodeIndex);
-            if ((nf & ChunkShell.FLAG_FLUID) != 0 || (nf & ChunkShell.FLAG_TRANSLUCENT) == 0) {
+            if ((nf & ChunkShell.FLAG_FLUID) != 0) {
                 return false;
             }
-            final boolean neighborBlended =
-                ((shell.nodeTopArgb(nodeIndex) >>> 24) & 0xFF) < TRANSLUCENT_ALPHA_THRESHOLD;
-            return neighborBlended == selfBlendedTranslucent;
+            final int nTopArgb = shell.nodeTopArgb(nodeIndex);
+            final int neighborKind = nonFluidFullCubeKind(nf, nTopArgb);
+            if (neighborKind != selfKind) {
+                return false;
+            }
+            return selfKind != FULL_CUBE_CUTOUT || nTopArgb == selfTopArgb;
         }
 
         void emitShellFullCube(
@@ -1204,11 +1244,11 @@ public final class ChunkShellMesher {
             final int y0 = shell.nodeYBottom(nodeIndex);
             final int y1 = shell.nodeYTop(nodeIndex) + 1;
             final int attrFlags = attrFlagsForShellFlags(nodeFlags, topArgb);
-            final boolean opaque = (nodeFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) == 0;
-            final boolean selfBlendedTranslucent =
-                (attrFlags & MeshVertexFormat.ATTR_TRANSLUCENT) != 0;
-            // Opaque-alpha FLAG_TRANSLUCENT full cubes represent leaves/foliage blocks.
-            final int matClass = (!opaque && !selfBlendedTranslucent)
+            final int selfKind = nonFluidFullCubeKind(nodeFlags, topArgb);
+            final boolean opaque = (nodeFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT | ChunkShell.FLAG_CUTOUT)) == 0;
+            // Only opaque-alpha FLAG_TRANSLUCENT full cubes (leaves) carry MAT_FOLIAGE;
+            // cutout full cubes (clear glass, copper grates, spawners) keep MAT_DEFAULT.
+            final int matClass = selfKind == FULL_CUBE_FOLIAGE
                 ? MeshVertexFormat.MAT_FOLIAGE
                 : MeshVertexFormat.MAT_DEFAULT;
 
@@ -1218,8 +1258,8 @@ public final class ChunkShellMesher {
                 final int above = nodeIndex - 1;
                 if (shell.nodeYBottom(above) == shell.nodeYTop(nodeIndex) + 1
                     && (isOpaqueFullCubeNode(shell, above)
-                        || (!opaque && isSameNonFluidTranslucentFullCube(
-                            shell, above, selfBlendedTranslucent)))) {
+                        || (selfKind != FULL_CUBE_OPAQUE
+                            && isSameNonOpaqueFullCube(shell, above, selfKind, topArgb)))) {
                     cullTop = true;
                 }
             }
@@ -1227,8 +1267,8 @@ public final class ChunkShellMesher {
                 final int below = nodeIndex + 1;
                 if (shell.nodeYTop(below) == shell.nodeYBottom(nodeIndex) - 1
                     && (isOpaqueFullCubeNode(shell, below)
-                        || (!opaque && isSameNonFluidTranslucentFullCube(
-                            shell, below, selfBlendedTranslucent)))) {
+                        || (selfKind != FULL_CUBE_OPAQUE
+                            && isSameNonOpaqueFullCube(shell, below, selfKind, topArgb)))) {
                     cullBottom = true;
                 }
             }
@@ -1264,8 +1304,8 @@ public final class ChunkShellMesher {
                         final int ne = nShell.columnEnd(nCol);
                         for (int j = ns; j < ne && coverCount < coverA.length; j++) {
                             final boolean covers = isOpaqueFullCubeNode(nShell, j)
-                                || (!opaque && isSameNonFluidTranslucentFullCube(
-                                    nShell, j, selfBlendedTranslucent));
+                                || (!opaque && selfKind != FULL_CUBE_OPAQUE
+                                    && isSameNonOpaqueFullCube(nShell, j, selfKind, topArgb));
                             if (!covers) {
                                 continue;
                             }
@@ -1510,7 +1550,7 @@ public final class ChunkShellMesher {
                         } else if ((nFlags & ChunkShell.FLAG_WATERLOGGED) != 0) {
                             na = nShell.nodeYTop(j);
                             nb = nShell.nodeYTop(j) + 14.0f * INV16;
-                        } else if ((nFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) == 0
+                        } else if ((nFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT | ChunkShell.FLAG_CUTOUT)) == 0
                             && (nShape == ShellShape.SLAB_BOTTOM
                                 || nShape == ShellShape.SNOW_LAYER
                                 || nShape == ShellShape.SLAB_TOP)) {
@@ -1574,7 +1614,7 @@ public final class ChunkShellMesher {
             final float z0 = wz;
             final float z1 = wz + 1.0f;
             final int attrFlags = attrFlagsForShellFlags(nodeFlags, topArgb);
-            final boolean opaque = (nodeFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) == 0;
+            final boolean opaque = (nodeFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT | ChunkShell.FLAG_CUTOUT)) == 0;
 
             boolean cullTop = false;
             boolean cullBottom = false;
@@ -1637,7 +1677,7 @@ public final class ChunkShellMesher {
                     final int ne = nShell.columnEnd(nCol);
                     for (int j = ns; j < ne && count < fCoverA.length; j++) {
                         final byte nFlags = nShell.nodeFlags(j);
-                        if ((nFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) != 0) {
+                        if ((nFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT | ChunkShell.FLAG_CUTOUT)) != 0) {
                             continue;
                         }
                         final ShellShape nShape = nShell.nodeShape(j);

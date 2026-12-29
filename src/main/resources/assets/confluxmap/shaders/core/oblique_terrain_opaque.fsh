@@ -36,6 +36,7 @@ layout(location = 6) in float vBlockLight;
 layout(location = 7) in vec2 vQuadUv;
 layout(location = 8) in vec2 vMatParams;
 layout(location = 9) flat in uint vTexSlot;
+layout(location = 10) in vec3 vLocalPos;
 
 layout(location = 0) out vec4 fragColor;
 
@@ -154,15 +155,15 @@ vec3 evalNightGlow(float blockGlow, float nightFactor) {
     return tempCol * (curve * mix(0.12, 1.38, nightFactor));
 }
 
-float evalVoxelMicroDetail(vec3 worldPos, vec3 normal, float blocksPerPx, bool isFoliage, bool isSnowIce) {
+float evalVoxelMicroDetail(vec3 localPos, vec3 worldPos, vec3 normal, float blocksPerPx, bool isFoliage, bool isSnowIce) {
     float closeFade = smoothstep(1.25, 0.35, blocksPerPx);
-    vec3 blockId = floor(worldPos - normal * 0.015);
+    vec3 blockId = floor(localPos - normal * 0.015) + floor(uChunkOrigin.xyz * 0.0625) * 16.0;
     float blockVar = (hash13(blockId) - 0.5) * (isFoliage ? 0.11 : (isSnowIce ? 0.035 : 0.065));
     float result = 1.0 + blockVar;
     if (closeFade <= 0.01) {
         return result;
     }
-    vec2 faceUv = abs(normal.y) > 0.5 ? worldPos.xz : (abs(normal.x) > 0.5 ? worldPos.zy : worldPos.xy);
+    vec2 faceUv = abs(normal.y) > 0.5 ? localPos.xz : (abs(normal.x) > 0.5 ? localPos.zy : localPos.xy);
     vec2 texFw = fwidth(faceUv * 16.0);
     float texAa = 1.0 - smoothstep(0.65, 2.2, max(texFw.x, texFw.y));
     if (texAa > 0.01) {
@@ -171,9 +172,9 @@ float evalVoxelMicroDetail(vec3 worldPos, vec3 normal, float blocksPerPx, bool i
         float amp = isFoliage ? 0.11 : (isSnowIce ? 0.035 : 0.070);
         result += grain * amp * texAa * closeFade;
     }
-    vec3 bf = fract(worldPos);
+    vec3 bf = fract(localPos);
     vec3 edgeD = min(bf, 1.0 - bf);
-    vec3 fw = max(fwidth(worldPos), vec3(1e-4));
+    vec3 fw = max(fwidth(localPos), vec3(1e-4));
     vec3 mask = 1.0 - abs(normal);
     vec3 edgeW = smoothstep(vec3(0.0), fw * 1.35 + vec3(0.032), edgeD);
     float nearEdge = 1.0 - min(mix(1.0, edgeW.x, mask.x), min(mix(1.0, edgeW.y, mask.y), mix(1.0, edgeW.z, mask.z)));
@@ -181,7 +182,7 @@ float evalVoxelMicroDetail(vec3 worldPos, vec3 normal, float blocksPerPx, bool i
     return result;
 }
 
-vec3 applyAtmosphericFog(vec3 litLin, vec3 worldPos, vec3 sunDir, vec3 fogLin, vec3 sunLin) {
+vec3 applyAtmosphericFog(vec3 litLin, vec3 worldPos, vec3 sunDir, vec3 fogLin, vec3 skyHorizLin, vec3 sunLin) {
     vec3 fwdRow = vec3(uViewProj[0][2], uViewProj[1][2], uViewProj[2][2]);
     float fwdLen = length(fwdRow);
     vec3 camForward = fwdLen > 1e-7 ? fwdRow / fwdLen : vec3(0.0, -1.0, 0.0);
@@ -189,18 +190,18 @@ vec3 applyAtmosphericFog(vec3 litLin, vec3 worldPos, vec3 sunDir, vec3 fogLin, v
     float viewDistance = max(0.0, relDist);
     float warmFactor = clamp(uAtmosParams.z, 0.0, 1.0);
     float nightFactor = clamp(uAmbientColor.w, 0.0, 1.0);
-    float fogStart = uClipParams.w * mix(1.0, 0.62, warmFactor);
-    float fogEnd = max(uGlowFogEnd.w, fogStart + 16.0);
+    float fogStart = uClipParams.w * mix(0.65, 0.55, warmFactor);
+    float fogEnd = max(uGlowFogEnd.w, fogStart + 24.0);
     float fogRange = clamp((viewDistance - fogStart) / (fogEnd - fogStart), 0.0, 1.0);
-    float pitch = clamp(uCameraPosPitch.w, -1.5707963, 1.5707963);
-    float horizonFacing = 1.0 - smoothstep(0.0, 1.5707963, abs(pitch));
-    float baseFog = 1.0 - exp(-fogRange * fogRange * 2.1);
+    float pitch = clamp(uCameraPosPitch.w, 0.20, 1.5707963);
+    float horizonFacing = 1.0 - smoothstep(0.28, 1.38, pitch);
+    float baseFog = 1.0 - exp(-fogRange * fogRange * 1.95);
     float valleyHeight = max(0.0, worldPos.y - (uAtmosParams.y - 2.0));
-    float distRamp = smoothstep(-24.0, 72.0, relDist);
-    float valleyMist = exp(-valleyHeight * 0.068) * (0.015 + 0.24 * warmFactor + 0.08 * nightFactor) * distRamp;
-    float fogAmount = clamp((baseFog * uFogColorDensity.w + valleyMist) * mix(0.20, 1.0, horizonFacing), 0.0, 0.88);
-    float mie = pow(max(dot(camForward, sunDir), 0.0), 4.2) * (0.14 + 0.45 * warmFactor);
-    vec3 fogWithMie = fogLin + sunLin * (mie * (1.0 - nightFactor) * 0.30);
+    float distRamp = smoothstep(-28.0, 75.0, relDist);
+    float valleyMist = exp(-valleyHeight * 0.068) * (0.008 + 0.14 * warmFactor + 0.05 * nightFactor) * distRamp;
+    float fogAmount = clamp((baseFog * uFogColorDensity.w * (1.0 + warmFactor * 0.25) + valleyMist) * mix(0.24, 0.92, horizonFacing), 0.0, 0.85);
+    float mie = pow(max(dot(camForward, sunDir), 0.0), 5.0) * (0.14 + 0.40 * warmFactor);
+    vec3 fogWithMie = mix(fogLin, skyHorizLin, 0.30 * (1.0 - warmFactor)) + sunLin * (mie * (1.0 - nightFactor) * 0.25);
     return mix(litLin, fogWithMie, fogAmount);
 }
 
@@ -252,10 +253,20 @@ float sampleShadowPCF(vec3 coord, float bias) {
     return lit / 12.0;
 }
 
+const vec2 LEAF_FILL_OFFS[4] = vec2[4](
+    vec2( 0.125,  0.000),
+    vec2(-0.125,  0.000),
+    vec2( 0.000,  0.125),
+    vec2( 0.000, -0.125)
+);
+
 vec4 fetchSpriteRect(uint texId) {
     int id = int(texId);
-    int row = id >> 6;
-    int col = (id & 63) << 1;
+    if (id <= 0 || id > 16383) {
+        return vec4(0.0);
+    }
+    int row = id >> 7;
+    int col = (id & 127) << 1;
     vec4 t0 = texelFetch(SpriteUvTex, ivec2(col, row), 0);
     vec4 t1 = texelFetch(SpriteUvTex, ivec2(col + 1, row), 0);
     float u0 = (t0.r * 65280.0 + t0.g * 255.0) / 65535.0;
@@ -272,7 +283,8 @@ float evalFaceShade(vec3 n) {
     return 0.96;
 }
 
-vec4 sampleBlockAtlas(vec3 worldPos, vec3 normal, vec2 quadUv, bool isCutout, uint texSlot, vec4 tintColor) {
+vec4 sampleBlockAtlas(vec3 localPos, vec3 normal, vec2 quadUv, bool isDiagQuad, bool isFoliage, bool isCutout, uint texSlot, vec4 tintColor, out bool texSampled) {
+    texSampled = false;
     uint baseId = texSlot & 0xFFFFu;
     if (baseId == 0u) {
         return tintColor;
@@ -283,44 +295,77 @@ vec4 sampleBlockAtlas(vec3 worldPos, vec3 normal, vec2 quadUv, bool isCutout, ui
     }
     vec2 contUv;
     vec2 localUv;
-    if (isCutout) {
+    if (isDiagQuad) {
         contUv = vec2(quadUv.x, 1.0 - quadUv.y);
-        localUv = clamp(contUv, vec2(0.002), vec2(0.998));
+        localUv = clamp(contUv, vec2(0.0), vec2(1.0));
     } else if (abs(normal.y) > 0.5) {
-        contUv = worldPos.xz;
-        localUv = clamp(fract(contUv), vec2(0.002), vec2(0.998));
+        contUv = localPos.xz;
+        localUv = fract(contUv);
     } else if (abs(normal.x) > 0.5) {
-        contUv = vec2(worldPos.z, -worldPos.y);
-        localUv = clamp(fract(contUv), vec2(0.002), vec2(0.998));
+        contUv = vec2(normal.x > 0.0 ? -localPos.z : localPos.z, -localPos.y);
+        localUv = fract(contUv);
     } else {
-        contUv = vec2(worldPos.x, -worldPos.y);
-        localUv = clamp(fract(contUv), vec2(0.002), vec2(0.998));
+        contUv = vec2(normal.z > 0.0 ? localPos.x : -localPos.x, -localPos.y);
+        localUv = fract(contUv);
     }
     vec2 ddx = dFdx(contUv);
     vec2 ddy = dFdy(contUv);
-    vec2 baseUv = baseRect.xy + localUv * baseRect.zw;
+    float maxGrad = max(length(ddx), length(ddy));
+    if (maxGrad > 0.375) {
+        float scale = 0.375 / maxGrad;
+        ddx *= scale;
+        ddy *= scale;
+    }
+    vec2 atlasSize = max(vec2(textureSize(BlockAtlas, 0)), vec2(1.0));
+    vec2 spritePx = max(baseRect.zw * atlasSize, vec2(1.0));
+    float mipFactor = clamp(maxGrad * 4.0, 0.5, 2.0);
+    vec2 inset = min(vec2(0.45), vec2(mipFactor) / spritePx);
+    vec2 clampedUv = clamp(localUv, inset, vec2(1.0) - inset);
+
+    vec2 baseUv = baseRect.xy + clampedUv * baseRect.zw;
     vec4 baseTex = textureGrad(BlockAtlas, baseUv, ddx * baseRect.zw, ddy * baseRect.zw);
+    texSampled = true;
+
+    if (isFoliage && !isCutout && baseTex.a < 0.5) {
+        vec3 fillSum = vec3(0.0);
+        float fillW = 0.0;
+        for (int k = 0; k < 4; k++) {
+            vec2 nUv = clamp(fract(localUv + LEAF_FILL_OFFS[k]), inset, vec2(1.0) - inset);
+            vec4 nt = textureLod(BlockAtlas, baseRect.xy + nUv * baseRect.zw, 0.0);
+            if (nt.a >= 0.5) {
+                fillSum += nt.rgb;
+                fillW += 1.0;
+            }
+        }
+        vec3 leafFill = fillW > 0.5 ? (fillSum / fillW) : vec3(0.45);
+        baseTex = vec4(leafFill * 0.42, 1.0);
+    }
+
     uint overId = (texSlot >> 16u) & 0xFFFFu;
     if (overId != 0u) {
         vec4 overRect = fetchSpriteRect(overId);
+        float fShade = evalFaceShade(normal);
         if (overRect.z > 1e-6 && overRect.w > 1e-6) {
-            vec2 overUv = overRect.xy + localUv * overRect.zw;
+            vec2 overSpritePx = max(overRect.zw * atlasSize, vec2(1.0));
+            vec2 overInset = min(vec2(0.45), vec2(mipFactor) / overSpritePx);
+            vec2 overClampedUv = clamp(localUv, overInset, vec2(1.0) - overInset);
+            vec2 overUv = overRect.xy + overClampedUv * overRect.zw;
             vec4 overTex = textureGrad(BlockAtlas, overUv, ddx * overRect.zw, ddy * overRect.zw);
-            float fShade = evalFaceShade(normal);
             vec3 blended = mix(baseTex.rgb * fShade, overTex.rgb * tintColor.rgb, overTex.a);
-            return vec4(blended, baseTex.a * tintColor.a);
+            return vec4(blended, baseTex.a);
         }
+        return vec4(baseTex.rgb * fShade, baseTex.a);
     }
-    return vec4(baseTex.rgb * tintColor.rgb, baseTex.a * tintColor.a);
+    return vec4(baseTex.rgb * tintColor.rgb, baseTex.a);
 }
 
 void main() {
     vec3 normal = normalize(vNormal);
-    bool hasBlockTex = (vTexSlot & 0xFFFFu) != 0u;
-    vec4 sampledColor = sampleBlockAtlas(vWorldPos, normal, vQuadUv, false, vTexSlot, vColor);
     float emissive = vFlags.w;
     bool isFoliage = abs(vMatParams.y - 1.0) < 0.25;
     bool isSnowIce = abs(vMatParams.y - 3.0) < 0.25;
+    bool texSampled = false;
+    vec4 sampledColor = sampleBlockAtlas(vLocalPos, normal, vQuadUv, false, isFoliage, false, vTexSlot, vColor, texSampled);
 
     vec3 sunDir = uSunDirStrength.xyz;
     float rawNdl = dot(normal, sunDir);
@@ -386,7 +431,7 @@ void main() {
         sssTerm = sunLin * (backScatter * directVis * mix(1.0, 0.20, nightFactor));
     }
 
-    float microDetail = hasBlockTex ? 1.0 : evalVoxelMicroDetail(vWorldPos, normal, uAtmosParams.w, isFoliage, isSnowIce);
+    float microDetail = texSampled ? 1.0 : evalVoxelMicroDetail(vLocalPos, vWorldPos, normal, uAtmosParams.w, isFoliage, isSnowIce);
     vec3 lighting = (directTerm + sssTerm) * mix(0.76, 1.0, ao) + ambientTerm + warmGlow;
     vec3 litLin = albedoLin * lighting * microDetail;
 
@@ -407,7 +452,7 @@ void main() {
         litLin = mix(litLin, lunarCool, purkinje);
     }
 
-    litLin = applyAtmosphericFog(litLin, vWorldPos, sunDir, fogLin, sunLin);
+    litLin = applyAtmosphericFog(litLin, vWorldPos, sunDir, fogLin, skyHorizLin, sunLin);
     vec3 srgb = applySrgbVibrance(toneMapAgX(litLin * exposure), 0.045);
     float dither = (interleavedGradientNoise(gl_FragCoord.xy) - 0.5) / 255.0;
     fragColor = vec4(clamp(srgb + vec3(dither), 0.0, 1.0), 1.0);

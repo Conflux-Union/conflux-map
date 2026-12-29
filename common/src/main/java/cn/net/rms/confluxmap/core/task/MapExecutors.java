@@ -93,8 +93,8 @@ public final class MapExecutors {
     }
 
     /**
-     * Dedicated bounded pool for Full-3D oblique chunk meshing and heightfield tile preparation
-     * so interactive 2D tile loading and live chunk captures on {@link #tiles()} are never starved.
+     * Dedicated bounded pool for Full-3D oblique chunk meshing so interactive 2D tile loading
+     * and live chunk captures on {@link #tiles()} are never starved.
      */
     public ExecutorService obliqueMesh() {
         return obliqueMesh;
