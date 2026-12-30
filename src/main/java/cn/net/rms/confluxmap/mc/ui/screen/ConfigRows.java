@@ -990,7 +990,7 @@ final class ConfigRows {
                         for (var setting : group.settings()) {
                             if (!WebMapClient.hasSetting(setting.key())) continue;
                             String section = group.label();
-                            if (WebMapClient.hasSetting("liveSettings")) {
+                            if (WebMapClient.supportsLiveSettings()) {
                                 if (section.equals("server_restart")) section = "server_runtime";
                                 if (section.equals("server_web_restart")) section = "server_web_runtime";
                             }

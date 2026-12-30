@@ -210,9 +210,17 @@ public final class WebMapClient {
         return "confluxmap.webmap.server_unavailable";
     }
 
+    /**
+     * Newer servers apply editable settings at runtime. Paper omits liveSettings because its
+     * master switches stay file-only, but it still sends the newer schema (webMap.enabled).
+     */
+    public static boolean supportsLiveSettings() {
+        return admin.has("liveSettings") || admin.has("webMap.enabled");
+    }
+
     public static boolean hasSetting(String key) {
         // Older servers sent the world limit only as a bound for the per-player field.
-        return admin.has(key) && (!key.equals("maxSharedWaypointsPerWorld") || admin.has("liveSettings"));
+        return admin.has(key) && (!key.equals("maxSharedWaypointsPerWorld") || supportsLiveSettings());
     }
 
     public static String setting(String key) {
