@@ -31,6 +31,28 @@ public final class ClientWorldProfileRegistry {
         return servers.computeIfAbsent(serverId, ignored -> new ArrayList<>());
     }
 
+
+    /** Removes one client-owned profile, returning whether it existed. */
+    public boolean delete(final String serverId, final String profileId) {
+        return removeProfile(serverId, profileId);
+    }
+
+    /** Removes one client-owned profile, returning whether it existed. */
+    public boolean removeProfile(final String serverId, final String profileId) {
+        if (serverId == null || profileId == null || servers == null) {
+            return false;
+        }
+        final List<ClientWorldProfile> profiles = servers.get(serverId);
+        if (profiles == null) {
+            return false;
+        }
+        final boolean removed = profiles.removeIf(profile -> profile != null && profile.id().equals(profileId));
+        if (profiles.isEmpty()) {
+            servers.remove(serverId);
+        }
+        return removed;
+    }
+
     /** Name the player gave the companion-owned world {@code worldId} on {@code serverId}. */
     public Optional<String> serverWorldName(final String serverId, final String worldId) {
         final Map<String, String> names = serverWorldNames().get(serverId);

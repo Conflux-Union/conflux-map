@@ -39,6 +39,7 @@ final class XaeroImportScreen extends ConfluxScreen {
     private final String errorKey;
 
     private ButtonWidget cancelButton;
+    private int scrollOffset;
 
     XaeroImportScreen(final Screen parent) {
         super(Texts.translatable("confluxmap.screen.map_import.title"));
@@ -91,13 +92,15 @@ final class XaeroImportScreen extends ConfluxScreen {
         final boolean running = progress.state() == State.RUNNING;
         final int centerX = width / 2;
         if (scan != null) {
+            clampScroll();
             final int rowLeft = centerX - rowWidth() / 2;
-            final int end = Math.min(scan.dimensions().size(), visibleRows());
-            for (int i = 0; i < end; i++) {
-                final DimensionPlan plan = scan.dimensions().get(i);
+            final int visible = visibleRows();
+            final int end = Math.min(scan.dimensions().size(), scrollOffset + visible);
+            for (int index = scrollOffset; index < end; index++) {
+                final DimensionPlan plan = scan.dimensions().get(index);
                 final ButtonWidget importButton = addDrawableChild(Widgets.button(
                     rowLeft + rowWidth() - 80,
-                    LIST_TOP + i * ROW_HEIGHT,
+                    LIST_TOP + (index - scrollOffset) * ROW_HEIGHT,
                     80,
                     20,
                     Texts.translatable("confluxmap.screen.map_import.import_row"),
@@ -152,6 +155,50 @@ final class XaeroImportScreen extends ConfluxScreen {
         return Math.max(0, (height - LIST_TOP - 46) / ROW_HEIGHT);
     }
 
+    private void clampScroll() {
+        final int total = scan == null ? 0 : scan.dimensions().size();
+        scrollOffset = Math.max(0, Math.min(scrollOffset, Math.max(0, total - visibleRows())));
+    }
+
+    @Override
+    //#if MC>=12002
+    //$$ public boolean mouseScrolled(
+    //$$     final double mouseX,
+    //$$     final double mouseY,
+    //$$     final double horizontalAmount,
+    //$$     final double amount
+    //$$ ) {
+    //#else
+    public boolean mouseScrolled(final double mouseX, final double mouseY, final double amount) {
+    //#endif
+        if (isClosing()) {
+            return true;
+        }
+        if (scan == null) {
+            //#if MC>=12002
+            //$$ return super.mouseScrolled(mouseX, mouseY, horizontalAmount, amount);
+            //#else
+            return super.mouseScrolled(mouseX, mouseY, amount);
+            //#endif
+        }
+        final int rowLeft = width / 2 - rowWidth() / 2;
+        final boolean overList = mouseX >= rowLeft
+            && mouseX <= rowLeft + rowWidth() + 6
+            && mouseY >= LIST_TOP
+            && mouseY <= LIST_TOP + visibleRows() * ROW_HEIGHT;
+        if (amount != 0 && overList && scan.dimensions().size() > visibleRows()) {
+            scrollOffset -= (int) Math.signum(amount);
+            clampScroll();
+            rebuild();
+            return true;
+        }
+        //#if MC>=12002
+        //$$ return super.mouseScrolled(mouseX, mouseY, horizontalAmount, amount);
+        //#else
+        return super.mouseScrolled(mouseX, mouseY, amount);
+        //#endif
+    }
+
     private int rowWidth() {
         return Math.min(360, width - 32);
     }
@@ -161,6 +208,25 @@ final class XaeroImportScreen extends ConfluxScreen {
             "confluxmap.screen.map_import.dimension",
             plan.dimension().namespace(),
             plan.dimension().path()
+        ).getString();
+    }
+
+    private String rowLabel(final DimensionPlan plan) {
+        final String layer = plan.layerDisplayName() == null || plan.layerDisplayName().isBlank()
+            ? plan.layerId()
+            : plan.layerDisplayName();
+        final String regions = Texts.translatable(
+            "confluxmap.screen.map_import.regions", plan.regionCount()
+        ).getString();
+        if (scan.containers().size() > 1) {
+            return Texts.translatable(
+                "confluxmap.screen.map_import.plan_container",
+                plan.container(), dimensionLabel(plan), layer, regions
+            ).getString();
+        }
+        return Texts.translatable(
+            "confluxmap.screen.map_import.plan",
+            dimensionLabel(plan), layer, regions
         ).getString();
     }
 
@@ -184,20 +250,30 @@ final class XaeroImportScreen extends ConfluxScreen {
                 44,
                 MUTED_TEXT_COLOR
             );
+            clampScroll();
             final int rowLeft = width / 2 - rowWidth() / 2;
-            final int end = Math.min(scan.dimensions().size(), visibleRows());
-            for (int i = 0; i < end; i++) {
-                final DimensionPlan plan = scan.dimensions().get(i);
+            final int visible = visibleRows();
+            final int end = Math.min(scan.dimensions().size(), scrollOffset + visible);
+            for (int index = scrollOffset; index < end; index++) {
+                final DimensionPlan plan = scan.dimensions().get(index);
                 final String label = this.textRenderer.trimToWidth(
-                    dimensionLabel(plan) + "  ·  "
-                        + Texts.translatable("confluxmap.screen.map_import.regions", plan.regionCount()).getString(),
+                    rowLabel(plan),
                     rowWidth() - 92
                 );
                 draw.drawTextWithShadow(
                     this.textRenderer, label, rowLeft + 8,
-                    LIST_TOP + i * ROW_HEIGHT + 6, TEXT_COLOR
+                    LIST_TOP + (index - scrollOffset) * ROW_HEIGHT + 6, TEXT_COLOR
                 );
             }
+            drawListScrollbar(
+                draw,
+                width / 2 + rowWidth() / 2 + 3,
+                LIST_TOP,
+                visible * ROW_HEIGHT - 4,
+                scan.dimensions().size(),
+                visible,
+                scrollOffset
+            );
         }
         final Progress progress = service.progress();
         final String statusText = statusText(progress);

@@ -5,16 +5,33 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cn.net.rms.confluxmap.core.annotation.Annotation;
+import cn.net.rms.confluxmap.core.annotation.AnnotationIo;
+import cn.net.rms.confluxmap.core.annotation.AnnotationPersistence;
+import cn.net.rms.confluxmap.core.annotation.AnnotationPoint;
+import cn.net.rms.confluxmap.core.annotation.AnnotationStore;
+import cn.net.rms.confluxmap.core.annotation.AnnotationStyle;
+import cn.net.rms.confluxmap.core.annotation.LineAnnotationGeometry;
+import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldObservation;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfile;
+import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfileIo;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfileRegistry;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfileResolver;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldResolution;
 import cn.net.rms.confluxmap.core.multiworld.ServerAliasRegistry;
 import cn.net.rms.confluxmap.core.multiworld.ServerAliasResolver;
+import cn.net.rms.confluxmap.core.multiworld.SpawnPos;
 import cn.net.rms.confluxmap.core.net.HelloPolicyS2C;
+import cn.net.rms.confluxmap.core.store.ClientStoreRoots;
+import cn.net.rms.confluxmap.core.store.NamespaceAdoption;
+import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
+import cn.net.rms.confluxmap.core.task.SessionGuard;
+import cn.net.rms.confluxmap.core.waypoint.Waypoint;
+import cn.net.rms.confluxmap.core.waypoint.WaypointIo;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -22,11 +39,14 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class ClientMultiworldServiceTest {
     private static final String ADDRESS = "proxy.example.net:25565";
+    private static final Logger LOGGER = LogManager.getLogger("ClientMultiworldServiceTest");
 
     @TempDir
     Path tempDir;
@@ -129,26 +149,22 @@ class ClientMultiworldServiceTest {
         final ClientMultiworldService service = service(new ClientWorldProfileResolver(
             new ClientWorldProfileRegistry(), ids()
         ));
+        final SpawnPos overworldSpawn = new SpawnPos(8, 64, 8);
+        final SpawnPos netherSpawn = new SpawnPos(0, 80, 0);
         final Map<String, String> overworld = Map.of(
-            "brand", "vanilla", "commands", "c", "dimension", "overworld",
-            "dimension_type", "overworld", "biomes", "overworld-biomes"
+            "brand", "vanilla", "commands", "c", "biomes", "overworld-biomes"
         );
-        service.onGameJoin(OptionalLong.empty());
+        service.onGameJoin(OptionalLong.empty(), DimensionId.OVERWORLD, overworldSpawn);
         service.observeSignals(overworld);
         final WorldIdentity first = service.resolve(ADDRESS).orElseThrow();
 
-        service.onRespawn(OptionalLong.empty());
-        assertTrue(service.resolve(ADDRESS).isEmpty(), "writes must wait until respawn signals settle");
-        service.observeSignals(overworld);
+        service.onRespawn(OptionalLong.empty(), DimensionId.OVERWORLD, overworldSpawn);
         assertEquals(first, service.resolve(ADDRESS).orElseThrow());
 
-        final Map<String, String> nether = Map.of(
-            "brand", "vanilla", "commands", "c", "dimension", "the_nether",
-            "dimension_type", "nether", "biomes", "nether-biomes"
-        );
-        service.onRespawn(OptionalLong.empty());
-        assertTrue(service.resolve(ADDRESS).isEmpty(), "writes must wait until respawn signals settle");
-        service.observeSignals(nether);
+        service.onRespawn(OptionalLong.empty(), DimensionId.NETHER, netherSpawn);
+        service.observeSignals(Map.of(
+            "brand", "vanilla", "commands", "c", "biomes", "nether-biomes"
+        ));
         assertEquals(first, service.resolve(ADDRESS).orElseThrow());
     }
 
@@ -175,55 +191,42 @@ class ClientMultiworldServiceTest {
     }
 
     @Test
-    void emptySeedRespawnStopsUsingOldProfileWhenSignalsShowAnotherWorld() {
+    void sameDimensionSpawnChangeUnlocksAndIsolatesNewSubworld() {
         final ClientMultiworldService service = service(new ClientWorldProfileResolver(
             new ClientWorldProfileRegistry(), ids()
         ));
-        final Map<String, String> overworld = Map.of(
-            "brand", "vanilla", "commands", "c", "dimension", "overworld",
-            "dimension_type", "overworld", "biomes", "biomes-a"
+        final SpawnPos lobbySpawn = new SpawnPos(0, 64, 0);
+        final SpawnPos survivalSpawn = new SpawnPos(500, 70, -300);
+        final Map<String, String> signals = Map.of(
+            "brand", "vanilla", "commands", "c", "biomes", "same-biomes"
         );
-        service.onGameJoin(OptionalLong.empty());
-        service.observeSignals(overworld);
-        service.resolve(ADDRESS).orElseThrow();
+        service.onGameJoin(OptionalLong.empty(), DimensionId.OVERWORLD, lobbySpawn);
+        service.observeSignals(signals);
+        final WorldIdentity first = service.resolve(ADDRESS).orElseThrow();
 
-        service.onRespawn(OptionalLong.empty());
-        service.observeSignals(Map.of(
-            "brand", "vanilla", "commands", "c", "dimension", "overworld",
-            "dimension_type", "overworld", "biomes", "biomes-b"
-        ));
+        service.onRespawn(OptionalLong.empty(), DimensionId.OVERWORLD, survivalSpawn);
+        service.observeSignals(signals);
+        final WorldIdentity second = service.resolve(ADDRESS).orElseThrow();
 
-        assertEquals(
-            ClientWorldResolution.State.AMBIGUOUS,
-            service.resolveProfile(ADDRESS).state()
-        );
-        assertTrue(service.resolve(ADDRESS).isEmpty());
+        assertNotEquals(first.worldId(), second.worldId());
     }
 
     @Test
-    void emptySeedRespawnStopsUsingOldProfileWhenServerSignalsChangeAcrossDimensions() {
+    void crossDimensionRespawnWithoutTargetRecordStaysInCurrentSubworld() {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
         final ClientMultiworldService service = service(new ClientWorldProfileResolver(
-            new ClientWorldProfileRegistry(), ids()
+            registry, UUID::randomUUID
         ));
-        final Map<String, String> overworld = Map.of(
-            "brand", "vanilla", "commands", "c", "dimension", "overworld",
-            "dimension_type", "overworld", "biomes", "biomes-a"
-        );
-        service.onGameJoin(OptionalLong.empty());
-        service.observeSignals(overworld);
-        service.resolve(ADDRESS).orElseThrow();
+        final SpawnPos spawn = new SpawnPos(4, 64, 4);
+        service.onGameJoin(OptionalLong.empty(), DimensionId.OVERWORLD, spawn);
+        service.observeSignals(Map.of("brand", "vanilla", "commands", "c", "biomes", "a"));
+        final WorldIdentity first = service.resolve(ADDRESS).orElseThrow();
 
-        service.onRespawn(OptionalLong.empty());
-        service.observeSignals(Map.of(
-            "brand", "paper", "commands", "other", "dimension", "the_nether",
-            "dimension_type", "nether", "biomes", "biomes-b"
-        ));
+        service.onRespawn(OptionalLong.empty(), DimensionId.NETHER, spawn);
+        service.observeSignals(Map.of("brand", "paper", "commands", "other", "biomes", "b"));
 
-        assertEquals(
-            ClientWorldResolution.State.AMBIGUOUS,
-            service.resolveProfile(ADDRESS).state()
-        );
-        assertTrue(service.resolve(ADDRESS).isEmpty());
+        assertEquals(first, service.resolve(ADDRESS).orElseThrow());
+        assertEquals(1, registry.profiles(first.serverId()).size());
     }
 
     @Test
@@ -371,6 +374,255 @@ class ClientMultiworldServiceTest {
         assertEquals(Optional.of("survival"), service.companionWorlds().get(0).name());
     }
 
+    @Test
+    void deletingActiveProfileRemovesRecordAndAllWorldData() throws Exception {
+        final Path registryFile = tempDir.resolve("client_worlds.json");
+        final ClientWorldProfileResolver resolver = persistingResolver(registryFile);
+        final ClientMultiworldService service = new ClientMultiworldService(
+            null, new CompanionSession(), resolver, tempDir.resolve("cache"), Runnable::run
+        );
+        final ClientStoreRoots roots = ClientStoreRoots.under(tempDir, tempDir.resolve("cache"));
+        service.onGameJoin(11L);
+        final WorldIdentity identity = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile profile = service.currentProfile().orElseThrow();
+        populateWorldData(roots, identity);
+
+        assertTrue(service.deleteProfile(profile.id(), true));
+
+        assertTrue(service.currentProfile().isEmpty());
+        assertTrue(resolver.profiles(identity.serverId()).isEmpty());
+        assertTrue(allStorePathsMissing(roots, identity));
+        assertTrue(new ClientWorldProfileIo(registryFile, LOGGER)
+            .load().profiles(identity.serverId()).isEmpty());
+    }
+
+    @Test
+    void deletingInactiveProfileKeepsSiblingAndLeavesNoBrowseGhost() throws Exception {
+        final Path registryFile = tempDir.resolve("client_worlds.json");
+        final ClientWorldProfileResolver resolver = persistingResolver(registryFile);
+        final ClientMultiworldService service = new ClientMultiworldService(
+            null, new CompanionSession(), resolver, tempDir.resolve("cache"), Runnable::run
+        );
+        final ClientStoreRoots roots = ClientStoreRoots.under(tempDir, tempDir.resolve("cache"));
+        service.onGameJoin(11L);
+        final WorldIdentity activeIdentity = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile activeProfile = service.currentProfile().orElseThrow();
+        final String serverId = activeIdentity.serverId();
+        final ClientWorldProfile other = resolver.resolve(
+            serverId, new ClientWorldObservation(OptionalLong.of(22L), Map.of("brand", "other"))
+        ).profile();
+        final WorldIdentity otherIdentity = WorldIdentity.multiplayer(ADDRESS, other.storageId());
+        Files.createDirectories(roots.cacheRoot().resolve(activeIdentity.serverId())
+            .resolve(activeIdentity.worldId()).resolve("minecraft_overworld").resolve("surface"));
+        Files.createDirectories(roots.cacheRoot().resolve(otherIdentity.serverId())
+            .resolve(otherIdentity.worldId()).resolve("minecraft_overworld").resolve("surface"));
+        final Path otherWaypoints = WorldStorageMigration.file(
+            roots.waypointRoot(), otherIdentity, ".json", LOGGER
+        );
+        Files.createDirectories(otherWaypoints.getParent());
+        Files.writeString(otherWaypoints, "{}");
+
+        assertTrue(service.deleteProfile(other.id(), true));
+
+        assertEquals(activeProfile.id(), service.currentProfile().orElseThrow().id());
+        assertEquals(
+            List.of(activeProfile.id()),
+            resolver.profiles(serverId).stream().map(ClientWorldProfile::id).toList()
+        );
+        assertTrue(Files.exists(roots.cacheRoot().resolve(activeIdentity.serverId())
+            .resolve(activeIdentity.worldId()).resolve("minecraft_overworld")));
+        assertFalse(Files.exists(roots.cacheRoot().resolve(otherIdentity.serverId())
+            .resolve(otherIdentity.worldId())));
+        assertFalse(Files.exists(otherWaypoints));
+        final List<WorldIdentity> browsable = FullscreenMapBrowseService.worlds(
+            roots.cacheRoot(),
+            new SessionGuard.Session(1L, activeIdentity, DimensionId.OVERWORLD),
+            List.of()
+        );
+        assertTrue(browsable.contains(activeIdentity));
+        assertFalse(browsable.contains(otherIdentity));
+        assertEquals(1, new ClientWorldProfileIo(registryFile, LOGGER)
+            .load().profiles(serverId).size());
+    }
+
+    @Test
+    void mergeProfilesMergesDataAndDeletesSourceProfile() throws Exception {
+        final Path registryFile = tempDir.resolve("client_worlds.json");
+        final ClientWorldProfileResolver resolver = persistingResolver(registryFile);
+        final ClientMultiworldService service = new ClientMultiworldService(
+            null, new CompanionSession(), resolver, tempDir.resolve("cache"), Runnable::run
+        );
+        final ClientStoreRoots roots = ClientStoreRoots.under(tempDir, tempDir.resolve("cache"));
+        service.onGameJoin(11L);
+        final WorldIdentity sourceIdentity = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile source = service.currentProfile().orElseThrow();
+        final String serverId = sourceIdentity.serverId();
+        final ClientWorldProfile target = resolver.resolve(
+            serverId, new ClientWorldObservation(OptionalLong.of(22L), Map.of("brand", "target"))
+        ).profile();
+        final WorldIdentity targetIdentity = WorldIdentity.multiplayer(ADDRESS, target.storageId());
+        Files.createDirectories(roots.cacheRoot().resolve(sourceIdentity.serverId())
+            .resolve(sourceIdentity.worldId()).resolve("minecraft_overworld").resolve("surface"));
+        Files.createDirectories(roots.cacheRoot().resolve(targetIdentity.serverId())
+            .resolve(targetIdentity.worldId()).resolve("minecraft_overworld").resolve("surface"));
+
+        final Waypoint sourcePoint = Waypoint.create(
+            "Source point", DimensionId.OVERWORLD, 1, 64, 2, 0xFFFFFFFF, "", Waypoint.Type.NORMAL
+        );
+        final Waypoint targetPoint = Waypoint.create(
+            "Target point", DimensionId.OVERWORLD, 3, 64, 4, 0xFFFFFFFF, "", Waypoint.Type.NORMAL
+        );
+        final Path sourceWaypoints = WorldStorageMigration.file(
+            roots.waypointRoot(), sourceIdentity, ".json", LOGGER
+        );
+        final Path targetWaypoints = WorldStorageMigration.file(
+            roots.waypointRoot(), targetIdentity, ".json", LOGGER
+        );
+        assertTrue(WaypointIo.save(sourceWaypoints, List.of(sourcePoint), LOGGER));
+        assertTrue(WaypointIo.save(targetWaypoints, List.of(targetPoint), LOGGER));
+
+        final Annotation sourceAnnotation = new Annotation(
+            UUID.randomUUID(), DimensionId.OVERWORLD,
+            new LineAnnotationGeometry(new AnnotationPoint(0, 0), new AnnotationPoint(2, 2)),
+            new AnnotationStyle(0xFFFFFFFF), "source", AnnotationPersistence.PERSISTENT, 1L
+        );
+        final Annotation targetAnnotation = new Annotation(
+            UUID.randomUUID(), DimensionId.OVERWORLD,
+            new LineAnnotationGeometry(new AnnotationPoint(5, 5), new AnnotationPoint(7, 7)),
+            new AnnotationStyle(0xFFFFFFFF), "target", AnnotationPersistence.PERSISTENT, 2L
+        );
+        final Path sourceAnnotations = WorldStorageMigration.file(
+            roots.annotationRoot(), sourceIdentity, ".json", LOGGER
+        );
+        final Path targetAnnotations = WorldStorageMigration.file(
+            roots.annotationRoot(), targetIdentity, ".json", LOGGER
+        );
+        assertTrue(AnnotationIo.save(
+            sourceAnnotations, new AnnotationStore.State(List.of(sourceAnnotation)), LOGGER
+        ));
+        assertTrue(AnnotationIo.save(
+            targetAnnotations, new AnnotationStore.State(List.of(targetAnnotation)), LOGGER
+        ));
+
+        final ClientMultiworldService.ProfileMergeResult result =
+            service.mergeProfiles(source.id(), target.id()).join();
+
+        assertTrue(result.applied());
+        assertEquals(1, result.migratedWaypoints());
+        assertEquals(1, result.migratedAnnotations());
+        assertTrue(resolver.profiles(serverId).stream().noneMatch(p -> p.id().equals(source.id())));
+        assertEquals(target.id(), service.currentProfile().orElseThrow().id());
+        assertFalse(Files.exists(WorldStorageMigration.directory(
+            roots.cacheRoot(), sourceIdentity, LOGGER
+        )));
+        assertFalse(Files.exists(sourceWaypoints));
+        assertFalse(Files.exists(sourceAnnotations));
+        final List<Waypoint> mergedWaypoints = WaypointIo.load(targetWaypoints, LOGGER);
+        assertTrue(mergedWaypoints.stream().anyMatch(w -> w.name.equals("Source point")));
+        assertTrue(mergedWaypoints.stream().anyMatch(w -> w.name.equals("Target point")));
+        assertEquals(2, AnnotationIo.load(targetAnnotations, LOGGER).annotations().size());
+        assertTrue(new ClientWorldProfileIo(registryFile, LOGGER)
+            .load().profiles(serverId).stream().noneMatch(p -> p.id().equals(source.id())));
+    }
+
+    @Test
+    void clearDimensionRemovesOnlySelectedDimensionCacheForProfile() throws Exception {
+        final ClientWorldProfileResolver resolver = new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), ids()
+        );
+        final ClientMultiworldService service = new ClientMultiworldService(
+            null, new CompanionSession(), resolver, tempDir.resolve("cache"), Runnable::run
+        );
+        service.onGameJoin(11L);
+        final WorldIdentity identity = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile profile = service.currentProfile().orElseThrow();
+        final Path worldCache = tempDir.resolve("cache")
+            .resolve(identity.serverId()).resolve(identity.worldId());
+        Files.createDirectories(worldCache.resolve("minecraft_overworld"));
+        assertEquals(
+            List.of(DimensionId.OVERWORLD),
+            service.cachedDimensions(
+                profile.id(), List.of(DimensionId.OVERWORLD, DimensionId.NETHER, DimensionId.END)
+            )
+        );
+        Files.createDirectories(worldCache.resolve("minecraft_the_nether"));
+
+        assertTrue(service.clearDimension(profile.id(), DimensionId.NETHER));
+
+        assertFalse(Files.exists(worldCache.resolve("minecraft_the_nether")));
+        assertTrue(Files.exists(worldCache.resolve("minecraft_overworld")));
+    }
+
+    @Test
+    void cleanupActionsHoldMigrationGateUntilQueuedIoFinishes() throws Exception {
+        final java.util.List<Runnable> queued = new java.util.ArrayList<>();
+        final ClientWorldProfileResolver resolver = new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), ids()
+        );
+        final ClientMultiworldService service = new ClientMultiworldService(
+            null, new CompanionSession(), resolver, tempDir.resolve("cache"), queued::add
+        );
+        service.onGameJoin(11L);
+        final WorldIdentity identity = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile profile = service.currentProfile().orElseThrow();
+        final ClientStoreRoots roots = ClientStoreRoots.under(tempDir, tempDir.resolve("cache"));
+        final Path worldCache = roots.cacheRoot().resolve(identity.serverId()).resolve(identity.worldId());
+        Files.createDirectories(worldCache.resolve("minecraft_overworld"));
+        Files.createDirectories(worldCache.resolve("minecraft_the_nether"));
+
+        assertTrue(service.clearDimension(profile.id(), DimensionId.NETHER));
+        assertTrue(service.migrationInProgress(), "cleanup must gate the session tracker");
+        assertTrue(Files.exists(worldCache.resolve("minecraft_the_nether")));
+        queued.remove(0).run();
+        assertFalse(service.migrationInProgress());
+        assertFalse(Files.exists(worldCache.resolve("minecraft_the_nether")));
+
+        assertTrue(service.deleteProfile(profile.id(), true));
+        assertTrue(service.migrationInProgress());
+        assertTrue(Files.exists(worldCache.resolve("minecraft_overworld")));
+        queued.remove(0).run();
+        assertFalse(service.migrationInProgress());
+        assertFalse(Files.exists(worldCache.resolve("minecraft_overworld")));
+    }
+
+    private static ClientWorldProfileResolver persistingResolver(final Path registryFile) {
+        final ClientWorldProfileIo io = new ClientWorldProfileIo(registryFile, LOGGER);
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
+        return new ClientWorldProfileResolver(registry, ids(), () -> io.save(registry));
+    }
+
+    private static void populateWorldData(final ClientStoreRoots roots, final WorldIdentity world)
+        throws Exception {
+        for (final NamespaceAdoption.Store store : roots.adoptableStores()) {
+            final Path serverDir = store.root().resolve(world.serverId());
+            final Path target = serverDir.resolve(world.worldId() + store.suffix());
+            if (store.suffix().isEmpty()) {
+                Files.createDirectories(target.resolve("minecraft_overworld").resolve("surface"));
+                Files.writeString(
+                    target.resolve("minecraft_overworld").resolve("surface").resolve("r.0.0.cfr"),
+                    "data"
+                );
+            } else {
+                Files.createDirectories(serverDir);
+                Files.writeString(target, "{}");
+            }
+        }
+    }
+
+    private static boolean allStorePathsMissing(
+        final ClientStoreRoots roots,
+        final WorldIdentity world
+    ) {
+        for (final NamespaceAdoption.Store store : roots.adoptableStores()) {
+            final Path target = store.root().resolve(world.serverId())
+                .resolve(world.worldId() + store.suffix());
+            if (Files.exists(target)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private ClientMultiworldService service(final ClientWorldProfileResolver resolver) {
         return service(resolver, new CompanionSession());
     }
@@ -445,30 +697,155 @@ class ClientMultiworldServiceTest {
     }
 
     @Test
-    void secondSeedlessRespawnBeforeSignalSamplePreservesFirstRespawnBaseline() {
+    void sameSubworldDimensionTransferWithPluginSeedStaysInOneProfile() {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
         final ClientMultiworldService service = service(new ClientWorldProfileResolver(
-            new ClientWorldProfileRegistry(), ids()
+            registry, UUID::randomUUID
         ));
-        final Map<String, String> overworld = Map.of(
-            "brand", "vanilla", "commands", "c", "dimension", "overworld",
-            "dimension_type", "overworld", "biomes", "biomes-a"
+        final SpawnPos overworldSpawn = new SpawnPos(0, 64, 0);
+        final SpawnPos netherSpawn = new SpawnPos(32, 80, -16);
+        service.onGameJoin(OptionalLong.of(11L), DimensionId.OVERWORLD, overworldSpawn);
+        final WorldIdentity first = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile profile = service.currentProfile().orElseThrow();
+
+        // Plugins often give each dimension its own seed; this must learn the nether
+        // signature on the same sub-world instead of splitting into a second profile.
+        service.onRespawn(OptionalLong.of(99L), DimensionId.NETHER, netherSpawn);
+        assertEquals(first, service.resolve(ADDRESS).orElseThrow());
+        assertEquals(profile.id(), service.currentProfile().orElseThrow().id());
+
+        service.onRespawn(OptionalLong.of(11L), DimensionId.OVERWORLD, overworldSpawn);
+        assertEquals(first, service.resolve(ADDRESS).orElseThrow());
+        service.onRespawn(OptionalLong.of(99L), DimensionId.NETHER, netherSpawn);
+        assertEquals(first, service.resolve(ADDRESS).orElseThrow());
+        assertEquals(1, registry.profiles(first.serverId()).size());
+    }
+
+    @Test
+    void crossSubworldConflictSwitchesToOtherProfileAndKeepsSourceIntact() {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
+        final ClientWorldProfileResolver resolver = new ClientWorldProfileResolver(
+            registry, UUID::randomUUID
         );
-        service.onGameJoin(OptionalLong.empty());
-        service.observeSignals(overworld);
-        service.resolve(ADDRESS).orElseThrow();
+        final ClientMultiworldService service = service(resolver);
+        final SpawnPos overworldSpawn = new SpawnPos(0, 64, 0);
+        final SpawnPos netherSpawn = new SpawnPos(32, 80, -16);
+        final SpawnPos otherOverworldSpawn = new SpawnPos(1000, 64, 1000);
+        service.onGameJoin(OptionalLong.of(11L), DimensionId.OVERWORLD, overworldSpawn);
+        final WorldIdentity sourceWorld = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile source = service.currentProfile().orElseThrow();
+        service.onRespawn(OptionalLong.of(99L), DimensionId.NETHER, netherSpawn);
+        assertEquals(sourceWorld, service.resolve(ADDRESS).orElseThrow());
 
-        service.onRespawn(OptionalLong.empty());
-        service.onRespawn(OptionalLong.empty());
-        service.observeSignals(Map.of(
-            "brand", "vanilla", "commands", "c", "dimension", "overworld",
-            "dimension_type", "overworld", "biomes", "biomes-b"
-        ));
+        final ClientWorldObservation otherObservation = new ClientWorldObservation(
+            OptionalLong.of(22L), Map.of(), otherOverworldSpawn, DimensionId.OVERWORLD
+        );
+        final ClientWorldProfile other = resolver.resolve(sourceWorld.serverId(), otherObservation).profile();
+        final WorldIdentity otherWorld = WorldIdentity.multiplayer(ADDRESS, other.storageId());
 
+        // The initial jump's signature is learned above, so move back to the recorded nether
+        // state; then teleport from A's nether to B's overworld.
+        final ClientWorldObservation originalOverworld = new ClientWorldObservation(
+            OptionalLong.of(11L), Map.of(), overworldSpawn, DimensionId.OVERWORLD
+        );
+        service.onRespawn(OptionalLong.of(22L), DimensionId.OVERWORLD, otherOverworldSpawn);
+        final WorldIdentity switched = service.resolve(ADDRESS).orElseThrow();
+
+        assertEquals(other.id(), service.currentProfile().orElseThrow().id());
+        assertEquals(otherWorld, switched);
         assertEquals(
-            ClientWorldResolution.State.AMBIGUOUS,
-            service.resolveProfile(ADDRESS).state(),
-            "the first respawn's signal sample must survive a consecutive seedless respawn"
+            ClientWorldProfile.DimensionSignatureMatch.MATCH,
+            source.matchDimension(originalOverworld),
+            "switching to B must never overwrite A's overworld signature"
         );
+    }
+
+    @Test
+    void seedlessSpawnPosSeparatesLobbyAndSurvivalStably() {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            registry, UUID::randomUUID
+        ));
+        final SpawnPos lobbySpawn = new SpawnPos(12, 64, 80);
+        final SpawnPos survivalSpawn = new SpawnPos(2048, 70, -1536);
+        final Map<String, String> sameSignals = Map.of(
+            "brand", "vanilla", "commands", "same", "biomes", "same"
+        );
+
+        service.onGameJoin(OptionalLong.empty(), DimensionId.OVERWORLD, lobbySpawn);
+        service.observeSignals(sameSignals);
+        final WorldIdentity lobby = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile lobbyProfile = service.currentProfile().orElseThrow();
+
+        service.onGameJoin(OptionalLong.empty(), DimensionId.OVERWORLD, survivalSpawn);
+        service.observeSignals(sameSignals);
+        final WorldIdentity survival = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile survivalProfile = service.currentProfile().orElseThrow();
+
+        assertNotEquals(lobby.worldId(), survival.worldId());
+        assertNotEquals(lobbyProfile.id(), survivalProfile.id());
+
+        service.onGameJoin(OptionalLong.empty(), DimensionId.OVERWORLD, lobbySpawn);
+        service.observeSignals(sameSignals);
+        assertEquals(lobby, service.resolve(ADDRESS).orElseThrow());
+        assertEquals(lobbyProfile.id(), service.currentProfile().orElseThrow().id());
+
+        service.onGameJoin(OptionalLong.empty(), DimensionId.OVERWORLD, survivalSpawn);
+        service.observeSignals(sameSignals);
+        assertEquals(survival, service.resolve(ADDRESS).orElseThrow());
+        assertEquals(survivalProfile.id(), service.currentProfile().orElseThrow().id());
+    }
+
+    @Test
+    void gameJoinUnlocksAndReevaluatesSameSeedWithDifferentSpawn() {
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), UUID::randomUUID
+        ));
+        final SpawnPos firstSpawn = new SpawnPos(0, 64, 0);
+        final SpawnPos secondSpawn = new SpawnPos(200, 64, 200);
+
+        service.onGameJoin(OptionalLong.of(11L), DimensionId.OVERWORLD, firstSpawn);
+        final WorldIdentity first = service.resolve(ADDRESS).orElseThrow();
+        service.onGameJoin(OptionalLong.of(11L), DimensionId.OVERWORLD, secondSpawn);
+        final WorldIdentity second = service.resolve(ADDRESS).orElseThrow();
+
+        assertNotEquals(first.worldId(), second.worldId());
+        service.onGameJoin(OptionalLong.of(11L), DimensionId.OVERWORLD, firstSpawn);
+        assertEquals(first, service.resolve(ADDRESS).orElseThrow());
+    }
+
+    @Test
+    void ignoreCurrentSessionStopsPersistenceUntilJoinOrSameDimensionJump() {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            registry, UUID::randomUUID
+        ));
+        final SpawnPos spawnA = new SpawnPos(0, 64, 0);
+        final SpawnPos spawnB = new SpawnPos(300, 66, -200);
+        service.onGameJoin(OptionalLong.empty(), DimensionId.OVERWORLD, spawnA);
+        final WorldIdentity first = service.resolve(ADDRESS).orElseThrow();
+        final String serverId = first.serverId();
+
+        service.ignoreCurrentSession();
+        assertTrue(service.currentSessionIgnored());
+        assertTrue(service.resolve(ADDRESS).isEmpty());
+        assertFalse(service.needsSelection());
+        assertEquals(1, registry.profiles(serverId).size());
+
+        service.observeSignals(Map.of("brand", "other", "commands", "other", "biomes", "other"));
+        assertTrue(service.resolve(ADDRESS).isEmpty());
+        assertEquals(1, registry.profiles(serverId).size());
+
+        // A same-dimension spawn feature jump resumes detection and creates the new sub-world.
+        service.onRespawn(OptionalLong.empty(), DimensionId.OVERWORLD, spawnB);
+        assertFalse(service.currentSessionIgnored());
+        final WorldIdentity second = service.resolve(ADDRESS).orElseThrow();
+        assertNotEquals(first.worldId(), second.worldId());
+
+        service.ignoreCurrentSession();
+        service.onGameJoin(OptionalLong.empty(), DimensionId.OVERWORLD, spawnA);
+        assertFalse(service.currentSessionIgnored());
+        assertEquals(first, service.resolve(ADDRESS).orElseThrow());
     }
 
     private static void armPendingVelocity(final ClientMultiworldService service, final boolean mayAdopt)

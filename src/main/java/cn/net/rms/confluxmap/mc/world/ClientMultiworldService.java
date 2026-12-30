@@ -1,10 +1,15 @@
 package cn.net.rms.confluxmap.mc.world;
 
+import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.compat.Dimensions;
 import cn.net.rms.confluxmap.compat.MinecraftAccess;
 import cn.net.rms.confluxmap.compat.Regs;
 import cn.net.rms.confluxmap.compat.Texts;
+import cn.net.rms.confluxmap.compat.WorldSpawn;
+import cn.net.rms.confluxmap.core.annotation.Annotation;
+import cn.net.rms.confluxmap.core.annotation.AnnotationIo;
+import cn.net.rms.confluxmap.core.annotation.AnnotationStore;
 import cn.net.rms.confluxmap.core.cache.MapCacheMigration;
 import cn.net.rms.confluxmap.core.cache.RegionFileCodec;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
@@ -17,7 +22,16 @@ import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfileResolver;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldResolution;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldSignalHasher;
 import cn.net.rms.confluxmap.core.multiworld.ServerAliasResolver;
+import cn.net.rms.confluxmap.core.multiworld.SpawnPos;
 import cn.net.rms.confluxmap.core.multiworld.TerrainFingerprintMatcher;
+import cn.net.rms.confluxmap.core.store.ClientStoreRoots;
+import cn.net.rms.confluxmap.core.store.WorldDataCleaner;
+import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
+import cn.net.rms.confluxmap.core.task.SessionGuard;
+import cn.net.rms.confluxmap.core.waypoint.Waypoint;
+import cn.net.rms.confluxmap.core.waypoint.WaypointIo;
+import cn.net.rms.confluxmap.core.waypoint.WaypointSet;
+import cn.net.rms.confluxmap.core.waypoint.WaypointStore;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import cn.net.rms.confluxmap.mc.snapshot.ChunkCaptureService;
 import java.io.IOException;
@@ -30,6 +44,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
@@ -67,13 +82,16 @@ public final class ClientMultiworldService {
     private OptionalLong seedHash = OptionalLong.empty();
     private OptionalLong previousSeedHash = OptionalLong.empty();
     private Map<String, String> signals = Map.of();
-    private Map<String, String> signalsBeforeRespawn = Map.of();
-    private boolean awaitingRespawnSignals;
     private ClientWorldResolution resolution = ClientWorldResolution.collecting();
     private String address;
     private String serverId;
     private String lockedProfileId;
     private OptionalLong lockedSeedHash = OptionalLong.empty();
+    private Optional<SpawnPos> lockedSpawnPos = Optional.empty();
+    private DimensionId lockedDimension = DimensionId.OVERWORLD;
+    private DimensionId currentDimension = DimensionId.OVERWORLD;
+    private Optional<SpawnPos> currentSpawnPos = Optional.empty();
+    private boolean currentSessionIgnored;
     private String velocityLegacyProfileId;
     private String pendingVelocityServerName;
     private boolean gameJoinObserved;
@@ -137,7 +155,25 @@ public final class ClientMultiworldService {
     }
 
     public void onGameJoin(final OptionalLong observedSeedHash) {
+        onGameJoin(observedSeedHash, observedDimension(), observedSpawnPos());
+    }
+
+    public void onGameJoin(
+        final long observedSeedHash,
+        final DimensionId dimension,
+        final SpawnPos spawnPos
+    ) {
+        onGameJoin(OptionalLong.of(observedSeedHash), dimension, spawnPos);
+    }
+
+    public void onGameJoin(
+        final OptionalLong observedSeedHash,
+        final DimensionId dimension,
+        final SpawnPos spawnPos
+    ) {
         Objects.requireNonNull(observedSeedHash, "observedSeedHash");
+        final DimensionId targetDimension = dimension == null ? currentDimension : dimension;
+        final Optional<SpawnPos> targetSpawn = Optional.ofNullable(spawnPos);
         final OptionalLong departedSeedHash = seedHash;
         final boolean switchedUpstreamWorld = gameJoinObserved;
         resetObservation();
@@ -145,6 +181,8 @@ public final class ClientMultiworldService {
         previousSeedHash = switchedUpstreamWorld ? departedSeedHash : OptionalLong.empty();
         proxyWorldJoin = switchedUpstreamWorld;
         seedHash = observedSeedHash;
+        currentDimension = targetDimension;
+        currentSpawnPos = targetSpawn;
         velocityQuery.arm(!switchedUpstreamWorld);
         if (switchedUpstreamWorld) {
             ConfluxMapMod.LOGGER.info(
@@ -160,32 +198,145 @@ public final class ClientMultiworldService {
     }
 
     public void onRespawn(final OptionalLong observedSeedHash) {
+        onRespawn(observedSeedHash, observedDimension(), observedSpawnPos());
+    }
+
+    public void onRespawn(
+        final long observedSeedHash,
+        final DimensionId dimension,
+        final SpawnPos spawnPos
+    ) {
+        onRespawn(OptionalLong.of(observedSeedHash), dimension, spawnPos);
+    }
+
+    public void onRespawn(
+        final OptionalLong observedSeedHash,
+        final DimensionId dimension,
+        final SpawnPos spawnPos
+    ) {
         Objects.requireNonNull(observedSeedHash, "observedSeedHash");
-        final boolean seedChanged = !seedHash.equals(observedSeedHash);
-        if (seedChanged) {
-            previousSeedHash = seedHash;
-            proxyWorldJoin = gameJoinObserved;
-            clearProfileLock();
-            resolution = ClientWorldResolution.collecting();
-            awaitingRespawnSignals = false;
-            pendingVelocityServerName = null;
-        } else if (observedSeedHash.isEmpty() && !companionWorldIdentityAuthoritative()) {
-            // Without a seed hash, a respawn can be a death/dimension respawn in the same
-            // world or a proxy switch to another upstream world. Suspend session resolution
-            // until signals settle so new-world chunks cannot reach the old profile cache.
-            // A second respawn before the first signal sample must not discard that sample.
-            if (!(awaitingRespawnSignals && signals.isEmpty())) {
-                signalsBeforeRespawn = signals;
-                awaitingRespawnSignals = !signalsBeforeRespawn.isEmpty();
-            }
-            if (awaitingRespawnSignals) {
+        final DimensionId previousDimension = currentDimension;
+        final OptionalLong previousSeed = seedHash;
+        final Optional<SpawnPos> previousSpawn = currentSpawnPos;
+        final DimensionId targetDimension = dimension == null ? previousDimension : dimension;
+        final Optional<SpawnPos> targetSpawn = Optional.ofNullable(spawnPos);
+        final boolean sameDimension = previousDimension.equals(targetDimension);
+        final boolean seedChanged = !previousSeed.equals(observedSeedHash);
+        final boolean spawnChanged = !previousSpawn.equals(targetSpawn);
+        if (sameDimension) {
+            if (seedChanged || spawnChanged) {
+                currentSessionIgnored = false;
+                previousSeedHash = previousSeed;
+                proxyWorldJoin = false;
+                clearProfileLock();
                 resolution = ClientWorldResolution.collecting();
+                pendingVelocityServerName = null;
+                velocityLegacyProfileId = null;
             }
+        } else if (!currentSessionIgnored) {
+            handleCrossDimensionRespawn(targetDimension, observedSeedHash, targetSpawn);
         }
         seedHash = observedSeedHash;
+        currentDimension = targetDimension;
+        currentSpawnPos = targetSpawn;
         signals = Map.of();
         signalTicks = 0;
         terrainAttempted = false;
+        ambiguityNotified = false;
+        observationGeneration++;
+        if (resolution.state() == ClientWorldResolution.State.RESOLVED && !currentSessionIgnored) {
+            lockProfile(resolution.profile());
+        }
+    }
+
+    private void handleCrossDimensionRespawn(
+        final DimensionId targetDimension,
+        final OptionalLong targetSeed,
+        final Optional<SpawnPos> targetSpawn
+    ) {
+        if (serverId == null || companionWorldIdentityAuthoritative()) {
+            return;
+        }
+        final ClientWorldProfile active = lockedProfileId != null
+            ? profileById(lockedProfileId)
+            : resolution.state() == ClientWorldResolution.State.RESOLVED
+                ? resolution.profile()
+                : null;
+        if (active == null) {
+            clearProfileLock();
+            resolution = ClientWorldResolution.collecting();
+            return;
+        }
+        final ClientWorldObservation targetObservation = new ClientWorldObservation(
+            targetSeed, Map.of(), targetSpawn, targetDimension
+        );
+        switch (active.matchDimension(targetObservation)) {
+            case MATCH -> {
+                resolver.learnDimension(serverId, active.id(), targetObservation);
+                resolution = ClientWorldResolution.resolved(active);
+            }
+            case CONFLICT -> {
+                previousSeedHash = seedHash;
+                proxyWorldJoin = false;
+                clearProfileLock();
+                resolution = ClientWorldResolution.collecting();
+                pendingVelocityServerName = null;
+            }
+            case ABSENT -> {
+                final List<ClientWorldProfile> others = resolver.dimensionMatches(
+                    serverId, targetObservation
+                ).stream().filter(profile -> !profile.id().equals(active.id())).toList();
+                if (others.size() == 1) {
+                    clearProfileLock();
+                    resolution = ClientWorldResolution.collecting();
+                    pendingVelocityServerName = null;
+                } else if (others.isEmpty()) {
+                    if (targetObservation.hasSignature()) {
+                        resolver.learnDimension(serverId, active.id(), targetObservation);
+                    }
+                    resolution = ClientWorldResolution.resolved(active);
+                } else {
+                    clearProfileLock();
+                    resolution = ClientWorldResolution.collecting();
+                    pendingVelocityServerName = null;
+                }
+            }
+        }
+    }
+
+    private DimensionId observedDimension() {
+        if (client != null && client.world != null) {
+            return Dimensions.of(client.world);
+        }
+        return currentDimension;
+    }
+
+    private SpawnPos observedSpawnPos() {
+        if (client == null || client.world == null) {
+            return currentSpawnPos.orElse(null);
+        }
+        return WorldSpawn.spawnPos(client);
+    }
+
+    /** Has the player chosen to ignore the current unresolved visit until the next world event? */
+    public boolean currentSessionIgnored() {
+        return currentSessionIgnored;
+    }
+
+    /**
+     * Silently stops writing map data for the current visit without creating or changing any
+     * profile. Detection resumes on the next join or same-dimension world signature change.
+     */
+    public void ignoreCurrentSession() {
+        if (resolution.state() == ClientWorldResolution.State.RESOLVED || lockedProfileId != null) {
+            endActiveSession();
+        }
+        currentSessionIgnored = true;
+        clearProfileLock();
+        resolution = ClientWorldResolution.collecting();
+        pendingVelocityServerName = null;
+        velocityLegacyProfileId = null;
+        velocityQuery.disarm();
         ambiguityNotified = false;
         observationGeneration++;
     }
@@ -193,6 +344,9 @@ public final class ClientMultiworldService {
     /** Resolves only the client-owned fallback. Companion world UUIDs remain authoritative. */
     public Optional<WorldIdentity> resolve(final String currentAddress) {
         observeAddress(currentAddress);
+        if (currentSessionIgnored) {
+            return Optional.empty();
+        }
         if (shouldAwaitVelocityIdentity()) {
             return Optional.empty();
         }
@@ -486,6 +640,368 @@ public final class ClientMultiworldService {
         }
     }
 
+    /** Removes one client-owned profile; optionally deletes its world-scoped data on the IO executor. */
+    public boolean deleteProfile(final String profileId, final boolean deleteData) {
+        Objects.requireNonNull(profileId, "profileId");
+        if (serverId == null || address == null || migrationInProgress) {
+            return false;
+        }
+        final ClientWorldProfile profile = profileById(profileId);
+        if (profile == null) {
+            return false;
+        }
+        final WorldIdentity identity = WorldIdentity.multiplayer(address, profile.storageId());
+        if (isActiveProfile(profileId, identity)) {
+            endActiveSession();
+        }
+        final boolean removed = resolver.delete(serverId, profileId);
+        if (removed && deleteData) {
+            final ClientStoreRoots roots = storeRoots();
+            submitWorldDataCleanup(() -> WorldDataCleaner.deleteWorld(roots, identity));
+        }
+        return removed;
+    }
+
+    /** Cached dimensions of one local profile among the supplied candidate dimension ids. */
+    public List<DimensionId> cachedDimensions(final String profileId, final List<DimensionId> candidates) {
+        if (serverId == null || address == null || candidates == null) {
+            return List.of();
+        }
+        final ClientWorldProfile profile = profileById(profileId);
+        if (profile == null) {
+            return List.of();
+        }
+        final Path worldRoot = cacheRoot.resolve(serverId).resolve(profile.storageId());
+        final List<DimensionId> cached = new ArrayList<>();
+        for (final DimensionId candidate : candidates) {
+            if (candidate != null && Files.isDirectory(worldRoot.resolve(candidate.fileName()))
+                && !cached.contains(candidate)) {
+                cached.add(candidate);
+            }
+        }
+        return cached;
+    }
+
+    /** Clears one dimension's cached terrain, predictions and structure index for a local profile. */
+    public boolean clearDimension(final String profileId, final DimensionId dimension) {
+        Objects.requireNonNull(profileId, "profileId");
+        Objects.requireNonNull(dimension, "dimension");
+        if (serverId == null || address == null || migrationInProgress) {
+            return false;
+        }
+        final ClientWorldProfile profile = profileById(profileId);
+        if (profile == null) {
+            return false;
+        }
+        final WorldIdentity identity = WorldIdentity.multiplayer(address, profile.storageId());
+        if (isLiveSessionDimension(identity, dimension)) {
+            endActiveSession();
+        }
+        final ClientStoreRoots roots = storeRoots();
+        return submitWorldDataCleanup(() -> WorldDataCleaner.clearDimension(roots, identity, dimension));
+    }
+
+    public enum ProfileMergeStatus {
+        APPLIED,
+        NOT_CONNECTED,
+        SOURCE_NOT_FOUND,
+        TARGET_NOT_FOUND,
+        SOURCE_IS_TARGET,
+        ALREADY_RUNNING,
+        FAILED
+    }
+
+    public record ProfileMergeResult(
+        ProfileMergeStatus status,
+        int copiedRegions,
+        int mergedRegions,
+        int migratedChunks,
+        int migratedWaypoints,
+        int migratedAnnotations,
+        String error
+    ) {
+        public boolean applied() {
+            return status == ProfileMergeStatus.APPLIED;
+        }
+    }
+
+    /**
+     * Merges one local client profile's map cache, waypoints and annotations into another local
+     * profile, then removes the source record and its world-scoped data.
+     */
+    public CompletableFuture<ProfileMergeResult> mergeProfiles(
+        final String sourceProfileId,
+        final String targetProfileId
+    ) {
+        Objects.requireNonNull(sourceProfileId, "sourceProfileId");
+        Objects.requireNonNull(targetProfileId, "targetProfileId");
+        if (serverId == null || address == null) {
+            return CompletableFuture.completedFuture(profileMergeResult(ProfileMergeStatus.NOT_CONNECTED));
+        }
+        if (migrationInProgress) {
+            return CompletableFuture.completedFuture(profileMergeResult(ProfileMergeStatus.ALREADY_RUNNING));
+        }
+        if (sourceProfileId.equals(targetProfileId)) {
+            return CompletableFuture.completedFuture(profileMergeResult(ProfileMergeStatus.SOURCE_IS_TARGET));
+        }
+        final ClientWorldProfile sourceProfile = profileById(sourceProfileId);
+        if (sourceProfile == null) {
+            return CompletableFuture.completedFuture(profileMergeResult(ProfileMergeStatus.SOURCE_NOT_FOUND));
+        }
+        final ClientWorldProfile targetProfile = profileById(targetProfileId);
+        if (targetProfile == null) {
+            return CompletableFuture.completedFuture(profileMergeResult(ProfileMergeStatus.TARGET_NOT_FOUND));
+        }
+        final String boundServerId = serverId;
+        final String boundAddress = address;
+        final WorldIdentity source = WorldIdentity.multiplayer(boundAddress, sourceProfile.storageId());
+        final WorldIdentity target = WorldIdentity.multiplayer(boundAddress, targetProfile.storageId());
+        if (source.equals(target)) {
+            return CompletableFuture.completedFuture(profileMergeResult(ProfileMergeStatus.SOURCE_IS_TARGET));
+        }
+        final boolean sourceActive = isActiveProfile(sourceProfileId, source);
+        final boolean targetActive = isActiveProfile(targetProfileId, target);
+        if (sourceActive || targetActive) {
+            endActiveSession();
+        }
+        migrationInProgress = true;
+        final ClientStoreRoots roots = storeRoots();
+        final CompletableFuture<ProfileMergeResult> completion = new CompletableFuture<>();
+        try {
+            CompletableFuture.supplyAsync(() -> mergeProfilesOnIo(roots, source, target), io)
+                .whenComplete((result, error) -> {
+                    final ProfileMergeResult finalResult = error != null
+                        ? profileMergeResult(ProfileMergeStatus.FAILED, error.toString())
+                        : (result == null ? profileMergeResult(ProfileMergeStatus.FAILED) : result);
+                    final Runnable finish = () -> {
+                        migrationInProgress = false;
+                        if (finalResult.applied()) {
+                            resolver.delete(boundServerId, sourceProfileId);
+                        }
+                        if (boundServerId.equals(serverId) && boundAddress.equals(address)) {
+                            final String restoreId = finalResult.applied()
+                                ? ((sourceActive || targetActive) ? targetProfileId : null)
+                                : ((sourceActive || targetActive)
+                                    ? (sourceActive ? sourceProfileId : targetProfileId) : null);
+                            if (restoreId != null && profileById(restoreId) != null) {
+                                try {
+                                    select(restoreId);
+                                } catch (final RuntimeException ignored) {
+                                    // The next resolve pass retries if the connection is in flux.
+                                }
+                            }
+                        }
+                        completion.complete(finalResult);
+                    };
+                    if (client != null) {
+                        try {
+                            client.execute(finish);
+                            return;
+                        } catch (final RuntimeException ignored) {
+                            // Fall back to completing on this thread if the client is shutting down.
+                        }
+                    }
+                    finish.run();
+                });
+        } catch (final RuntimeException error) {
+            migrationInProgress = false;
+            completion.complete(profileMergeResult(ProfileMergeStatus.FAILED, error.toString()));
+        }
+        return completion;
+    }
+
+    private ProfileMergeResult mergeProfilesOnIo(
+        final ClientStoreRoots roots,
+        final WorldIdentity source,
+        final WorldIdentity target
+    ) {
+        final MapCacheMigration.Result cache = MapCacheMigration.merge(
+            roots.cacheRoot(), source, target, ConfluxMapMod.LOGGER
+        );
+        if (cache.status() == MapCacheMigration.Status.FAILED) {
+            return new ProfileMergeResult(
+                ProfileMergeStatus.FAILED, cache.copiedRegions(), cache.mergedRegions(),
+                cache.migratedChunks(), 0, 0, "map cache merge failed"
+            );
+        }
+        int migratedWaypoints = 0;
+        int migratedAnnotations = 0;
+        try {
+            migratedWaypoints = mergeWaypointFiles(
+                WorldStorageMigration.file(roots.waypointRoot(), source, ".json", ConfluxMapMod.LOGGER),
+                WorldStorageMigration.file(roots.waypointRoot(), target, ".json", ConfluxMapMod.LOGGER)
+            );
+            migratedAnnotations = mergeAnnotationFiles(
+                WorldStorageMigration.file(roots.annotationRoot(), source, ".json", ConfluxMapMod.LOGGER),
+                WorldStorageMigration.file(roots.annotationRoot(), target, ".json", ConfluxMapMod.LOGGER)
+            );
+        } catch (final IOException | RuntimeException error) {
+            ConfluxMapMod.LOGGER.warn(
+                "Could not merge local profile data from {} to {}", source, target, error
+            );
+            return new ProfileMergeResult(
+                ProfileMergeStatus.FAILED, cache.copiedRegions(), cache.mergedRegions(),
+                cache.migratedChunks(), migratedWaypoints, migratedAnnotations, error.toString()
+            );
+        }
+        final boolean cleaned = WorldDataCleaner.deleteWorld(roots, source);
+        return new ProfileMergeResult(
+            ProfileMergeStatus.APPLIED, cache.copiedRegions(), cache.mergedRegions(),
+            cache.migratedChunks(), migratedWaypoints, migratedAnnotations,
+            cleaned ? null : "source data cleanup incomplete"
+        );
+    }
+
+    private static int mergeWaypointFiles(final Path sourceFile, final Path targetFile)
+        throws IOException {
+        if (!Files.isRegularFile(sourceFile)) {
+            return 0;
+        }
+        final WaypointStore.State sourceState = WaypointIo.loadState(sourceFile, ConfluxMapMod.LOGGER);
+        if (!sourceState.persistenceWritable()) {
+            throw new IOException("source waypoint file is read-only");
+        }
+        final WaypointStore.State targetState = Files.isRegularFile(targetFile)
+            ? WaypointIo.loadState(targetFile, ConfluxMapMod.LOGGER)
+            : new WaypointStore.State(List.of(), List.of());
+        if (!targetState.persistenceWritable()) {
+            throw new IOException("target waypoint file is read-only");
+        }
+        final List<WaypointSet> sets = new ArrayList<>(targetState.sets());
+        sets.addAll(sourceState.sets());
+        final Map<UUID, Waypoint> byId = new LinkedHashMap<>();
+        for (final Waypoint waypoint : targetState.waypoints()) {
+            byId.put(waypoint.id, waypoint);
+        }
+        int migrated = 0;
+        for (final Waypoint waypoint : sourceState.waypoints()) {
+            if (byId.putIfAbsent(waypoint.id, waypoint.copy()) == null) {
+                migrated++;
+            }
+        }
+        if (!WaypointIo.save(
+            targetFile, new WaypointStore.State(sets, List.copyOf(byId.values())), ConfluxMapMod.LOGGER
+        )) {
+            throw new IOException("could not write merged waypoint file " + targetFile);
+        }
+        return migrated;
+    }
+
+    private static int mergeAnnotationFiles(final Path sourceFile, final Path targetFile)
+        throws IOException {
+        if (!Files.isRegularFile(sourceFile)) {
+            return 0;
+        }
+        final AnnotationStore.State sourceState = AnnotationIo.load(sourceFile, ConfluxMapMod.LOGGER);
+        if (!sourceState.persistenceWritable()) {
+            throw new IOException("source annotation file is read-only");
+        }
+        final AnnotationStore.State targetState = Files.isRegularFile(targetFile)
+            ? AnnotationIo.load(targetFile, ConfluxMapMod.LOGGER)
+            : new AnnotationStore.State(List.of());
+        if (!targetState.persistenceWritable()) {
+            throw new IOException("target annotation file is read-only");
+        }
+        final Map<UUID, Annotation> byId = new LinkedHashMap<>();
+        for (final Annotation annotation : targetState.annotations()) {
+            byId.put(annotation.id(), annotation);
+        }
+        int migrated = 0;
+        for (final Annotation annotation : sourceState.annotations()) {
+            if (byId.putIfAbsent(annotation.id(), annotation) == null) {
+                migrated++;
+            }
+        }
+        if (migrated > 0 && !AnnotationIo.save(
+            targetFile, new AnnotationStore.State(List.copyOf(byId.values())), ConfluxMapMod.LOGGER
+        )) {
+            throw new IOException("could not write merged annotation file " + targetFile);
+        }
+        return migrated;
+    }
+
+    private ClientWorldProfile profileById(final String profileId) {
+        if (serverId == null) {
+            return null;
+        }
+        return resolver.profiles(serverId).stream()
+            .filter(profile -> profile.id().equals(profileId))
+            .findFirst()
+            .orElse(null);
+    }
+
+    private boolean isActiveProfile(final String profileId, final WorldIdentity identity) {
+        final ConfluxMapClient app = ConfluxMapClient.get();
+        if (app != null) {
+            final SessionGuard.Session session = app.sessionGuard().current();
+            if (session.active()) {
+                return session.world().equals(identity);
+            }
+        }
+        if (profileId.equals(lockedProfileId)) {
+            return true;
+        }
+        return resolution.state() == ClientWorldResolution.State.RESOLVED
+            && resolution.profile().id().equals(profileId);
+    }
+
+    private boolean isLiveSessionDimension(final WorldIdentity identity, final DimensionId dimension) {
+        final ConfluxMapClient app = ConfluxMapClient.get();
+        if (app == null) {
+            return false;
+        }
+        final SessionGuard.Session session = app.sessionGuard().current();
+        return session.active() && session.world().equals(identity)
+            && session.dimension().equals(dimension);
+    }
+
+    private void endActiveSession() {
+        final ConfluxMapClient app = ConfluxMapClient.get();
+        if (app != null) {
+            app.sessionTracker().endSession();
+        }
+        clearProfileLock();
+        if (resolution.state() == ClientWorldResolution.State.RESOLVED) {
+            resolution = ClientWorldResolution.collecting();
+        }
+        pendingVelocityServerName = null;
+        observationGeneration++;
+    }
+
+    /**
+     * Runs a world-data cleanup on the IO executor while holding the migration gate so the
+     * session tracker cannot restart a session against the directory before cleanup finishes.
+     * The gate is cleared in {@code whenComplete} for success, failure and cancellation alike.
+     */
+    private boolean submitWorldDataCleanup(final Runnable task) {
+        migrationInProgress = true;
+        try {
+            CompletableFuture.runAsync(task, io).whenComplete((ignored, error) -> migrationInProgress = false);
+            return true;
+        } catch (final RuntimeException error) {
+            migrationInProgress = false;
+            ConfluxMapMod.LOGGER.warn("Could not schedule world data cleanup", error);
+            return false;
+        }
+    }
+
+    private ClientStoreRoots storeRoots() {
+        final Path normalized = cacheRoot.toAbsolutePath().normalize();
+        final Path root = normalized.getParent() == null ? normalized : normalized.getParent();
+        return ClientStoreRoots.under(root, cacheRoot);
+    }
+
+    private static ProfileMergeResult profileMergeResult(final ProfileMergeStatus status) {
+        return profileMergeResult(status, null);
+    }
+
+    private static ProfileMergeResult profileMergeResult(
+        final ProfileMergeStatus status,
+        final String error
+    ) {
+        return new ProfileMergeResult(status, 0, 0, 0, 0, 0, error);
+    }
+
     private void tickSignals() {
         clientTick++;
         if (client.world == null || client.player == null || client.getNetworkHandler() == null || client.isInSingleplayer()) {
@@ -507,23 +1023,8 @@ public final class ClientMultiworldService {
         signals = observed;
         terrainAttempted = false;
         observationGeneration++;
-        if (serverId == null || companionWorldIdentityAuthoritative()) {
-            awaitingRespawnSignals = false;
-            signalsBeforeRespawn = Map.of();
+        if (serverId == null || companionWorldIdentityAuthoritative() || currentSessionIgnored) {
             return;
-        }
-        if (awaitingRespawnSignals) {
-            awaitingRespawnSignals = false;
-            final Map<String, String> previousSignals = signalsBeforeRespawn;
-            signalsBeforeRespawn = Map.of();
-            if (respawnChangedWorld(previousSignals, observed)) {
-                previousSeedHash = seedHash;
-                proxyWorldJoin = gameJoinObserved;
-                clearProfileLock();
-                velocityLegacyProfileId = null;
-                velocityQuery.arm(true);
-                resolution = ClientWorldResolution.collecting();
-            }
         }
         advanceResolution(true);
         notifyAmbiguity();
@@ -538,10 +1039,7 @@ public final class ClientMultiworldService {
      * the per-tick tracker path must skip that to avoid saving on every call.
      */
     private ClientWorldResolution advanceResolution(final boolean refreshStableLock) {
-        if (companionWorldIdentityAuthoritative()) {
-            return resolution;
-        }
-        if (awaitingRespawnSignals) {
+        if (currentSessionIgnored || companionWorldIdentityAuthoritative()) {
             return resolution;
         }
         if (pendingVelocityServerName != null) {
@@ -552,7 +1050,7 @@ public final class ClientMultiworldService {
         }
         if (serverId != null) {
             if (lockedProfileId != null && (refreshStableLock
-                ? lockedSeedHash.equals(seedHash)
+                ? lockedMatchesCurrent()
                 : resolution.state() != ClientWorldResolution.State.RESOLVED)) {
                 resolution = resolver.select(serverId, lockedProfileId, observation());
             } else if (resolution.state() != ClientWorldResolution.State.RESOLVED) {
@@ -577,7 +1075,7 @@ public final class ClientMultiworldService {
             currentServerNotice
         );
         response.match().ifPresent(match -> {
-            if (serverId == null || companionWorldIdentityAuthoritative()) {
+            if (serverId == null || companionWorldIdentityAuthoritative() || currentSessionIgnored) {
                 return;
             }
             resolution = resolver.resolveVelocityServer(
@@ -629,18 +1127,12 @@ public final class ClientMultiworldService {
             observed.put("biomes", ClientWorldSignalHasher.hashSorted(biomes));
         }
 
-        final DimensionId dimension = Dimensions.of(client.world);
-        observed.put("dimension", ClientWorldSignalHasher.hash(dimension.toString()));
-        observed.put("dimension_type", ClientWorldSignalHasher.hash(
-            client.world.getDimension().hasCeiling() + ":"
-                + client.world.getDimension().hasSkyLight()
-        ));
         return Map.copyOf(observed);
     }
 
     private void tryTerrainMatch() {
         final ChunkCaptureService capture = chunkCapture;
-        if (terrainAttempted || (proxyWorldJoin && seedHash.isPresent()) || capture == null
+        if (terrainAttempted || capture == null
             || serverId == null || resolution.state() != ClientWorldResolution.State.AMBIGUOUS) {
             return;
         }
@@ -734,7 +1226,7 @@ public final class ClientMultiworldService {
     }
 
     private ClientWorldObservation observation() {
-        return new ClientWorldObservation(seedHash, signals);
+        return new ClientWorldObservation(seedHash, signals, currentSpawnPos, currentDimension);
     }
 
     private void notifyAmbiguity() {
@@ -768,8 +1260,6 @@ public final class ClientMultiworldService {
         seedHash = OptionalLong.empty();
         previousSeedHash = OptionalLong.empty();
         signals = Map.of();
-        signalsBeforeRespawn = Map.of();
-        awaitingRespawnSignals = false;
         resolution = ClientWorldResolution.collecting();
         address = null;
         serverId = null;
@@ -783,6 +1273,10 @@ public final class ClientMultiworldService {
         terrainAttempted = false;
         ambiguityNotified = false;
         migrationInProgress = false;
+        currentSessionIgnored = false;
+        currentDimension = DimensionId.OVERWORLD;
+        currentSpawnPos = Optional.empty();
+        lockedDimension = DimensionId.OVERWORLD;
         observationGeneration++;
     }
 
@@ -795,51 +1289,25 @@ public final class ClientMultiworldService {
         });
     }
 
-    /**
-     * Signals that change across same-world dimension transitions are the dimension, its type
-     * and biomes; a changed brand, or changed biome/type in the same dimension, indicates a
-     * different upstream world once the respawn has settled. Commands are excluded because
-     * OP status, permission groups and plugins can change them without a world switch.
-     */
-    private static boolean respawnChangedWorld(
-        final Map<String, String> before,
-        final Map<String, String> after
-    ) {
-        if (before.isEmpty() || after.isEmpty()) {
-            return false;
-        }
-        if (signalChanged(before, after, "brand")) {
-            return true;
-        }
-        final String previousDimension = before.get("dimension");
-        final String currentDimension = after.get("dimension");
-        if (previousDimension != null && currentDimension != null
-            && !previousDimension.equals(currentDimension)) {
-            return false;
-        }
-        return signalChanged(before, after, "biomes")
-            || signalChanged(before, after, "dimension_type");
-    }
-
-    private static boolean signalChanged(
-        final Map<String, String> before,
-        final Map<String, String> after,
-        final String key
-    ) {
-        final String previous = before.get(key);
-        final String current = after.get(key);
-        return previous != null && current != null && !previous.equals(current);
-    }
-
     private void lockProfile(final ClientWorldProfile profile) {
         lockedProfileId = profile.id();
         lockedSeedHash = seedHash;
+        lockedSpawnPos = currentSpawnPos;
+        lockedDimension = currentDimension;
         proxyWorldJoin = false;
+    }
+
+    private boolean lockedMatchesCurrent() {
+        return lockedSeedHash.equals(seedHash)
+            && lockedSpawnPos.equals(currentSpawnPos)
+            && lockedDimension.equals(currentDimension);
     }
 
     private void clearProfileLock() {
         lockedProfileId = null;
         lockedSeedHash = OptionalLong.empty();
+        lockedSpawnPos = Optional.empty();
+        lockedDimension = DimensionId.OVERWORLD;
     }
 
     void observeAddress(final String currentAddress) {
@@ -848,8 +1316,6 @@ public final class ClientMultiworldService {
         }
         address = currentAddress;
         serverId = WorldIdentity.multiplayer(currentAddress).serverId();
-        signalsBeforeRespawn = Map.of();
-        awaitingRespawnSignals = false;
         clearProfileLock();
         resolution = ClientWorldResolution.collecting();
         terrainAttempted = false;

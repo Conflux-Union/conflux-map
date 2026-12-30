@@ -54,10 +54,29 @@ import org.apache.logging.log4j.Logger;
 public final class XaeroImportService {
     public enum State { IDLE, RUNNING, DONE, CANCELLED, FAILED }
 
-    /** One importable dataset: a dimension's surface layer folder and its region count. */
-    public record DimensionPlan(DimensionId dimension, MapLayer layer, Path layerFolder, int regionCount) {}
+    /** One importable dataset: a container's dimension surface layer and its region count. */
+    public record DimensionPlan(
+        String container,
+        DimensionId dimension,
+        MapLayer layer,
+        String layerId,
+        String layerDisplayName,
+        Path layerFolder,
+        int regionCount,
+        long lastModifiedMillis
+    ) {}
 
-    public record ScanResult(String container, List<DimensionPlan> dimensions) {}
+    public record ScanResult(List<String> containers, List<DimensionPlan> dimensions) {
+        public ScanResult {
+            containers = List.copyOf(containers);
+            dimensions = List.copyOf(dimensions);
+        }
+
+        /** Comma-joined matched container names, for summary display and single-container tests. */
+        public String container() {
+            return String.join(", ", containers);
+        }
+    }
 
     public record Progress(
         State state,
@@ -148,32 +167,37 @@ public final class XaeroImportService {
         final List<XaeroWorldMapLayout.Container> containers = XaeroWorldMapLayout.containers(gameDir);
         logger.info("xaero-import: scanning {} (key '{}', singleplayer {}) -> {} container(s)",
             gameDir, key, singleplayer, containers.size());
+        final List<String> matchedContainers = new ArrayList<>();
+        final List<DimensionPlan> plans = new ArrayList<>();
         for (final XaeroWorldMapLayout.Container container : containers) {
             if (!matches(container.folderName(), key, singleplayer)) {
                 continue;
             }
-            final List<DimensionPlan> plans = new ArrayList<>();
+            matchedContainers.add(container.folderName());
             for (final XaeroWorldMapLayout.DimensionFolder dimension : XaeroWorldMapLayout.dimensions(container)) {
                 final MapLayer layer = surfaceLayer(dimension.dimension());
                 if (layer == null) {
                     continue;
                 }
-                final Path layerFolder = XaeroWorldMapLayout.surfaceLayerFolder(dimension.dir());
-                if (layerFolder == null) {
-                    continue;
-                }
-                try {
+                for (final XaeroWorldMapLayout.SurfaceLayer surface
+                    : XaeroWorldMapLayout.surfaceLayerFolders(dimension.dir())) {
                     plans.add(new DimensionPlan(
-                        dimension.dimension(), layer, layerFolder,
-                        XaeroWorldMapLayout.surfaceRegions(layerFolder).size()
+                        container.folderName(),
+                        dimension.dimension(),
+                        layer,
+                        surface.layerId(),
+                        surface.displayName(),
+                        surface.dir(),
+                        surface.regionCount(),
+                        surface.lastModifiedMillis()
                     ));
-                } catch (final IOException e) {
-                    logger.warn("xaero-import: could not list {} ({})", dimension.dir(), e.toString());
                 }
             }
-            return new ScanResult(container.folderName(), List.copyOf(plans));
         }
-        return null;
+        if (matchedContainers.isEmpty()) {
+            return null;
+        }
+        return new ScanResult(matchedContainers, plans);
     }
 
     private static boolean matches(final String folderName, final String key, final boolean singleplayer) {

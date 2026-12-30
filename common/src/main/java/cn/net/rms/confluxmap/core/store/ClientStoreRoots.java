@@ -66,6 +66,7 @@ public record ClientStoreRoots(
     public List<NamespaceAdoption.Store> adoptableStores() {
         return List.of(
             new NamespaceAdoption.Store(cacheRoot, ""),
+            new NamespaceAdoption.Store(cacheRoot.resolve("structures"), ""),
             new NamespaceAdoption.Store(snapshotsRoot, ""),
             new NamespaceAdoption.Store(predictionCacheRoot, ""),
             new NamespaceAdoption.Store(waypointRoot, ".json"),

@@ -41,10 +41,11 @@ class ClientStoreRootsTest {
     }
 
     @Test
-    void adoptableStoresCoversAllEightNamespaceBearingStores() {
+    void adoptableStoresCoversAllNamespaceBearingStores() {
         assertEquals(
             List.of(
                 new NamespaceAdoption.Store(cacheRoot, ""),
+                new NamespaceAdoption.Store(cacheRoot.resolve("structures"), ""),
                 new NamespaceAdoption.Store(confluxRoot.resolve("snapshots"), ""),
                 new NamespaceAdoption.Store(cacheRoot.resolve("prediction"), ""),
                 new NamespaceAdoption.Store(confluxRoot.resolve("waypoints"), ".json"),

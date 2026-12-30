@@ -101,6 +101,31 @@ class XaeroImportScreenTest {
     }
 
     @Test
+    void planRowCopyShowsDimensionLayerAndRegionCount() {
+        final Map<String, Map<String, String>> locales = new LinkedHashMap<>();
+        locales.put("en_us", translations("en_us"));
+        locales.put("zh_cn", translations("zh_cn"));
+        for (final Map<String, String> locale : locales.values()) {
+            final String template = locale.get("confluxmap.screen.map_import.plan");
+            final String multiContainerTemplate = locale.get("confluxmap.screen.map_import.plan_container");
+            assertNotNull(template, "missing plan row template");
+            assertNotNull(multiContainerTemplate, "missing multi-container plan row template");
+            assertEquals("minecraft:overworld", locale.get("confluxmap.screen.map_import.dimension")
+                .replace("%s:%s", "minecraft:overworld"));
+            final String regions = locale.get("confluxmap.screen.map_import.regions").replace("%s", "3");
+            assertEquals(
+                "minecraft:overworld · Resource World · " + regions,
+                String.format(Locale.ROOT, template, "minecraft:overworld", "Resource World", regions)
+            );
+            assertEquals(
+                "Multiplayer_play.example.org · minecraft:overworld · Resource World · " + regions,
+                String.format(Locale.ROOT, multiContainerTemplate,
+                    "Multiplayer_play.example.org", "minecraft:overworld", "Resource World", regions)
+            );
+        }
+    }
+
+    @Test
     void mergedAndSkippedAlwaysSumToScannedChunks() {
         final Progress progress = new Progress(
             State.RUNNING, DimensionId.OVERWORLD, 8, 3, 42, 17, null

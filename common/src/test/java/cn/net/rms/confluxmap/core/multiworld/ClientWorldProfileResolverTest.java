@@ -1,9 +1,11 @@
 package cn.net.rms.confluxmap.core.multiworld;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cn.net.rms.confluxmap.core.model.DimensionId;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
@@ -26,6 +28,58 @@ class ClientWorldProfileResolverTest {
         assertTrue(second.profile().storageId().startsWith("client-"));
         assertNotEquals(first.profile().storageId(), second.profile().storageId());
         assertEquals(first.profile().id(), resolver.resolve(SERVER, observation(11L, "survival")).profile().id());
+    }
+
+    @Test
+    void spawnPositionSeparatesSameSeedProfilesAndTracksDimensionsIndependently() {
+        final ClientWorldProfileResolver resolver = new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), UUID::randomUUID
+        );
+        final SpawnPos firstSpawn = new SpawnPos(0, 64, 0);
+        final SpawnPos secondSpawn = new SpawnPos(500, 70, -300);
+        final ClientWorldObservation first = new ClientWorldObservation(
+            OptionalLong.of(11L), Map.of("brand", "same"),
+            firstSpawn, DimensionId.OVERWORLD
+        );
+        final ClientWorldObservation second = new ClientWorldObservation(
+            OptionalLong.of(11L), Map.of("brand", "same"),
+            secondSpawn, DimensionId.OVERWORLD
+        );
+
+        final ClientWorldProfile firstProfile = resolver.resolve(SERVER, first).profile();
+        final ClientWorldProfile secondProfile = resolver.resolve(SERVER, second).profile();
+
+        assertNotEquals(firstProfile.id(), secondProfile.id());
+        assertEquals(firstProfile.id(), resolver.resolve(SERVER, first).profile().id());
+        // The same profile can own a different signature for another dimension.
+        final ClientWorldObservation nether = new ClientWorldObservation(
+            OptionalLong.of(99L), Map.of(), new SpawnPos(32, 80, 0), DimensionId.NETHER
+        );
+        assertEquals(0, resolver.dimensionMatches(SERVER, nether).size());
+        assertTrue(resolver.learnDimension(SERVER, firstProfile.id(), nether));
+        assertEquals(firstProfile.id(), resolver.dimensionMatches(SERVER, nether).get(0).id());
+    }
+
+    @Test
+    void seedlessSpawnPositionResolvesAndDistinguishesWorldsWhenNoSeedHashExists() {
+        final ClientWorldProfileResolver resolver = new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), UUID::randomUUID
+        );
+        final ClientWorldObservation lobby = new ClientWorldObservation(
+            OptionalLong.empty(), Map.of("brand", "same"),
+            new SpawnPos(10, 64, 20), DimensionId.OVERWORLD
+        );
+        final ClientWorldObservation survival = new ClientWorldObservation(
+            OptionalLong.empty(), Map.of("brand", "same"),
+            new SpawnPos(1200, 68, -900), DimensionId.OVERWORLD
+        );
+
+        final ClientWorldProfile lobbyProfile = resolver.resolve(SERVER, lobby).profile();
+        final ClientWorldProfile survivalProfile = resolver.resolve(SERVER, survival).profile();
+
+        assertNotEquals(lobbyProfile.id(), survivalProfile.id());
+        assertEquals(lobbyProfile.id(), resolver.resolve(SERVER, lobby).profile().id());
+        assertEquals(survivalProfile.id(), resolver.resolve(SERVER, survival).profile().id());
     }
 
     @Test
@@ -286,9 +340,50 @@ class ClientWorldProfileResolverTest {
         assertEquals("Survival", profiles.get(0).displayName());
         assertEquals(0, profiles.get(0).bindingCount());
         assertEquals("world", profiles.get(0).storageId());
-        assertEquals(ClientWorldResolution.State.AMBIGUOUS, resolver.resolve(SERVER, observation).state());
+        // Forget only clears this profile's bindings; another observation is free to create
+        // its own profile instead of being blocked by a server-wide disabled flag.
+        final ClientWorldResolution resolved = resolver.resolve(SERVER, observation);
+        assertEquals(ClientWorldResolution.State.RESOLVED, resolved.state());
+        assertNotEquals(profile.id(), resolved.profile().id());
         assertEquals(profile.id(), resolver.select(SERVER, profile.id(), observation).profile().id());
         assertEquals(profile.id(), resolver.resolve(SERVER, observation).profile().id());
+    }
+
+    @Test
+    void clearingOneProfileDoesNotDisableRecognitionForOtherProfiles() {
+        final ClientWorldProfileResolver resolver = new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), UUID::randomUUID
+        );
+        final ClientWorldProfile first = resolver.resolve(SERVER, observation(11L, "survival")).profile();
+        final ClientWorldProfile second = resolver.resolve(SERVER, observation(22L, "creative")).profile();
+
+        resolver.clearBindings(SERVER, first.id());
+
+        assertEquals(
+            second.id(),
+            resolver.resolve(SERVER, observation(22L, "creative")).profile().id()
+        );
+        final ClientWorldResolution fresh = resolver.resolve(SERVER, observation(33L, "fresh"));
+        assertEquals(ClientWorldResolution.State.RESOLVED, fresh.state());
+        assertNotEquals(first.id(), fresh.profile().id());
+        assertNotEquals(second.id(), fresh.profile().id());
+    }
+
+    @Test
+    void deleteRemovesOnlyOneProfileFromTheServer() {
+        final ClientWorldProfileResolver resolver = resolver();
+        final ClientWorldProfile first = resolver.resolve(SERVER, observation(11L, "survival")).profile();
+        final ClientWorldProfile second = resolver.resolve(SERVER, observation(22L, "creative")).profile();
+
+        assertTrue(resolver.delete(SERVER, first.id()));
+        assertFalse(resolver.delete(SERVER, first.id()));
+
+        assertEquals(1, resolver.profiles(SERVER).size());
+        assertEquals(second.id(), resolver.profiles(SERVER).get(0).id());
+        assertEquals(
+            second.id(),
+            resolver.resolve(SERVER, observation(22L, "creative")).profile().id()
+        );
     }
 
     private static ClientWorldProfileResolver resolver() {
