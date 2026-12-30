@@ -21,7 +21,6 @@ public final class WaypointHighlightState {
     );
     public static final String SELECTED_LOCATION_TRANSLATION_KEY =
         "confluxmap.map.location_menu.selected_location";
-    public static final double DEFAULT_LOCATION_Y = 64.0;
 
     public record Target(
         UUID waypointId,
@@ -194,6 +193,9 @@ public final class WaypointHighlightState {
     ) {
         final double dx = waypoint.x() - playerX;
         final double dz = waypoint.z() - playerZ;
+        // A location selected without a known ground height is anchored at the selecting
+        // reference height (see MapLocationMenuController.selectLocationHighlight), so its
+        // horizontal distance is the stable distance to report while the player moves in Y.
         if (target != null && !target.yKnown() && matchesEntry(waypoint, displayedDimension)) {
             return Math.sqrt(dx * dx + dz * dz);
         }

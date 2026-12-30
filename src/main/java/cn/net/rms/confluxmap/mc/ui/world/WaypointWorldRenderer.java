@@ -322,8 +322,20 @@ public final class WaypointWorldRenderer {
     }
 
     private double selectedLocationY(final WaypointHighlightState.Target target) {
-        final double y = target.yKnown() ? target.y() : WaypointHighlightState.DEFAULT_LOCATION_Y;
-        return Clamp.clamp(y, client.world.getBottomY(), client.world.getTopY() - 1.0);
+        return selectedLocationY(target, client.world.getBottomY(), client.world.getTopY());
+    }
+
+    /**
+     * Unknown-height locations store the reference Y chosen at selection time (the player's
+     * Y, or the map view's reference Y when browsing), so use it rather than a fixed sky
+     * height that would detach the label from the selected column.
+     */
+    static double selectedLocationY(
+        final WaypointHighlightState.Target target,
+        final int bottomY,
+        final int topY
+    ) {
+        return Clamp.clamp(target.y(), bottomY, topY - 1.0);
     }
 
     static LabelSelection selectLabels(
