@@ -6,19 +6,23 @@ import cn.net.rms.confluxmap.compat.MinecraftAccess;
 import cn.net.rms.confluxmap.compat.Regs;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
+import cn.net.rms.confluxmap.core.portal.PortalAxis;
+import cn.net.rms.confluxmap.core.portal.PortalChunkScanner;
 import cn.net.rms.confluxmap.core.portal.PortalKind;
 import cn.net.rms.confluxmap.core.portal.PortalMarker;
 import cn.net.rms.confluxmap.core.portal.PortalService;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.world.ClientWorld;
+import net.minecraft.state.property.Properties;
+import net.minecraft.util.math.Direction;
 import net.minecraft.world.chunk.ChunkSection;
 import net.minecraft.world.chunk.ChunkStatus;
 import net.minecraft.world.chunk.PalettedContainer;
@@ -151,60 +155,116 @@ public final class PortalScanService {
         final int chunkX = chunk.getPos().x;
         final int chunkZ = chunk.getPos().z;
         //#endif
-        portals.applyChunkScan(dimension, chunkX, chunkZ, findPortals(chunk, dimension, chunkX, chunkZ));
+        portals.applyChunkScan(
+            dimension, chunkX, chunkZ,
+            findPortals(chunk, dimension, chunkX, chunkZ, world.getBottomY())
+        );
     }
 
-    /** First tracked block per kind in bottom-up section order; empty when the chunk holds none. */
+    /**
+     * Scans one chunk in bottom-up section order, extracting each kind's
+     * chunk-local connected bounds and axis; empty when the chunk holds none.
+     */
     private List<PortalMarker> findPortals(
         final WorldChunk chunk,
         final DimensionId dimension,
         final int chunkX,
-        final int chunkZ
+        final int chunkZ,
+        final int bottomY
     ) {
         final Map<Block, PortalKind> tracked = portalBlocks();
         if (tracked.isEmpty()) {
             return List.of();
         }
-        final Map<PortalKind, PortalMarker> found = new HashMap<>();
         final ChunkSection[] sections = chunk.getSectionArray();
-        for (final ChunkSection section : sections) {
-            if (found.size() == tracked.size()) {
-                break;
-            }
-            //#if MC>=11800
-            //$$ if (section.isEmpty()) {
-            //#else
-            if (ChunkSection.isEmpty(section)) {
-            //#endif
+        final int sectionCount = sections.length;
+        final Predicate<BlockState> isTracked = state -> tracked.containsKey(state.getBlock());
+        boolean[] candidateSections = null;
+        for (int i = 0; i < sectionCount; i++) {
+            final ChunkSection section = sections[i];
+            if (isSectionEmpty(section)) {
                 continue;
             }
-            //#if MC>=11800
-            //$$ final PalettedContainer<BlockState> states = section.getBlockStateContainer();
-            //#else
-            final PalettedContainer<BlockState> states = section.getContainer();
-            //#endif
-            if (!states.hasAny(state -> tracked.containsKey(state.getBlock()))) {
-                continue;
-            }
-            for (int x = 0; x < 16; x++) {
-                for (int y = 0; y < 16; y++) {
-                    for (int z = 0; z < 16; z++) {
-                        final PortalKind kind = tracked.get(states.get(x, y, z).getBlock());
-                        if (kind == null || found.containsKey(kind)) {
-                            continue;
-                        }
-                        found.put(kind, new PortalMarker(
-                            dimension, chunkX, chunkZ, kind,
-                            (chunkX << 4) + x, (chunkZ << 4) + z
-                        ));
-                        if (found.size() == tracked.size()) {
-                            return new ArrayList<>(found.values());
-                        }
-                    }
+            if (sectionStates(section).hasAny(isTracked)) {
+                if (candidateSections == null) {
+                    candidateSections = new boolean[sectionCount];
                 }
+                candidateSections[i] = true;
             }
         }
-        return new ArrayList<>(found.values());
+        if (candidateSections == null) {
+            return List.of();
+        }
+        final boolean[] hasPortalSection = candidateSections;
+        return PortalChunkScanner.scan(
+            dimension, chunkX, chunkZ,
+            new PortalChunkScanner.ChunkBlockView() {
+                @Override
+                public int sectionCount() {
+                    return sectionCount;
+                }
+
+                @Override
+                public int bottomY() {
+                    return bottomY;
+                }
+
+                @Override
+                public boolean sectionMayContainPortal(final int sectionIndex) {
+                    return hasPortalSection[sectionIndex];
+                }
+
+                @Override
+                public PortalKind kindAt(
+                    final int sectionIndex, final int localX, final int localY, final int localZ
+                ) {
+                    final BlockState state = sectionStates(sections[sectionIndex]).get(
+                        localX, localY, localZ
+                    );
+                    return tracked.get(state.getBlock());
+                }
+
+                @Override
+                public PortalAxis axisAt(
+                    final int sectionIndex, final int localX, final int localY, final int localZ
+                ) {
+                    final BlockState state = sectionStates(sections[sectionIndex]).get(
+                        localX, localY, localZ
+                    );
+                    return axisOf(state);
+                }
+            }
+        );
+    }
+
+    private static boolean isSectionEmpty(final ChunkSection section) {
+        //#if MC>=11800
+        //$$ return section == null || section.isEmpty();
+        //#else
+        return ChunkSection.isEmpty(section);
+        //#endif
+    }
+
+    private static PalettedContainer<BlockState> sectionStates(final ChunkSection section) {
+        //#if MC>=11800
+        //$$ return section.getBlockStateContainer();
+        //#else
+        return section.getContainer();
+        //#endif
+    }
+
+    private static PortalAxis axisOf(final BlockState state) {
+        if (!state.contains(Properties.HORIZONTAL_AXIS)) {
+            return PortalAxis.ANY;
+        }
+        final Direction.Axis axis = state.get(Properties.HORIZONTAL_AXIS);
+        if (axis == Direction.Axis.X) {
+            return PortalAxis.X;
+        }
+        if (axis == Direction.Axis.Z) {
+            return PortalAxis.Z;
+        }
+        return PortalAxis.ANY;
     }
 
     private Map<Block, PortalKind> portalBlocks() {

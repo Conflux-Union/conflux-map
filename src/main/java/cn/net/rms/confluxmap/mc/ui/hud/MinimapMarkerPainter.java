@@ -5,6 +5,7 @@ import cn.net.rms.confluxmap.bridge.PlayerView;
 import cn.net.rms.confluxmap.core.api.CustomMarkerService;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
+import cn.net.rms.confluxmap.core.portal.PortalIcon;
 import cn.net.rms.confluxmap.core.portal.PortalMarker;
 import cn.net.rms.confluxmap.core.portal.PortalService;
 import cn.net.rms.confluxmap.core.trail.PlayerTrail;
@@ -21,8 +22,10 @@ import cn.net.rms.confluxmap.mc.ui.PlayerMarkerRenderer;
 import cn.net.rms.confluxmap.mc.ui.PlayerTrailRenderer;
 import cn.net.rms.confluxmap.mc.ui.UiResourceTheme;
 import cn.net.rms.confluxmap.mc.ui.WaypointMarkerRenderer;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.util.math.MatrixStack;
 
@@ -292,7 +295,11 @@ final class MinimapMarkerPainter {
         }
         final int highlightColor = Argb.scaleAlpha(config.portalHighlightColor.argb(), alpha);
         final float half = size / 2f;
+        final Set<Long> filledChunks = new HashSet<>();
         for (final PortalMarker marker : portals.list(gameBridge.session().dimension())) {
+            if (!filledChunks.add(((long) marker.chunkX() << 32) ^ (marker.chunkZ() & 0xFFFFFFFFL))) {
+                continue;
+            }
             final float left = (float) ((marker.chunkX() * 16.0 - player.x()) * pxPerBlock);
             final float top = (float) ((marker.chunkZ() * 16.0 - player.z()) * pxPerBlock);
             if (left > half || top > half || left + sizePx < -half || top + sizePx < -half) {
@@ -321,8 +328,8 @@ final class MinimapMarkerPainter {
         if (!config.portalMarkersEnabled || !config.portalIconsEnabled) {
             return;
         }
-        final List<PortalMarker> markers = portals.list(gameBridge.session().dimension());
-        if (markers.isEmpty()) {
+        final List<PortalIcon> icons = portals.icons(gameBridge.session().dimension());
+        if (icons.isEmpty()) {
             return;
         }
         final float pxPerBlock = 1f / blocksPerPixel;
@@ -332,9 +339,9 @@ final class MinimapMarkerPainter {
         final float halfSize = config.portalIconSize / 2f;
         final float limit = size / 2f - halfSize - 2f;
         final boolean circleFrame = config.minimapShape == ConfluxConfig.Shape.CIRCLE;
-        for (final PortalMarker marker : markers) {
-            final float rawX = (float) ((marker.anchorX() + 0.5 - player.x()) * pxPerBlock);
-            final float rawY = (float) ((marker.anchorZ() + 0.5 - player.z()) * pxPerBlock);
+        for (final PortalIcon icon : icons) {
+            final float rawX = (float) ((icon.centerX() - player.x()) * pxPerBlock);
+            final float rawY = (float) ((icon.centerZ() - player.z()) * pxPerBlock);
             final float screenOffX = rawX * cos - rawY * sin;
             final float screenOffY = rawX * sin + rawY * cos;
             final boolean inFrame = circleFrame
@@ -344,7 +351,7 @@ final class MinimapMarkerPainter {
                 continue;
             }
             PortalMarkerRenderer.draw(
-                draw, marker.kind(), config.portalIconTexture(marker.kind()),
+                draw, icon.kind(), config.portalIconTexture(icon.kind()),
                 centerX + screenOffX, centerY + screenOffY,
                 config.portalIconSize, Math.round(config.portalIconOpacity * alpha), false
             );
