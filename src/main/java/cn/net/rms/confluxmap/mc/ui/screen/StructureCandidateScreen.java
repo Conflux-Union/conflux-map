@@ -136,6 +136,7 @@ final class StructureCandidateScreen extends CandidateQueryScreen<StructureIndex
         searching = true;
         statusKey = "confluxmap.screen.structure_candidates.searching";
         scrollOffset = 0;
+        map.clearStructureSearchSelection();
         rebuild();
         try {
             ConfluxMapClient.get().executors().side().execute(() -> {
@@ -178,6 +179,11 @@ final class StructureCandidateScreen extends CandidateQueryScreen<StructureIndex
         statusKey = found.complete()
             ? (results.isEmpty() ? "confluxmap.screen.structure_candidates.not_found" : null)
             : "confluxmap.screen.structure_candidates.incomplete";
+        if (map.viewSession().dimension().equals(dimension)) {
+            map.showStructureSearchResults(results);
+        } else {
+            map.clearStructureSearchSelection();
+        }
         if (!results.isEmpty()) {
             focusRow(results.get(0));
         }

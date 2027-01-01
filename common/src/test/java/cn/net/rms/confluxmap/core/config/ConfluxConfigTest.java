@@ -208,6 +208,53 @@ final class ConfluxConfigTest {
     }
 
     @Test
+    void structureIconHideZoomDefaultsToQuarterZoomWithinRange() {
+        final ConfluxConfig config = new ConfluxConfig();
+
+        assertEquals(0.25, ConfluxConfig.DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM);
+        assertEquals(
+            ConfluxConfig.DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM,
+            config.predictionStructureIconHideZoom
+        );
+        assertTrue(config.predictionStructureIconHideZoom
+            >= ConfluxConfig.MIN_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM);
+        assertTrue(config.predictionStructureIconHideZoom
+            <= ConfluxConfig.MAX_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM);
+    }
+
+    @Test
+    void normalizeMigratesLegacyStructureIconHideZoomDefault() {
+        final ConfluxConfig legacy = new ConfluxConfig();
+        legacy.schemaVersion = 14;
+        legacy.predictionStructureIconHideZoom = 0.0625;
+
+        legacy.normalize();
+
+        assertEquals(
+            ConfluxConfig.DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM,
+            legacy.predictionStructureIconHideZoom
+        );
+    }
+
+    @Test
+    void normalizeKeepsExplicitStructureIconHideZoomValues() {
+        final ConfluxConfig explicitLegacy = new ConfluxConfig();
+        explicitLegacy.schemaVersion = 14;
+        explicitLegacy.predictionStructureIconHideZoom = 0.5;
+
+        explicitLegacy.normalize();
+
+        assertEquals(0.5, explicitLegacy.predictionStructureIconHideZoom);
+
+        final ConfluxConfig explicitMinimum = new ConfluxConfig();
+        explicitMinimum.predictionStructureIconHideZoom = 0.0625;
+
+        explicitMinimum.normalize();
+
+        assertEquals(0.0625, explicitMinimum.predictionStructureIconHideZoom);
+    }
+
+    @Test
     void playerIconOutlineIsEnabledByDefaultAndSurvivesConfigCopy() {
         final ConfluxConfig config = new ConfluxConfig();
 

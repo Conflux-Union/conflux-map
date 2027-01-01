@@ -293,12 +293,6 @@ final class StructureSearchScreen extends SplitMapScreen {
         if (!companion.structureSearchAllowed()) {
             return;
         }
-        // Structure candidates are marked on the map only by structure icons,
-        // so locating one needs the icon layer on; biome locating does not.
-        if (!config.predictionShowStructures) {
-            config.predictionShowStructures = true;
-            saveConfig();
-        }
         MinecraftAccess.setScreen(
             MinecraftClient.getInstance(),
             new StructureCandidateScreen(this, parent, structures, dimension, type)
@@ -306,6 +300,7 @@ final class StructureSearchScreen extends SplitMapScreen {
     }
 
     private void locate(final Identifier biome) {
+        parent.clearStructureSearchSelection();
         MinecraftAccess.setScreen(
             MinecraftClient.getInstance(),
             new BiomeCandidateScreen(this, parent, dimension, biome)

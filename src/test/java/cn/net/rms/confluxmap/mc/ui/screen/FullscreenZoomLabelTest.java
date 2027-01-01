@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import org.junit.jupiter.api.Test;
 
 final class FullscreenZoomLabelTest {
@@ -20,5 +21,14 @@ final class FullscreenZoomLabelTest {
         assertTrue(FullscreenZoomLabel.isAtOrBelow(16.0, 0.125));
         assertFalse(FullscreenZoomLabel.isAtOrBelow(4.0, 0.125));
         assertFalse(FullscreenZoomLabel.isAtOrBelow(16.0, 0.0));
+    }
+
+    @Test
+    void defaultStructureHideZoomKeepsDefaultOpenZoomVisibleAndHidesQuarterZoom() {
+        final double threshold = ConfluxConfig.DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM;
+
+        assertFalse(FullscreenZoomLabel.isAtOrBelow(2.0, threshold));
+        assertTrue(FullscreenZoomLabel.isAtOrBelow(4.0, threshold));
+        assertTrue(FullscreenZoomLabel.isAtOrBelow(8.0, threshold));
     }
 }

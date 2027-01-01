@@ -41,6 +41,7 @@ import cn.net.rms.confluxmap.core.predict.PredictionDimensions;
 import cn.net.rms.confluxmap.core.predict.PredictionState;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.predict.StructureIndex;
+import cn.net.rms.confluxmap.core.predict.StructureSearchSelection;
 import cn.net.rms.confluxmap.core.radar.RadarEntry;
 import cn.net.rms.confluxmap.core.radar.RadarViewRange;
 import cn.net.rms.confluxmap.core.radar.ServerPlayerRadarEntries;
@@ -321,6 +322,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private final WaypointMapPhotoOverlay waypointPhotoOverlay = new WaypointMapPhotoOverlay();
     WaypointRenderEntry hoveredWaypoint;
     StructureIndex.Marker hoveredStructure;
+    /** Structure search results stay visible on the map even when the structure layer is off. */
+    private final StructureSearchSelection searchedStructures = new StructureSearchSelection();
 
     /** Cursor position at the last left-button press, so {@link #mouseReleased} can tell a click from a pan drag. */
     double leftPressX;
@@ -1497,6 +1500,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         // their group button while the screen sinks, and die with the switch instead of
         // vanishing mid-flight at the fade's first frame.
         retireExpandedGroupButtons();
+        searchedStructures.clear();
         requestClose(null, this::releaseMapView);
     }
 
@@ -1533,6 +1537,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         viewState.rememberScale(viewSession().dimension(), camera.scale());
         viewState.rememberObliqueMode(camera.obliqueMode());
         viewState.rememberObliqueYaw(camera.obliqueYaw());
+        searchedStructures.clear();
         tiles.clearViewport();
         mapBrowser.tiles().clearViewport();
         predictionTiles.clearViewport();
@@ -3088,6 +3093,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             || !target.dimension().equals(previous.dimension());
         if (targetChanged) {
             cancelRegionSelection();
+            searchedStructures.clear();
         }
         viewState.rememberScale(previous.dimension(), camera.scale());
         final double previousCenterX = camera.centerX();
@@ -3568,37 +3574,54 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final MapFrameContext frame
     ) {
         hoveredStructure = null;
-        if (!viewingLiveWorld()
-            || !companion.structureSearchAllowed() || !config.predictionShowStructures
-            || FullscreenZoomLabel.isAtOrBelow(frame.scale(), config.predictionStructureIconHideZoom)
-            || !predictionState.seedKnown()) {
+        final SessionGuard.Session viewedSession = frame.viewSession();
+        final boolean predictionReady = viewingLiveWorld() && predictionState.seedKnown();
+        final boolean searchAllowed = predictionReady
+            && companion.structureSearchAllowed() && companion.predictionAllowed();
+        final List<StructureIndex.Marker> searchedMarkers =
+            searchedStructures.activeMarkers(viewedSession, searchAllowed);
+        if (!viewingLiveWorld() || !companion.structureSearchAllowed()
+            || !companion.predictionAllowed() || !predictionState.seedKnown()) {
+            return;
+        }
+        final boolean showLayer = config.predictionShowStructures
+            && !FullscreenZoomLabel.isAtOrBelow(
+                frame.scale(), config.predictionStructureIconHideZoom
+            );
+        if (!showLayer && searchedMarkers.isEmpty()) {
             return;
         }
         final MapProjection proj = frame.projection();
         final boolean oblique = proj.isOblique();
-        final MapProjection.WorldBlockBounds wb = proj.visibleWorldBlockBounds(-64, 320);
-        final int minX = wb.minX();
-        final int maxX = wb.maxX();
-        final int minZ = wb.minZ();
-        final int maxZ = wb.maxZ();
-        final DimensionId dimension = viewSession().dimension();
-        final java.util.EnumSet<StructureIndex.StructureType> visibleTypes =
-            config.predictionStructureVisibility.visibleTypes(
+        final java.util.EnumSet<StructureIndex.StructureType> visibleTypes = showLayer
+            ? config.predictionStructureVisibility.visibleTypes(
                 predictionState.mcVersion(),
-                dimension,
-                structureMarkers.availableTypes(dimension)
+                frame.viewSession().dimension(),
+                structureMarkers.availableTypes(frame.viewSession().dimension())
+            )
+            : java.util.EnumSet.noneOf(StructureIndex.StructureType.class);
+        final List<StructureIndex.Marker> layerMarkers;
+        if (showLayer) {
+            final MapProjection.WorldBlockBounds wb = proj.visibleWorldBlockBounds(-64, 320);
+            final int cellSize = StructureMarkerGrid.cellSize(frame.scale());
+            layerMarkers = StructureMarkerGrid.select(
+                structureMarkers.queryViewport(
+                    StructureMarkerGrid.minimum(wb.minX(), cellSize),
+                    StructureMarkerGrid.maximum(wb.maxX(), cellSize),
+                    StructureMarkerGrid.minimum(wb.minZ(), cellSize),
+                    StructureMarkerGrid.maximum(wb.maxZ(), cellSize),
+                    frame.scale(), visibleTypes
+                ),
+                cellSize
             );
-        final int cellSize = StructureMarkerGrid.cellSize(frame.scale());
-        final List<StructureIndex.Marker> visibleMarkers = StructureMarkerGrid.select(
-            structureMarkers.queryViewport(
-                StructureMarkerGrid.minimum(minX, cellSize),
-                StructureMarkerGrid.maximum(maxX, cellSize),
-                StructureMarkerGrid.minimum(minZ, cellSize),
-                StructureMarkerGrid.maximum(maxZ, cellSize),
-                frame.scale(), visibleTypes
-            ),
-            cellSize
+        } else {
+            layerMarkers = List.of();
+        }
+        final List<StructureIndex.Marker> visibleMarkers = mergeStructureMarkers(
+            layerMarkers, searchedMarkers
         );
+        final StructureIndex.Marker focusedStructure = searchedMarkers.isEmpty()
+            ? null : searchedStructures.focused();
         final float iconSize = config.predictionStructureIconSize;
         final float iconHalf = iconSize * 0.5f;
         final boolean borderEnabled = config.predictionStructureBorderEnabled;
@@ -3643,6 +3666,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
             final StructureIndex.Marker marker = item.marker();
             final boolean hovered = marker.equals(hoveredStructure);
+            final boolean highlighted = hovered || sameStructure(marker, focusedStructure);
             if (!item.uiBlocked() && oblique) {
                 final StructureDepthEstimator.DepthPin pin =
                     StructureDepthEstimator.estimate(marker.type());
@@ -3653,7 +3677,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     final float yStart = screenY + iconHalf;
                     final float yEnd = Math.min(frame.viewportHeight(), deepPt.y());
                     if (yEnd > yStart + 3f) {
-                        final int pinColor = hovered ? 0xE6FFE066 : 0xA8C8D8F0;
+                        final int pinColor = highlighted ? 0xE6FFE066 : 0xA8C8D8F0;
                         for (float dy = yStart; dy < yEnd; dy += 5f) {
                             pinDashes.add(new GuiShapes.ColoredRect(
                                 screenX - 0.5f, dy, 1f, Math.min(3f, yEnd - dy), pinColor
@@ -3678,9 +3702,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
             final StructureIndex.Marker marker = item.marker();
             final boolean hovered = marker.equals(hoveredStructure);
+            final boolean highlighted = hovered || sameStructure(marker, focusedStructure);
             if (!item.uiBlocked()) {
                 StructureMarkerRenderer.draw(
-                    draw, marker, screenX, screenY, hovered,
+                    draw, marker, screenX, screenY, highlighted,
                     iconSize, borderEnabled, borderThickness, candidateBorderArgb, verifiedBorderArgb
                 );
             }
@@ -3698,6 +3723,41 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 }
             }
         }
+    }
+
+    /** Merges searched markers into the regular layer, deduplicating by structure location. */
+    static List<StructureIndex.Marker> mergeStructureMarkers(
+        final List<StructureIndex.Marker> layerMarkers,
+        final List<StructureIndex.Marker> searchedMarkers
+    ) {
+        if (searchedMarkers.isEmpty()) {
+            return layerMarkers;
+        }
+        if (layerMarkers.isEmpty()) {
+            return searchedMarkers;
+        }
+        final Map<String, StructureIndex.Marker> merged = new LinkedHashMap<>();
+        for (final StructureIndex.Marker marker : layerMarkers) {
+            merged.putIfAbsent(structureMarkerKey(marker), marker);
+        }
+        for (final StructureIndex.Marker marker : searchedMarkers) {
+            merged.putIfAbsent(structureMarkerKey(marker), marker);
+        }
+        return List.copyOf(merged.values());
+    }
+
+    private static String structureMarkerKey(final StructureIndex.Marker marker) {
+        return marker.type().id() + ":" + marker.blockX() + ":" + marker.blockZ();
+    }
+
+    private static boolean sameStructure(
+        final StructureIndex.Marker marker,
+        final StructureIndex.Marker other
+    ) {
+        return other != null
+            && marker.type() == other.type()
+            && marker.blockX() == other.blockX()
+            && marker.blockZ() == other.blockZ();
     }
 
     /**
@@ -4277,6 +4337,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (!viewingLiveWorld()) {
             return;
         }
+        searchedStructures.clear();
         final DimensionId dimension = viewSession().dimension();
         openChildScreen(new StructureSearchScreen(
             this,
@@ -4284,6 +4345,20 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             dimension,
             new ArrayList<>(structureMarkers.availableTypes(dimension))
         ));
+    }
+
+    /** Shows candidate search results temporarily on the map regardless of structure layer filters. */
+    void showStructureSearchResults(final List<StructureIndex.Marker> markers) {
+        if (!viewingLiveWorld()) {
+            searchedStructures.clear();
+            return;
+        }
+        searchedStructures.show(viewSession(), markers);
+    }
+
+    /** Clears the temporary search markers when the search selection is dismissed. */
+    void clearStructureSearchSelection() {
+        searchedStructures.clear();
     }
 
     int centerBlockX() {
@@ -4301,6 +4376,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     void focusStructure(final StructureIndex.Marker marker) {
+        searchedStructures.focus(viewSession(), marker);
         camera.setCenter(marker.blockX(), marker.blockZ());
         camera.setScale(config.clampFullscreenMapScale(Math.min(camera.scale(), DEFAULT_SCALE)));
         if (isObliqueMode()) {
@@ -4309,6 +4385,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     void focusBiome(final BiomeCandidateSearch.Candidate candidate) {
+        searchedStructures.clear();
         camera.setCenter(candidate.blockX(), candidate.blockZ());
         camera.setScale(config.clampFullscreenMapScale(Math.min(camera.scale(), DEFAULT_SCALE)));
         if (isObliqueMode()) {
