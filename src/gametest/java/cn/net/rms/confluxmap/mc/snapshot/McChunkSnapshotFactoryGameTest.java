@@ -70,4 +70,29 @@ public final class McChunkSnapshotFactoryGameTest implements FabricGameTest {
         }
         context.complete();
     }
+
+    //#if MC>=12105
+    //$$ @GameTest(maxTicks = 20)
+    //#elseif MC>=12000
+    //$$ @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE, tickLimit = 20)
+    //#else
+    @GameTest(structureName = FabricGameTest.EMPTY_STRUCTURE, tickLimit = 20)
+    //#endif
+    public void mangroveLeavesUseBiomeFoliageTint(final TestContext context) {
+        //#if MC>=11900
+        //$$ final cn.net.rms.confluxmap.mc.color.BiomeTintResolver tints =
+        //$$     new cn.net.rms.confluxmap.mc.color.BiomeTintResolver(null);
+        //$$ final BlockState leaves = Blocks.MANGROVE_LEAVES.getDefaultState();
+        //$$ if (tints.syncedTint(leaves) != cn.net.rms.confluxmap.core.predict.SyncedMaterialPalette.Tint.FOLIAGE) {
+        //$$     GameTestCompat.fail(context, "mangrove leaves must use the biome foliage tint, got "
+        //$$         + tints.syncedTint(leaves));
+        //$$     return;
+        //$$ }
+        //$$ if (tints.fixedSyncedTint(leaves) != 0xFFFFFFFF) {
+        //$$     GameTestCompat.fail(context, "mangrove leaves must not use a fixed foliage tint");
+        //$$     return;
+        //$$ }
+        //#endif
+        context.complete();
+    }
 }

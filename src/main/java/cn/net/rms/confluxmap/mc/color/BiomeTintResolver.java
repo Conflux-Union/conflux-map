@@ -110,11 +110,21 @@ public final class BiomeTintResolver {
         //#endif
     }
 
-    /** §3: oak/jungle/acacia/dark oak leaves plus vines use the generic foliage function. */
+    /** §3: oak/jungle/acacia/dark oak/mangrove leaves plus vines use the generic foliage function. */
     private static boolean isFoliageTinted(final Block block) {
-        return block == Blocks.OAK_LEAVES || block == Blocks.JUNGLE_LEAVES
+        if (block == Blocks.OAK_LEAVES || block == Blocks.JUNGLE_LEAVES
             || block == Blocks.ACACIA_LEAVES || block == Blocks.DARK_OAK_LEAVES
-            || block == Blocks.VINE;
+            || block == Blocks.VINE) {
+            return true;
+        }
+        //#if MC>=11900
+        //$$ // Mangrove leaves are greyscale like oak leaves and vanilla registers them with the
+        //$$ // generic biome foliage provider (not a fixed constant like spruce/birch), so they
+        //$$ // must receive the biome foliage tint in every live and synchronized palette path.
+        //$$ return block == Blocks.MANGROVE_LEAVES;
+        //#else
+        return false;
+        //#endif
     }
 
     /** §3: the grass-top block, short/tall grass and fern, reeds and lily pads use the grass function. */
