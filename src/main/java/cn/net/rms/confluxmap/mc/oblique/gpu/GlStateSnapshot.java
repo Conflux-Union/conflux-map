@@ -10,6 +10,7 @@ import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
+import org.lwjgl.opengl.GL32;
 import org.lwjgl.opengl.GL33;
 import org.lwjgl.opengl.GLCapabilities;
 
@@ -24,7 +25,7 @@ import org.lwjgl.opengl.GLCapabilities;
  *
  * <ul>
  *   <li>FBO bindings (framebuffer, read, draw), viewport, renderbuffer binding;</li>
- *   <li>active program, VAO, array/element/uniform/pixel-unpack buffer bindings and UBO binding points 0/1;</li>
+ *   <li>active program, VAO, array/element/uniform/pixel-unpack buffer bindings and UBO binding points 0/1 (buffer, offset, and size);</li>
  *   <li>active texture unit plus the unit-0..4 and active-unit 2D texture and sampler bindings;</li>
  *   <li>depth test/func/mask, color write mask, blend enable/func/equations, cull face/mode and
  *       front face, scissor test/box, polygon offset fill/factor/units, clear color and depth.</li>
@@ -42,10 +43,13 @@ public final class GlStateSnapshot {
     private int vertexArrayBinding;
     private int arrayBufferBinding;
     private int elementArrayBufferBinding;
+    private static final int SAVED_UNIFORM_BINDINGS = 2;
+
     private int uniformBufferBinding;
     private int pixelUnpackBufferBinding;
-    private int uniformBindingPoint0;
-    private int uniformBindingPoint1;
+    private final int[] uniformBindingBuffers = new int[SAVED_UNIFORM_BINDINGS];
+    private final long[] uniformBindingStarts = new long[SAVED_UNIFORM_BINDINGS];
+    private final long[] uniformBindingSizes = new long[SAVED_UNIFORM_BINDINGS];
     private int renderbufferBinding;
     private static final int SAVED_TEXTURE_UNITS = 5;
 
@@ -94,11 +98,21 @@ public final class GlStateSnapshot {
         if (pixelUnpackBufferBinding != 0) {
             GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
         }
-        uniformBindingPoint0 = GL30.glGetIntegeri(GL31.GL_UNIFORM_BUFFER_BINDING, 0);
-        uniformBindingPoint1 = GL30.glGetIntegeri(GL31.GL_UNIFORM_BUFFER_BINDING, 1);
+        final GLCapabilities caps = GL.getCapabilities();
+        final boolean indexed64Supported = caps != null && caps.OpenGL32;
+        for (int i = 0; i < SAVED_UNIFORM_BINDINGS; i++) {
+            final int buffer = GL30.glGetIntegeri(GL31.GL_UNIFORM_BUFFER_BINDING, i);
+            uniformBindingBuffers[i] = buffer;
+            if (buffer != 0 && indexed64Supported) {
+                uniformBindingStarts[i] = GL32.glGetInteger64i(GL31.GL_UNIFORM_BUFFER_START, i);
+                uniformBindingSizes[i] = GL32.glGetInteger64i(GL31.GL_UNIFORM_BUFFER_SIZE, i);
+            } else {
+                uniformBindingStarts[i] = 0L;
+                uniformBindingSizes[i] = 0L;
+            }
+        }
         renderbufferBinding = GL11.glGetInteger(GL30.GL_RENDERBUFFER_BINDING);
 
-        final GLCapabilities caps = GL.getCapabilities();
         samplerObjectsSupported = caps != null && (caps.OpenGL33 || caps.GL_ARB_sampler_objects);
         activeTexture = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         for (int u = 0; u < SAVED_TEXTURE_UNITS; u++) {
@@ -175,8 +189,11 @@ public final class GlStateSnapshot {
         }
 
         GL30.glBindVertexArray(vertexArrayBinding);
-        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 0, uniformBindingPoint0);
-        GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, 1, uniformBindingPoint1);
+        for (int i = 0; i < SAVED_UNIFORM_BINDINGS; i++) {
+            restoreUniformBindingPoint(
+                i, uniformBindingBuffers[i], uniformBindingStarts[i], uniformBindingSizes[i]
+            );
+        }
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, arrayBufferBinding);
         if (vertexArrayBinding != 0) {
             GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, elementArrayBufferBinding);
@@ -204,6 +221,23 @@ public final class GlStateSnapshot {
         GL11.glPolygonOffset(polygonOffsetFactor, polygonOffsetUnits);
         GL11.glClearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
         GL11.glClearDepth(clearDepth);
+    }
+
+    private static void restoreUniformBindingPoint(
+        final int index,
+        final int buffer,
+        final long start,
+        final long size
+    ) {
+        if (shouldRestoreUniformRange(buffer, start, size)) {
+            GL30.glBindBufferRange(GL31.GL_UNIFORM_BUFFER, index, buffer, start, size);
+        } else {
+            GL30.glBindBufferBase(GL31.GL_UNIFORM_BUFFER, index, buffer);
+        }
+    }
+
+    static boolean shouldRestoreUniformRange(final int buffer, final long start, final long size) {
+        return buffer != 0 && start >= 0L && size > 0L;
     }
 
     private static void setEnabled(final int capability, final boolean enabled) {
