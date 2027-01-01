@@ -126,13 +126,28 @@ final class MapCompassLayoutTest {
     /** The scale label's line starts at the top margin; the toolbar's row starts five below that nine-pixel line. */
     @Test
     void theCompassKeepsFromTheToolbarTheGapTheScaleLabelLeavesAboveIt() {
-        final int toolbarRow = FullscreenMapScreen.MARGIN + 9 + 5;
+        final int toolbarRow = FullscreenMapScreen.toolbarTop(9);
         // The label's tallest glyphs, its Chinese ones, reach eight pixels down the line.
         final int scaleBottom = FullscreenMapScreen.MARGIN + 8;
         final MapCompassLayout compass =
             FullscreenMapScreen.compassBeside(480, 480, toolbarRow, CardinalYaw.NORTH, N_WIDTH);
 
         assertEquals(compass.top() - scaleBottom, FullscreenMapScreen.COMPASS_GAP, "the compass's gap to the toolbar");
+    }
+
+    /** The first tool group fills the toolbar's top slot: removing the coordinate jump button left no blank row. */
+    @Test
+    void theViewGroupStartsAtTheToolbarTopWithNoVacantSlot() {
+        final int top = FullscreenMapScreen.toolbarTop(9);
+        final int step = FullscreenMapScreen.CONTROL_SIZE + FullscreenMapScreen.CONTROL_GAP;
+
+        assertEquals(FullscreenMapScreen.MARGIN + 9 + 5, top);
+        assertEquals(top, FullscreenMapScreen.toolGroupY(top, FullscreenMapToolPanel.Group.VIEW));
+        assertEquals(top + step, FullscreenMapScreen.toolGroupY(top, FullscreenMapToolPanel.Group.WAYPOINTS));
+        assertEquals(top + step * 2, FullscreenMapScreen.toolGroupY(top, FullscreenMapToolPanel.Group.DRAWING));
+        assertEquals(top + step * 3, FullscreenMapScreen.toolGroupY(top, FullscreenMapToolPanel.Group.ACTIONS));
+        // The compass rests on that same top row, beside the view button when collapsed.
+        assertEquals(top, FullscreenMapScreen.compassBeside(480, 480, top, CardinalYaw.NORTH, N_WIDTH).y());
     }
 
     /** Map overlays are kept out of the compass's box, so the box holds what is drawn and no empty map. */

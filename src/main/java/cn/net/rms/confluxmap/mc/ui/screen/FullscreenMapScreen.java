@@ -720,33 +720,28 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
 
         final int x = width - MARGIN - CONTROL_SIZE;
-        final int top = MARGIN + this.textRenderer.fontHeight + 5;
-        int y = top;
-        final int step = CONTROL_SIZE + CONTROL_GAP;
+        final int top = toolbarTop(this.textRenderer.fontHeight);
+        final int groupTop = top;
         compass = compassBeside(width, width, top, compassYaw(), MapCompass.letterWidth(font()));
         compassFrame = compass;
-        y += step;
-        final int groupTop = y;
         viewGroupButton = addToolGroupButton(
-            x, y, VIEW_GROUP_ICON, "confluxmap.map.tools.view", FullscreenMapToolPanel.Group.VIEW
+            x, toolGroupY(groupTop, FullscreenMapToolPanel.Group.VIEW), VIEW_GROUP_ICON,
+            "confluxmap.map.tools.view", FullscreenMapToolPanel.Group.VIEW
         );
-        y += CONTROL_SIZE + CONTROL_GAP;
         waypointGroupButton = addToolGroupButton(
-            x, y, WAYPOINT_GROUP_ICON, "confluxmap.map.tools.waypoints",
-            FullscreenMapToolPanel.Group.WAYPOINTS
+            x, toolGroupY(groupTop, FullscreenMapToolPanel.Group.WAYPOINTS), WAYPOINT_GROUP_ICON,
+            "confluxmap.map.tools.waypoints", FullscreenMapToolPanel.Group.WAYPOINTS
         );
-        y += CONTROL_SIZE + CONTROL_GAP;
         drawingGroupButton = addToolGroupButton(
-            x, y, ANNOTATION_DRAWING_ICON, "confluxmap.map.tools.drawing",
-            FullscreenMapToolPanel.Group.DRAWING
+            x, toolGroupY(groupTop, FullscreenMapToolPanel.Group.DRAWING), ANNOTATION_DRAWING_ICON,
+            "confluxmap.map.tools.drawing", FullscreenMapToolPanel.Group.DRAWING
         );
         drawingGroupButton.active = viewAnnotationStore() != null;
-        y += CONTROL_SIZE + CONTROL_GAP;
         actionsGroupButton = addToolGroupButton(
-            x, y, ACTIONS_GROUP_ICON, "confluxmap.map.tools.actions",
-            FullscreenMapToolPanel.Group.ACTIONS
+            x, toolGroupY(groupTop, FullscreenMapToolPanel.Group.ACTIONS), ACTIONS_GROUP_ICON,
+            "confluxmap.map.tools.actions", FullscreenMapToolPanel.Group.ACTIONS
         );
-        y += CONTROL_SIZE + CONTROL_GAP;
+        int y = toolGroupY(groupTop, FullscreenMapToolPanel.Group.ACTIONS) + CONTROL_SIZE + CONTROL_GAP;
         final MapIconButton settingsButton = addDrawableChild(new MapIconButton(
             x,
             y,
@@ -1066,6 +1061,19 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     private int secondaryControlsX() {
         return width - MARGIN - CONTROL_SIZE * 2 - CONTROL_GAP;
+    }
+
+    /** First row of the primary right-hand toolbar, directly below the scale label. */
+    static int toolbarTop(final int fontHeight) {
+        return MARGIN + fontHeight + 5;
+    }
+
+    /**
+     * Row of {@code group}'s button in the primary toolbar. {@link FullscreenMapToolPanel.Group#VIEW}
+     * owns the first slot at {@code toolbarTop}; the groups stack down from there with no vacant slot.
+     */
+    static int toolGroupY(final int toolbarTop, final FullscreenMapToolPanel.Group group) {
+        return toolbarTop + group.ordinal() * (CONTROL_SIZE + CONTROL_GAP);
     }
 
     /**
@@ -2188,7 +2196,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     boolean isOverMapControls(final double mouseX, final double mouseY) {
         final int left = width - MARGIN - CONTROL_SIZE;
-        final int top = MARGIN + this.textRenderer.fontHeight + 5;
+        final int top = toolbarTop(this.textRenderer.fontHeight);
         final boolean waypointControls = mouseX >= left && mouseX <= width - MARGIN
             && mouseY >= top && mouseY <= waypointControlsBottom;
         return waypointControls
