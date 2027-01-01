@@ -14,6 +14,11 @@ import net.minecraft.network.packet.s2c.play.GameJoinS2CPacket;
 //#else
 import net.minecraft.network.packet.s2c.play.LightUpdateS2CPacket;
 //#endif
+//#if MC>=260100
+//$$ import net.minecraft.network.protocol.game.ClientboundSetDefaultSpawnPositionPacket;
+//#else
+import net.minecraft.network.packet.s2c.play.PlayerSpawnPositionS2CPacket;
+//#endif
 import net.minecraft.network.packet.s2c.play.PlayerRespawnS2CPacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -47,6 +52,24 @@ public abstract class ClientPlayNetworkHandlerMixin {
         ClientWorldIdentityHandler.respawn(packet.getSha256Seed());
         //#endif
     }
+
+    //#if MC>=260100
+    //$$ @Inject(method = "handleSetSpawn", at = @At("TAIL"))
+    //$$ private void confluxmap$onPlayerSpawnPosition(
+    //$$     final ClientboundSetDefaultSpawnPositionPacket packet,
+    //$$     final CallbackInfo ci
+    //$$ ) {
+    //$$     ClientWorldIdentityHandler.spawnPositionUpdated();
+    //$$ }
+    //#else
+    @Inject(method = "onPlayerSpawnPosition", at = @At("TAIL"))
+    private void confluxmap$onPlayerSpawnPosition(
+        final PlayerSpawnPositionS2CPacket packet,
+        final CallbackInfo ci
+    ) {
+        ClientWorldIdentityHandler.spawnPositionUpdated();
+    }
+    //#endif
 
     @Inject(method = "onBlockUpdate", at = @At("TAIL"))
     private void confluxmap$onBlockUpdate(final BlockUpdateS2CPacket packet, final CallbackInfo ci) {

@@ -129,32 +129,136 @@ public final class WaypointLibraryService {
             return loaded;
         }
         try {
-            final JsonObject json = GSON.fromJson(Files.readString(file), JsonObject.class);
-            if (!json.has("schemaVersion") || !json.get("schemaVersion").isJsonPrimitive()
-                || !json.get("schemaVersion").getAsJsonPrimitive().isNumber()
-                || json.get("schemaVersion").getAsBigDecimal().compareTo(java.math.BigDecimal.ONE) != 0
-                || !json.has("waypoints") || !json.has("collections")) {
-                throw new IllegalArgumentException("Unsupported library schema");
-            }
-            final Document document = GSON.fromJson(json, Document.class);
-            if (document.waypoints == null || document.collections == null) {
-                throw new IllegalArgumentException("Missing library data");
-            }
-            for (final WaypointCollection collection : document.collections) {
-                loaded.library.putCollection(collection);
-            }
-            document.waypoints.forEach(loaded.library::put);
-            if (document.sharedMetadata != null) {
-                document.sharedMetadata.forEach((id, extra) -> loaded.library.put(id, true, extra));
-            }
-            if (document.sharedStars != null) {
-                document.sharedStars.forEach(id -> loaded.library.setStarred(id, true, true));
-            }
+            readLibraryInto(file, loaded.library);
         } catch (final IOException | RuntimeException e) {
             loaded.readOnly = true;
             logger.error("Private waypoint library {} is read-only; original file preserved", file, e);
         }
         return loaded;
+    }
+
+    private static void readLibraryInto(final Path file, final WaypointLibrary target) throws IOException {
+        final JsonObject json = GSON.fromJson(Files.readString(file), JsonObject.class);
+        if (json == null || !json.has("schemaVersion") || !json.get("schemaVersion").isJsonPrimitive()
+            || !json.get("schemaVersion").getAsJsonPrimitive().isNumber()
+            || json.get("schemaVersion").getAsBigDecimal().compareTo(java.math.BigDecimal.ONE) != 0
+            || !json.has("waypoints") || !json.has("collections")) {
+            throw new IllegalArgumentException("Unsupported library schema");
+        }
+        final Document document = GSON.fromJson(json, Document.class);
+        if (document.waypoints == null || document.collections == null) {
+            throw new IllegalArgumentException("Missing library data");
+        }
+        for (final WaypointCollection collection : document.collections) {
+            target.putCollection(collection);
+        }
+        document.waypoints.forEach(target::put);
+        if (document.sharedMetadata != null) {
+            document.sharedMetadata.forEach((id, extra) -> target.put(id, true, extra));
+        }
+        if (document.sharedStars != null) {
+            document.sharedStars.forEach(id -> target.setStarred(id, true, true));
+        }
+    }
+
+    /**
+     * Merges a source profile's private waypoint library (collections, local metadata, shared
+     * metadata and shared stars) into {@code targetFile} without overwriting existing target
+     * entries. Throws {@link IOException} if either file cannot be parsed or saved so callers
+     * never delete unmigrated user data.
+     */
+    public static int mergeFiles(
+        final Path sourceFile,
+        final Path targetFile,
+        final Logger logger
+    ) throws IOException {
+        if (!Files.isRegularFile(sourceFile)) {
+            return 0;
+        }
+        final WaypointLibrary source = new WaypointLibrary();
+        try {
+            readLibraryInto(sourceFile, source);
+        } catch (final RuntimeException e) {
+            throw new IOException("source waypoint library file is unreadable: " + sourceFile, e);
+        }
+        final WaypointLibrary target = new WaypointLibrary();
+        if (Files.isRegularFile(targetFile)) {
+            try {
+                readLibraryInto(targetFile, target);
+            } catch (final RuntimeException e) {
+                throw new IOException("target waypoint library file is unreadable: " + targetFile, e);
+            }
+        }
+        final Map<UUID, UUID> collectionIdMap = new LinkedHashMap<>();
+        for (final WaypointCollection srcCollection : source.collections()) {
+            UUID mappedId = null;
+            for (final WaypointCollection existing : target.collections()) {
+                if (existing.id().equals(srcCollection.id())
+                    || existing.name().equalsIgnoreCase(srcCollection.name())) {
+                    mappedId = existing.id();
+                    break;
+                }
+            }
+            if (mappedId == null) {
+                target.putCollection(srcCollection);
+                mappedId = srcCollection.id();
+            }
+            collectionIdMap.put(srcCollection.id(), mappedId);
+        }
+        int migrated = 0;
+        for (final Map.Entry<UUID, WaypointMetadata> entry : source.metadata().entrySet()) {
+            final UUID id = entry.getKey();
+            final WaypointMetadata remapped = remapCollections(entry.getValue(), collectionIdMap);
+            if (!WaypointMetadata.EMPTY.equals(remapped)
+                && WaypointMetadata.EMPTY.equals(target.get(id))) {
+                target.put(id, remapped);
+                migrated++;
+            }
+        }
+        for (final Map.Entry<UUID, WaypointMetadata> entry : source.sharedMetadata().entrySet()) {
+            final UUID id = entry.getKey();
+            final WaypointMetadata srcMeta = source.get(id, true);
+            final WaypointMetadata remapped = remapCollections(srcMeta, collectionIdMap);
+            if (!WaypointMetadata.EMPTY.equals(remapped)
+                && WaypointMetadata.EMPTY.equals(target.get(id, true))) {
+                target.put(id, true, remapped);
+                migrated++;
+            }
+        }
+        for (final UUID starredId : source.sharedStars()) {
+            if (!target.isStarred(starredId, true)) {
+                target.setStarred(starredId, true, true);
+                migrated++;
+            }
+        }
+        final Document snapshot = new Document();
+        snapshot.waypoints = target.metadata();
+        snapshot.collections = target.collections();
+        snapshot.sharedStars = target.sharedStars();
+        snapshot.sharedMetadata = target.sharedMetadata();
+        if (!cn.net.rms.confluxmap.core.util.AtomicFiles.writeStringAtomicChecked(
+            targetFile, GSON.toJson(snapshot), logger, "Failed to save private waypoint library {}"
+        )) {
+            throw new IOException("could not write merged waypoint library file " + targetFile);
+        }
+        return migrated;
+    }
+
+    private static WaypointMetadata remapCollections(
+        final WaypointMetadata value,
+        final Map<UUID, UUID> collectionIdMap
+    ) {
+        final java.util.Set<UUID> remapped = new java.util.LinkedHashSet<>();
+        for (final UUID id : value.collections()) {
+            final UUID mapped = collectionIdMap.get(id);
+            if (mapped != null) {
+                remapped.add(mapped);
+            }
+        }
+        return new WaypointMetadata(
+            value.note(), value.tags(), value.starred(), remapped,
+            value.resourceItems(), value.resourceAmounts()
+        );
     }
 
     /** Call after a successful main-thread aggregate mutation. IO snapshots are immutable. */

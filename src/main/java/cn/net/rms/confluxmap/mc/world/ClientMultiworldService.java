@@ -24,6 +24,10 @@ import cn.net.rms.confluxmap.core.multiworld.ClientWorldSignalHasher;
 import cn.net.rms.confluxmap.core.multiworld.ServerAliasResolver;
 import cn.net.rms.confluxmap.core.multiworld.SpawnPos;
 import cn.net.rms.confluxmap.core.multiworld.TerrainFingerprintMatcher;
+import cn.net.rms.confluxmap.core.navigation.TravelStore;
+import cn.net.rms.confluxmap.core.portal.PortalIo;
+import cn.net.rms.confluxmap.core.portal.PortalMarker;
+import cn.net.rms.confluxmap.core.portal.PortalRegistry;
 import cn.net.rms.confluxmap.core.store.ClientStoreRoots;
 import cn.net.rms.confluxmap.core.store.WorldDataCleaner;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
@@ -32,6 +36,7 @@ import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointIo;
 import cn.net.rms.confluxmap.core.waypoint.WaypointSet;
 import cn.net.rms.confluxmap.core.waypoint.WaypointStore;
+import cn.net.rms.confluxmap.core.waypoint.library.WaypointLibraryService;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import cn.net.rms.confluxmap.mc.snapshot.ChunkCaptureService;
 import java.io.IOException;
@@ -155,7 +160,9 @@ public final class ClientMultiworldService {
     }
 
     public void onGameJoin(final OptionalLong observedSeedHash) {
-        onGameJoin(observedSeedHash, observedDimension(), observedSpawnPos());
+        // ClientWorld is constructed with a placeholder spawn (e.g. 8,64,8) at onGameJoin TAIL
+        // before PlayerSpawnPositionS2CPacket arrives; wait for onSpawnPositionUpdated().
+        onGameJoin(observedSeedHash, observedDimension(), null);
     }
 
     public void onGameJoin(
@@ -198,7 +205,9 @@ public final class ClientMultiworldService {
     }
 
     public void onRespawn(final OptionalLong observedSeedHash) {
-        onRespawn(observedSeedHash, observedDimension(), observedSpawnPos());
+        // A respawn creates a fresh ClientWorld before any new spawn packet arrives; leave
+        // spawn empty here so onSpawnPositionUpdated() supplies the real server coordinate.
+        onRespawn(observedSeedHash, observedDimension(), null);
     }
 
     public void onRespawn(
@@ -222,7 +231,9 @@ public final class ClientMultiworldService {
         final Optional<SpawnPos> targetSpawn = Optional.ofNullable(spawnPos);
         final boolean sameDimension = previousDimension.equals(targetDimension);
         final boolean seedChanged = !previousSeed.equals(observedSeedHash);
-        final boolean spawnChanged = !previousSpawn.equals(targetSpawn);
+        final boolean spawnChanged = targetSpawn.isPresent()
+            && previousSpawn.isPresent()
+            && !previousSpawn.equals(targetSpawn);
         if (sameDimension) {
             if (seedChanged || spawnChanged) {
                 currentSessionIgnored = false;
@@ -247,6 +258,79 @@ public final class ClientMultiworldService {
         if (resolution.state() == ClientWorldResolution.State.RESOLVED && !currentSessionIgnored) {
             lockProfile(resolution.profile());
         }
+    }
+
+    /** Called after {@code PlayerSpawnPositionS2CPacket} updates the client world's spawn. */
+    public void onSpawnPositionUpdated() {
+        onSpawnPosition(observedSpawnPos());
+    }
+
+    /**
+     * Applies the server-sent world spawn position to the current visit. If the visit was not
+     * yet resolved, this advances identification with the real spawn; if it was already locked
+     * to a profile, compatible spawns are learned and conflicting spawns unlock and re-resolve.
+     */
+    public void onSpawnPosition(final SpawnPos spawnPos) {
+        if (spawnPos == null) {
+            return;
+        }
+        final Optional<SpawnPos> nextSpawn = Optional.of(spawnPos);
+        if (nextSpawn.equals(currentSpawnPos)) {
+            return;
+        }
+        final Optional<SpawnPos> previousSpawn = currentSpawnPos;
+        currentSpawnPos = nextSpawn;
+        if (currentSessionIgnored) {
+            if (previousSpawn.isPresent()) {
+                currentSessionIgnored = false;
+            } else {
+                return;
+            }
+        }
+        terrainAttempted = false;
+        ambiguityNotified = false;
+        observationGeneration++;
+        if (serverId == null || companionWorldIdentityAuthoritative()) {
+            return;
+        }
+        final ClientWorldProfile active = lockedProfileId != null
+            ? profileById(lockedProfileId)
+            : resolution.state() == ClientWorldResolution.State.RESOLVED
+                ? resolution.profile()
+                : null;
+        if (active != null) {
+            final ClientWorldObservation obs = observation();
+            switch (active.matchDimension(obs)) {
+                case MATCH -> {
+                    resolver.learnDimension(serverId, active.id(), obs);
+                    lockProfile(active);
+                }
+                case ABSENT -> {
+                    final List<ClientWorldProfile> others = resolver.dimensionMatches(
+                        serverId, obs
+                    ).stream().filter(profile -> !profile.id().equals(active.id())).toList();
+                    if (others.isEmpty()) {
+                        resolver.learnDimension(serverId, active.id(), obs);
+                        lockProfile(active);
+                    } else {
+                        endActiveSession();
+                        advanceResolution(false);
+                        notifyAmbiguity();
+                        tryTerrainMatch();
+                    }
+                }
+                case CONFLICT -> {
+                    endActiveSession();
+                    advanceResolution(false);
+                    notifyAmbiguity();
+                    tryTerrainMatch();
+                }
+            }
+            return;
+        }
+        advanceResolution(true);
+        notifyAmbiguity();
+        tryTerrainMatch();
     }
 
     private void handleCrossDimensionRespawn(
@@ -831,6 +915,20 @@ public final class ClientMultiworldService {
                 WorldStorageMigration.file(roots.waypointRoot(), source, ".json", ConfluxMapMod.LOGGER),
                 WorldStorageMigration.file(roots.waypointRoot(), target, ".json", ConfluxMapMod.LOGGER)
             );
+            WaypointLibraryService.mergeFiles(
+                WorldStorageMigration.file(roots.waypointLibraryRoot(), source, ".json", ConfluxMapMod.LOGGER),
+                WorldStorageMigration.file(roots.waypointLibraryRoot(), target, ".json", ConfluxMapMod.LOGGER),
+                ConfluxMapMod.LOGGER
+            );
+            mergePortalFiles(
+                WorldStorageMigration.file(roots.portalRoot(), source, ".json", ConfluxMapMod.LOGGER),
+                WorldStorageMigration.file(roots.portalRoot(), target, ".json", ConfluxMapMod.LOGGER)
+            );
+            TravelStore.mergeFiles(
+                WorldStorageMigration.file(roots.travelRoot(), source, ".json", ConfluxMapMod.LOGGER),
+                WorldStorageMigration.file(roots.travelRoot(), target, ".json", ConfluxMapMod.LOGGER),
+                ConfluxMapMod.LOGGER
+            );
             migratedAnnotations = mergeAnnotationFiles(
                 WorldStorageMigration.file(roots.annotationRoot(), source, ".json", ConfluxMapMod.LOGGER),
                 WorldStorageMigration.file(roots.annotationRoot(), target, ".json", ConfluxMapMod.LOGGER)
@@ -867,8 +965,9 @@ public final class ClientMultiworldService {
         if (!targetState.persistenceWritable()) {
             throw new IOException("target waypoint file is read-only");
         }
-        final List<WaypointSet> sets = new ArrayList<>(targetState.sets());
-        sets.addAll(sourceState.sets());
+        // Put source sets before target sets so WaypointStore.State keeps target's collapsed flags.
+        final List<WaypointSet> sets = new ArrayList<>(sourceState.sets());
+        sets.addAll(targetState.sets());
         final Map<UUID, Waypoint> byId = new LinkedHashMap<>();
         for (final Waypoint waypoint : targetState.waypoints()) {
             byId.put(waypoint.id, waypoint);
@@ -918,6 +1017,33 @@ public final class ClientMultiworldService {
             throw new IOException("could not write merged annotation file " + targetFile);
         }
         return migrated;
+    }
+
+    private static void mergePortalFiles(final Path sourceFile, final Path targetFile)
+        throws IOException {
+        if (!Files.isRegularFile(sourceFile)) {
+            return;
+        }
+        final PortalIo.LoadResult sourceState = PortalIo.loadState(sourceFile, ConfluxMapMod.LOGGER);
+        if (!sourceState.persistenceWritable()) {
+            throw new IOException("source portal file is read-only");
+        }
+        final PortalIo.LoadResult targetState = Files.isRegularFile(targetFile)
+            ? PortalIo.loadState(targetFile, ConfluxMapMod.LOGGER)
+            : new PortalIo.LoadResult(Map.of(), true);
+        if (!targetState.persistenceWritable()) {
+            throw new IOException("target portal file is read-only");
+        }
+        final PortalRegistry merged = new PortalRegistry();
+        merged.load(sourceState.markers());
+        for (final List<PortalMarker> markers : targetState.markers().values()) {
+            for (final PortalMarker marker : markers) {
+                merged.apply(marker);
+            }
+        }
+        if (!PortalIo.save(targetFile, merged.snapshot(), ConfluxMapMod.LOGGER)) {
+            throw new IOException("could not write merged portal file " + targetFile);
+        }
     }
 
     private ClientWorldProfile profileById(final String profileId) {
@@ -1272,7 +1398,6 @@ public final class ClientMultiworldService {
         signalTicks = 0;
         terrainAttempted = false;
         ambiguityNotified = false;
-        migrationInProgress = false;
         currentSessionIgnored = false;
         currentDimension = DimensionId.OVERWORLD;
         currentSpawnPos = Optional.empty();

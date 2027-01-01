@@ -24,12 +24,22 @@ import cn.net.rms.confluxmap.core.multiworld.ServerAliasRegistry;
 import cn.net.rms.confluxmap.core.multiworld.ServerAliasResolver;
 import cn.net.rms.confluxmap.core.multiworld.SpawnPos;
 import cn.net.rms.confluxmap.core.net.HelloPolicyS2C;
+import cn.net.rms.confluxmap.core.navigation.TravelNetwork;
+import cn.net.rms.confluxmap.core.navigation.TravelNode;
+import cn.net.rms.confluxmap.core.navigation.TravelStore;
+import cn.net.rms.confluxmap.core.portal.PortalIo;
+import cn.net.rms.confluxmap.core.portal.PortalKind;
+import cn.net.rms.confluxmap.core.portal.PortalMarker;
 import cn.net.rms.confluxmap.core.store.ClientStoreRoots;
 import cn.net.rms.confluxmap.core.store.NamespaceAdoption;
 import cn.net.rms.confluxmap.core.store.WorldStorageMigration;
+import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointIo;
+import cn.net.rms.confluxmap.core.waypoint.library.WaypointCollection;
+import cn.net.rms.confluxmap.core.waypoint.library.WaypointLibraryService;
+import cn.net.rms.confluxmap.core.waypoint.library.WaypointMetadata;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -846,6 +856,204 @@ class ClientMultiworldServiceTest {
         service.onGameJoin(OptionalLong.empty(), DimensionId.OVERWORLD, spawnA);
         assertFalse(service.currentSessionIgnored());
         assertEquals(first, service.resolve(ADDRESS).orElseThrow());
+    }
+
+    @Test
+    void mergeProfilesPreservesWaypointLibraryPortalsAndTravelData() throws Exception {
+        final Path registryFile = tempDir.resolve("client_worlds.json");
+        final ClientWorldProfileResolver resolver = persistingResolver(registryFile);
+        final ClientMultiworldService service = new ClientMultiworldService(
+            null, new CompanionSession(), resolver, tempDir.resolve("cache"), Runnable::run
+        );
+        final ClientStoreRoots roots = ClientStoreRoots.under(tempDir, tempDir.resolve("cache"));
+        service.onGameJoin(11L);
+        final WorldIdentity sourceIdentity = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile source = service.currentProfile().orElseThrow();
+        final ClientWorldProfile target = resolver.resolve(
+            sourceIdentity.serverId(),
+            new ClientWorldObservation(OptionalLong.of(22L), Map.of("brand", "target"))
+        ).profile();
+        final WorldIdentity targetIdentity = WorldIdentity.multiplayer(ADDRESS, target.storageId());
+
+        final Waypoint sourceWp = Waypoint.create(
+            "Base", DimensionId.OVERWORLD, 10, 64, 20, 0xFF00AAFF, "", Waypoint.Type.NORMAL
+        );
+        WaypointIo.save(
+            WorldStorageMigration.file(roots.waypointRoot(), sourceIdentity, ".json", LOGGER),
+            List.of(sourceWp), LOGGER
+        );
+
+        final WaypointCollection collection = new WaypointCollection(
+            UUID.randomUUID(), "Bases", 0xFF33AA55, "star"
+        );
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final WaypointLibraryService writer = new WaypointLibraryService(
+                roots.waypointLibraryRoot(), executors, LOGGER
+            );
+            writer.onSessionChanged(new SessionGuard.Session(1L, sourceIdentity, DimensionId.OVERWORLD));
+            writer.library().putCollection(collection);
+            writer.library().put(
+                sourceWp.id,
+                new WaypointMetadata("Private note", java.util.Set.of("home"), true, java.util.Set.of(collection.id()))
+            );
+            writer.save();
+            writer.flush();
+
+            final PortalMarker sourcePortal = new PortalMarker(
+                DimensionId.OVERWORLD, 2, 3, PortalKind.NETHER_PORTAL, 35, 50
+            );
+            PortalIo.save(
+                WorldStorageMigration.file(roots.portalRoot(), sourceIdentity, ".json", LOGGER),
+                Map.of(DimensionId.OVERWORLD, List.of(sourcePortal)), LOGGER
+            );
+
+            final TravelStore travelWriter = new TravelStore(roots.travelRoot(), Runnable::run, LOGGER);
+            travelWriter.onSessionChanged(new SessionGuard.Session(1L, sourceIdentity, DimensionId.OVERWORLD));
+            final UUID nodeAId = UUID.randomUUID();
+            final UUID nodeBId = UUID.randomUUID();
+            final TravelNode nodeA = new TravelNode(
+                nodeAId, "Overworld Gate", TravelNode.Kind.PORTAL, DimensionId.OVERWORLD, 80, 64, 80
+            );
+            final TravelNode nodeB = new TravelNode(
+                nodeBId, "Nether Gate", TravelNode.Kind.PORTAL, DimensionId.NETHER, 10, 64, 10
+            );
+            assertTrue(travelWriter.update(
+                sourceIdentity,
+                travelWriter.network(),
+                TravelNetwork.EMPTY.save(nodeA, null).save(nodeB, nodeAId)
+            ));
+
+            final ClientMultiworldService.ProfileMergeResult result = service.mergeProfiles(
+                source.id(), target.id()
+            ).join();
+            assertEquals(ClientMultiworldService.ProfileMergeStatus.APPLIED, result.status());
+
+            // Verify waypoint library metadata & collection survived on target and source was cleaned.
+            final WaypointLibraryService reader = new WaypointLibraryService(
+                roots.waypointLibraryRoot(), executors, LOGGER
+            );
+            reader.onSessionChanged(new SessionGuard.Session(2L, targetIdentity, DimensionId.OVERWORLD));
+            final WaypointMetadata reloadedMeta = reader.library().get(sourceWp.id);
+            assertEquals("Private note", reloadedMeta.note());
+            assertTrue(reloadedMeta.tags().contains("home"));
+            assertTrue(reloadedMeta.starred());
+            assertEquals(java.util.Set.of(collection.id()), reloadedMeta.collections());
+            assertEquals(1, reader.library().collections().size());
+            assertFalse(Files.exists(
+                WorldStorageMigration.file(roots.waypointLibraryRoot(), sourceIdentity, ".json", LOGGER)
+            ));
+
+            // Verify portals survived on target.
+            final Map<DimensionId, List<PortalMarker>> reloadedPortals = PortalIo.load(
+                WorldStorageMigration.file(roots.portalRoot(), targetIdentity, ".json", LOGGER), LOGGER
+            );
+            assertEquals(List.of(sourcePortal), reloadedPortals.get(DimensionId.OVERWORLD));
+
+            // Verify travel nodes & pairing survived on target.
+            final TravelStore travelReader = new TravelStore(roots.travelRoot(), Runnable::run, LOGGER);
+            travelReader.onSessionChanged(new SessionGuard.Session(2L, targetIdentity, DimensionId.OVERWORLD));
+            assertEquals(nodeA, travelReader.network().nodes().get(nodeAId));
+            assertEquals(nodeB, travelReader.network().partner(nodeAId));
+        } finally {
+            executors.shutdown(2000L);
+        }
+    }
+
+    @Test
+    void mergeProfilesAbortsAndPreservesSourceWhenWaypointLibraryIsUnreadable() throws Exception {
+        final Path registryFile = tempDir.resolve("client_worlds.json");
+        final ClientWorldProfileResolver resolver = persistingResolver(registryFile);
+        final ClientMultiworldService service = new ClientMultiworldService(
+            null, new CompanionSession(), resolver, tempDir.resolve("cache"), Runnable::run
+        );
+        final ClientStoreRoots roots = ClientStoreRoots.under(tempDir, tempDir.resolve("cache"));
+        service.onGameJoin(11L);
+        final WorldIdentity sourceIdentity = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile source = service.currentProfile().orElseThrow();
+        final ClientWorldProfile target = resolver.resolve(
+            sourceIdentity.serverId(),
+            new ClientWorldObservation(OptionalLong.of(22L), Map.of("brand", "target"))
+        ).profile();
+
+        final Path sourceLibrary = WorldStorageMigration.file(
+            roots.waypointLibraryRoot(), sourceIdentity, ".json", LOGGER
+        );
+        Files.createDirectories(sourceLibrary.getParent());
+        Files.writeString(sourceLibrary, "{\"schemaVersion\": 99, \"waypoints\": {}, \"collections\": []}");
+
+        final ClientMultiworldService.ProfileMergeResult result = service.mergeProfiles(
+            source.id(), target.id()
+        ).join();
+        assertEquals(ClientMultiworldService.ProfileMergeStatus.FAILED, result.status());
+        assertTrue(Files.exists(sourceLibrary), "unmigrated source library must not be deleted");
+        assertEquals(2, resolver.profiles(sourceIdentity.serverId()).size());
+    }
+
+    @Test
+    void joinThenSpawnPositionLearnsRealSpawnAndSeparatesSameSeedSubworlds() {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            registry, UUID::randomUUID
+        ));
+        final SpawnPos placeholderSpawn = new SpawnPos(8, 64, 8);
+        final SpawnPos spawnA = new SpawnPos(100, 64, 100);
+        final SpawnPos spawnB = new SpawnPos(500, 70, -300);
+
+        // First sub-world: join arrives before PlayerSpawnPositionS2CPacket.
+        service.onGameJoin(11L);
+        final WorldIdentity worldA = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile profileA = service.currentProfile().orElseThrow();
+        service.onSpawnPosition(spawnA);
+        assertEquals(worldA, service.resolve(ADDRESS).orElseThrow());
+        assertEquals(
+            ClientWorldProfile.DimensionSignatureMatch.MATCH,
+            profileA.matchDimension(new ClientWorldObservation(
+                OptionalLong.of(11L), Map.of(), spawnA, DimensionId.OVERWORLD
+            ))
+        );
+        assertEquals(
+            ClientWorldProfile.DimensionSignatureMatch.CONFLICT,
+            profileA.matchDimension(new ClientWorldObservation(
+                OptionalLong.of(11L), Map.of(), placeholderSpawn, DimensionId.OVERWORLD
+            )),
+            "placeholder spawn must never be recorded into the profile signature"
+        );
+
+        // Second sub-world with the same seed and a different real spawn:
+        // even if resolve() runs before the spawn packet arrives, onSpawnPosition separates them.
+        service.onGameJoin(11L);
+        service.resolve(ADDRESS);
+        service.onSpawnPosition(spawnB);
+        final WorldIdentity worldB = service.resolve(ADDRESS).orElseThrow();
+        assertNotEquals(worldA.worldId(), worldB.worldId());
+        assertEquals(2, registry.profiles(worldA.serverId()).size());
+
+        // Returning to sub-world A with join-then-spawn resolves back to A.
+        service.onGameJoin(11L);
+        service.onSpawnPosition(spawnA);
+        assertEquals(worldA, service.resolve(ADDRESS).orElseThrow());
+    }
+
+    @Test
+    void seedlessJoinThenSpawnPositionResolvesWithoutPlaceholder() {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            registry, UUID::randomUUID
+        ));
+        final SpawnPos lobbySpawn = new SpawnPos(12, 64, 80);
+        final SpawnPos survivalSpawn = new SpawnPos(2048, 70, -1536);
+
+        service.onGameJoin(OptionalLong.empty());
+        service.onSpawnPosition(lobbySpawn);
+        final WorldIdentity lobby = service.resolve(ADDRESS).orElseThrow();
+
+        service.onGameJoin(OptionalLong.empty());
+        service.onSpawnPosition(survivalSpawn);
+        final WorldIdentity survival = service.resolve(ADDRESS).orElseThrow();
+
+        assertNotEquals(lobby.worldId(), survival.worldId());
+        assertEquals(2, registry.profiles(lobby.serverId()).size());
     }
 
     private static void armPendingVelocity(final ClientMultiworldService service, final boolean mayAdopt)

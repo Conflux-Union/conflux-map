@@ -130,6 +130,77 @@ public final class TravelStore {
         return true;
     }
 
+    /**
+     * Merges a source profile's travel network into {@code targetFile}, keeping existing target
+     * nodes and pairings on id conflict. Throws {@link IOException} if either file cannot be
+     * parsed or saved so callers never delete unmigrated user data.
+     */
+    public static int mergeFiles(
+        final Path sourceFile,
+        final Path targetFile,
+        final Logger logger
+    ) throws IOException {
+        if (!Files.isRegularFile(sourceFile)) {
+            return 0;
+        }
+        final TravelNetwork source;
+        try {
+            final JsonObject json = GSON.fromJson(Files.readString(sourceFile), JsonObject.class);
+            if (json == null) {
+                throw new IllegalArgumentException("Empty travel network document");
+            }
+            source = decode(json);
+        } catch (final RuntimeException e) {
+            throw new IOException("source travel network file is unreadable: " + sourceFile, e);
+        }
+        final TravelNetwork target;
+        if (Files.isRegularFile(targetFile)) {
+            try {
+                final JsonObject json = GSON.fromJson(Files.readString(targetFile), JsonObject.class);
+                if (json == null) {
+                    throw new IllegalArgumentException("Empty travel network document");
+                }
+                target = decode(json);
+            } catch (final RuntimeException e) {
+                throw new IOException("target travel network file is unreadable: " + targetFile, e);
+            }
+        } else {
+            target = TravelNetwork.EMPTY;
+        }
+        final Map<UUID, TravelNode> nodes = new LinkedHashMap<>(target.nodes());
+        final Map<UUID, UUID> pairs = new LinkedHashMap<>();
+        for (final TravelNode node : target.nodes().values()) {
+            final TravelNode partner = target.partner(node.id());
+            if (partner != null) {
+                pairs.put(node.id(), partner.id());
+            }
+        }
+        int migrated = 0;
+        for (final TravelNode node : source.nodes().values()) {
+            if (nodes.putIfAbsent(node.id(), node) == null) {
+                migrated++;
+            }
+        }
+        for (final TravelNode node : source.nodes().values()) {
+            final TravelNode partner = source.partner(node.id());
+            if (partner != null
+                && nodes.containsKey(node.id())
+                && nodes.containsKey(partner.id())
+                && !pairs.containsKey(node.id())
+                && !pairs.containsKey(partner.id())) {
+                pairs.put(node.id(), partner.id());
+                pairs.put(partner.id(), node.id());
+            }
+        }
+        final TravelNetwork merged = new TravelNetwork(nodes, pairs);
+        if (!AtomicFiles.writeStringAtomicChecked(
+            targetFile, GSON.toJson(encode(merged)), logger, "Failed to save travel network {}"
+        )) {
+            throw new IOException("could not write merged travel network file " + targetFile);
+        }
+        return migrated;
+    }
+
     private static JsonObject encode(final TravelNetwork network) {
         final JsonObject root = new JsonObject();
         root.addProperty("schemaVersion", 1);
