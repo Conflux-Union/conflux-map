@@ -532,7 +532,10 @@ public final class ConfluxConfig {
      * supplies its baseline.
      */
     public boolean obliqueTerrainDiff;
-    /** Opt-in Full 3D free-orbit mode on top of 2.5D; off keeps Lite Mode as the default view. */
+    /**
+     * Persisted Full 3D free-orbit preference, toggled directly from the fullscreen map's View
+     * toolbar; off selects Lite 2.5D while an oblique view is enabled.
+     */
     public boolean obliqueFull3dMode = false;
     /**
      * Automatically tilt to top-down and cross-fade into the 2D tile pyramid when zoomed far out

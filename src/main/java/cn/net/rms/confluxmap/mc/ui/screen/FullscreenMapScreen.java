@@ -24,6 +24,7 @@ import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
 import cn.net.rms.confluxmap.core.oblique.CompositeColumnView;
 import cn.net.rms.confluxmap.core.oblique.FreeOrbitProjection;
+import cn.net.rms.confluxmap.core.oblique.FullscreenViewMode;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.oblique.ObliqueColumnSource;
 import cn.net.rms.confluxmap.core.oblique.ObliqueM2MeshFeed;
@@ -246,6 +247,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     );
     private static final Identifier OBLIQUE_VIEW_ICON = Ids.of(
         "confluxmap", "textures/gui/map_oblique.png"
+    );
+    private static final Identifier FULL3D_VIEW_ICON = Ids.of(
+        "confluxmap", "textures/gui/map_full3d.png"
     );
     private static final Identifier MAP_SETTINGS_ICON = Ids.of(
         "confluxmap", "textures/gui/map_settings.png"
@@ -517,6 +521,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private boolean controlsTimingsAvailable;
     private final MapTimingOverlay timingOverlay;
     private boolean controlsBiomeAvailable;
+    private boolean controlsGpuFallback;
     /** Buttons of the currently expanded tool group with their settle slots, where each rebuild creates them. */
     private final List<FullscreenMapToolPanel.FlyingButton> expansionButtons = new ArrayList<>();
     /** True once the expansion flight has displaced buttons and the settle restore still pends. */
@@ -630,6 +635,59 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      */
     private void syncObliqueCaptureState() {
         ConfluxMapClient.get().setObliqueCaptureActive(isObliqueMode());
+    }
+
+    /** True when the live fullscreen pass can render 2.5D or 3D; snapshots and timelines are flat. */
+    private boolean obliqueModeAvailable() {
+        return obliqueTiles != null && !mapBrowser.browsing() && timeline == null;
+    }
+
+    /** The view mode currently shown by the map; biome and snapshot presentations count as 2D. */
+    FullscreenViewMode currentViewMode() {
+        if (!isObliqueMode()) {
+            return FullscreenViewMode.TWO_D;
+        }
+        return FullscreenViewMode.of(true, camera.full3dMode());
+    }
+
+    /**
+     * Selects a view mode from the View toolbar and persists the Full 3D preference in config.
+     * Clicking the active 2.5D or 3D button toggles back to 2D through {@link #toggleViewMode}.
+     */
+    void setViewMode(final FullscreenViewMode mode) {
+        if (mode == null
+            || !mode.available(obliqueModeAvailable(), obliqueBackend.isGpuDisabled())) {
+            return;
+        }
+        final boolean full3d = mode.full3d();
+        if (config.obliqueFull3dMode != full3d) {
+            config.obliqueFull3dMode = full3d;
+            ConfluxMapClient.get().configIo().save(config);
+        }
+        if (!mode.oblique()) {
+            final boolean wasFull3d = camera.full3dMode();
+            camera.setFull3dMode(false);
+            if (wasFull3d) {
+                viewState.rememberObliqueYaw(camera.obliqueYaw());
+            }
+            if (camera.obliqueMode()) {
+                setObliqueMode(false);
+            } else {
+                viewState.rememberObliqueMode(false);
+                rebuildWaypointControls();
+            }
+            return;
+        }
+        final boolean leavingFull3d = camera.full3dMode() && !full3d;
+        setObliqueMode(true);
+        if (leavingFull3d) {
+            viewState.rememberObliqueYaw(camera.obliqueYaw());
+            closeObliqueRuntime();
+        }
+    }
+
+    private void toggleViewMode(final FullscreenViewMode target) {
+        setViewMode(FullscreenViewMode.afterToggle(currentViewMode(), target));
     }
 
     void setObliqueMode(final boolean enabled) {
@@ -1156,6 +1214,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         controlsLoadStateModeAvailable = displayModeAvailable(FullscreenDisplayMode.CHUNK_LOAD_STATE);
         controlsTimingsAvailable = timingOverlay.available();
         controlsBiomeAvailable = displayModeAvailable(FullscreenDisplayMode.BIOME);
+        controlsGpuFallback = obliqueBackend.isGpuDisabled();
 
         final FullscreenMapToolPanel.Group openGroup = toolPanel.openGroup();
         if (openGroup != null) {
@@ -1509,14 +1568,26 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             }
         }
 
-        final boolean oblique = isObliqueMode();
-        final MapIconButton obliqueViewButton = addViewToggle(
-            x, top, OBLIQUE_VIEW_ICON, "confluxmap.map.oblique.view", oblique,
-            oblique ? "confluxmap.map.oblique.view.on" : "confluxmap.map.oblique.view.off",
-            () -> setObliqueMode(!oblique)
+        // Browsed worlds and the timeline are always drawn flat, so oblique modes cannot take effect there.
+        final boolean obliqueAvailable = obliqueModeAvailable();
+        final boolean gpuDisabled = obliqueBackend.isGpuDisabled();
+        final FullscreenViewMode viewMode = currentViewMode();
+        addViewModeToggle(
+            x, top, OBLIQUE_VIEW_ICON, "confluxmap.map.oblique.view",
+            FullscreenViewMode.OBLIQUE_25D,
+            viewMode == FullscreenViewMode.OBLIQUE_25D,
+            FullscreenViewMode.OBLIQUE_25D.available(obliqueAvailable, gpuDisabled),
+            "confluxmap.map.oblique.view.on",
+            "confluxmap.map.oblique.view.off"
         );
-        // Browsed worlds and the timeline are always drawn flat, so the toggle could not take effect there.
-        obliqueViewButton.active = obliqueTiles != null && !mapBrowser.browsing() && timeline == null;
+        addViewModeToggle(
+            x, top, FULL3D_VIEW_ICON, "confluxmap.map.full3d.view",
+            FullscreenViewMode.FULL_3D,
+            viewMode == FullscreenViewMode.FULL_3D,
+            FullscreenViewMode.FULL_3D.available(obliqueAvailable, gpuDisabled),
+            "confluxmap.map.full3d.view.on",
+            "confluxmap.map.full3d.view.off"
+        );
 
         final boolean loadedRangeVisible = config.fullscreenLoadedRangeVisible;
         addViewToggle(x, top, MAP_LOADED_RANGE_ICON, "confluxmap.map.loaded_range", loadedRangeVisible,
@@ -1550,6 +1621,40 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         button.setSelected(selected);
         setHoverTooltip(button, tooltipKey);
         return button;
+    }
+
+    private MapIconButton addViewModeToggle(
+        final int x,
+        final int top,
+        final Identifier icon,
+        final String messageKey,
+        final FullscreenViewMode target,
+        final boolean selected,
+        final boolean active,
+        final String onKey,
+        final String offKey
+    ) {
+        final String disabledKey = viewModeDisabledTooltipKey(target);
+        final MapIconButton button = addDrawableChild(new MapIconButton(
+            x, top, icon, Texts.translatable(messageKey), ignored -> toggleViewMode(target)
+        ));
+        trackExpansionButton(button);
+        button.setSelected(selected);
+        button.active = active;
+        setDynamicHoverTooltip(button, () -> {
+            if (!button.active) {
+                return Texts.translatable(disabledKey);
+            }
+            return Texts.translatable(currentViewMode() == target ? onKey : offKey);
+        });
+        return button;
+    }
+
+    private String viewModeDisabledTooltipKey(final FullscreenViewMode mode) {
+        if (mode.full3d() && obliqueModeAvailable() && obliqueBackend.isGpuDisabled()) {
+            return "confluxmap.map.full3d.gpu_unavailable";
+        }
+        return "confluxmap.map.oblique.unavailable";
     }
 
     private void rebuildWaypointGroupControls(final int top) {
@@ -1823,7 +1928,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             || controlsTimingsAvailable != timingOverlay.available()
             || controlsLoadStateAvailable != chunkLoadStates.available()
             || controlsLoadStateModeAvailable != displayModeAvailable(FullscreenDisplayMode.CHUNK_LOAD_STATE)
-            || controlsBiomeAvailable != displayModeAvailable(FullscreenDisplayMode.BIOME)) {
+            || controlsBiomeAvailable != displayModeAvailable(FullscreenDisplayMode.BIOME)
+            || controlsGpuFallback != obliqueBackend.isGpuDisabled()) {
             rebuildWaypointControls();
             return;
         }
