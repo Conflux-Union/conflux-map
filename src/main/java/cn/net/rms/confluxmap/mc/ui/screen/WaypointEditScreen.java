@@ -1729,6 +1729,11 @@ public final class WaypointEditScreen extends ConfluxScreen {
         requestClose(parent);
     }
 
+    @Override
+    public void onClose() {
+        requestClose(parent);
+    }
+
     private Text deleteButtonMessage() {
         return Texts.translatable(
             deleteConfirmationPending
