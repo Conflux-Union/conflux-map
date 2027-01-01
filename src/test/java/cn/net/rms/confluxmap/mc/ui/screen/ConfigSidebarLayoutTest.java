@@ -4,15 +4,45 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 final class ConfigSidebarLayoutTest {
     private static final int CATEGORY_COUNT = 8;
     private static final int LABEL_WIDTH = 72;
+    private static final int SECTION_LABEL_WIDTH = 100;
+    private static final int SEARCH_PLACEHOLDER_WIDTH = 86;
+
+    private static ConfigSidebarLayout layout(final int width, final int height) {
+        return ConfigSidebarLayout.fit(
+            width, height, LABEL_WIDTH, SECTION_LABEL_WIDTH, SEARCH_PLACEHOLDER_WIDTH
+        );
+    }
+
+    private static int[] categoryHeights() {
+        final int[] heights = new int[CATEGORY_COUNT];
+        Arrays.fill(heights, ConfigSidebarLayout.SIDEBAR_ITEM_HEIGHT);
+        return heights;
+    }
+
+    /** Category rows with {@code sections} compact rows expanded under category {@code active}. */
+    private static int[] heightsWithSections(final int active, final int sections) {
+        final int[] heights = new int[CATEGORY_COUNT + sections];
+        int index = 0;
+        for (int category = 0; category < CATEGORY_COUNT; category++) {
+            heights[index++] = ConfigSidebarLayout.SIDEBAR_ITEM_HEIGHT;
+            if (category == active) {
+                for (int section = 0; section < sections; section++) {
+                    heights[index++] = ConfigSidebarLayout.SIDEBAR_SUB_ITEM_HEIGHT;
+                }
+            }
+        }
+        return heights;
+    }
 
     @Test
-    void wideScreenCapsSidebarAndCentresTheContentColumn() {
-        final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(854, 480, LABEL_WIDTH);
+    void wideScreenPutsSearchAtSidebarTopAndStartsRowsAtHeader() {
+        final ConfigSidebarLayout layout = layout(854, 480);
 
         assertEquals(8, layout.sidebarX());
         assertEquals(24, layout.sidebarY());
@@ -26,108 +56,147 @@ final class ConfigSidebarLayoutTest {
         final int rightGap = 854 - 8 - (layout.scrollbarX() + 2);
         assertEquals(leftGap, rightGap);
         assertTrue(rightGap > 0);
-        assertEquals(68, layout.rowsTop());
-        assertEquals(450, layout.rowsBottom());
-    }
 
-    @Test
-    void compactScreenKeepsEveryCategoryVisibleWithoutOverflow() {
-        final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(427, 240, LABEL_WIDTH);
-
-        assertEquals(128, layout.sidebarX() + layout.sidebarWidth());
-        assertEquals(120, layout.sidebarWidth());
-        assertEquals(136, layout.contentX());
-        assertEquals(277, layout.contentWidth());
-        assertEquals(186, layout.sidebarHeight());
-        assertEquals(8, layout.sidebarVisibleItems());
-        assertEquals(0, layout.maxSidebarScroll(CATEGORY_COUNT));
-        assertTrue(layout.sidebarContains(20, 40));
-    }
-
-    @Test
-    void shortWindowOverflowsSidebarAndScrollRevealsTheSelectedCategory() {
-        final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(284, 160, LABEL_WIDTH);
-
-        assertEquals(120, layout.sidebarWidth());
-        assertEquals(4, layout.sidebarVisibleItems());
-        assertEquals(4, layout.maxSidebarScroll(CATEGORY_COUNT));
-        assertEquals(0, layout.clampSidebarScroll(-3, CATEGORY_COUNT));
-        assertEquals(4, layout.clampSidebarScroll(99, CATEGORY_COUNT));
-        // Scrolling down from the top lands the last visible row with the selection.
-        assertEquals(2, layout.sidebarScrollToReveal(0, 5, CATEGORY_COUNT));
-        assertEquals(2, layout.sidebarScrollToReveal(2, 2, CATEGORY_COUNT));
-        assertEquals(2, layout.sidebarScrollToReveal(2, 5, CATEGORY_COUNT));
-        // Scrolling back up keeps the item at the top edge.
-        assertEquals(1, layout.sidebarScrollToReveal(4, 1, CATEGORY_COUNT));
-        assertEquals(4, layout.sidebarScrollToReveal(0, 7, CATEGORY_COUNT));
-        assertEquals(0, layout.sidebarScrollToReveal(3, 2, 3));
-    }
-
-    @Test
-    void veryNarrowScreenStillKeepsPositivePaneGeometry() {
-        final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(213, 120, LABEL_WIDTH);
-
-        assertEquals(91, layout.sidebarWidth());
-        assertEquals(2, layout.sidebarVisibleItems());
-        assertEquals(107, layout.contentX());
-        assertEquals(92, layout.contentWidth());
-        assertEquals(66, layout.sidebarHeight());
-        assertTrue(layout.sidebarWidth() > 0);
-        assertTrue(layout.contentWidth() > 0);
-        assertTrue(layout.scrollbarX() + 2 <= 213 - 8);
-    }
-
-    @Test
-    void longLabelsWidenTheSidebarButNeverSqueezeTheContentColumn() {
-        final ConfigSidebarLayout labelled = ConfigSidebarLayout.fit(640, 480, 100);
-
-        assertEquals(100 + 44, labelled.sidebarWidth());
-
-        final ConfigSidebarLayout squeezed = ConfigSidebarLayout.fit(320, 240, 200);
-        final int paneWidth = 320 - 8 - (squeezed.sidebarX() + squeezed.sidebarWidth() + 8);
-        assertTrue(paneWidth >= ConfigSidebarLayout.MIN_CONTENT_WIDTH);
-        assertTrue(squeezed.sidebarWidth() < 200 + 44);
-    }
-
-    @Test
-    void sidebarItemsStackInsideThePanelWithoutClipping() {
-        final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(854, 480, LABEL_WIDTH);
-
-        assertEquals(12, layout.sidebarInnerX());
-        assertEquals(28, layout.sidebarInnerY());
-        assertEquals(164, layout.sidebarItemWidth());
-        assertEquals(22, layout.sidebarItemPitch());
-        assertEquals(28, layout.sidebarItemY(0, 0));
-        assertEquals(50, layout.sidebarItemY(1, 0));
-        assertEquals(28, layout.sidebarItemY(2, 2));
-        assertEquals(178, layout.sidebarScrollbarX());
-        final int lastVisibleBottom = layout.sidebarItemY(CATEGORY_COUNT - 1, 0)
-            + ConfigSidebarLayout.SIDEBAR_ITEM_HEIGHT;
-        assertTrue(lastVisibleBottom <= layout.sidebarY() + layout.sidebarHeight()
-            - ConfigSidebarLayout.SIDEBAR_PADDING);
-    }
-
-    @Test
-    void searchBoxAndViewHeaderAlignWithTheRowColumn() {
-        final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(854, 480, LABEL_WIDTH);
-
-        assertEquals(layout.contentX(), layout.searchX());
-        assertEquals(layout.contentWidth(), layout.searchWidth());
-        assertEquals(24, layout.searchY());
+        // Search box sits at the top of the sidebar, spanning its inner width.
+        assertEquals(layout.sidebarInnerX(), layout.searchX());
+        assertEquals(layout.sidebarInnerY(), layout.searchY());
+        assertEquals(layout.sidebarInnerWidth(), layout.searchWidth());
+        assertEquals(12, layout.searchX());
+        assertEquals(28, layout.searchY());
+        assertEquals(168, layout.searchWidth());
         assertEquals(20, layout.searchHeight());
-        assertTrue(layout.headerY() > layout.searchY() + layout.searchHeight());
+        assertTrue(layout.searchX() >= layout.sidebarX());
+        assertTrue(layout.searchX() + layout.searchWidth()
+            <= layout.sidebarX() + layout.sidebarWidth());
+        assertEquals(54, layout.sidebarTreeTop());
+        assertTrue(layout.sidebarTreeTop() >= layout.searchY() + layout.searchHeight());
+        assertEquals(446, layout.sidebarTreeBottom());
+        assertEquals(392, layout.sidebarTreeHeight());
+
+        // The right pane starts with the view header at the top; rows gain the search space.
+        assertEquals(ConfigSidebarLayout.BODY_TOP, layout.headerY());
         assertEquals(
             layout.headerY() + ConfigSidebarLayout.HEADER_HEIGHT + ConfigSidebarLayout.HEADER_GAP,
             layout.rowsTop()
         );
+        assertEquals(42, layout.rowsTop());
         assertEquals(480 - ConfigSidebarLayout.BOTTOM_MARGIN, layout.rowsBottom());
         assertTrue(layout.rowsTop() > layout.headerY());
         assertTrue(layout.rowsBottom() > layout.rowsTop());
     }
 
     @Test
+    void compactScreenOverflowsSidebarTreeBelowTheSearchBox() {
+        final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(427, 240, LABEL_WIDTH, 0, 0);
+
+        assertEquals(128, layout.sidebarX() + layout.sidebarWidth());
+        assertEquals(120, layout.sidebarWidth());
+        assertEquals(136, layout.contentX());
+        assertEquals(277, layout.contentWidth());
+        assertEquals(186, layout.sidebarHeight());
+        assertEquals(7, layout.sidebarVisibleRowCount(categoryHeights(), 0));
+        assertEquals(1, layout.maxSidebarScroll(categoryHeights()));
+        assertEquals(0, layout.clampSidebarScroll(-3, categoryHeights()));
+        assertEquals(1, layout.clampSidebarScroll(99, categoryHeights()));
+        // Scrolling to the last category lands the suffix of seven rows at the bottom.
+        assertEquals(1, layout.sidebarScrollToReveal(0, 7, categoryHeights()));
+        assertTrue(layout.sidebarTreeContains(20, 100));
+        // The wheel only scrolls the tree, not the search box above it.
+        assertFalse(layout.sidebarTreeContains(20, 30));
+        assertFalse(layout.sidebarTreeContains(20, layout.searchY() + layout.searchHeight() - 1));
+    }
+
+    @Test
+    void shortWindowOverflowsVariableHeightTreeAndRevealKeepsRowsVisible() {
+        final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(284, 160, LABEL_WIDTH, 0, 0);
+        final int[] heights = heightsWithSections(0, 2);
+
+        assertEquals(120, layout.sidebarWidth());
+        assertEquals(72, layout.sidebarTreeHeight());
+        // Category + two compact sections + a category all fit at the top.
+        assertEquals(
+            Arrays.stream(heights).sum()
+                + (heights.length - 1) * ConfigSidebarLayout.SIDEBAR_ITEM_GAP,
+            layout.sidebarContentHeight(heights)
+        );
+        assertEquals(3, layout.sidebarVisibleRowCount(heights, 0));
+        assertEquals(7, layout.maxSidebarScroll(heights));
+        assertEquals(0, layout.clampSidebarScroll(-3, heights));
+        assertEquals(7, layout.clampSidebarScroll(99, heights));
+        assertEquals(0, layout.sidebarScrollToReveal(0, 2, heights));
+        assertEquals(7, layout.sidebarScrollToReveal(0, 9, heights));
+        assertEquals(7, layout.sidebarScrollToReveal(7, 7, heights));
+        assertEquals(0, layout.sidebarScrollToReveal(3, 0, heights));
+    }
+
+    @Test
+    void veryNarrowScreenStillKeepsPositivePaneGeometry() {
+        final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(213, 120, LABEL_WIDTH, 0, 0);
+
+        assertEquals(91, layout.sidebarWidth());
+        assertEquals(107, layout.contentX());
+        assertEquals(92, layout.contentWidth());
+        assertEquals(66, layout.sidebarHeight());
+        assertEquals(1, layout.sidebarVisibleRowCount(categoryHeights(), 0));
+        assertTrue(layout.sidebarWidth() > 0);
+        assertTrue(layout.contentWidth() > 0);
+        assertTrue(layout.scrollbarX() + 2 <= 213 - 8);
+    }
+
+    @Test
+    void sectionLabelsAndSearchPlaceholderWidenTheSidebarButNeverSqueezeTheContentColumn() {
+        // Section label + indent + label inset + badge reserve + padding + scrollbar gutter.
+        final ConfigSidebarLayout sectionDemand = ConfigSidebarLayout.fit(
+            640, 480, LABEL_WIDTH, 100, 0
+        );
+        assertEquals(100 + 12 + 10 + 22 + 8 + 4, sectionDemand.sidebarWidth());
+
+        // Wide search placeholder reserves its text padding and the panel padding.
+        final ConfigSidebarLayout searchDemand = ConfigSidebarLayout.fit(
+            640, 480, LABEL_WIDTH, 0, 160
+        );
+        assertEquals(160 + 8 + 8, searchDemand.sidebarWidth());
+
+        final ConfigSidebarLayout labelled = ConfigSidebarLayout.fit(640, 480, 100, 0, 0);
+        assertEquals(100 + 44, labelled.sidebarWidth());
+
+        final ConfigSidebarLayout squeezed = ConfigSidebarLayout.fit(320, 240, 200, 200, 160);
+        final int paneWidth = 320 - 8 - (squeezed.sidebarX() + squeezed.sidebarWidth() + 8);
+        assertTrue(paneWidth >= ConfigSidebarLayout.MIN_CONTENT_WIDTH);
+        assertTrue(squeezed.sidebarWidth() < 200 + 12 + 10 + 22 + 8 + 4);
+    }
+
+    @Test
+    void sidebarItemsStackInsideThePanelWithIndentedSectionGeometry() {
+        final ConfigSidebarLayout layout = layout(854, 480);
+        final int[] heights = heightsWithSections(0, 2);
+
+        assertEquals(12, layout.sidebarInnerX());
+        assertEquals(28, layout.sidebarInnerY());
+        assertEquals(168, layout.sidebarInnerWidth());
+        assertEquals(164, layout.sidebarItemWidth());
+        assertEquals(12, layout.sidebarSubIndent());
+        assertEquals(24, layout.sidebarSubItemX());
+        assertEquals(152, layout.sidebarSubItemWidth());
+        assertEquals(178, layout.sidebarScrollbarX());
+        assertEquals(54, layout.sidebarRowY(0, heights, 0));
+        assertEquals(76, layout.sidebarRowY(1, heights, 0));
+        assertEquals(94, layout.sidebarRowY(2, heights, 0));
+        assertEquals(112, layout.sidebarRowY(3, heights, 0));
+        assertEquals(54, layout.sidebarRowY(1, heights, 1));
+        assertEquals(72, layout.sidebarRowY(2, heights, 1));
+
+        final int[] fullTree = heightsWithSections(1, 7);
+        assertEquals(fullTree.length, layout.sidebarVisibleRowCount(fullTree, 0));
+        assertEquals(0, layout.maxSidebarScroll(fullTree));
+        final int lastBottom = layout.sidebarRowY(fullTree.length - 1, fullTree, 0)
+            + ConfigSidebarLayout.SIDEBAR_ITEM_HEIGHT;
+        assertTrue(lastBottom <= layout.sidebarTreeBottom());
+    }
+
+    @Test
     void largeScreenKeepsTheContentColumnCentredAndScrollbarAtItsEdge() {
-        final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(1920, 1080, LABEL_WIDTH);
+        final ConfigSidebarLayout layout = layout(1920, 1080);
 
         assertEquals(176, layout.sidebarWidth());
         assertEquals(480, layout.contentWidth());
@@ -137,15 +206,23 @@ final class ConfigSidebarLayoutTest {
         final int rightGap = paneRight - (layout.scrollbarX() + 2);
         assertEquals(leftGap, rightGap);
         assertEquals(1050, layout.rowsBottom());
+
+        final ConfigSidebarLayout uhd = layout(3840, 2160);
+        assertEquals(176, uhd.sidebarWidth());
+        assertEquals(480, uhd.contentWidth());
+        assertEquals(2160 - ConfigSidebarLayout.BOTTOM_MARGIN, uhd.rowsBottom());
+        assertTrue(uhd.sidebarTreeHeight() > 0);
+        assertEquals(12, uhd.sidebarSubIndent());
     }
 
     @Test
     void everySupportedBreakpointKeepsPanelsInsideTheScreen() {
         final int[] widths = {213, 284, 320, 427, 640, 854, 1280, 1920, 3840};
         final int[] heights = {120, 160, 240, 480, 720, 1080, 2160};
+        final int[] treeHeights = heightsWithSections(2, 3);
         for (final int width : widths) {
             for (final int height : heights) {
-                final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(width, height, LABEL_WIDTH);
+                final ConfigSidebarLayout layout = layout(width, height);
                 assertTrue(layout.sidebarWidth() > 0, width + "x" + height + " sidebar width");
                 assertTrue(layout.contentWidth() > 0, width + "x" + height + " content width");
                 assertTrue(
@@ -170,24 +247,48 @@ final class ConfigSidebarLayoutTest {
                     layout.sidebarHeight(),
                     "sidebar spans the body"
                 );
-                final int visible = layout.sidebarVisibleItems();
-                if (visible > 0) {
-                    final int lastBottom = layout.sidebarItemY(visible - 1, 0)
-                        + ConfigSidebarLayout.SIDEBAR_ITEM_HEIGHT;
-                    assertTrue(
-                        lastBottom <= layout.sidebarY() + layout.sidebarHeight()
+                assertEquals(
+                    layout.sidebarInnerX(), layout.searchX(), "search aligns to sidebar inner X"
+                );
+                assertEquals(
+                    layout.sidebarInnerWidth(), layout.searchWidth(), "search spans inner width"
+                );
+                assertTrue(
+                    layout.searchY() >= layout.sidebarY()
+                        && layout.searchY() + layout.searchHeight()
+                            <= layout.sidebarY() + layout.sidebarHeight(),
+                    width + "x" + height + " search fits the sidebar"
+                );
+                assertTrue(
+                    layout.sidebarTreeTop() >= layout.searchY() + layout.searchHeight(),
+                    width + "x" + height + " tree starts below the search box"
+                );
+                assertTrue(
+                    layout.sidebarTreeBottom()
+                        <= layout.sidebarY() + layout.sidebarHeight()
                             - ConfigSidebarLayout.SIDEBAR_PADDING,
+                    width + "x" + height + " tree stays inside the sidebar"
+                );
+                assertTrue(layout.sidebarSubItemWidth() >= 0, "section width stays positive");
+                final int visible = layout.sidebarVisibleRowCount(treeHeights, 0);
+                if (visible > 0) {
+                    final int lastY = layout.sidebarRowY(visible - 1, treeHeights, 0);
+                    final int lastBottom = lastY + treeHeights[visible - 1];
+                    assertTrue(
+                        lastBottom <= layout.sidebarTreeBottom(),
                         width + "x" + height + " visible rows fit"
                     );
-                    for (int index = 0; index < CATEGORY_COUNT; index++) {
-                        final int offset = layout.sidebarScrollToReveal(0, index, CATEGORY_COUNT);
+                    for (int index = 0; index < treeHeights.length; index++) {
+                        final int offset = layout.sidebarScrollToReveal(0, index, treeHeights);
+                        final int shownAtOffset =
+                            layout.sidebarVisibleRowCount(treeHeights, offset);
                         assertTrue(
-                            index >= offset && index < offset + visible,
-                            width + "x" + height + " revealed category visible"
+                            index >= offset && index < offset + shownAtOffset,
+                            width + "x" + height + " revealed row " + index + " visible"
                         );
                         assertEquals(
                             offset,
-                            layout.clampSidebarScroll(offset, CATEGORY_COUNT),
+                            layout.clampSidebarScroll(offset, treeHeights),
                             "revealed offset stays clamped"
                         );
                     }
@@ -198,14 +299,17 @@ final class ConfigSidebarLayoutTest {
 
     @Test
     void tinyScreenDegradesWithoutHiddenItemsOrNegativeSizes() {
-        final ConfigSidebarLayout layout = ConfigSidebarLayout.fit(60, 60, LABEL_WIDTH);
+        final ConfigSidebarLayout layout = layout(60, 60);
+        final int[] heights = heightsWithSections(0, 2);
 
         assertTrue(layout.sidebarWidth() > 0);
         assertTrue(layout.contentWidth() > 0);
-        assertTrue(layout.sidebarVisibleItems() == 0);
-        assertEquals(0, layout.maxSidebarScroll(CATEGORY_COUNT));
-        assertEquals(0, layout.clampSidebarScroll(3, CATEGORY_COUNT));
-        assertEquals(0, layout.sidebarScrollToReveal(0, 2, CATEGORY_COUNT));
-        assertFalse(layout.sidebarContains(100, 100));
+        assertEquals(0, layout.sidebarTreeHeight());
+        assertEquals(0, layout.sidebarVisibleRowCount(heights, 0));
+        assertEquals(0, layout.maxSidebarScroll(heights));
+        assertEquals(0, layout.clampSidebarScroll(3, heights));
+        assertEquals(0, layout.sidebarScrollToReveal(0, 2, heights));
+        assertTrue(layout.sidebarSubItemWidth() >= 0);
+        assertFalse(layout.sidebarTreeContains(100, 100));
     }
 }
