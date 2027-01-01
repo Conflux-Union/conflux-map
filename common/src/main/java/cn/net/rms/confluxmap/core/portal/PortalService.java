@@ -98,9 +98,14 @@ public final class PortalService {
         }
     }
 
-    /** Immutable markers of one dimension, or an empty list between sessions. */
+    /** Immutable chunk-granular markers of one dimension, or an empty list between sessions. */
     public List<PortalMarker> list(final DimensionId dimension) {
         return registry.list(dimension);
+    }
+
+    /** Deduplicated portal icons of one dimension, merging cross-chunk portals. */
+    public List<PortalIcon> icons(final DimensionId dimension) {
+        return registry.icons(dimension);
     }
 
     /** True when a block update in this chunk should trigger a rescan. */

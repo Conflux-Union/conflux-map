@@ -143,4 +143,49 @@ class PortalRegistryTest {
         assertEquals(1, registry.list(NETHER).size());
         assertEquals(1, registry.snapshot().size());
     }
+
+    @Test
+    void legacyPointMarkersMergeOnlyWhenDirectlyAdjacentAcrossChunkBorder() {
+        final PortalRegistry registry = new PortalRegistry();
+        registry.apply(marker(OVERWORLD, PortalKind.NETHER_PORTAL, 0, 0, 15, 5));
+        registry.apply(marker(OVERWORLD, PortalKind.NETHER_PORTAL, 1, 0, 16, 5));
+        final List<PortalIcon> merged = registry.icons(OVERWORLD);
+        assertEquals(1, merged.size());
+        assertEquals(16.0, merged.get(0).centerX());
+        assertEquals(5.5, merged.get(0).centerZ());
+
+        // Moving one chunk away from the border splits the merged icon back into two.
+        registry.apply(marker(OVERWORLD, PortalKind.NETHER_PORTAL, 0, 0, 14, 5));
+        assertEquals(2, registry.icons(OVERWORLD).size());
+    }
+
+    @Test
+    void diagonalBorderTouchDoesNotMergePortals() {
+        final PortalRegistry registry = new PortalRegistry();
+        registry.apply(new PortalMarker(
+            OVERWORLD, 0, 0, PortalKind.END_PORTAL, 15, 15,
+            15, 15, 32, 32, 15, 15, PortalAxis.ANY
+        ));
+        registry.apply(new PortalMarker(
+            OVERWORLD, 1, 1, PortalKind.END_PORTAL, 16, 16,
+            16, 16, 32, 32, 16, 16, PortalAxis.ANY
+        ));
+        assertEquals(2, registry.icons(OVERWORLD).size());
+    }
+
+    @Test
+    void crossDimensionPruningInvalidatesCachedIconsForPrunedDimension() {
+        final PortalRegistry registry = new PortalRegistry();
+        registry.applyChunkScan(OVERWORLD, 6, 6, List.of(
+            marker(OVERWORLD, PortalKind.NETHER_PORTAL, 6, 6, 100, 100)
+        ));
+        // Prime icon cache for OVERWORLD before pruning via NETHER scan.
+        assertEquals(1, registry.icons(OVERWORLD).size());
+
+        assertTrue(registry.applyChunkScan(NETHER, 6, 6, List.of(
+            marker(NETHER, PortalKind.NETHER_PORTAL, 6, 6, 100, 100)
+        )));
+        assertTrue(registry.icons(OVERWORLD).isEmpty());
+        assertEquals(1, registry.icons(NETHER).size());
+    }
 }

@@ -90,4 +90,63 @@ class PortalIoTest {
         assertTrue(PortalIo.load(file, LOGGER).isEmpty());
         assertTrue(Files.exists(file), "a future-schema file must be left untouched");
     }
+
+    @Test
+    void roundTripsBoundedMarkersWithAxisAndVerticalExtent() throws IOException {
+        final Path file = tempDir.resolve("portals-bounded.json");
+        final Map<DimensionId, List<PortalMarker>> state = new LinkedHashMap<>();
+        state.put(DimensionId.OVERWORLD, List.of(
+            new PortalMarker(
+                DimensionId.OVERWORLD, 0, 0, PortalKind.NETHER_PORTAL, 14, 5,
+                14, 15, -60, -58, 5, 5, PortalAxis.X
+            ),
+            new PortalMarker(
+                DimensionId.OVERWORLD, 1, 0, PortalKind.END_PORTAL, 16, 14,
+                16, 16, 32, 32, 14, 15, PortalAxis.ANY
+            )
+        ));
+        PortalIo.saveChecked(file, state);
+
+        final Map<DimensionId, List<PortalMarker>> loaded = PortalIo.load(file, LOGGER);
+        assertEquals(state, loaded);
+    }
+
+    @Test
+    void legacyV1EntriesAndInvertedBoundsFallBackSafely() throws IOException {
+        final Path file = tempDir.resolve("legacy.json");
+        Files.writeString(file, """
+            {
+              "schemaVersion": 1,
+              "dimensions": {
+                "minecraft:overworld": [
+                  {"kind": "nether_portal", "chunkX": 0, "chunkZ": 0, "x": 15, "z": 5},
+                  {
+                    "kind": "end_portal",
+                    "chunkX": 1,
+                    "chunkZ": 0,
+                    "x": 16,
+                    "z": 5,
+                    "minX": 20,
+                    "maxX": 16,
+                    "minY": 40,
+                    "maxY": 30,
+                    "minZ": 9,
+                    "maxZ": 5,
+                    "axis": "invalid"
+                  }
+                ]
+              }
+            }
+            """);
+        final Map<DimensionId, List<PortalMarker>> loaded = PortalIo.load(file, LOGGER);
+        assertEquals(
+            List.of(
+                new PortalMarker(DimensionId.OVERWORLD, 0, 0, PortalKind.NETHER_PORTAL, 15, 5),
+                new PortalMarker(DimensionId.OVERWORLD, 1, 0, PortalKind.END_PORTAL, 16, 5)
+            ),
+            loaded.get(DimensionId.OVERWORLD)
+        );
+        assertFalse(loaded.get(DimensionId.OVERWORLD).get(0).hasVerticalBounds());
+        assertFalse(loaded.get(DimensionId.OVERWORLD).get(1).hasVerticalBounds());
+    }
 }
