@@ -37,7 +37,6 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | --- | --- | --- |
 | 2.5D Daylight Follows World | `confluxmap.config.map.25d_auto_daylight` | Light the 2.5D map by the world's time of day. Off uses the fixed 2.5D Daylight Hour. |
 | 2.5D Daylight Hour | `confluxmap.config.map.25d_daylight_hour` | Time of day the 2.5D map keeps while 2.5D Daylight Follows World is off. |
-| Full 3D Free-Orbit Mode | `confluxmap.config.map.25d_full3d` | Use the GPU free-orbit 3D renderer in 2.5D view (right-drag to orbit 360° and tilt pitch). Falls back to Lite 2.5D if no GPU backend is available. |
 | Full 3D Far-View Auto-2D | `confluxmap.config.map.25d_full3d_auto_2d` | Continuously level and align North as you zoom out in Full 3D mode, cross-fading seamlessly into 2D tiles at the configured threshold. Turn off to keep Full 3D active at all zoom levels. |
 | Full 3D Auto-2D Threshold | `confluxmap.config.map.25d_full3d_auto_2d_threshold` | Zoom scale (blocks/px) where Full 3D finishes leveling into 2D tiles. Continuous auto-leveling begins at 25% of this threshold; raise it to view larger areas in 3D. |
 | Remember Manual 3D Orbit | `confluxmap.config.map.25d_full3d_remember_orbit` | When on, manual yaw and pitch rotations are preserved across Auto-2D zoom cycles and map reopens. When off, zooming out to 2D and back into 3D always resets to the default 3D viewing angle. |
