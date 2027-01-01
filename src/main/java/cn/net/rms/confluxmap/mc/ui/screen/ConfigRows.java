@@ -16,7 +16,10 @@ import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -38,7 +41,8 @@ import net.minecraft.text.Text;
  * category lists, and the per-category row wiring for every {@link ConfluxConfig}
  * field. Owns the per-rebuild input widget lists ({@code tick}ing sliders and
  * text fields, and the static labels drawn beside portal-icon text fields) so
- * {@link ConfigScreen} only has to orchestrate tabs, scrolling and policy state.
+ * {@link ConfigScreen} only has to orchestrate the sidebar selection, scrolling and
+ * policy state.
  * Every row mutates and saves the shared config immediately.
  */
 final class ConfigRows {
@@ -119,6 +123,16 @@ final class ConfigRows {
     private final List<SectionLabel> sectionLabels = new ArrayList<>();
     /** Rows in build order; the open stagger and the tab-switch acts fade each slot as one unit. */
     private final List<RowSlot> rowSlots = new ArrayList<>();
+    /** Matching rows per category for the current search query, for sidebar badges. */
+    private final EnumMap<ConfigScreen.Category, Integer> searchMatches =
+        new EnumMap<>(ConfigScreen.Category.class);
+    /** Content offset of each drawn section header in the active category, for sidebar navigation. */
+    private final Map<String, Integer> sectionOffsets = new HashMap<>();
+    /** Matching rows per section label key for the current search query, for sidebar badges. */
+    private final Map<String, Integer> sectionSearchMatches = new HashMap<>();
+    /** While measuring a category in search mode, the section whose rows are being counted. */
+    private String measuringSectionKey;
+    private int measuringSectionStartY;
 
     /** Static label drawn beside a portal-icon text-field row; the row widget is the field itself. */
     private record IconTextureLabel(int y, String key) {
@@ -141,11 +155,39 @@ final class ConfigRows {
         iconTextureLabels.clear();
         sectionLabels.clear();
         rowSlots.clear();
+        searchMatches.clear();
+        sectionOffsets.clear();
+        sectionSearchMatches.clear();
+        measuringSectionKey = null;
     }
 
     /** The rebuilt rows, top to bottom; the open stagger and the tab-switch acts fade each slot as one unit. */
     List<RowSlot> rowSlots() {
         return rowSlots;
+    }
+
+    /** Matching rows in one category for the active search, or zero outside search. */
+    int searchMatchCount(final ConfigScreen.Category category) {
+        return searchMatches.getOrDefault(category, 0);
+    }
+
+    /** Total matching rows across every category for the active search. */
+    int totalSearchMatches() {
+        int total = 0;
+        for (final int count : searchMatches.values()) {
+            total += count;
+        }
+        return total;
+    }
+
+    /** Content offset of a section header in the active category, or null when absent. */
+    Integer sectionOffset(final String labelKey) {
+        return sectionOffsets.get(labelKey);
+    }
+
+    /** Matching rows in one section for the active search, or zero outside search. */
+    int sectionSearchMatchCount(final String labelKey) {
+        return sectionSearchMatches.getOrDefault(labelKey, 0);
     }
 
     /**
@@ -321,16 +363,24 @@ final class ConfigRows {
         final int rowsTop = screen.rowsTop();
         int y = rowsTop - screen.pane.scrollOffset();
         search = new ConfigSearch(screen.searchQuery());
+        searchMatches.clear();
         if (!search.active()) return addCategoryRows(screen.category, y);
         for (ConfigScreen.Category category : ConfigScreen.Category.values()) {
+            final int measureStart = y;
             measuring = true;
+            measuringSectionKey = null;
+            measuringSectionStartY = y;
             int end;
             try {
                 end = addCategoryRows(category, y);
+                recordSearchSection(end);
             } finally {
                 measuring = false;
+                measuringSectionKey = null;
             }
-            if (end > y) {
+            final int count = Math.max(0, (end - measureStart) / ConfigScreen.ROW_HEIGHT);
+            if (count > 0) {
+                searchMatches.put(category, count);
                 y = addVisibleSection(y, category.labelKey());
                 y = addCategoryRows(category, y);
             }
@@ -395,7 +445,7 @@ final class ConfigRows {
                 break;
             case MAP:
                 if (screen.mapDimensionKeyConfigurable()) {
-                    y = addSectionRow(y, "confluxmap.screen.config.section.map_controls");
+                    y = addSectionRow(y, ConfigSections.Section.MAP_CONTROLS.labelKey());
                     y = addKeybindRow(y, "confluxmap.config.map.dimension_key");
                     y = addActionRow(
                         y, "confluxmap.config.map.dimension_key_reset",
@@ -406,7 +456,7 @@ final class ConfigRows {
                         }
                     );
                 }
-                y = addSectionRow(y, "confluxmap.screen.config.section.fullscreen_zoom");
+                y = addSectionRow(y, ConfigSections.Section.FULLSCREEN_ZOOM.labelKey());
                 y = addFullscreenZoomLimit(
                     y, "confluxmap.config.map.min_zoom",
                     ConfluxConfig.ORIGINAL_FULLSCREEN_MIN_ZOOM,
@@ -419,7 +469,7 @@ final class ConfigRows {
                     ConfluxConfig.MIN_FULLSCREEN_ZOOM_LIMIT_PERCENT,
                     () -> config.fullscreenMaxZoomPercent, v -> config.fullscreenMaxZoomPercent = v
                 );
-                y = addSectionRow(y, "confluxmap.screen.config.section.loaded_range");
+                y = addSectionRow(y, ConfigSections.Section.LOADED_RANGE.labelKey());
                 y = addToggleRow(y, "confluxmap.config.map.loaded_range_visible",
                     () -> config.fullscreenLoadedRangeVisible, value -> config.fullscreenLoadedRangeVisible = value);
                 y = addEnumRow(
@@ -434,7 +484,7 @@ final class ConfigRows {
                     ConfigValueLabels::percentText, "confluxmap.config.map.unloaded_brightness.tooltip"
                 );
                 y = addMapPhotoOptions(y);
-                y = addSectionRow(y, "confluxmap.screen.config.section.layers");
+                y = addSectionRow(y, ConfigSections.Section.LAYERS.labelKey());
                 y = addEnumRow(
                     y, "confluxmap.config.layers.override", ConfluxConfig.LayerOverride.values(),
                     () -> config.layerOverride, v -> config.layerOverride = v, ConfigValueLabels::layerOverrideKey
@@ -447,7 +497,7 @@ final class ConfigRows {
                     y, "confluxmap.config.layers.nether_slice_y", 0, 127,
                     () -> config.netherSliceY, v -> config.netherSliceY = v, ConfigValueLabels::plainText
                 );
-                y = addSectionRow(y, "confluxmap.screen.config.section.map_style");
+                y = addSectionRow(y, ConfigSections.Section.MAP_STYLE.labelKey());
                 y = addToggleRow(
                     y, "confluxmap.config.map.dynamic_lighting", () -> config.dynamicLighting, v -> config.dynamicLighting = v
                 );
@@ -486,7 +536,7 @@ final class ConfigRows {
                     () -> config.fullmapChunkGridOpacity, v -> config.fullmapChunkGridOpacity = v,
                     ConfigValueLabels::percentText
                 );
-                y = addSectionRow(y, "confluxmap.screen.config.section.map_25d");
+                y = addSectionRow(y, ConfigSections.Section.MAP_25D.labelKey());
                 y = addEnumRow(
                     y, "confluxmap.config.map.25d_quality", ChunkShell.QualityTier.values(),
                     () -> config.obliqueQualityTier,
@@ -528,7 +578,7 @@ final class ConfigRows {
                 );
                 break;
             case MARKERS:
-                y = addSectionRow(y, "confluxmap.screen.config.section.icon_sizes");
+                y = addSectionRow(y, ConfigSections.Section.ICON_SIZES.labelKey());
                 if (!search.active()) {
                     y = addWaypointMapIconSizeRow(y);
                     final String markerStructureReason = screen.predictionAccess.disabledReasonKey(
@@ -555,7 +605,7 @@ final class ConfigRows {
                     v -> config.playerTrailDotSize = v,
                     ConfigValueLabels::pxText
                 );
-                y = addSectionRow(y, "confluxmap.screen.config.section.portals");
+                y = addSectionRow(y, ConfigSections.Section.PORTALS.labelKey());
                 y = addToggleRow(
                     y, "confluxmap.config.portals.enabled",
                     () -> config.portalMarkersEnabled,
@@ -712,7 +762,7 @@ final class ConfigRows {
                 break;
             case WAYPOINTS:
                 y = addWaypointEnhancements(y);
-                y = addSectionRow(y, "confluxmap.screen.config.section.teleport");
+                y = addSectionRow(y, ConfigSections.Section.TELEPORT.labelKey());
                 y = addActionRow(
                     y,
                     "confluxmap.config.waypoints.teleport_command",
@@ -725,7 +775,7 @@ final class ConfigRows {
                     y, "confluxmap.config.waypoints.teleport_close_map",
                     () -> config.teleportCloseMap, v -> config.teleportCloseMap = v
                 );
-                y = addSectionRow(y, "confluxmap.screen.config.section.visibility");
+                y = addSectionRow(y, ConfigSections.Section.VISIBILITY.labelKey());
                 final boolean waypointsUsable = !screen.waypointsRestrictedByServer;
                 final String waypointsTooltip = waypointsUsable
                     ? null : "confluxmap.screen.config.waypoints.disabled_by_server";
@@ -750,7 +800,7 @@ final class ConfigRows {
                     );
                 }
                 y = addWaypointMapIconSizeRow(y);
-                y = addSectionRow(y, "confluxmap.screen.config.section.waypoint_list");
+                y = addSectionRow(y, ConfigSections.Section.WAYPOINT_LIST.labelKey());
                 y = addEnumRow(
                     y, "confluxmap.config.waypoints.list_default_tab",
                     ConfluxConfig.WaypointListTab.values(),
@@ -768,7 +818,7 @@ final class ConfigRows {
                     y, "confluxmap.config.waypoints.death_points_kept", 0, 50,
                     () -> config.deathPointsKept, v -> config.deathPointsKept = v, ConfigValueLabels::plainText
                 );
-                y = addSectionRow(y, "confluxmap.screen.config.section.in_world_rendering");
+                y = addSectionRow(y, ConfigSections.Section.IN_WORLD_RENDERING.labelKey());
                 y = addIntSliderRow(
                     y, "confluxmap.config.waypoints.render_distance", 0, 100_000,
                     () -> config.waypointRenderDistance, v -> config.waypointRenderDistance = v, ConfigValueLabels::renderDistanceText
@@ -928,7 +978,7 @@ final class ConfigRows {
                 }
                 break;
             case GENERAL:
-                y = addSectionRow(y, "confluxmap.screen.config.section.interface");
+                y = addSectionRow(y, ConfigSections.Section.INTERFACE.labelKey());
                 y = addToggleRow(
                     y, "confluxmap.config.interface.animations",
                     () -> config.uiTransitionsEnabled, v -> config.uiTransitionsEnabled = v
@@ -998,7 +1048,30 @@ final class ConfigRows {
      * the label itself is drawn in {@code renderContents} like the icon-texture labels.
      */
     private int addSectionRow(final int y, final String labelKey) {
-        return search.active() ? y : addVisibleSection(y, labelKey);
+        if (search.active()) {
+            if (measuring) {
+                recordSearchSection(y);
+                measuringSectionKey = labelKey;
+                measuringSectionStartY = y;
+            }
+            return y;
+        }
+        // Rows are built from rowsTop - scrollOffset, so this is the header's offset from
+        // the top of the scrollable category content, independent of the current scroll.
+        sectionOffsets.put(labelKey, y - screen.rowsTop() + screen.pane.scrollOffset());
+        return addVisibleSection(y, labelKey);
+    }
+
+    /** Closes the measured search segment of the section currently being counted. */
+    private void recordSearchSection(final int endY) {
+        if (!measuring || !search.active() || measuringSectionKey == null) {
+            return;
+        }
+        final int count = Math.max(0, (endY - measuringSectionStartY) / ConfigScreen.ROW_HEIGHT);
+        if (count > 0) {
+            sectionSearchMatches.merge(measuringSectionKey, count, Integer::sum);
+        }
+        measuringSectionKey = null;
     }
 
     private int addVisibleSection(final int y, final String labelKey) {
@@ -1012,7 +1085,7 @@ final class ConfigRows {
         final var memory = ConfluxMapClient.get().waypointListMemory();
         final var options = memory.options();
         final var modes = cn.net.rms.confluxmap.core.waypoint.library.WaypointListMemory.MapPhotoMode.values();
-        y = addSectionRow(y, "confluxmap.config.map.photos");
+        y = addSectionRow(y, ConfigSections.Section.MAP_PHOTOS.labelKey());
         y = addEnumRow(y, "confluxmap.config.map.screenshots", modes,
             () -> options.screenshotMode, mode -> { options.setScreenshotMode(mode); memory.save(); }, ConfigRows::photoModeKey);
         y = addEnumRow(y, "confluxmap.config.map.waypoint_photos", modes,
@@ -1029,7 +1102,7 @@ final class ConfigRows {
     private int addWaypointEnhancements(int y) {
         final var memory = ConfluxMapClient.get().waypointListMemory();
         final var options = memory.options();
-        y = addSectionRow(y, "confluxmap.screen.config.section.waypoint_enhancements");
+        y = addSectionRow(y, ConfigSections.Section.WAYPOINT_ENHANCEMENTS.labelKey());
         y = enhancementToggle(y, "favorites", () -> options.favorites, v -> options.favorites = v);
         y = enhancementToggle(y, "details", () -> options.details, v -> options.details = v);
         y = enhancementToggle(y, "images", () -> options.images, v -> options.images = v);

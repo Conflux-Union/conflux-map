@@ -32,7 +32,6 @@ import net.minecraft.client.font.TextRenderer;
 //$$ import net.minecraft.client.input.KeyInput;
 //#endif
 import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.ClickableWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.OrderedText;
@@ -40,17 +39,21 @@ import net.minecraft.text.StringVisitable;
 import net.minecraft.text.Text;
 
 /**
- * Settings screen exposing every {@link ConfluxConfig} field, grouped into category
- * tabs (Minimap/Map/Markers/Radar/Waypoints/Prediction/General). Built entirely from
- * vanilla widgets, no external config-lib dependency, matching {@link WaypointListScreen}/
- * {@link WaypointEditScreen}'s style: plain {@link ButtonWidget}s that cycle through
- * boolean/enum values on click, and paired sliders/numeric fields for int ranges.
+ * Settings screen exposing every {@link ConfluxConfig} field, grouped into a left
+ * sidebar (Minimap/Map/Markers/Radar/Waypoints/Prediction/General/Server) whose top holds
+ * the search box and whose category tree expands the active category into indented
+ * second-level sections, beside a right-hand active-view header and scrollable row pane. Built
+ * entirely from vanilla widgets and the shared Conflux button style, no external
+ * config-lib dependency, matching {@link WaypointListScreen}/
+ * {@link WaypointEditScreen}'s style: plain buttons that cycle through boolean/enum
+ * values on click, and paired sliders/numeric fields for int ranges.
  *
- * <p>This class owns the screen lifecycle: tabs, scrolling, policy polling in
- * {@code tick()}, and rendering. Row construction lives in {@link ConfigRows}, label
- * and value-text formatting in {@link ConfigValueLabels}, and the server-policy
- * snapshots in {@link RadarSettingsAccess}/{@link PredictionSettingsAccess}/
- * {@link PlayerMarkerSettingsAccess}.
+ * <p>This class owns the screen lifecycle: sidebar selection, scrolling, policy polling
+ * in {@code tick()}, and rendering. Layout geometry lives in {@link ConfigSidebarLayout},
+ * the sidebar row widget in {@link ConfigSidebarButton}, row construction in
+ * {@link ConfigRows}, label and value-text formatting in {@link ConfigValueLabels},
+ * and the server-policy snapshots in {@link RadarSettingsAccess}/
+ * {@link PredictionSettingsAccess}/{@link PlayerMarkerSettingsAccess}.
  *
  * <p>Every change mutates and saves the shared {@link ConfluxConfig} immediately, so
  * every other system observes the same value without a separate apply step.
@@ -60,6 +63,11 @@ import net.minecraft.text.Text;
  * supplies a parent screen so closing settings returns to the map.
  */
 public final class ConfigScreen extends ConfluxScreen {
+    /**
+     * Sidebar order: the on-screen surfaces first (minimap, map, markers, radar,
+     * waypoints, map autofill), then the shared general and server sections. Preserves
+     * the existing grouping for search results and every category label key.
+     */
     enum Category {
         MINIMAP("confluxmap.screen.config.category.minimap"),
         MAP("confluxmap.screen.config.category.map"),
@@ -79,13 +87,14 @@ public final class ConfigScreen extends ConfluxScreen {
         }
     }
 
-    private static final int MARGIN = 8;
-    private static final int TAB_Y = 24;
-    private static final int TAB_HEIGHT = 20;
-    private static final int TAB_GAP = 4;
+    private static final int FOOTER_GAP = 4;
+    private static final int PANEL_FILL = 0x64000000;
+    private static final int PANEL_BORDER_LIGHT = 0xFF777777;
+    private static final int PANEL_BORDER_DARK = 0xFF333333;
+    private static final int VIEW_HEADER_TEXT_COLOR = 0xFFA0A0A0;
+    private static final int VIEW_HEADER_LINE_COLOR = 0xFF3A3A3A;
     static final int ROW_HEIGHT = 22;
-    private static final int MAX_ROW_WIDTH = 280;
-    private static final int BOTTOM_MARGIN = 30;
+    private static final int BOTTOM_MARGIN = ConfigSidebarLayout.BOTTOM_MARGIN;
     private static final int RADAR_NOTICE_PADDING = 4;
     private static final int NOTICE_TEXT_COLOR = 0xFFFFAA00;
     /**
@@ -106,12 +115,23 @@ public final class ConfigScreen extends ConfluxScreen {
     private final ConfigRows rows;
 
     Category category = Category.MINIMAP;
-    int rowWidth = MAX_ROW_WIDTH;
+    int rowWidth = ConfigSidebarLayout.MAX_CONTENT_WIDTH;
     /** Shared row scrolling: the offset, the wheel test and the scrollbar. */
     final RowScrollPane pane = new RowScrollPane(ROW_HEIGHT);
+    /** Cached responsive geometry for the current width and height. */
+    private ConfigSidebarLayout layout;
+    private int layoutWidth = -1;
+    private int layoutHeight = -1;
+    private int sidebarScrollOffset;
+    /** Row heights of the sidebar tree in entry order, shared by its geometry helpers. */
+    private int[] sidebarHeights = new int[0];
     private int contentHeight;
     private String searchQuery = "";
     private TextFieldWidget searchField;
+    /** Section to scroll to once the next category switch rebuilds its rows. */
+    private String pendingSectionKey;
+    /** Section highlighted by a sidebar click until the user scrolls the right pane. */
+    private String pinnedSectionKey;
     private boolean capturingMapDimensionKey;
     private RowButton mapDimensionKeyButton;
 
@@ -135,8 +155,25 @@ public final class ConfigScreen extends ConfluxScreen {
     private PopupReveal actReveal;
     /** The previous tab's rows and labels, kept fading until the retire act lands. */
     private ConfigRows.RetireSnapshot retiring;
-    /** The tab bar's buttons in {@link Category} order, for the instant highlight move. */
-    private final List<ButtonWidget> tabButtons = new ArrayList<>();
+    /** One row of the sidebar tree: a top-level category or one of its indented sections. */
+    private record SidebarEntry(Category category, ConfigSections.Section section) {
+        boolean isSection() {
+            return section != null;
+        }
+
+        int height() {
+            return isSection()
+                ? ConfigSidebarLayout.SIDEBAR_SUB_ITEM_HEIGHT
+                : ConfigSidebarLayout.SIDEBAR_ITEM_HEIGHT;
+        }
+    }
+
+    /** A built sidebar row pairing its tree entry with the button that renders it. */
+    private record SidebarRow(SidebarEntry entry, ConfigSidebarButton button) {
+    }
+
+    /** The sidebar's category and section buttons in tree order, for instant highlights. */
+    private final List<SidebarRow> sidebarRows = new ArrayList<>();
 
     public ConfigScreen() {
         this(null);
@@ -171,14 +208,17 @@ public final class ConfigScreen extends ConfluxScreen {
 
     @Override
     protected void init() {
-        rowWidth = Math.min(MAX_ROW_WIDTH, width - MARGIN * 2);
+        final ConfigSidebarLayout current = layout();
+        rowWidth = current.contentWidth();
         pane.scrollOffset(0);
+        sidebarScrollOffset = Math.max(0, sidebarScrollOffset);
         manualSeedAvailable = manualSeedService.available();
         // Arm for a real open only: a resize re-init lands on a settled reveal, and a
         // parent screen reopened from a child replays its reveal after init, so neither
         // may re-stagger the rows — those fade with the screen like every other widget.
         rowFadeArmed = config.uiTransitionsEnabled && revealOpening();
         rebuild();
+        revealSidebarCategory(category);
     }
 
     @Override
@@ -196,6 +236,7 @@ public final class ConfigScreen extends ConfluxScreen {
             if (!next.equals(searchQuery) && tabSwitch.phase() != TabSwitchFlow.Phase.RETIRING) {
                 searchQuery = next;
                 pane.scrollOffset(0);
+                pinnedSectionKey = null;
                 rebuild();
             }
         }
@@ -258,15 +299,15 @@ public final class ConfigScreen extends ConfluxScreen {
     }
 
     private int viewportHeight() {
-        return Math.max(ROW_HEIGHT, height - BOTTOM_MARGIN - rowsTop());
+        return Math.max(ROW_HEIGHT, layout().rowsBottom() - rowsTop());
     }
 
     boolean rowVisible(final int y) {
-        return y >= rowsTop() && y + ROW_HEIGHT - 2 <= height - BOTTOM_MARGIN;
+        return y >= rowsTop() && y + ROW_HEIGHT - 2 <= layout().rowsBottom();
     }
 
     int rowsTop() {
-        final int baseRowsTop = tabLayout().contentTop() + ROW_HEIGHT;
+        final int baseRowsTop = layout().rowsTop();
         return !searching() && category == Category.RADAR && radarAccess.noticeKey() != null
             ? baseRowsTop + radarNoticeHeight()
             : baseRowsTop;
@@ -296,11 +337,13 @@ public final class ConfigScreen extends ConfluxScreen {
             // old-category rows under the fading snapshot.
             return true;
         }
+        if (scrollSidebar(mouseX, mouseY, amount)) return true;
         if (rows.scrollSizeInput(mouseX, mouseY, amount)) return true;
         if (pane.consumesScroll(
-            mouseX, mouseY, amount, rowX(), rowWidth, rowsTop(), height - BOTTOM_MARGIN
+            mouseX, mouseY, amount, rowX(), rowWidth, rowsTop(), layout().rowsBottom()
         )) {
             if (pane.scrollBy(amount, contentHeight, viewportHeight())) {
+                pinnedSectionKey = null;
                 // Rebuilding rows replaces row text fields, so exit edit mode and persist
                 // any accepted edits instead of blocking scroll or leaving a stale focus ref.
                 if (pane.shouldBlurOnScroll(getFocused(), searchField)) {
@@ -381,6 +424,9 @@ public final class ConfigScreen extends ConfluxScreen {
     //$$         captureMapDimensionKey(input.key(), Keys.keyName(input));
     //$$         return true;
     //$$     }
+    //$$     if (handleSidebarNavigation(input.key())) {
+    //$$         return true;
+    //$$     }
     //$$     return super.keyPressed(input);
     //#else
     public boolean keyPressed(final int keyCode, final int scanCode, final int modifiers) {
@@ -388,8 +434,49 @@ public final class ConfigScreen extends ConfluxScreen {
             captureMapDimensionKey(keyCode, Keys.keyName(keyCode, scanCode));
             return true;
         }
+        if (handleSidebarNavigation(keyCode)) {
+            return true;
+        }
         return super.keyPressed(keyCode, scanCode, modifiers);
     //#endif
+    }
+
+    /**
+     * Arrow keys step through sidebar categories whenever no text field is being edited,
+     * which also scrolls an overflowing sidebar to keep the selected category visible on
+     * very short windows.
+     */
+    private boolean handleSidebarNavigation(final int keyCode) {
+        if (keyCode != Keys.UP && keyCode != Keys.DOWN) {
+            return false;
+        }
+        if (pane.blocksScroll(getFocused())) {
+            return false;
+        }
+        final Category[] categories = Category.values();
+        final int current = tabSwitch.highlighted(category).ordinal();
+        final int step = keyCode == Keys.DOWN ? 1 : -1;
+        final int next = Math.floorMod(current + step, categories.length);
+        setFocused(null);
+        selectCategory(categories[next]);
+        return true;
+    }
+
+    private boolean scrollSidebar(final double mouseX, final double mouseY, final double amount) {
+        final ConfigSidebarLayout current = layout();
+        if (amount == 0 || sidebarHeights.length == 0
+            || current.maxSidebarScroll(sidebarHeights) <= 0
+            || !current.sidebarTreeContains(mouseX, mouseY)) {
+            return false;
+        }
+        final int next = current.clampSidebarScroll(
+            sidebarScrollOffset - (int) Math.signum(amount), sidebarHeights
+        );
+        if (next != sidebarScrollOffset) {
+            sidebarScrollOffset = next;
+            layoutSidebarButtons();
+        }
+        return true;
     }
 
     @Override
@@ -432,16 +519,20 @@ public final class ConfigScreen extends ConfluxScreen {
         mapDimensionKeyButton = null;
         rows.clearInputs();
         clearChildren();
-        addTabs();
+        layout();
         addSearchField(searchFocused);
         if (tabSwitch.phase() == TabSwitchFlow.Phase.RETIRING) {
             // Act 1 owns the rows: the old ones are fading from the snapshot, so no new
             // rows may surface under them and the scrollbar stays with the retiring tab.
+            addSidebarButtons();
             reAddRetiringWidgets();
             addBottomButtons();
             return;
         }
         contentHeight = rows.addRows() + pane.scrollOffset() - rowsTop();
+        // Search match counts are collected by rows.addRows, so the sidebar badges are
+        // created after the rows while still using the same layout snapshot.
+        addSidebarButtons();
         int limit = Math.max(0, contentHeight - viewportHeight());
         if (pane.scrollOffset() > limit) {
             pane.scrollOffset(limit);
@@ -456,10 +547,12 @@ public final class ConfigScreen extends ConfluxScreen {
 
     private void addSearchField(boolean refocus) {
         Text prompt = Texts.translatable("confluxmap.screen.config.search");
-        if (searchField == null || Widgets.x(searchField) != rowX()
-            || Widgets.y(searchField) != tabLayout().contentTop() || searchField.getWidth() != rowWidth) {
-            searchField = new TextFieldWidget(this.textRenderer, rowX(), tabLayout().contentTop(), rowWidth,
-                ROW_HEIGHT - 2, prompt);
+        final ConfigSidebarLayout current = layout();
+        if (searchField == null || Widgets.x(searchField) != current.searchX()
+            || Widgets.y(searchField) != current.searchY()
+            || searchField.getWidth() != current.searchWidth()) {
+            searchField = new TextFieldWidget(this.textRenderer, current.searchX(), current.searchY(),
+                current.searchWidth(), current.searchHeight(), prompt);
             searchField.setMaxLength(64);
             Widgets.setText(searchField, searchQuery);
         }
@@ -469,17 +562,19 @@ public final class ConfigScreen extends ConfluxScreen {
     }
 
     private void addBottomButtons() {
-        final int bottomButtonWidth = Math.min(140, Math.max(80, (width - MARGIN * 2 - TAB_GAP) / 2));
-        final int bottomButtonsWidth = bottomButtonWidth * 2 + TAB_GAP;
+        final int bottomButtonWidth = Math.min(140, Math.max(40,
+            (width - ConfigSidebarLayout.MARGIN * 2 - FOOTER_GAP) / 2));
+        final int bottomButtonsWidth = bottomButtonWidth * 2 + FOOTER_GAP;
         final int bottomButtonsX = width / 2 - bottomButtonsWidth / 2;
+        final int bottomButtonY = height - BOTTOM_MARGIN + 4;
         addDrawableChild(Widgets.button(
-            bottomButtonsX, height - BOTTOM_MARGIN + 4, bottomButtonWidth, 20,
+            bottomButtonsX, bottomButtonY, bottomButtonWidth, 20,
             Texts.translatable("confluxmap.screen.config.hotkeys"),
             b -> ConfluxMapClient.get().keybinds().openHotkeySettings(this)
         ));
         addDrawableChild(Widgets.button(
-            bottomButtonsX + bottomButtonWidth + TAB_GAP,
-            height - BOTTOM_MARGIN + 4,
+            bottomButtonsX + bottomButtonWidth + FOOTER_GAP,
+            bottomButtonY,
             bottomButtonWidth,
             20,
             Texts.translatable("confluxmap.screen.waypoint.done"), b -> onClose()
@@ -501,38 +596,212 @@ public final class ConfigScreen extends ConfluxScreen {
         }
     }
 
-    private void addTabs() {
+    private void addSidebarButtons() {
+        final ConfigSidebarLayout current = layout();
         final Category[] categories = Category.values();
-        final ConfigTabLayout layout = tabLayout();
-        final int startX = width / 2 - layout.totalWidth() / 2;
+        sidebarRows.clear();
         // The highlight follows the machine's view, not the category field: during act 1
-        // the field stays on the old tab, and a mid-act rebuild must not undo the instant
-        // highlight move the click already made.
+        // the field stays on the old category, and a mid-act rebuild must not undo the
+        // instant highlight move the click already made. The active category expands into
+        // its indented second-level sections directly below it.
         final Category highlighted = tabSwitch.highlighted(category);
-        tabButtons.clear();
-        for (int index = 0; index < categories.length; index++) {
-            final Category c = categories[index];
-            final ButtonWidget tab = Widgets.button(
-                startX + index % layout.columns() * (layout.tabWidth() + TAB_GAP),
-                TAB_Y + index / layout.columns() * (TAB_HEIGHT + TAB_GAP),
-                layout.tabWidth(),
-                TAB_HEIGHT,
-                tabLabel(c, c == highlighted),
-                b -> selectCategory(c)
+        final List<SidebarEntry> entries = new ArrayList<>();
+        for (final Category c : categories) {
+            entries.add(new SidebarEntry(c, null));
+            if (c == highlighted) {
+                for (final ConfigSections.Section section : visibleSections(c)) {
+                    entries.add(new SidebarEntry(c, section));
+                }
+            }
+        }
+        sidebarHeights = new int[entries.size()];
+        for (int index = 0; index < entries.size(); index++) {
+            sidebarHeights[index] = entries.get(index).height();
+        }
+        sidebarScrollOffset = current.clampSidebarScroll(sidebarScrollOffset, sidebarHeights);
+        final String activeSection = !searching() && highlighted == category
+            ? activeSectionKey()
+            : null;
+        for (int index = 0; index < entries.size(); index++) {
+            final SidebarEntry entry = entries.get(index);
+            final boolean section = entry.isSection();
+            final int x = section ? current.sidebarSubItemX() : current.sidebarInnerX();
+            final int itemWidth = section ? current.sidebarSubItemWidth() : current.sidebarItemWidth();
+            final String label = Texts.translatable(
+                section ? entry.section().labelKey() : entry.category().labelKey
+            ).getString();
+            final ConfigSidebarButton button = new ConfigSidebarButton(
+                this.textRenderer,
+                x,
+                current.sidebarRowY(index, sidebarHeights, sidebarScrollOffset),
+                itemWidth,
+                entry.height(),
+                label,
+                section,
+                ignored -> {
+                    if (entry.isSection()) {
+                        selectSection(entry.category(), entry.section().labelKey());
+                    } else {
+                        selectCategory(entry.category());
+                    }
+                }
             );
-            addDrawableChild(tab);
-            tabButtons.add(tab);
+            if (section) {
+                final int matches = rows.sectionSearchMatchCount(entry.section().labelKey());
+                button.setSelected(!searching() && entry.section().labelKey().equals(activeSection));
+                button.setBadge(searching() ? Integer.toString(matches) : "");
+                button.setDimmed(searching() && matches == 0);
+            } else {
+                final int matches = rows.searchMatchCount(entry.category());
+                button.setSelected(!searching() && entry.category() == highlighted);
+                button.setBadge(searching() ? Integer.toString(matches) : "");
+                button.setDimmed(searching() && matches == 0);
+            }
+            addDrawableChild(button);
+            sidebarRows.add(new SidebarRow(entry, button));
+        }
+        layoutSidebarButtons();
+    }
+
+    /** Repositions and shows only the sidebar window for the current scroll offset. */
+    private void layoutSidebarButtons() {
+        final ConfigSidebarLayout current = layout();
+        final int visible = current.sidebarVisibleRowCount(sidebarHeights, sidebarScrollOffset);
+        for (int index = 0; index < sidebarRows.size(); index++) {
+            final SidebarRow row = sidebarRows.get(index);
+            final ConfigSidebarButton button = row.button();
+            final boolean shown = index >= sidebarScrollOffset
+                && index < sidebarScrollOffset + visible;
+            Widgets.setVisible(button, shown);
+            button.active = shown;
+            if (shown) {
+                final boolean section = row.entry().isSection();
+                Widgets.setX(button, section ? current.sidebarSubItemX() : current.sidebarInnerX());
+                Widgets.setY(button, current.sidebarRowY(index, sidebarHeights, sidebarScrollOffset));
+            }
         }
     }
 
-    private ConfigTabLayout tabLayout() {
-        return ConfigTabLayout.fit(
-            width, Category.values().length, MARGIN, TAB_GAP, TAB_Y, TAB_HEIGHT
+    private void revealSidebarCategory(final Category c) {
+        final int index = sidebarCategoryIndex(c);
+        if (index < 0) {
+            return;
+        }
+        final ConfigSidebarLayout current = layout();
+        final int next = current.sidebarScrollToReveal(
+            sidebarScrollOffset, index, sidebarHeights
         );
+        if (next != sidebarScrollOffset) {
+            sidebarScrollOffset = next;
+            layoutSidebarButtons();
+        }
+    }
+
+    private int sidebarCategoryIndex(final Category c) {
+        for (int index = 0; index < sidebarRows.size(); index++) {
+            final SidebarEntry entry = sidebarRows.get(index).entry();
+            if (!entry.isSection() && entry.category() == c) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    private ConfigSidebarLayout layout() {
+        if (layout == null || layoutWidth != width || layoutHeight != height) {
+            layout = ConfigSidebarLayout.fit(
+                width,
+                height,
+                maxCategoryLabelWidth(),
+                maxSectionLabelWidth(),
+                searchPlaceholderWidth()
+            );
+            layoutWidth = width;
+            layoutHeight = height;
+            rowWidth = layout.contentWidth();
+        }
+        return layout;
+    }
+
+    private int maxCategoryLabelWidth() {
+        int widest = 0;
+        for (final Category c : Category.values()) {
+            widest = Math.max(
+                widest, this.textRenderer.getWidth(Texts.translatable(c.labelKey).getString())
+            );
+        }
+        return widest;
+    }
+
+    private int maxSectionLabelWidth() {
+        int widest = 0;
+        for (final Category c : Category.values()) {
+            for (final ConfigSections.Section section : visibleSections(c)) {
+                widest = Math.max(
+                    widest,
+                    this.textRenderer.getWidth(Texts.translatable(section.labelKey()).getString())
+                );
+            }
+        }
+        return widest;
+    }
+
+    private int searchPlaceholderWidth() {
+        return this.textRenderer.getWidth(
+            Texts.translatable("confluxmap.screen.config.search").getString()
+        );
+    }
+
+    /** Sections the active screen state shows for {@code category}, in row order. */
+    private List<ConfigSections.Section> visibleSections(final Category category) {
+        if (category != Category.MAP) {
+            return ConfigSections.sections(category);
+        }
+        return ConfigSections.visibleSections(category, mapDimensionKeyConfigurable());
+    }
+
+    /**
+     * The section currently at the top of the right pane, for the sidebar highlight. A
+     * clicked section stays highlighted until the user scrolls the rows again, so a click
+     * near the end of a category cannot bounce the highlight to a later section whose
+     * header fits in the clamped final viewport.
+     */
+    private String activeSectionKey() {
+        if (searching()) {
+            return null;
+        }
+        final List<ConfigSections.Section> sections = visibleSections(category);
+        if (sections.isEmpty()) {
+            return null;
+        }
+        if (pinnedSectionKey != null) {
+            for (final ConfigSections.Section section : sections) {
+                if (section.labelKey().equals(pinnedSectionKey)) {
+                    return pinnedSectionKey;
+                }
+            }
+        }
+        final int scroll = pane.scrollOffset();
+        final int viewportBottom = scroll + viewportHeight();
+        String atTop = null;
+        String firstVisible = null;
+        for (final ConfigSections.Section section : sections) {
+            final Integer offset = rows.sectionOffset(section.labelKey());
+            if (offset == null) {
+                continue;
+            }
+            if (offset <= scroll) {
+                atTop = section.labelKey();
+            } else if (firstVisible == null && offset < viewportBottom) {
+                firstVisible = section.labelKey();
+            }
+        }
+        return atTop != null ? atTop : firstVisible;
     }
 
     private void selectCategory(final Category c) {
         cancelMapDimensionKeyCapture();
+        pendingSectionKey = null;
         if (searching()) {
             searchQuery = "";
             Widgets.setText(searchField, "");
@@ -549,40 +818,100 @@ public final class ConfigScreen extends ConfluxScreen {
                 switchTo(c);
             }
             case BEGIN_RETIRE -> {
-                highlightTab(c);
+                highlightSidebar(c);
                 beginRetireAct();
             }
             case FAST_FORWARD -> {
-                highlightTab(c);
+                highlightSidebar(c);
                 // Cut the running act short; the next render frame lands it into the
-                // queued tab's rebuild.
+                // queued category's rebuild.
                 actReveal.finishNow();
             }
         }
+    }
+
+    /**
+     * Clicks a second-level section in the sidebar: exits search if needed, switches to
+     * its parent category and scrolls the right pane directly to that section header.
+     */
+    private void selectSection(final Category parent, final String sectionKey) {
+        cancelMapDimensionKeyCapture();
+        if (searching()) {
+            searchQuery = "";
+            Widgets.setText(searchField, "");
+            pendingSectionKey = sectionKey;
+            switchTo(parent);
+            return;
+        }
+        if (parent == tabSwitch.highlighted(category)
+            && tabSwitch.phase() != TabSwitchFlow.Phase.RETIRING) {
+            pendingSectionKey = null;
+            scrollToSection(sectionKey);
+            return;
+        }
+        pendingSectionKey = sectionKey;
+        switch (tabSwitch.click(parent, category, config.uiTransitionsEnabled)) {
+            case NONE -> {
+                if (parent == category) {
+                    pendingSectionKey = null;
+                    scrollToSection(sectionKey);
+                }
+                // Otherwise act 1 is already retiring toward the parent; its landing
+                // consumes pendingSectionKey through switchTo.
+            }
+            case REBUILD_NOW -> {
+                retiring = null;
+                actReveal = null;
+                switchTo(parent);
+            }
+            case BEGIN_RETIRE -> {
+                highlightSidebar(parent);
+                beginRetireAct();
+            }
+            case FAST_FORWARD -> {
+                highlightSidebar(parent);
+                actReveal.finishNow();
+            }
+        }
+    }
+
+    /** Scrolls the active category's rows so the section header sits at the pane top. */
+    private void scrollToSection(final String sectionKey) {
+        final Integer offset = rows.sectionOffset(sectionKey);
+        if (offset == null) {
+            return;
+        }
+        final int limit = Math.max(0, contentHeight - viewportHeight());
+        final int target = Math.max(0, Math.min(limit, offset));
+        pinnedSectionKey = sectionKey;
+        if (pane.scrollOffset() != target) {
+            pane.scrollOffset(target);
+        }
+        rebuild();
     }
 
     /** Swaps the rows in place: the transitions-off path and the pre-transition behavior. */
     private void switchTo(final Category c) {
         category = c;
         pane.scrollOffset(0);
+        pinnedSectionKey = null;
+        final String targetSection = pendingSectionKey;
+        pendingSectionKey = null;
         rebuild();
-    }
-
-    private static Text tabLabel(final Category c, final boolean selected) {
-        return selected
-            ? Texts.literal("[" + Texts.translatable(c.labelKey).getString() + "]")
-            : Texts.translatable(c.labelKey);
+        if (targetSection != null) {
+            scrollToSection(targetSection);
+        }
+        revealSidebarCategory(c);
     }
 
     /**
-     * Moves the tab bar's {@code [label]} highlight to the clicked tab at the click
-     * instant, so the feedback never waits out the two acts; the landing rebuild recreates
-     * the same labels from the new category.
+     * Moves the sidebar's selected accent to the clicked category at the click instant, so
+     * the feedback never waits out the two acts; the landing rebuild recreates the same
+     * selection from the new category.
      */
-    private void highlightTab(final Category c) {
-        final Category[] categories = Category.values();
-        for (int index = 0; index < tabButtons.size(); index++) {
-            tabButtons.get(index).setMessage(tabLabel(categories[index], categories[index] == c));
+    private void highlightSidebar(final Category c) {
+        for (final SidebarRow row : sidebarRows) {
+            row.button().setSelected(!row.entry().isSection() && row.entry().category() == c);
         }
     }
 
@@ -772,7 +1101,7 @@ public final class ConfigScreen extends ConfluxScreen {
     }
 
     int rowX() {
-        return width / 2 - rowWidth / 2;
+        return layout().contentX();
     }
 
     TextRenderer textRenderer() {
@@ -862,8 +1191,10 @@ public final class ConfigScreen extends ConfluxScreen {
         applyTabSwitch();
         applyRowStagger();
         draw.renderBackground(this, mouseX, mouseY, tickDelta);
+        drawSidebarPanel(draw);
         final String title = getTitle().getString();
         draw.drawTextWithShadow(this.textRenderer, title, width / 2f - this.textRenderer.getWidth(title) / 2f, 8, 0xFFFFFFFF);
+        drawViewHeader(draw);
         if (retiring == null) {
             // During act 1 the snapshot replaces the live lists: before a rebuild they hold
             // exactly the labels that are retiring, after one they hold the rebuilt tab's.
@@ -885,26 +1216,85 @@ public final class ConfigScreen extends ConfluxScreen {
         }
         if (category == Category.SERVER && !searching()) {
             final String status = this.textRenderer.trimToWidth(WebMapClient.configResult(), rowWidth);
-            draw.drawTextWithShadow(this.textRenderer, status, rowX(), height - BOTTOM_MARGIN - 10, 0xFFDDDDDD);
+            draw.drawTextWithShadow(this.textRenderer, status, rowX(), layout().rowsBottom() - 10, 0xFFDDDDDD);
         }
         drawScrollbar(draw);
+        drawSidebarScrollbar(draw);
+    }
+
+    /** Draws the sidebar's sharp panel in the shared list-surface palette. */
+    private void drawSidebarPanel(final GuiDraw draw) {
+        final ConfigSidebarLayout current = layout();
+        if (current.sidebarWidth() <= 0 || current.sidebarHeight() <= 0) {
+            return;
+        }
+        final int left = current.sidebarX();
+        final int top = current.sidebarY();
+        final int right = left + current.sidebarWidth();
+        final int bottom = top + current.sidebarHeight();
+        draw.fill(left, top, right, bottom, PANEL_FILL);
+        draw.fill(left, top, right, top + 1, PANEL_BORDER_LIGHT);
+        draw.fill(left, top, left + 1, bottom, PANEL_BORDER_LIGHT);
+        draw.fill(left, bottom - 1, right, bottom, PANEL_BORDER_DARK);
+        draw.fill(right - 1, top, right, bottom, PANEL_BORDER_DARK);
+    }
+
+    /** Names the active view, or marks search results mode with the total match count. */
+    private void drawViewHeader(final GuiDraw draw) {
+        final ConfigSidebarLayout current = layout();
+        final String label = searching()
+            ? Texts.translatable("confluxmap.screen.config.search_results", rows.totalSearchMatches()).getString()
+            : Texts.translatable(category.labelKey).getString();
+        final String fitted = trimWithEllipsis(label, rowWidth);
+        final int textY = current.headerY() + 1;
+        draw.drawTextWithShadow(
+            this.textRenderer, fitted, rowX(), textY, VIEW_HEADER_TEXT_COLOR
+        );
+        final int lineY = textY + this.textRenderer.fontHeight + 2;
+        draw.fill(rowX(), lineY, rowX() + rowWidth, lineY + 1, VIEW_HEADER_LINE_COLOR);
     }
 
     private void drawScrollbar(final GuiDraw draw) {
         pane.drawScrollbar(
-            draw, rowX() + rowWidth + 4, rowsTop(), contentHeight, viewportHeight(),
+            draw, layout().scrollbarX(), rowsTop(), contentHeight, viewportHeight(),
             0xFF3A3A3A, 0xFFFFFFFF
         );
     }
 
+    private void drawSidebarScrollbar(final GuiDraw draw) {
+        final ConfigSidebarLayout current = layout();
+        final int treeHeight = current.sidebarTreeHeight();
+        if (sidebarHeights.length == 0 || treeHeight <= 0
+            || current.maxSidebarScroll(sidebarHeights) <= 0) {
+            return;
+        }
+        final int contentHeight = current.sidebarContentHeight(sidebarHeights);
+        final int thumbHeight = Math.max(
+            10, Math.min(treeHeight, treeHeight * treeHeight / Math.max(1, contentHeight))
+        );
+        final int travel = Math.max(1, treeHeight - thumbHeight);
+        final int offsetPixels = current.sidebarRowOffsetPixels(sidebarScrollOffset, sidebarHeights);
+        final int maxOffsetPixels = current.sidebarRowOffsetPixels(
+            current.maxSidebarScroll(sidebarHeights), sidebarHeights
+        );
+        final int thumbY = current.sidebarTreeTop()
+            + (maxOffsetPixels <= 0 ? 0
+                : Math.round(travel * (offsetPixels / (float) maxOffsetPixels)));
+        final int x = current.sidebarScrollbarX();
+        final int right = x + ConfigSidebarLayout.SIDEBAR_SCROLLBAR_WIDTH;
+        draw.fill(x, current.sidebarTreeTop(), right, current.sidebarTreeBottom(), 0xFF3A3A3A);
+        draw.fill(x, thumbY, right, thumbY + thumbHeight, 0xFFFFFFFF);
+    }
+
     private void drawRadarPolicyNotice(final GuiDraw draw) {
         final String notice = Texts.translatable(radarAccess.noticeKey()).getString();
-        int y = tabLayout().contentTop() + ROW_HEIGHT + 2;
+        int y = layout().rowsTop() + 2;
         for (final OrderedText line : this.textRenderer.wrapLines(
             StringVisitable.plain(notice), Math.max(40, rowWidth)
         )) {
             draw.drawTextWithShadow(
-                this.textRenderer, line, width / 2f - this.textRenderer.getWidth(line) / 2f,
+                this.textRenderer, line,
+                rowX() + (rowWidth - this.textRenderer.getWidth(line)) / 2f,
                 y, NOTICE_TEXT_COLOR
             );
             y += this.textRenderer.fontHeight + 1;

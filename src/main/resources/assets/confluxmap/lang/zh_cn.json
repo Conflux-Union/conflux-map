@@ -233,6 +233,7 @@
   "confluxmap.screen.waypoint_import.result": "已导入 %s 个路径点，跳过 %s 个重复路径点。",
   "confluxmap.screen.waypoint_import.error.unavailable": "当前无法导入路径点。",
   "confluxmap.screen.config.search": "搜索设置…",
+  "confluxmap.screen.config.search_results": "搜索结果（%s）",
   "confluxmap.screen.config.no_matches": "没有匹配的设置",
   "confluxmap.map.layers.nether_portals": "地狱门：%s",
   "confluxmap.map.layers.end_gateways": "折跃门：%s",

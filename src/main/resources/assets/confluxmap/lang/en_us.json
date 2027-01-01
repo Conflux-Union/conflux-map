@@ -233,6 +233,7 @@
   "confluxmap.screen.waypoint_import.result": "Imported %s waypoints and skipped %s duplicates.",
   "confluxmap.screen.waypoint_import.error.unavailable": "Waypoints cannot be imported right now.",
   "confluxmap.screen.config.search": "Search settings…",
+  "confluxmap.screen.config.search_results": "Search Results (%s)",
   "confluxmap.screen.config.no_matches": "No matching settings",
   "confluxmap.map.layers.nether_portals": "Nether portals: %s",
   "confluxmap.map.layers.end_gateways": "End gateways: %s",
