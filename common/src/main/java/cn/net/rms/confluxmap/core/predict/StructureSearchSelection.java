@@ -38,7 +38,11 @@ public final class StructureSearchSelection {
         }
     }
 
-    /** Focuses one marker, adding it to the selection when a search has not listed it yet. */
+    /**
+     * Focuses one marker, adding it to the selection when a search has not listed it yet.
+     * A marker from a different session than the selection's owner is rejected: the stale
+     * selection is cleared instead of adopting the foreign session.
+     */
     public void focus(
         final SessionGuard.Session session,
         final StructureIndex.Marker marker
@@ -46,8 +50,11 @@ public final class StructureSearchSelection {
         if (session == null || marker == null) {
             return;
         }
-        if (!session.equals(owner)) {
+        if (owner != null && !session.equals(owner)) {
             clear();
+            return;
+        }
+        if (owner == null) {
             owner = session;
         }
         markers.putIfAbsent(key(marker), marker);

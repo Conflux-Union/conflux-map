@@ -4338,22 +4338,30 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         searchedStructures.clear();
-        final DimensionId dimension = viewSession().dimension();
+        final SessionGuard.Session session = viewSession();
+        final DimensionId dimension = session.dimension();
         openChildScreen(new StructureSearchScreen(
             this,
             structureMarkers,
+            session,
             dimension,
             new ArrayList<>(structureMarkers.availableTypes(dimension))
         ));
     }
 
-    /** Shows candidate search results temporarily on the map regardless of structure layer filters. */
-    void showStructureSearchResults(final List<StructureIndex.Marker> markers) {
-        if (!viewingLiveWorld()) {
+    /**
+     * Shows candidate search results temporarily on the map regardless of structure layer
+     * filters. Results from a superseded session are ignored and clear any stale selection.
+     */
+    void showStructureSearchResults(
+        final SessionGuard.Session session,
+        final List<StructureIndex.Marker> markers
+    ) {
+        if (!viewingLiveWorld() || session == null || !session.equals(viewSession())) {
             searchedStructures.clear();
             return;
         }
-        searchedStructures.show(viewSession(), markers);
+        searchedStructures.show(session, markers);
     }
 
     /** Clears the temporary search markers when the search selection is dismissed. */
@@ -4375,8 +4383,15 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         );
     }
 
-    void focusStructure(final StructureIndex.Marker marker) {
-        searchedStructures.focus(viewSession(), marker);
+    void focusStructure(
+        final SessionGuard.Session session,
+        final StructureIndex.Marker marker
+    ) {
+        if (session == null || !session.equals(viewSession())) {
+            searchedStructures.clear();
+            return;
+        }
+        searchedStructures.focus(session, marker);
         camera.setCenter(marker.blockX(), marker.blockZ());
         camera.setScale(config.clampFullscreenMapScale(Math.min(camera.scale(), DEFAULT_SCALE)));
         if (isObliqueMode()) {

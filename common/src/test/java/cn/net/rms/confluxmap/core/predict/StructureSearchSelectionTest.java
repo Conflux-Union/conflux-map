@@ -98,6 +98,42 @@ class StructureSearchSelectionTest {
         assertTrue(selection.isEmpty());
     }
 
+    @Test
+    void focusingAMarkerFromAnotherSessionRejectsItAndClearsTheSelection() {
+        final StructureSearchSelection selection = new StructureSearchSelection();
+        final StructureIndex.Marker oldMarker = marker(10, 20);
+        selection.show(OVERWORLD_SESSION, List.of(oldMarker));
+        selection.focus(OVERWORLD_SESSION, oldMarker);
+
+        final SessionGuard.Session otherWorld = session(
+            2L, "world-b", DimensionId.OVERWORLD
+        );
+        selection.focus(otherWorld, marker(30, 40));
+
+        assertTrue(selection.isEmpty());
+        assertNull(selection.focused());
+        assertTrue(selection.activeMarkers(OVERWORLD_SESSION, true).isEmpty());
+        assertTrue(selection.activeMarkers(otherWorld, true).isEmpty());
+    }
+
+    @Test
+    void focusingAfterACrossSessionRejectionAdoptsTheNewSessionOnlyWhenEmpty() {
+        final StructureSearchSelection selection = new StructureSearchSelection();
+        final StructureIndex.Marker oldMarker = marker(10, 20);
+        selection.show(OVERWORLD_SESSION, List.of(oldMarker));
+
+        final SessionGuard.Session otherSession = session(
+            2L, "world-a", DimensionId.NETHER
+        );
+        selection.focus(otherSession, marker(30, 40));
+        assertTrue(selection.isEmpty());
+
+        final StructureIndex.Marker fresh = marker(50, 60);
+        selection.focus(otherSession, fresh);
+        assertEquals(List.of(fresh), selection.activeMarkers(otherSession, true));
+        assertEquals(fresh, selection.focused());
+    }
+
     private static SessionGuard.Session session(
         final long token,
         final String world,
