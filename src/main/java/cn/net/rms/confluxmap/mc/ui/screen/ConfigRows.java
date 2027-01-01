@@ -16,6 +16,7 @@ import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -38,7 +39,8 @@ import net.minecraft.text.Text;
  * category lists, and the per-category row wiring for every {@link ConfluxConfig}
  * field. Owns the per-rebuild input widget lists ({@code tick}ing sliders and
  * text fields, and the static labels drawn beside portal-icon text fields) so
- * {@link ConfigScreen} only has to orchestrate tabs, scrolling and policy state.
+ * {@link ConfigScreen} only has to orchestrate the sidebar selection, scrolling and
+ * policy state.
  * Every row mutates and saves the shared config immediately.
  */
 final class ConfigRows {
@@ -119,6 +121,9 @@ final class ConfigRows {
     private final List<SectionLabel> sectionLabels = new ArrayList<>();
     /** Rows in build order; the open stagger and the tab-switch acts fade each slot as one unit. */
     private final List<RowSlot> rowSlots = new ArrayList<>();
+    /** Matching rows per category for the current search query, for sidebar badges. */
+    private final EnumMap<ConfigScreen.Category, Integer> searchMatches =
+        new EnumMap<>(ConfigScreen.Category.class);
 
     /** Static label drawn beside a portal-icon text-field row; the row widget is the field itself. */
     private record IconTextureLabel(int y, String key) {
@@ -141,11 +146,26 @@ final class ConfigRows {
         iconTextureLabels.clear();
         sectionLabels.clear();
         rowSlots.clear();
+        searchMatches.clear();
     }
 
     /** The rebuilt rows, top to bottom; the open stagger and the tab-switch acts fade each slot as one unit. */
     List<RowSlot> rowSlots() {
         return rowSlots;
+    }
+
+    /** Matching rows in one category for the active search, or zero outside search. */
+    int searchMatchCount(final ConfigScreen.Category category) {
+        return searchMatches.getOrDefault(category, 0);
+    }
+
+    /** Total matching rows across every category for the active search. */
+    int totalSearchMatches() {
+        int total = 0;
+        for (final int count : searchMatches.values()) {
+            total += count;
+        }
+        return total;
     }
 
     /**
@@ -321,8 +341,10 @@ final class ConfigRows {
         final int rowsTop = screen.rowsTop();
         int y = rowsTop - screen.pane.scrollOffset();
         search = new ConfigSearch(screen.searchQuery());
+        searchMatches.clear();
         if (!search.active()) return addCategoryRows(screen.category, y);
         for (ConfigScreen.Category category : ConfigScreen.Category.values()) {
+            final int measureStart = y;
             measuring = true;
             int end;
             try {
@@ -330,7 +352,9 @@ final class ConfigRows {
             } finally {
                 measuring = false;
             }
-            if (end > y) {
+            final int count = Math.max(0, (end - measureStart) / ConfigScreen.ROW_HEIGHT);
+            if (count > 0) {
+                searchMatches.put(category, count);
                 y = addVisibleSection(y, category.labelKey());
                 y = addCategoryRows(category, y);
             }
