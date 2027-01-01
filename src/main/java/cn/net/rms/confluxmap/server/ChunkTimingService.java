@@ -104,11 +104,16 @@ public final class ChunkTimingService {
         if (viewers.isEmpty()) return;
         removeRevokedViewers();
         for (final var entry : worlds.entrySet()) {
+            final ServerWorld world = entry.getKey();
             final Samples samples = entry.getValue();
             if (samples.finishTick()) {
+                // Vanilla only runs tickChunk inside an 8-chunk random-tick radius and never
+                // ticks border-only chunks at all, so every loaded chunk in the viewport must
+                // be reported even when it recorded no work.
+                final ChunkPresence loaded = (x, z) -> ChunkLoadStateAccess.isLoaded(world, x, z);
                 for (final Viewer viewer : viewers.values()) {
-                    if (viewer.world() == entry.getKey() && samples.readyFor(viewer.viewport())) {
-                        viewer.sender().accept(samples.snapshot(viewer.viewport()));
+                    if (viewer.world() == world && samples.readyFor(viewer.viewport())) {
+                        viewer.sender().accept(samples.snapshot(viewer.viewport(), loaded));
                     }
                 }
                 samples.resetWindow();
@@ -133,6 +138,15 @@ public final class ChunkTimingService {
         if (removed) {
             prune();
         }
+    }
+
+    /** Reports whether a chunk coordinate currently has a loaded server chunk. */
+    @FunctionalInterface
+    public interface ChunkPresence {
+        /** No extra chunks beyond those that recorded work this window. */
+        ChunkPresence NONE = (chunkX, chunkZ) -> false;
+
+        boolean isLoaded(int chunkX, int chunkZ);
     }
 
     public static final class Samples {
@@ -225,8 +239,10 @@ public final class ChunkTimingService {
         }
 
         public void record(final int x, final int z, final long elapsed) {
-            if (elapsed <= 0) return;
-            final long key = ((long) x << 32) | (z & 0xffffffffL);
+            // A sub-timer-resolution tick can legitimately elapse zero nanoseconds; only a
+            // negative delta is clock noise. Zero still creates the chunk's sample entry.
+            if (elapsed < 0) return;
+            final long key = pack(x, z);
             if (totals.size() < MAX_CHUNKS || totals.containsKey(key)) totals.addTo(key, elapsed);
         }
 
@@ -256,21 +272,31 @@ public final class ChunkTimingService {
         }
 
         TimingSnapshotS2C snapshot(final LoadStateSubscribeC2S viewport) {
+            return snapshot(viewport, ChunkPresence.NONE);
+        }
+
+        TimingSnapshotS2C snapshot(final LoadStateSubscribeC2S viewport, final ChunkPresence loaded) {
             final var entries = new ArrayList<TimingSnapshotS2C.Entry>();
-            final var iterator = totals.long2LongEntrySet().fastIterator();
-            while (iterator.hasNext()) {
-                final var entry = iterator.next();
-                final int x = (int) (entry.getLongKey() >> 32);
-                final int z = (int) entry.getLongKey();
-                if (x < viewport.minChunkX() || x > viewport.maxChunkX()
-                    || z < viewport.minChunkZ() || z > viewport.maxChunkZ()) continue;
-                // A chunk that entered the subscribed union mid-window has fewer than WINDOW
-                // observed ticks. Do not present its partial total as a low 20-tick average.
-                if (!regionsStable && !coveredAllWindow(x, z)) continue;
-                final int nanos = (int) Math.min(Integer.MAX_VALUE, entry.getLongValue() / WINDOW);
-                entries.add(new TimingSnapshotS2C.Entry(x, z, nanos));
+            for (long x = viewport.minChunkX(); x <= viewport.maxChunkX(); x++) {
+                for (long z = viewport.minChunkZ(); z <= viewport.maxChunkZ(); z++) {
+                    final int chunkX = (int) x;
+                    final int chunkZ = (int) z;
+                    // A chunk that entered the subscribed union mid-window has fewer than WINDOW
+                    // observed ticks. Do not present its partial total as a low 20-tick average.
+                    if (!regionsStable && !coveredAllWindow(chunkX, chunkZ)) continue;
+                    final long key = pack(chunkX, chunkZ);
+                    final boolean recorded = totals.containsKey(key);
+                    if (!recorded && !loaded.isLoaded(chunkX, chunkZ)) continue;
+                    final long total = recorded ? totals.get(key) : 0L;
+                    final int nanos = (int) Math.min(Integer.MAX_VALUE, total / WINDOW);
+                    entries.add(new TimingSnapshotS2C.Entry(chunkX, chunkZ, nanos));
+                }
             }
             return new TimingSnapshotS2C(viewport.subscriptionId(), entries);
+        }
+
+        private static long pack(final int x, final int z) {
+            return ((long) x << 32) | (z & 0xffffffffL);
         }
 
         private boolean coveredAllWindow(final int x, final int z) {
