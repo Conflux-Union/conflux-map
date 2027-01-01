@@ -29,6 +29,21 @@ public interface ObliqueColumnSource {
     /** Fast 3D shadow occlusion probe at world coordinates {@code (wx, wy, wz)}. */
     boolean isShadowOccluder(int wx, float wy, int wz);
 
+    /**
+     * Allocation-free coarse shadow height probe at world column {@code (wx, wz)}.
+     * Writes {@code out[0] = solid top Y} (water uses its seafloor) and {@code out[1] = visible
+     * surface Y} (water surface or terrain top) and returns {@code true} when data exists.
+     */
+    default boolean shadowHeights(final int wx, final int wz, final int[] outSolidSurface) {
+        final CompositeColumnView.K1Column col = sampleK1(wx, wz);
+        if (col == null || !col.valid() || col.voidColumn()) {
+            return false;
+        }
+        outSolidSurface[0] = col.water() ? col.floorY() : col.surfaceY();
+        outSolidSurface[1] = col.surfaceY();
+        return true;
+    }
+
     /** Conservative global lowest Y across currently loaded/predicted regions. */
     int globalMinY();
 

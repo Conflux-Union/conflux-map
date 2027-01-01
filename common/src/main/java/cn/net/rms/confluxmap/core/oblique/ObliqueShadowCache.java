@@ -26,10 +26,24 @@ public final class ObliqueShadowCache {
     public static final int BYTES_PER_SLOT = (APRON_BITS + 7) / 8; // 2,113 bytes
     public static final int TOTAL_RAM_BYTES_PER_TILE = BYTES_PER_SLOT * DaylightAtmosphere.SHADOW_SLOT_COUNT; // 10,565 B
     public static final int MAX_SHADOW_STEPS = 32;
-    /** Highest 2.5D tile LOD that carries decoupled 128x128 shadows (LOD 0..3). */
-    public static final int MAX_SHADOW_LOD = 3;
+    /** Highest 2.5D tile LOD that carries decoupled 128x128 shadows (LOD 0..6, all map LODs). */
+    public static final int MAX_SHADOW_LOD = 6;
     private static final float STEP_SIZE = 1.0f;
     private static final int MAX_STEPS = MAX_SHADOW_STEPS;
+
+    /**
+     * World-block length of one shadow ray step at {@code lod}: LOD 0-1 step by 1 block, while
+     * coarse LODs step by one shadow texel ({@code 1 << (lod - 1)} blocks) so ray cost and the
+     * shadow footprint stay proportional to the 128x128 shadow grid at every zoom level.
+     */
+    public static double shadowStepScale(final int lod) {
+        return lod <= 1 ? 1.0 : (double) (1 << (lod - 1));
+    }
+
+    /** World-block padding around a tile's shadow footprint whose change can affect its shadows. */
+    public static double shadowFootprintPad(final int lod) {
+        return MAX_SHADOW_STEPS * shadowStepScale(lod) + 4.0;
+    }
 
     private static final int WARM_GLOW_R = 255;
     private static final int WARM_GLOW_G = 186;
@@ -111,7 +125,7 @@ public final class ObliqueShadowCache {
         final int expectedGen = entry.generation();
         final byte[] localBits = new byte[BYTES_PER_SLOT];
         final DaylightAtmosphere.SunDirection sun = DaylightAtmosphere.sunDirection(slot);
-        final float stepScale = key.lod() <= 1 ? 1.0f : (float) (1 << (key.lod() - 1));
+        final float stepScale = (float) shadowStepScale(key.lod());
         final double stepX = sun.dx() * (double) STEP_SIZE * stepScale;
         final float stepY = sun.dy() * STEP_SIZE * stepScale;
         final double stepZ = sun.dz() * (double) STEP_SIZE * stepScale;
@@ -553,15 +567,27 @@ public final class ObliqueShadowCache {
     /**
      * Flat local chunk-shell + predicted-region lookup table covering the tile's projected
      * footprint + {@code MAX_SHADOW_STEPS * stepScale + 4} margin, eliminating every HashMap and
-     * ThreadLocal lookup inside both the 130x130 shadow ray-marching inner loop and the 516 apron ray picks.
+     * ThreadLocal lookup inside both the 130x130 shadow ray-marching inner loop and the 516 apron
+     * ray picks. Coarse LOD 5-6 footprints switch to a bounded world-aligned height grid
+     * ({@link CoarseHeightGrid}) so per-tile cost stays fixed instead of scaling with world area.
      */
     private static final class LocalChunkGrid {
+        /** Flat chunk-cell cap covering every LOD 0-4 shadow footprint (~14,162 chunks at LOD 4). */
+        private static final int MAX_FLAT_CHUNK_CELLS = 16_384;
+        /**
+         * Coarse LOD 5-6 height-grid cap (~51k cells at LOD 5, ~49k at LOD 6 with the full
+         * [-64..384] world Y range). Bounds shadow memory and construction cost per tile.
+         */
+        private static final int MAX_COARSE_HEIGHT_CELLS = 1 << 18;
+        private static final short NO_HEIGHT = Short.MIN_VALUE;
+
         private final ObliqueColumnSource view;
         private final CompositeColumnView.PredictedSource pred;
         private final int predSampleLod;
         private final int minCx, minCz, widthC, heightC;
         private final ChunkShell[] shells;
         private final boolean[] explored;
+        private final CoarseHeightGrid coarseGrid;
         private final int minRx, minRz, widthR, heightR;
         private final short[][] predSolidRegions;
         private final short[][] predSurfaceRegions;
@@ -578,7 +604,7 @@ public final class ObliqueShadowCache {
             this.pred = view.predictedSource();
             this.predSampleLod = key.lod() >= 2 ? Math.min(4, key.lod() - 1) : 0;
             final int span = key.spanUnits();
-            final double margin = MAX_SHADOW_STEPS * (double) stepScale + 4.0;
+            final double margin = shadowFootprintPad(key.lod());
             final int viewMinY = Math.max(-64, view.globalMinY());
             final int viewMaxY = Math.min(384, Math.max(viewMinY + 1, view.globalMaxY()));
             final double originU = key.originU();
@@ -594,7 +620,7 @@ public final class ObliqueShadowCache {
             final int maxCz = wb[3] >> 4;
             this.widthC = Math.max(1, maxCx - minCx + 1);
             this.heightC = Math.max(1, maxCz - minCz + 1);
-            final int total = widthC * heightC;
+            final long totalLong = (long) widthC * heightC;
 
             // Pre-index predicted region solid/surface height tables (typically 1-4 regions)
             this.minRx = minCx >> 4;
@@ -624,11 +650,15 @@ public final class ObliqueShadowCache {
                 if (pred != null) predMaxY = pred.defaultMaxY();
             }
 
-            // 16384 covers all LOD 0-3 shadow footprints (~4312 chunks at LOD 3) so LOD 3 stays on
-            // the flat-array fast path instead of falling back to per-step HashMap lookups.
-            if (total <= 16384) {
-                this.shells = new ChunkShell[total];
-                this.explored = new boolean[total];
+            final ChunkShell[] flatShells;
+            final boolean[] flatExplored;
+            CoarseHeightGrid builtCoarse = null;
+            // The flat array covers LOD 0-4 (~14,162 chunks at LOD 4 with full world Y range).
+            // LOD 5-6 footprints exceed that bound; use a bounded world-aligned height grid instead.
+            if (totalLong <= MAX_FLAT_CHUNK_CELLS) {
+                final int total = (int) totalLong;
+                flatShells = new ChunkShell[total];
+                flatExplored = new boolean[total];
                 final int[] chunkBounds = new int[2];
                 int minY = pred != null ? pred.defaultMinY() : Integer.MAX_VALUE;
                 int maxY = predMaxY;
@@ -639,9 +669,9 @@ public final class ObliqueShadowCache {
                         final int cx = minCx + dx;
                         final ChunkShell s = view.getShell(cx, cz);
                         final int idx = row + dx;
-                        this.shells[idx] = s;
+                        flatShells[idx] = s;
                         final boolean isExplored = s != null || view.isChunkExplored(cx, cz);
-                        this.explored[idx] = isExplored;
+                        flatExplored[idx] = isExplored;
                         if (s != null && !s.isEmpty()) {
                             if (s.minY() < minY) minY = s.minY();
                             if (s.maxY() > maxY) maxY = s.maxY();
@@ -655,10 +685,267 @@ public final class ObliqueShadowCache {
                 this.minLocalY = minY == Integer.MAX_VALUE ? -64 : minY;
                 this.maxLocalY = maxY == Integer.MIN_VALUE ? 256 : maxY;
             } else {
-                this.shells = null;
-                this.explored = null;
-                this.minLocalY = viewMinY;
-                this.maxLocalY = viewMaxY;
+                flatShells = null;
+                flatExplored = null;
+                builtCoarse = CoarseHeightGrid.build(view, wb, stepScale, viewMinY, viewMaxY);
+                if (builtCoarse != null) {
+                    this.minLocalY = builtCoarse.minY;
+                    this.maxLocalY = builtCoarse.maxY;
+                } else {
+                    this.minLocalY = viewMinY;
+                    this.maxLocalY = viewMaxY;
+                }
+            }
+            this.shells = flatShells;
+            this.explored = flatExplored;
+            this.coarseGrid = builtCoarse;
+        }
+
+        /**
+         * Bounded world-aligned coarse-LOD height grid for {@code LOD 5-6} shadow ray-marching
+         * and apron picking. Cell size equals the shadow step ({@code stepScale}, 16-32 blocks),
+         * so the grid holds ~50k cells regardless of zoom instead of scanning ~50k-190k chunks.
+         * Each cell stores the top occluding span (top/bottom), the next occluding surface below
+         * (ground) for floating layers, and the fixed-point visible surface height for apron picks.
+         * Sampling at world-aligned cell centers keeps neighboring tiles seam-consistent.
+         */
+        private static final class CoarseHeightGrid {
+            private final int cellSize;
+            private final int minCellX, minCellZ, width, height;
+            private final short[] topY;
+            private final short[] bottomY;
+            private final short[] groundY;
+            private final short[] surfaceFixed;
+            final int minY;
+            final int maxY;
+
+            private CoarseHeightGrid(
+                final int cellSize,
+                final int minCellX,
+                final int minCellZ,
+                final int width,
+                final int height,
+                final short[] topY,
+                final short[] bottomY,
+                final short[] groundY,
+                final short[] surfaceFixed,
+                final int minY,
+                final int maxY
+            ) {
+                this.cellSize = cellSize;
+                this.minCellX = minCellX;
+                this.minCellZ = minCellZ;
+                this.width = width;
+                this.height = height;
+                this.topY = topY;
+                this.bottomY = bottomY;
+                this.groundY = groundY;
+                this.surfaceFixed = surfaceFixed;
+                this.minY = minY;
+                this.maxY = maxY;
+            }
+
+            static CoarseHeightGrid build(
+                final ObliqueColumnSource view,
+                final int[] worldBounds,
+                final float stepScale,
+                final int viewMinY,
+                final int viewMaxY
+            ) {
+                final int cs = Math.max(1, Math.round(stepScale));
+                final int minCellX = Math.floorDiv(worldBounds[0], cs) - 1;
+                final int maxCellX = Math.floorDiv(worldBounds[1], cs) + 1;
+                final int minCellZ = Math.floorDiv(worldBounds[2], cs) - 1;
+                final int maxCellZ = Math.floorDiv(worldBounds[3], cs) + 1;
+                final long w = (long) maxCellX - minCellX + 1;
+                final long h = (long) maxCellZ - minCellZ + 1;
+                if (w <= 0 || h <= 0 || w > Integer.MAX_VALUE || h > Integer.MAX_VALUE
+                    || w * h > MAX_COARSE_HEIGHT_CELLS) {
+                    return null;
+                }
+                final int width = (int) w;
+                final int height = (int) h;
+                final int total = width * height;
+                final short[] topY = new short[total];
+                final short[] bottomY = new short[total];
+                final short[] groundY = new short[total];
+                final short[] surfaceFixed = new short[total];
+                Arrays.fill(topY, NO_HEIGHT);
+                Arrays.fill(bottomY, NO_HEIGHT);
+                Arrays.fill(groundY, NO_HEIGHT);
+                Arrays.fill(surfaceFixed, NO_HEIGHT);
+
+                int minSeen = Integer.MAX_VALUE;
+                int maxSeen = Integer.MIN_VALUE;
+                final int[] heights = new int[2];
+                for (int gz = 0; gz < height; gz++) {
+                    final int cellZ = minCellZ + gz;
+                    final int wz = cellZ * cs + (cs >> 1);
+                    final int row = gz * width;
+                    for (int gx = 0; gx < width; gx++) {
+                        final int cellX = minCellX + gx;
+                        final int wx = cellX * cs + (cs >> 1);
+                        short top = NO_HEIGHT;
+                        short bottom = NO_HEIGHT;
+                        short ground = NO_HEIGHT;
+                        short surf = NO_HEIGHT;
+                        final ChunkShell shell = view.getShell(wx >> 4, wz >> 4);
+                        if (shell != null) {
+                            if (!shell.isEmpty()) {
+                                final int colIdx = ((wz & 15) << 4) | (wx & 15);
+                                final int start = shell.columnStart(colIdx);
+                                final int end = shell.columnEnd(colIdx);
+                                if (start < end) {
+                                    final int surfNodeY = shell.nodeYTop(start);
+                                    final ShellShape surfShape = shell.nodeShape(start);
+                                    final int fixed;
+                                    if (surfShape == ShellShape.FLUID_SURFACE) {
+                                        fixed = surfNodeY * 16 + 14;
+                                    } else if (surfShape == ShellShape.SLAB_BOTTOM
+                                        || surfShape == ShellShape.SNOW_LAYER) {
+                                        fixed = surfNodeY * 16 + ((shell.nodeMeta(start) & 0xF) + 1);
+                                    } else {
+                                        fixed = surfNodeY * 16 + 16;
+                                    }
+                                    surf = clampFixed(fixed);
+                                    int first = -1;
+                                    int second = -1;
+                                    for (int i = start; i < end; i++) {
+                                        if (!isCoarseOccluderNode(shell, i)) {
+                                            continue;
+                                        }
+                                        if (first < 0) {
+                                            first = i;
+                                        } else {
+                                            second = i;
+                                            break;
+                                        }
+                                    }
+                                    if (first >= 0) {
+                                        top = clampHeight(shell.nodeYTop(first));
+                                        bottom = clampHeight(shell.nodeYBottom(first));
+                                    }
+                                    if (second >= 0) {
+                                        ground = clampHeight(shell.nodeYTop(second));
+                                    }
+                                }
+                            }
+                        } else if (view.shadowHeights(wx, wz, heights)) {
+                            final int solid = heights[0];
+                            final int surface = heights[1];
+                            top = clampHeight(solid);
+                            // A single heightfield column is solid from below (no floating layer).
+                            bottom = NO_HEIGHT;
+                            ground = NO_HEIGHT;
+                            surf = clampFixed(surface > solid ? surface * 16 + 14 : (surface + 1) * 16);
+                        }
+                        final int idx = row + gx;
+                        topY[idx] = top;
+                        bottomY[idx] = bottom;
+                        groundY[idx] = ground;
+                        surfaceFixed[idx] = surf;
+                        if (top != NO_HEIGHT) {
+                            if (top < minSeen) minSeen = top;
+                            if (top > maxSeen) maxSeen = top;
+                        }
+                        if (bottom != NO_HEIGHT && bottom < minSeen) {
+                            minSeen = bottom;
+                        }
+                        if (ground != NO_HEIGHT) {
+                            if (ground < minSeen) minSeen = ground;
+                            if (ground > maxSeen) maxSeen = ground;
+                        }
+                        if (surf != NO_HEIGHT) {
+                            final int surfaceFloor = Math.floorDiv(surf, 16);
+                            if (surfaceFloor < minSeen) minSeen = surfaceFloor;
+                            if (surfaceFloor > maxSeen) maxSeen = surfaceFloor;
+                        }
+                    }
+                }
+                if (maxSeen == Integer.MIN_VALUE) {
+                    minSeen = viewMinY;
+                    maxSeen = viewMaxY;
+                }
+                return new CoarseHeightGrid(
+                    cs, minCellX, minCellZ, width, height,
+                    topY, bottomY, groundY, surfaceFixed, minSeen, maxSeen
+                );
+            }
+
+            private static boolean isCoarseOccluderNode(final ChunkShell shell, final int nodeIdx) {
+                final ShellShape shape = shell.nodeShape(nodeIdx);
+                if (CompositeColumnView.isNonOccludingAoShape(shape)) {
+                    return false;
+                }
+                return (shell.nodeFlags(nodeIdx) & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT)) == 0;
+            }
+
+            private static short clampHeight(final int y) {
+                return (short) Math.max(NO_HEIGHT + 1, Math.min(Short.MAX_VALUE, y));
+            }
+
+            private static short clampFixed(final int y16) {
+                return (short) Math.max(NO_HEIGHT + 1, Math.min(Short.MAX_VALUE, y16));
+            }
+
+            boolean isOccluder(final int wx, final float wy, final int wz) {
+                final int gx = Math.floorDiv(wx, cellSize) - minCellX;
+                final int gz = Math.floorDiv(wz, cellSize) - minCellZ;
+                if (gx < 0 || gx >= width || gz < 0 || gz >= height) {
+                    return false;
+                }
+                final int idx = gz * width + gx;
+                final short top = topY[idx];
+                if (top == NO_HEIGHT) {
+                    return false;
+                }
+                final short ground = groundY[idx];
+                if (ground != NO_HEIGHT && wy <= ground + 1.0f) {
+                    return true;
+                }
+                final short bottom = bottomY[idx];
+                if (bottom != NO_HEIGHT && wy < bottom) {
+                    return false;
+                }
+                return wy <= top + 1.0f;
+            }
+
+            boolean pickApronSurface(
+                final double u,
+                final double v,
+                final ObliqueProjection proj,
+                final double[] outXyz
+            ) {
+                final CardinalYaw yaw = proj.yaw();
+                final double invVScale = 1.0 / proj.verticalScale();
+                final double vOverS = v * invVScale;
+                final int minRzBlock = fastFloor(vOverS + (minY - 1));
+                final int maxRzBlock = fastFloor(vOverS + (maxY + 1));
+                for (int rz = maxRzBlock; rz >= minRzBlock; rz--) {
+                    final int wx = fastFloor(yaw.viewToWorldX(u, rz + 0.5));
+                    final int wz = fastFloor(yaw.viewToWorldZ(u, rz + 0.5));
+                    final int gx = Math.floorDiv(wx, cellSize) - minCellX;
+                    final int gz = Math.floorDiv(wz, cellSize) - minCellZ;
+                    if (gx < 0 || gx >= width || gz < 0 || gz >= height) {
+                        continue;
+                    }
+                    final short surf = surfaceFixed[gz * width + gx];
+                    if (surf == NO_HEIGHT) {
+                        continue;
+                    }
+                    final double rayYLow = rz - vOverS;
+                    final double surfY = surf / 16.0;
+                    if (rayYLow > surfY) {
+                        continue;
+                    }
+                    final double hitY = Math.min(surfY, (rz + 1.0) - vOverS);
+                    final double hitRz = vOverS + hitY;
+                    outXyz[0] = yaw.viewToWorldX(u, hitRz);
+                    outXyz[1] = hitY;
+                    outXyz[2] = yaw.viewToWorldZ(u, hitRz);
+                    return true;
+                }
+                return false;
             }
         }
 
@@ -668,6 +955,9 @@ public final class ObliqueShadowCache {
         }
 
         boolean isOccluder(final double fx, final float fy, final double fz) {
+            if (coarseGrid != null) {
+                return coarseGrid.isOccluder(fastFloor(fx), fy, fastFloor(fz));
+            }
             final int wx = fastFloor(fx);
             final int wz = fastFloor(fz);
             if (shells != null) {
@@ -725,6 +1015,9 @@ public final class ObliqueShadowCache {
             final ObliqueProjection proj,
             final double[] outXyz
         ) {
+            if (coarseGrid != null) {
+                return coarseGrid.pickApronSurface(u, v, proj, outXyz);
+            }
             final CardinalYaw yaw = proj.yaw();
             final double invVScale = 1.0 / proj.verticalScale();
             final double vOverS = v * invVScale;

@@ -64,6 +64,18 @@ public final class CompositeColumnView implements ObliqueColumnSource {
         }
 
         /**
+         * Zero-allocation coarse-LOD visible surface probe (water surface or terrain top),
+         * or {@link Integer#MIN_VALUE} when unknown/void.
+         */
+        default int sampleSurfaceY(final int wx, final int wz, final int sampleLod) {
+            final K1Column col = sampleColumn(wx, wz, sampleLod);
+            if (col == null || !col.valid() || col.voidColumn()) {
+                return Integer.MIN_VALUE;
+            }
+            return col.surfaceY();
+        }
+
+        /**
          * Optional direct 256x256 region solid-top height array indexed by {@code (lz << 8) | lx},
          * with {@link Short#MIN_VALUE} for unknown/void columns. Eliminates per-step map lookups
          * inside shadow ray-marching loops.

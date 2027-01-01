@@ -226,6 +226,33 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
     }
 
     @Override
+    public boolean shadowHeights(final int wx, final int wz, final int[] outSolidSurface) {
+        if (store != null) {
+            final RegionColumns reg = regionAt(wx >> 8, wz >> 8);
+            if (reg != null && reg.isChunkExplored((wx >> 4) & 15, (wz >> 4) & 15)) {
+                final int packed = reg.shadowHeightPairAt(wx & 255, wz & 255);
+                if (packed == Integer.MIN_VALUE) {
+                    return false;
+                }
+                outSolidSurface[0] = packed >> 16;
+                outSolidSurface[1] = (short) (packed & 0xFFFF);
+                return true;
+            }
+        }
+        if (predictedSource != null) {
+            final int solid = predictedSource.sampleSolidTopY(wx, wz, predictedSampleLod);
+            if (solid == Integer.MIN_VALUE) {
+                return false;
+            }
+            final int surface = predictedSource.sampleSurfaceY(wx, wz, predictedSampleLod);
+            outSolidSurface[0] = solid;
+            outSolidSurface[1] = surface == Integer.MIN_VALUE ? solid : surface;
+            return true;
+        }
+        return false;
+    }
+
+    @Override
     public boolean isShadowOccluder(final int wx, final float wy, final int wz) {
         if (store != null) {
             final RegionColumns reg = regionAt(wx >> 8, wz >> 8);

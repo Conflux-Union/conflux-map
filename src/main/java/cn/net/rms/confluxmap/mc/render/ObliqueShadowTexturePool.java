@@ -20,7 +20,7 @@ import net.minecraft.client.texture.NativeImage;
  *
  * <p>Key guarantees:
  * <ul>
- *   <li>Strictly bounded to {@value #MAX_POOL_SIZE} {@code 128x128 RGBA8} textures (~8 MiB VRAM max),
+ *   <li>Strictly bounded to {@value #MAX_POOL_SIZE} {@code 128x128 RGBA8} textures (~16 MiB VRAM max),
  *       never accumulating historical LRU bloat regardless of {@code gpuTileCacheLimit}.</li>
  *   <li>Always bound with {@code LINEAR + CLAMP_TO_EDGE} via {@link MutableTexture#bindLinear()}.</li>
  *   <li>Recycles evicted {@link MutableTexture} instances to eliminate GL texture allocation churn.</li>
@@ -29,7 +29,7 @@ import net.minecraft.client.texture.NativeImage;
  * </ul>
  */
 public final class ObliqueShadowTexturePool {
-    public static final int MAX_POOL_SIZE = 128;
+    public static final int MAX_POOL_SIZE = 256;
     private static final int SHADOW_SIZE = ObliqueShadowCache.SHADOW_SIZE;
     private static final int MAX_UPLOADS_PER_FRAME = 6;
     private static final long FADE_IN_NANOS = 250_000_000L;
@@ -94,7 +94,13 @@ public final class ObliqueShadowTexturePool {
                 final int[] rgba = service.unpackShadowOverlay(key, atmospherePreset, displaySlot, unpackScratch);
                 if (rgba != null) {
                     if (entry == null) {
-                        entry = new Entry(acquireTexture());
+                        final MutableTexture acquired = acquireTexture();
+                        if (acquired == null) {
+                            // Every pooled texture is still in use this frame; retry next frame
+                            // instead of exceeding the bounded VRAM cap.
+                            return 0f;
+                        }
+                        entry = new Entry(acquired);
                         entries.put(key, entry);
                     }
                     final boolean firstArrival = !entry.ready;
@@ -158,6 +164,7 @@ public final class ObliqueShadowTexturePool {
                     return candidate.getValue().texture;
                 }
             }
+            return null;
         }
         return new MutableTexture("Conflux Map 2.5D shadow", SHADOW_SIZE, SHADOW_SIZE);
     }
