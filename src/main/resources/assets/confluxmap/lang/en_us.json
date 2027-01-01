@@ -601,6 +601,8 @@
   "confluxmap.config.interface.animations": "Interface Animations: %s",
   "confluxmap.config.interface.animation_speed": "Animation Speed: %s",
   "confluxmap.config.interface.control_style": "Control Style: %s",
+  "confluxmap.config.interface.tool_group_hover_expand": "Hover to Expand Tool Groups: %s",
+  "confluxmap.config.interface.tool_group_hover_expand.tooltip": "Hovering a right-side tool group button expands its sub-button list, and moving away collapses it. Clicking still toggles a group.",
   "confluxmap.config.performance.recapture_holdoff": "Live Recapture Interval: %s ticks",
   "confluxmap.config.performance.gpu_tile_cache_limit": "Loaded Map Area: %s",
   "confluxmap.config.performance.update_check": "Check for Updates on Launch: %s",

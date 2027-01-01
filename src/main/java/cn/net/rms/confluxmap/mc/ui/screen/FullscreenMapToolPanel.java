@@ -40,7 +40,15 @@ final class FullscreenMapToolPanel {
     }
 
     void toggle(final Group group) {
-        openGroup = openGroup == group ? null : group;
+        setOpen(openGroup == group ? null : group);
+    }
+
+    /** Sets the exclusive open group directly; a change restarts the fly-out reveal. */
+    void setOpen(final Group group) {
+        if (openGroup == group) {
+            return;
+        }
+        openGroup = group;
         restartReveal(openGroup != null);
     }
 
@@ -48,8 +56,7 @@ final class FullscreenMapToolPanel {
         if (openGroup == null) {
             return false;
         }
-        openGroup = null;
-        restartReveal(false);
+        setOpen(null);
         return true;
     }
 

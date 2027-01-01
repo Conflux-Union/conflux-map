@@ -450,6 +450,20 @@ final class ConfluxConfigTest {
     }
 
     @Test
+    void toolGroupHoverExpandDefaultsOffAndSurvivesCopy() {
+        final ConfluxConfig config = new ConfluxConfig();
+        assertFalse(config.toolGroupHoverExpand);
+
+        config.toolGroupHoverExpand = true;
+        final ConfluxConfig copy = config.copy();
+        assertTrue(copy.toolGroupHoverExpand);
+
+        copy.toolGroupHoverExpand = false;
+        assertFalse(copy.toolGroupHoverExpand);
+        assertTrue(config.copy().toolGroupHoverExpand);
+    }
+
+    @Test
     void normalizeClampsPortalValuesAndDefaultsEmptyTextures() {
         final ConfluxConfig config = new ConfluxConfig();
         config.portalIconSize = 9999;

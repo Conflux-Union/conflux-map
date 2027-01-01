@@ -22,6 +22,7 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | Animation Speed | `confluxmap.config.interface.animation_speed` | — |
 | Interface Animations | `confluxmap.config.interface.animations` | — |
 | Control Style | `confluxmap.config.interface.control_style` | — |
+| Hover to Expand Tool Groups | `confluxmap.config.interface.tool_group_hover_expand` | Hovering a right-side tool group button expands its sub-button list, and moving away collapses it. Clicking still toggles a group. |
 
 ## layers
 
