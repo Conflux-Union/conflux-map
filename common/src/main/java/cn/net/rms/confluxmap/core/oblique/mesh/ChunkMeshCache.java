@@ -78,13 +78,16 @@ public final class ChunkMeshCache {
     }
 
     /**
-     * Like {@link #putRetaining(ChunkMeshKey, ChunkMeshData, Set)}, additionally notifying
-     * {@code onEvicted} for every distinct entry evicted to satisfy the byte budget.
+     * Stores {@code mesh} under {@code key} without running LRU eviction yet. Intended for batch
+     * integration (e.g. draining completed async mesh builds) that immediately follows with a
+     * single {@link #trimRetaining} pass once the active frame's pinned set is known, preventing
+     * newly drained peers from evicting each other mid-batch and avoiding quadratic eviction scans.
+     *
+     * @return the previous mesh stored under {@code key}, or {@code null}
      */
-    public synchronized ChunkMeshData putRetaining(
+    public synchronized ChunkMeshData putWithoutEviction(
         final ChunkMeshKey key,
         final ChunkMeshData mesh,
-        final Set<ChunkMeshKey> pinned,
         final java.util.function.Consumer<ChunkMeshKey> onEvicted
     ) {
         Objects.requireNonNull(key, "key");
@@ -107,6 +110,20 @@ public final class ChunkMeshCache {
                 onEvicted.accept(key);
             }
         }
+        return previous;
+    }
+
+    /**
+     * Like {@link #putRetaining(ChunkMeshKey, ChunkMeshData, Set)}, additionally notifying
+     * {@code onEvicted} for every distinct entry evicted to satisfy the byte budget.
+     */
+    public synchronized ChunkMeshData putRetaining(
+        final ChunkMeshKey key,
+        final ChunkMeshData mesh,
+        final Set<ChunkMeshKey> pinned,
+        final java.util.function.Consumer<ChunkMeshKey> onEvicted
+    ) {
+        final ChunkMeshData previous = putWithoutEviction(key, mesh, onEvicted);
         if (residentBytes > maxBytes && !entries.isEmpty()) {
             evictExcessLocked(key, pinned, onEvicted);
         }

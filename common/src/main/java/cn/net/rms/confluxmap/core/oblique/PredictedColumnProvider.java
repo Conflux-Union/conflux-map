@@ -33,21 +33,26 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
     private static final int SAND_SIDE = 0xFFD9CE9A;
     private static final int SNOW_SIDE = 0xFFDDE8EE;
     private static final int LOG_SIDE = 0xFF6B5133;
-    private static final int MAX_CACHED_TILES = 128;
+    private static final int MAX_CACHED_TILES = 256;
     private static final int MAX_SAMPLE_LOD = 4;
 
     private record TileCacheCoord(int lod, int tx, int tz) {
     }
 
     private static final class CachedTile {
-        final BaselineGrid baseline;
+        // Retain only the two BaselineGrid planes actually read after derivation, letting GC
+        // reclaim terrainY/fluidY/surfaceFlags (~800 KB saved per tile) so 256 cached tiles fit
+        // in roughly the same heap as 128 uncompacted tiles.
+        final int[] biomeId;
+        final int[] baseSurfaceY;
         final DerivedGrid derived;
         final short[] solidTopY;
         final short[] surfaceTopY;
         final int maxSolidY;
 
         CachedTile(final BaselineGrid baseline, final DerivedGrid derived) {
-            this.baseline = baseline;
+            this.biomeId = baseline.biomeId;
+            this.baseSurfaceY = baseline.baseSurfaceY;
             this.derived = derived;
             // Pack interior 256x256 without BaselineGrid's 1-pixel margin so direct region lookups
             // indexed by ((wz & 255) << 8) | (wx & 255) align with zero stride shear.
@@ -144,7 +149,7 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
             return Integer.MIN_VALUE;
         }
         final int idx = BaselineGrid.index(Math.floorMod(wx, 256), Math.floorMod(wz, 256));
-        final int raw = tile.baseline.baseSurfaceY[idx];
+        final int raw = tile.baseSurfaceY[idx];
         return raw == BaselineGrid.NO_SURFACE ? Integer.MIN_VALUE : raw;
     }
 
@@ -271,8 +276,8 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
                 final byte[] kinds = tile.derived.kind;
                 final int[] surfaceYs = tile.derived.surfaceY;
                 final int[] fluidDepths = tile.derived.fluidDepth;
-                final int[] biomeIds = tile.baseline.biomeId;
-                final int[] baseSurfaceYs = tile.baseline.baseSurfaceY;
+                final int[] biomeIds = tile.biomeId;
+                final int[] baseSurfaceYs = tile.baseSurfaceY;
 
                 int cachedBiome = Integer.MIN_VALUE;
                 BiomeTable.Entry cachedEntry = null;
@@ -413,7 +418,7 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         if (kind == SurfaceKind.VOID) {
             return CompositeColumnView.K1Column.VOID;
         }
-        final int biomeId = tile.baseline.biomeId[idx];
+        final int biomeId = tile.biomeId[idx];
         final int surfaceY = tile.derived.surfaceY[idx];
         if (kind == SurfaceKind.WATER) {
             final int depth = Math.max(1, tile.derived.fluidDepth[idx]);
@@ -468,7 +473,7 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         }
         final int detailedTop = palette.applyMaterialDetail(kind, biomeId, topArgb, wx, wz);
         if (kind == SurfaceKind.FOLIAGE) {
-            final int baseGroundY = tile.baseline.baseSurfaceY[idx];
+            final int baseGroundY = tile.baseSurfaceY[idx];
             if (baseGroundY != BaselineGrid.NO_SURFACE && surfaceY - baseGroundY >= 2) {
                 final int groundBase = palette.groundColor(biomeId);
                 final int groundArgb = palette.applyMaterialDetail(

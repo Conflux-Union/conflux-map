@@ -387,15 +387,15 @@ vec4 sampleBlockAtlas(vec3 localPos, vec3 normal, vec2 quadUv, bool isDiagQuad, 
     vec2 ddx = dFdx(contUv);
     vec2 ddy = dFdy(contUv);
     float maxGrad = max(length(ddx), length(ddy));
-    if (maxGrad > 0.375) {
-        float scale = 0.375 / maxGrad;
+    if (maxGrad > 0.25) {
+        float scale = 0.25 / maxGrad;
         ddx *= scale;
         ddy *= scale;
+        maxGrad = 0.25;
     }
     vec2 atlasSize = max(vec2(textureSize(BlockAtlas, 0)), vec2(1.0));
     vec2 spritePx = max(baseRect.zw * atlasSize, vec2(1.0));
-    float mipFactor = clamp(maxGrad * 4.0, 0.5, 2.0);
-    vec2 inset = min(vec2(0.45), vec2(mipFactor) / spritePx);
+    vec2 inset = min(vec2(0.45), max(vec2(0.5) / spritePx, vec2(maxGrad)));
     vec2 clampedUv = clamp(localUv, inset, vec2(1.0) - inset);
 
     vec2 baseUv = baseRect.xy + clampedUv * baseRect.zw;
@@ -423,7 +423,7 @@ vec4 sampleBlockAtlas(vec3 localPos, vec3 normal, vec2 quadUv, bool isDiagQuad, 
         float fShade = evalFaceShade(normal);
         if (overRect.z > 1e-6 && overRect.w > 1e-6) {
             vec2 overSpritePx = max(overRect.zw * atlasSize, vec2(1.0));
-            vec2 overInset = min(vec2(0.45), vec2(mipFactor) / overSpritePx);
+            vec2 overInset = min(vec2(0.45), max(vec2(0.5) / overSpritePx, vec2(maxGrad)));
             vec2 overClampedUv = clamp(localUv, overInset, vec2(1.0) - overInset);
             vec2 overUv = overRect.xy + overClampedUv * overRect.zw;
             vec4 overTex = textureGrad(BlockAtlas, overUv, ddx * overRect.zw, ddy * overRect.zw);
@@ -512,13 +512,15 @@ void main() {
         float tSec = uAtmosParams.x;
         vec3 viewDir = normalize(-camForward);
         if (normal.y < 0.5) {
-            float flow = sin(vWorldPos.y * 4.8 + tSec * 7.0 + sin(vWorldPos.x * 2.1 + vWorldPos.z * 2.1) * 1.4);
-            float streak = smoothstep(0.25, 0.92, flow * 0.5 + 0.5);
-            vec3 fallCol = mix(albedoLin * vec3(0.65, 0.86, 1.05), vec3(0.82, 0.92, 1.00), streak * 0.42);
-            vec3 litFall = fallCol * (sunLin * (ndl * directVis * 0.85) + ambientTerm * 1.15);
+            float flow = sin(vWorldPos.y * 2.6 + tSec * 1.8 + sin(vWorldPos.x * 1.3 + vWorldPos.z * 1.3) * 0.55);
+            float shimmer = smoothstep(0.35, 0.95, flow * 0.5 + 0.5);
+            vec3 sideTint = albedoLin * mix(vec3(0.76, 0.88, 0.96), vec3(0.34, 0.48, 0.72), nightFactor);
+            vec3 highlight = mix(sideTint, vec3(0.68, 0.80, 0.90) * mix(1.0, 0.35, nightFactor), 0.35);
+            vec3 fallCol = mix(sideTint, highlight, shimmer * 0.14);
+            vec3 litFall = fallCol * (sunLin * (ndl * directVis * 0.65) + ambientTerm * mix(0.88, 0.55, nightFactor)) * mix(0.84, 1.0, ao);
             litFall = applyAtmosphericFog(litFall, vWorldPos, sunDir, fogLin, skyHorizLin, sunLin);
             vec3 srgbFall = applySrgbVibrance(toneMapAgX(litFall * exposure), 0.045);
-            fragColor = vec4(srgbFall, clamp(0.62 + streak * 0.24, 0.55, 0.90));
+            fragColor = vec4(srgbFall, clamp(0.46 + shimmer * 0.08, 0.42, 0.62));
             return;
         }
         float depth = max(1.0, vMatParams.x * 31.0);

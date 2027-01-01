@@ -25,7 +25,11 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -845,6 +849,231 @@ class ObliqueM2MeshFeedTest {
             feed.invalidateRegion(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, 0);
             feed.pauseAsyncBuilds();
         } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void drainCompletedAsyncBuildsDoesNotSelfEvictBatchUnderTightCacheBudget() {
+        final CompositeColumnView view = new CompositeColumnView();
+        // 6 visible chunks around focus (0, 0)
+        final int[][] chunks = {
+            { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 2, 0 }
+        };
+        for (final int[] c : chunks) {
+            view.putChunkShell(c[0], c[1], patchShell(64));
+        }
+
+        final ChunkMeshData sample = ChunkShellMesher.meshChunk(view, 0, 0, 0);
+        // Tight cache budget fits only 2 meshes while 6 chunks are simultaneously visible.
+        final ChunkMeshCache tightCache = new ChunkMeshCache(sample.estimatedHeapBytes() * 2L);
+        final ManualQueueExecutor queue = new ManualQueueExecutor();
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, tightCache, 0, queue, 2);
+        final FreeOrbitProjection proj = new FreeOrbitProjection(
+            FreeOrbitCamera.of(8.0, 64.0, 8.0, 0.0, 89.0, 160.0, 160.0, 1.0)
+        );
+
+        // Frame 1 schedules all 6 visible chunks asynchronously.
+        assertTrue(collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, EPOCH).isEmpty());
+        assertTrue(queue.pendingCount() > 0);
+
+        // All 6 chunks finish in the same async batch before Frame 2 drains them.
+        queue.runAll();
+
+        // Frame 2 must emit ALL 6 newly drained chunks without newly drained siblings evicting
+        // each other out of the tight LRU mid-drain.
+        final List<ObliqueMeshFeed.MeshEntry> frame2 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, EPOCH
+        );
+        assertEquals(6, frame2.size(),
+            "All 6 visible newly drained async chunks must survive batch drain under tight budget");
+
+        // Frame 3 stays completely cached with zero rebuilds (no endless eviction-rebuild thrash).
+        final List<ObliqueMeshFeed.MeshEntry> frame3 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, EPOCH
+        );
+        assertEquals(6, frame3.size());
+        assertEquals(0, queue.pendingCount(), "Visible chunks must not thrash or re-enqueue");
+
+        // Panning to a narrow 1-chunk view trims off-screen entries back within the 2-mesh budget.
+        view.putChunkShell(20, 20, patchShell(70));
+        final FreeOrbitProjection farNarrow = new FreeOrbitProjection(
+            FreeOrbitCamera.of(328.0, 64.0, 328.0, 0.0, 89.0, 16.0, 16.0, 1.0)
+        );
+        collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, farNarrow, 0, EPOCH);
+        queue.runAll();
+        final List<ObliqueMeshFeed.MeshEntry> panned = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, farNarrow, 0, EPOCH
+        );
+        assertEquals(1, panned.size());
+        assertTrue(tightCache.residentBytes() <= tightCache.maxBytes(),
+            "Off-screen chunks must trim back within cache budget after camera moves away");
+    }
+
+    @Test
+    void collectVisibleOrdersTilesRadiallyCenterOut() {
+        final CompositeColumnView view = new CompositeColumnView();
+        // Compare an axis tile at (4, 0) (Euclidean dist = 4.0, Chebyshev = 4) against a diagonal
+        // corner tile at (3, 3) (Euclidean dist = 4.24, Chebyshev = 3), plus center (0, 0).
+        view.putChunkShell(0, 0, patchShell(64));
+        view.putChunkShell(4, 0, patchShell(66));
+        view.putChunkShell(3, 3, patchShell(68));
+
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, new ChunkMeshCache(), 1);
+        final FreeOrbitProjection wideProj = new FreeOrbitProjection(
+            FreeOrbitCamera.of(8.0, 64.0, 8.0, 0.0, 89.0, 320.0, 180.0, 1.0)
+        );
+
+        // Frame 1 (budget 1): builds center (0, 0).
+        final List<ObliqueMeshFeed.MeshEntry> frame1 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, wideProj, 0, EPOCH
+        );
+        assertEquals(1, frame1.size());
+        assertEquals(coord(0, 0), coord(frame1.get(0).key().chunkX(), frame1.get(0).key().chunkZ()));
+
+        // Frame 2 (budget 1): Euclidean radial ordering must build axis (4, 0) (dist 4.0) before
+        // diagonal corner (3, 3) (dist 4.24), whereas Chebyshev rings would build (3, 3) first.
+        final List<ObliqueMeshFeed.MeshEntry> frame2 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, wideProj, 0, EPOCH
+        );
+        assertEquals(2, frame2.size());
+        final Set<Long> frame2Coords = chunkCoords(frame2);
+        assertTrue(frame2Coords.contains(coord(4, 0)),
+            "Axis tile (4, 0) at Euclidean radius 4.0 must load before diagonal (3, 3) at 4.24");
+        assertFalse(frame2Coords.contains(coord(3, 3)),
+            "Diagonal corner (3, 3) at Euclidean radius 4.24 must wait until after (4, 0)");
+
+        // Frame 3 (budget 1): builds remaining diagonal corner (3, 3).
+        final List<ObliqueMeshFeed.MeshEntry> frame3 = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, wideProj, 0, EPOCH
+        );
+        assertEquals(3, frame3.size());
+        assertTrue(chunkCoords(frame3).contains(coord(3, 3)));
+    }
+
+    @Test
+    void lodChangeCancelsStaleInFlightAsyncBuildsAndPrioritizesNewLod() throws Exception {
+        final CompositeColumnView backing = new CompositeColumnView();
+        for (int cz = 0; cz < 4; cz++) {
+            for (int cx = 0; cx < 4; cx++) {
+                backing.putChunkShell(cx, cz, fullPatchShell(64));
+            }
+        }
+        final CountDownLatch enteredLod0Build = new CountDownLatch(1);
+        final CountDownLatch releaseLod0Build = new CountDownLatch(1);
+        final ObliqueColumnSource gatedView = new ObliqueColumnSource() {
+            @Override
+            public ObliqueColumnSource freshReader() {
+                return this;
+            }
+
+            @Override
+            public boolean regionYBounds(final int rx, final int rz, final int[] out) {
+                return backing.regionYBounds(rx, rz, out);
+            }
+
+            @Override
+            public boolean chunkYBounds(final int cx, final int cz, final int[] out) {
+                return backing.chunkYBounds(cx, cz, out);
+            }
+
+            @Override
+            public ChunkShell getShell(final int cx, final int cz) {
+                final ChunkShell shell = backing.getShell(cx, cz);
+                if (shell != null && "lod-cancel-worker".equals(Thread.currentThread().getName())) {
+                    enteredLod0Build.countDown();
+                    try {
+                        releaseLod0Build.await(5L, TimeUnit.SECONDS);
+                    } catch (final InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return shell;
+            }
+
+            @Override
+            public boolean isChunkExplored(final int cx, final int cz) {
+                return backing.isChunkExplored(cx, cz);
+            }
+
+            @Override
+            public CompositeColumnView.K1Column sampleK1(final int wx, final int wz) {
+                return backing.sampleK1(wx, wz);
+            }
+
+            @Override
+            public boolean isShadowOccluder(final int wx, final float wy, final int wz) {
+                return backing.isShadowOccluder(wx, wy, wz);
+            }
+
+            @Override
+            public int globalMinY() {
+                return backing.globalMinY();
+            }
+
+            @Override
+            public int globalMaxY() {
+                return backing.globalMaxY();
+            }
+
+            @Override
+            public int neighborSurfaceY(final int wx, final int wz, final int refY) {
+                return backing.neighborSurfaceY(wx, wz, refY);
+            }
+
+            @Override
+            public int overheadClearance(final int wx, final int wy, final int wz) {
+                return backing.overheadClearance(wx, wy, wz);
+            }
+
+            @Override
+            public CompositeColumnView.PredictedSource predictedSource() {
+                return backing.predictedSource();
+            }
+        };
+
+        final ExecutorService pool = Executors.newSingleThreadExecutor(r -> {
+            final Thread t = new Thread(r, "lod-cancel-worker");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            final ChunkMeshCache cache = new ChunkMeshCache();
+            final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(gatedView, cache, 0, pool, 1);
+            final FreeOrbitProjection proj = new FreeOrbitProjection(
+                FreeOrbitCamera.of(32.0, 64.0, 32.0, 0.0, 89.0, 128.0, 128.0, 0.6)
+            );
+
+            // Start building LOD 0; wait until the worker is mid-build on the first LOD-0 chunk.
+            collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, EPOCH);
+            assertTrue(enteredLod0Build.await(5L, TimeUnit.SECONDS),
+                "Worker should enter first LOD-0 chunk build");
+
+            // Switch target to LOD 2 while LOD 0 is in flight -> cancels in-flight LOD 0 and
+            // replaces the queue with the LOD-2 macro-tile.
+            collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 2, EPOCH);
+            releaseLod0Build.countDown();
+
+            List<ObliqueMeshFeed.MeshEntry> lod2Entries = List.of();
+            final long deadline = System.nanoTime() + 5_000_000_000L;
+            while (System.nanoTime() < deadline) {
+                lod2Entries = collect(
+                    feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 2, EPOCH
+                );
+                if (lod2Entries.size() == 1 && lod2Entries.get(0).key().lod() == 2) {
+                    break;
+                }
+                Thread.sleep(5L);
+            }
+            assertEquals(1, lod2Entries.size(), "LOD-2 macro-tile must stream in promptly");
+            assertEquals(2, lod2Entries.get(0).key().lod());
+            final int[] countsByLod = new int[ChunkShellMesher.MAX_LOD + 1];
+            cache.copyResidentCountsByLod(countsByLod);
+            assertEquals(0, countsByLod[0],
+                "Cancelled in-flight LOD-0 build must be discarded and never pollute the cache");
+            assertEquals(1, countsByLod[2], "Only the active LOD-2 macro-tile should be cached");
+        } finally {
+            releaseLod0Build.countDown();
             pool.shutdownNow();
         }
     }

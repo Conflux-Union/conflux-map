@@ -48,8 +48,12 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     public static final int MAX_ASYNC_QUEUE_SIZE = 4_096;
     /** Maximum meshes a single worker submission builds before yielding cooperatively to the pool. */
     private static final int MAX_WORKER_BATCH = 64;
-    /** Number of queued keys a background worker claims per lock acquisition to minimize contention. */
-    private static final int WORKER_POLL_BATCH = 8;
+    /**
+     * Claim one key per lock acquisition so workers always pull the closest radial center-out tile,
+     * deliver each finished mesh immediately without head-of-line blocking behind slow cubiomes
+     * tiles, and switch to a new LOD or viewport with single-tile latency.
+     */
+    private static final int WORKER_POLL_BATCH = 1;
 
     private final ObliqueColumnSource view;
     private final ChunkMeshCache cache;
@@ -110,6 +114,10 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         new ConcurrentLinkedQueue<>();
     private int activeWorkers;
     private volatile long feedGeneration;
+    private int lastTargetLod = -1;
+    private DimensionId lastTargetDimension;
+    private MapLayer.Type lastTargetLayer;
+    private long lastTargetEpoch;
     private long collectCallSerial;
     private long asyncFailureCount;
     private long lastFailureLogNanos;
@@ -410,9 +418,29 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         missKeysScratch.clear();
         upgradeKeysScratch.clear();
 
-        // Integrate completed background builds before enumerating this frame's cache hits,
-        // retaining last frame's emitted set so freshly finished builds don't evict visible peers.
-        drainCompletedAsyncBuilds();
+        // Cancel obsolete-LOD/target async work immediately on zoom or layer transitions so
+        // workers do not clog the pool or pollute the cache with stale LOD meshes.
+        if (asyncExecutor != null && lastTargetLod >= 0
+            && (lastTargetLod != effectiveLod
+                || !dimension.equals(lastTargetDimension)
+                || lastTargetLayer != layerType
+                || lastTargetEpoch != contentEpoch)) {
+            asyncQueue.clear();
+            asyncQueuedSet.clear();
+            for (final ChunkMeshKey inFlight : inFlightKeys) {
+                if (!matchesActiveTarget(inFlight, dimension, layerType, effectiveLod, contentEpoch)) {
+                    cancelledInFlightKeys.add(inFlight);
+                }
+            }
+        }
+        lastTargetLod = effectiveLod;
+        lastTargetDimension = dimension;
+        lastTargetLayer = layerType;
+        lastTargetEpoch = contentEpoch;
+
+        // Integrate completed background builds without mid-batch eviction; collectVisible
+        // re-pins all currently visible tiles in Phase 1/2 and trims excess once at the end.
+        drainCompletedAsyncBuilds(false);
         emittedThisFrame.clear();
 
         final ObliqueColumnSource frameView = view.freshReader();
@@ -848,7 +876,11 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                                 candidateChunks = Arrays.copyOf(candidateChunks, nextCap);
                                 candidateRadii = Arrays.copyOf(candidateRadii, nextCap);
                             }
-                            final int r = Math.max(Math.abs(tx - focusTileX), dz);
+                            final int dx = tx - focusTileX;
+                            // Half-tile quantized Euclidean radius produces smooth radial
+                            // center-out loading on widescreen viewports (avoiding Chebyshev
+                            // vertical side strips) while preserving O(N) counting sort.
+                            final int r = (int) (Math.sqrt((double) dx * dx + (double) dz * dz) * 2.0 + 0.5);
                             if (r > maxRadius) {
                                 maxRadius = r;
                             }
@@ -862,7 +894,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             if (count >= MAX_VISIBLE_CHUNKS) {
                 if (saturatedRing < 0) {
                     saturatedRing = rr;
-                } else if (rr >= saturatedRing + 1) {
+                } else if (rr >= saturatedRing + Math.max(1, (saturatedRing >> 1) + 1)) {
                     break;
                 }
             }
@@ -1053,7 +1085,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         } finally {
             synchronized (this) {
                 activeWorkers = Math.max(0, activeWorkers - 1);
-                if (feedGeneration == expectedGeneration && !asyncQueue.isEmpty()) {
+                if (!asyncQueue.isEmpty()) {
                     scheduleAsyncWorkersLocked();
                 }
             }
@@ -1072,7 +1104,21 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         return null;
     }
 
-    private void drainCompletedAsyncBuilds() {
+    private static boolean matchesActiveTarget(
+        final ChunkMeshKey key,
+        final DimensionId dimension,
+        final MapLayer.Type layerType,
+        final int effectiveLod,
+        final long contentEpoch
+    ) {
+        return key.lod() == effectiveLod
+            && key.contentEpoch() == contentEpoch
+            && key.layerType() == layerType
+            && key.dimension().equals(dimension);
+    }
+
+    private void drainCompletedAsyncBuilds(final boolean trimAfter) {
+        boolean insertedAny = false;
         CompletedBuild done;
         while ((done = completedAsyncBuilds.poll()) != null) {
             if (done.generation() != feedGeneration) {
@@ -1111,7 +1157,16 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             final long revision = nextMeshRevision.incrementAndGet();
             populatedKeys.add(key);
             meshRevisions.put(key, revision);
-            cache.putRetaining(key, built, emittedThisFrame, evictionListener);
+            // Defer LRU eviction so freshly completed tiles never evict each other mid-batch
+            // when the visible working set approaches or temporarily exceeds cache.maxBytes().
+            cache.putWithoutEviction(key, built, evictionListener);
+            if (trimAfter) {
+                emittedThisFrame.add(key);
+            }
+            insertedAny = true;
+        }
+        if (trimAfter && insertedAny) {
+            cache.trimRetaining(emittedThisFrame, evictionListener);
         }
     }
 
@@ -1208,7 +1263,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         final ChunkMeshKey fallbackKey = new ChunkMeshKey(
             dimension, layerType, lod, tileX, tileZ, contentEpoch
         );
-        if (staleKeys.contains(fallbackKey) || emittedThisFrame.contains(fallbackKey)) {
+        if (emittedThisFrame.contains(fallbackKey)) {
             return false;
         }
         final ChunkMeshData fallback = cache.get(fallbackKey);
@@ -1270,7 +1325,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         if (chunks == null || chunks.isEmpty()) {
             return;
         }
-        drainCompletedAsyncBuilds();
+        drainCompletedAsyncBuilds(true);
         final LongSet dirtyChunkCoords = new LongSet();
         final LongSet dirtyCoarseTiles = detailOnly ? null : new LongSet();
         final LongSet dirtyRegions = new LongSet();
@@ -1377,7 +1432,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     ) {
         Objects.requireNonNull(dimension, "dimension");
         Objects.requireNonNull(layerType, "layerType");
-        drainCompletedAsyncBuilds();
+        drainCompletedAsyncBuilds(true);
         if (!detailOnly) {
             recordInvalidatedRegionLocked(regionX, regionZ);
         }
@@ -1411,7 +1466,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     ) {
         Objects.requireNonNull(dimension, "dimension");
         Objects.requireNonNull(layerType, "layerType");
-        drainCompletedAsyncBuilds();
+        drainCompletedAsyncBuilds(true);
         recordInvalidatedRegionLocked(regionX, regionZ);
         invalidateMatchingLocked(
             k -> matchesRegion(k, dimension, layerType, regionX, regionZ), false, true
@@ -1475,6 +1530,10 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     @Override
     public synchronized void clear() {
         feedGeneration++;
+        lastTargetLod = -1;
+        lastTargetDimension = null;
+        lastTargetLayer = null;
+        lastTargetEpoch = 0L;
         regionInvalidationSerial += REGION_INVALIDATION_RING_SIZE + 1L;
         terrainYBoundsCached = false;
         completedAsyncBuilds.clear();
