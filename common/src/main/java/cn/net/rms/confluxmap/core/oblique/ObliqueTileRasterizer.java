@@ -1085,8 +1085,9 @@ public final class ObliqueTileRasterizer {
                                 final int effTopEnd = (topEnd == drawStart && (!prevValid || nTop <= prevTopY))
                                     ? Math.min(drawEnd, drawStart + 1)
                                     : topEnd;
+                                final int wallOriginPy = pyFrontStart < 0 ? pyFrontStart : effTopEnd;
                                 paintCoarseSpan(
-                                    out, colPainted, hits, px, drawStart, effTopEnd, drawEnd,
+                                    out, colPainted, hits, px, drawStart, effTopEnd, drawEnd, wallOriginPy,
                                     topColor, sideColor, isFluid, cachedShell.nodeBlockLight(i),
                                     layerTopY, rzi + step, originV, upp, invVScaleD, uCenter, yaw
                                 );
@@ -1154,10 +1155,11 @@ public final class ObliqueTileRasterizer {
                     final int effTopEnd = (topEnd == drawStart && (!prevValid || topY <= prevTopY))
                         ? Math.min(drawEnd, drawStart + 1)
                         : topEnd;
+                    final int wallOriginPy = pyFrontStart < 0 ? pyFrontStart : effTopEnd;
 
                     final double topHitY = col.water() ? (topY + 14.0 / 16.0) : (topY + 1.0);
                     paintCoarseSpan(
-                        out, colPainted, hits, px, drawStart, effTopEnd, drawEnd,
+                        out, colPainted, hits, px, drawStart, effTopEnd, drawEnd, wallOriginPy,
                         topColor, sideColor, col.water(), col.blockLight(),
                         topHitY, rzi + step, originV, upp, invVScaleD, uCenter, yaw
                     );
@@ -1201,8 +1203,9 @@ public final class ObliqueTileRasterizer {
     ) {
         final int rawDrz = (usePrev && refBackY != Integer.MIN_VALUE) ? (topY - refBackY) : 0;
         final int rawDu = (leftTopY != Integer.MIN_VALUE) ? (topY - leftTopY) : 0;
-        final int dRz = Math.abs(rawDrz) <= MAX_K1_SKIRT_DEPTH ? rawDrz : 0;
-        final int dU = Math.abs(rawDu) <= MAX_K1_SKIRT_DEPTH ? rawDu : 0;
+        final int maxDelta = MAX_K1_SKIRT_DEPTH * step;
+        final int dRz = Math.abs(rawDrz) <= maxDelta ? rawDrz : 0;
+        final int dU = Math.abs(rawDu) <= maxDelta ? rawDu : 0;
         if (dRz == 0 && dU == 0) {
             return 1.0f;
         }
@@ -1224,6 +1227,7 @@ public final class ObliqueTileRasterizer {
         final int drawStart,
         final int effTopEnd,
         final int drawEnd,
+        final int wallOriginPy,
         final int topColor,
         final int rawSideColor,
         final boolean isWater,
@@ -1237,7 +1241,7 @@ public final class ObliqueTileRasterizer {
         final CardinalYaw yaw
     ) {
         final int topOpaque = topColor | 0xFF000000;
-        final int rawWallHeight = drawEnd - effTopEnd;
+        final int rawWallHeight = drawEnd - wallOriginPy;
         final int wallSpan = Math.max(1, Math.min(24, rawWallHeight));
         final float wallTopShade = rawWallHeight <= 1 ? 0.90f
             : (rawWallHeight == 2 ? 0.85f : FRONT_SHADE_TOP);
@@ -1272,7 +1276,7 @@ public final class ObliqueTileRasterizer {
             if (isWater) {
                 sideOpaque = rawSideColor | 0xFF000000;
             } else {
-                final float t = Math.min(1.0f, (py - effTopEnd) / (float) wallSpan);
+                final float t = Math.min(1.0f, (py - wallOriginPy) / (float) wallSpan);
                 final float shade = wallTopShade + (wallBotShade - wallTopShade) * t;
                 sideOpaque = Argb.scale(rawSideColor, shade) | 0xFF000000;
             }

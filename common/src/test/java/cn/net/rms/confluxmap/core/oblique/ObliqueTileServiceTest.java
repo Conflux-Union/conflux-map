@@ -1681,6 +1681,152 @@ final class ObliqueTileServiceTest {
     }
 
     @Test
+    void shellNeighborSurfaceYHandlesStratifiedCliffsOverhangsSkyPlatformsAndVoidLandAo() {
+        final MapWorldService worlds = new MapWorldService();
+        worlds.switchSession(new SessionGuard.Session(92L, WORLD, DimensionId.OVERWORLD));
+        final MapWorld world = worlds.current();
+
+        // Chunk (0, 0) covering real Minecraft layered shell topologies around refY = 62:
+        //  lx==2: stratified cliff [63..90] (stone) stacked on [50..62] (dirt/sand foundation)
+        //  lx==3: solid land at y=62 next to stratified cliff (lx=2)
+        //  lx==6: overhang wall [63..90] above seabed [50..58]
+        //  lx==10: high sky platform [70..75] (bot=70 > 62+6) above seabed [50..58]
+        //  lx==12: high sky platform [70..75] above void (no lower node)
+        //  lx==13: solid land at y=62 next to sky-only column (lx=12) and empty/void column (lx=14)
+        //  lx==14: empty/void column (0 nodes)
+        //  all other columns: water at y=62 over seabed at y=50
+        final ChunkShell.Builder shell = new ChunkShell.Builder(
+            ChunkShell.QualityTier.STANDARD, SampleSource.REAL_LIVE, 1L
+        );
+        shell.chunkWaterArgb(0xFF2058B8);
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                if (lx == 2) {
+                    shell.addSegment(lx, lz, 90, 28, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF888888, 0xFF707070, 15, 0, 16);
+                    shell.addSegment(lx, lz, 62, 13, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF8C6E48, 0xFF6B5233, 15, 0, 16);
+                } else if (lx == 3 || lx == 13) {
+                    shell.addSegment(lx, lz, 62, 13, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF70A840, 0xFF5A8030, 15, 0, 16);
+                } else if (lx == 6) {
+                    shell.addSegment(lx, lz, 90, 28, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF888888, 0xFF707070, 15, 0, 16);
+                    shell.addSegment(lx, lz, 58, 9, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF3A4A58, 0xFF2A3642, 0, 0, 16);
+                } else if (lx == 10) {
+                    shell.addSegment(lx, lz, 75, 6, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFFAAAAAA, 0xFF909090, 15, 0, 16);
+                    shell.addSegment(lx, lz, 58, 9, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF3A4A58, 0xFF2A3642, 0, 0, 16);
+                } else if (lx == 12) {
+                    shell.addSegment(lx, lz, 75, 6, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFFAAAAAA, 0xFF909090, 15, 0, 16);
+                } else if (lx != 14) {
+                    shell.addSegment(lx, lz, 62, 1, ShellShape.FLUID_SURFACE, (short) 0,
+                        (byte) (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT),
+                        0xFF2058B8, 0xFF1A4898, 15, 0, 16);
+                    shell.addSegment(lx, lz, 50, 20, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        0xFF3A4A58, 0xFF2A3642, 0, 0, 16);
+                }
+            }
+        }
+        final ChunkShell builtShell = shell.build();
+        assertTrue(world.putChunkShell(MapLayer.SURFACE, 92L, 0, 0, builtShell, new int[4]));
+        final ColumnStore store = world.store(MapLayer.SURFACE);
+
+        final BaselineSampler flatSampler = new BaselineSampler() {
+            @Override
+            public boolean biomes(final int scale, final int x, final int z, final int w, final int h, final int[] out) {
+                Arrays.fill(out, 0, w * h, 1);
+                return true;
+            }
+
+            @Override
+            public boolean heights(final int x4, final int z4, final int w, final int h, final int[] outY) {
+                Arrays.fill(outY, 0, w * h, 62);
+                return true;
+            }
+
+            @Override
+            public boolean overviewHeights(
+                final int x, final int z, final int w, final int h, final int step, final int[] outY
+            ) {
+                Arrays.fill(outY, 0, w * h, 62);
+                return true;
+            }
+
+            @Override
+            public boolean endHeights(final int x4, final int z4, final int w, final int h, final int[] outY) {
+                Arrays.fill(outY, 0, w * h, 62);
+                return true;
+            }
+        };
+        final PredictedColumnProvider provider = new PredictedColumnProvider(flatSampler, 123L, null, false);
+        final WorldCompositeColumnView normalView = new WorldCompositeColumnView(
+            store, MapLayer.Type.SURFACE, null, MapColorStyle.CONFLUX, provider, false, -64, 320
+        );
+        final WorldCompositeColumnView diffView = new WorldCompositeColumnView(
+            store, MapLayer.Type.SURFACE, null, MapColorStyle.CONFLUX, provider, true, -64, 320
+        );
+
+        // Verify direct neighborSurfaceY return values across all layered shell topologies
+        assertEquals(90, normalView.neighborSurfaceY(2, 8, 62),
+            "Stratified cliff [63..90] on [50..62] foundation must return cliff top 90");
+        assertEquals(90, normalView.neighborSurfaceY(6, 8, 62),
+            "Overhang [63..90] above seabed [50..58] must return overhang top 90");
+        assertEquals(58, normalView.neighborSurfaceY(10, 8, 62),
+            "Sky platform [70..75] (bot > refY+6) must be skipped in favor of seabed 58");
+        assertEquals(Integer.MIN_VALUE, normalView.neighborSurfaceY(12, 8, 62),
+            "Sky platform [70..75] above void must return MIN_VALUE");
+        assertEquals(Integer.MIN_VALUE, normalView.neighborSurfaceY(14, 8, 62),
+            "Empty/void column must return MIN_VALUE");
+
+        final ObliqueTileRasterizer.SurfaceHitBuffer hits = new ObliqueTileRasterizer.SurfaceHitBuffer();
+        final byte landFlags = ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID;
+        final byte waterFlags = (byte) (ObliqueTileRasterizer.SurfaceHitBuffer.HIT_VALID
+            | ObliqueTileRasterizer.SurfaceHitBuffer.HIT_WATER);
+        hits.setHit(0, 1.5, 62.875f, 8.5);  // water (y=62) next to stratified cliff (lx=2) -> 0.36
+        hits.surfaceFlags[0] = waterFlags;
+        hits.setHit(1, 3.5, 63.0f, 8.5);    // land top (y=62, hitY=63.0) next to stratified cliff (lx=2) -> 0.26
+        hits.surfaceFlags[1] = landFlags;
+        hits.setHit(2, 7.5, 62.875f, 8.5);  // water (y=62) next to overhang [63..90] over seabed (lx=6) -> 0.36
+        hits.surfaceFlags[2] = waterFlags;
+        hits.setHit(3, 11.5, 62.875f, 8.5); // water (y=62) next to sky platform [70..75] (lx=10, lx=12) -> 0.0
+        hits.surfaceFlags[3] = waterFlags;
+        hits.setHit(4, 13.5, 63.0f, 8.5);   // land top (y=62, hitY=63.0) between sky-only (lx=12) and empty/void (lx=14) -> 0.0
+        hits.surfaceFlags[4] = landFlags;
+
+        final DaylightAtmosphere.HourPreset preset = DaylightAtmosphere.presetForHour(14);
+        final ObliqueShadowCache.TileShadowSlots slots = new ObliqueShadowCache.TileShadowSlots();
+        final byte[] allShadow = new byte[ObliqueShadowCache.BYTES_PER_SLOT];
+        Arrays.fill(allShadow, (byte) 0xFF);
+        slots.commitSlot(preset.shadowSlot(), slots.generation(), allShadow);
+
+        final int[] normalOverlay = ObliqueShadowCache.unpackRgba8Overlay(slots, preset, hits, normalView);
+        final int[] diffOverlay = ObliqueShadowCache.unpackRgba8Overlay(slots, preset, hits, diffView);
+
+        final int expectedNoAo = Math.round(Math.min(0.72f, preset.maxShadowAlpha()) * 255.0f);
+        final int expectedLandCliff = Math.round(Math.min(0.72f, preset.maxShadowAlpha() + 0.26f * preset.aoStrength()) * 255.0f);
+        final int expectedWaterCliff = Math.round(Math.min(0.72f, preset.maxShadowAlpha() + 0.36f * preset.aoStrength()) * 255.0f);
+
+        final int[] expected = {expectedWaterCliff, expectedLandCliff, expectedWaterCliff, expectedNoAo, expectedNoAo};
+        final String[] labels = {
+            "water next to stratified cliff",
+            "land next to stratified cliff",
+            "water next to overhang over seabed",
+            "water next to sky platforms",
+            "land next to sky-only and void columns"
+        };
+        for (int i = 0; i < expected.length; i++) {
+            final int normalAlpha = (normalOverlay[i] >>> 24) & 0xFF;
+            final int diffAlpha = (diffOverlay[i] >>> 24) & 0xFF;
+            assertEquals(expected[i], normalAlpha, "Normal mode " + labels[i] + " AO mismatch");
+            assertEquals(normalAlpha, diffAlpha, "Terrain Diff mode must match Normal mode for " + labels[i]);
+        }
+    }
+
+    @Test
     void shellEventsInvalidateCoarseTilesThatReadResidentShells() throws Exception {
         final MapWorldService worlds = new MapWorldService();
         final MapExecutors executors = new MapExecutors(2);
@@ -1898,6 +2044,42 @@ final class ObliqueTileServiceTest {
         assertTrue(lod2Depth != flat, "LOD 2 1:2 depth ramp must be shaded");
         assertEquals(lod2Depth, lod3Depth,
             "LOD 3 (step=2) depth slope multiplier must match LOD 2 (step=1) on the same 1:2 ramp");
+
+        // Part 3: LOD 6 (step = 16) sustained 1:1 ramp (4*16 = 64-block delta across slopeSpan) must
+        // stay shaded rather than being zeroed by the unscaled 32-block LOD 2 skirt clamp.
+        final CompositeColumnView lod6View = new CompositeColumnView();
+        lod6View.setPredictedSource(new CompositeColumnView.PredictedSource() {
+            @Override
+            public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
+                final int y = 64 + Math.max(0, Math.min(128, wx - 400));
+                return new CompositeColumnView.K1Column(
+                    true, false, (short) y, flat, 0xFF607830, false, 0, y, 0xFF607830, 0
+                );
+            }
+
+            @Override
+            public int sampleSolidTopY(final int wx, final int wz) {
+                return 64 + Math.max(0, Math.min(128, wx - 400));
+            }
+
+            @Override
+            public int defaultMinY() {
+                return 64;
+            }
+
+            @Override
+            public int defaultMaxY() {
+                return 192;
+            }
+        });
+        final ObliqueTileRasterizer.BaseTileResult lod6 = ObliqueTileRasterizer.rasterizeBaseTile(
+            new ObliqueTileKey(WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 6, 0, 0),
+            proj, lod6View, scratch
+        );
+        // At LOD 6 (step=16), px=30 corresponds to wx=488 (mid-ramp where rawDu = +64 > 32, sU = +1.0)
+        final int lod6Lateral = coarseTopPixel(lod6, 30);
+        assertEquals(lod2Lateral, lod6Lateral,
+            "LOD 6 (step=16) sustained 1:1 ramp must match LOD 2 shading instead of being zeroed by 32-block clamp");
     }
 
     @Test
@@ -1907,14 +2089,20 @@ final class ObliqueTileServiceTest {
         final CompositeColumnView view = new CompositeColumnView();
         // Extend cz to 36 so terrain covers past the bottom of tile (0, 0) with no unloaded front skirt
         for (int cz = 0; cz <= 36; cz++) {
-            for (int cx = -1; cx <= 6; cx++) {
+            for (int cx = -1; cx <= 8; cx++) {
                 final CompositeColumnView.K1Column[] cols = new CompositeColumnView.K1Column[256];
                 for (int lz = 0; lz < 16; lz++) {
                     for (int lx = 0; lx < 16; lx++) {
                         final int wx = (cx << 4) + lx;
                         final int wz = (cz << 4) + lz;
                         int y = 64;
-                        if (wz < 180) {
+                        if (wx >= 96) {
+                            // Tall 20-block cliff whose front face starts above py=0 (pyFrontStart < 0)
+                            // so only its bottom 2 pixels peek into the top edge of tile (0, 0).
+                            if (wz < 68) {
+                                y = 84;
+                            }
+                        } else if (wz < 180) {
                             if (wx < 32) {
                                 y = 65; // 1-block step -> 1 px wall (0.90)
                             } else if (wx < 64) {
@@ -1960,6 +2148,16 @@ final class ObliqueTileServiceTest {
             "Steep cliff top pixel must keep full 0.78 shading");
         assertTrue(Argb.red(wallCliff[wallCliff.length - 1]) < Argb.red(wallCliff[0]) - 10,
             "Steep cliff wall must darken from top to bottom toward 0.66");
+
+        // Clipped bottom of a tall 20-block cliff peeking 2 pixels into py=0..1 must keep deep cliff
+        // shading (near 0.66), NOT jump to bright 0.85 shallow-terrace shading.
+        final int[] clippedCliff = Arrays.stream(coarsePixelColumn(res, 112))
+            .filter(p -> Argb.red(p) > Argb.green(p) + 20)
+            .toArray();
+        assertEquals(2, clippedCliff.length, "Top-edge clipped cliff should expose 2 wall pixels at py=0..1");
+        assertTrue(Argb.red(clippedCliff[0]) < Argb.red(Argb.scale(sideArgb, 0.72f)),
+            "Top-edge clipped bottom of a tall cliff must retain deep cliff shading instead of 0.85 terrace shading ("
+                + Argb.red(clippedCliff[0]) + ")");
     }
 
     @Test

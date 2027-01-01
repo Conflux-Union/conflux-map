@@ -419,11 +419,10 @@ public final class CompositeColumnView implements ObliqueColumnSource {
     }
 
     /**
-     * Queries a {@link ChunkShell} column for local AO near {@code refY}: returns the highest
-     * occluding surface Y at or below {@code refY + 6}, or the top Y of an occluding node that
-     * spans across {@code refY + 6} (such as a tall merged cliff whose
-     * {@code nodeYBottom <= refY + 6} and {@code nodeYTop > refY + 6}). Returns
-     * {@link Integer#MIN_VALUE} if no occluding node reaches into or below the window.
+     * Queries a {@link ChunkShell} column for local AO near {@code refY}: returns the top Y of the
+     * highest occluding node reaching into or below {@code refY + 6} (covering both surfaces at or
+     * below {@code refY + 6} and tall/stratified walls or cliffs spanning across {@code refY + 6}).
+     * Returns {@link Integer#MIN_VALUE} if no occluding node has {@code nodeYBottom <= refY + 6}.
      */
     static int shellNeighborSurfaceY(
         final ChunkShell shell,
@@ -435,24 +434,15 @@ public final class CompositeColumnView implements ObliqueColumnSource {
         final int start = shell.columnStart(colIdx);
         final int end = shell.columnEnd(colIdx);
         final int maxWindowY = refY + 6;
-        int spanningTop = Integer.MIN_VALUE;
         for (int i = start; i < end; i++) {
             if (isNonOccludingAoShape(shell.nodeShape(i))) {
                 continue;
             }
-            final int y = shell.nodeYTop(i);
-            if (y <= maxWindowY) {
-                return y;
-            }
-            final int bot = shell.nodeYBottom(i);
-            if (bot <= refY) {
-                return y;
-            }
-            if (bot <= maxWindowY) {
-                spanningTop = y;
+            if (shell.nodeYBottom(i) <= maxWindowY) {
+                return shell.nodeYTop(i);
             }
         }
-        return spanningTop;
+        return Integer.MIN_VALUE;
     }
 
     static boolean isShellNodeShadowOccluder(final ChunkShell shell, final int nodeIdx, final float wy) {

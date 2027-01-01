@@ -492,28 +492,6 @@ public final class ObliqueShadowCache {
         return (float) (crest * crest * crest * patch);
     }
 
-    private static float computeShellAo(
-        final ObliqueColumnSource view,
-        final int wx, final int wy, final int wz
-    ) {
-        float ao = 0.0f;
-        final int dW = view.neighborSurfaceY(wx - 1, wz, wy) - wy;
-        if (dW == 1) ao += 0.10f; else if (dW >= 2) ao += 0.26f;
-        final int dE = view.neighborSurfaceY(wx + 1, wz, wy) - wy;
-        if (dE == 1) ao += 0.10f; else if (dE >= 2) ao += 0.26f;
-        final int dN = view.neighborSurfaceY(wx, wz - 1, wy) - wy;
-        if (dN == 1) ao += 0.10f; else if (dN >= 2) ao += 0.26f;
-        final int dS = view.neighborSurfaceY(wx, wz + 1, wy) - wy;
-        if (dS == 1) ao += 0.10f; else if (dS >= 2) ao += 0.26f;
-
-        final int clearance = view.overheadClearance(wx, wy, wz);
-        if (clearance <= 8) {
-            // Strong dark crevice AO directly under bridges, arches, and tree canopies
-            ao += (1.0f - (clearance - 1) / 8.0f) * 0.70f;
-        }
-        return Math.min(1.0f, ao);
-    }
-
     private static void dilateTransparentRgb(final int[] rgba) {
         final int[] copy = DILATE_COPY_SCRATCH.get();
         System.arraycopy(rgba, 0, copy, 0, rgba.length);
@@ -1009,19 +987,23 @@ public final class ObliqueShadowCache {
 
         float computeShellAo(final int wx, final int wy, final int wz) {
             float ao = 0.0f;
-            final int dW = surfaceYFast(wx - 1, wz, wy) - wy;
-            if (dW == 1) ao += 0.10f; else if (dW >= 2) ao += 0.26f;
-            final int dE = surfaceYFast(wx + 1, wz, wy) - wy;
-            if (dE == 1) ao += 0.10f; else if (dE >= 2) ao += 0.26f;
-            final int dN = surfaceYFast(wx, wz - 1, wy) - wy;
-            if (dN == 1) ao += 0.10f; else if (dN >= 2) ao += 0.26f;
-            final int dS = surfaceYFast(wx, wz + 1, wy) - wy;
-            if (dS == 1) ao += 0.10f; else if (dS >= 2) ao += 0.26f;
+            ao += landNeighborAo(surfaceYFast(wx - 1, wz, wy), wy);
+            ao += landNeighborAo(surfaceYFast(wx + 1, wz, wy), wy);
+            ao += landNeighborAo(surfaceYFast(wx, wz - 1, wy), wy);
+            ao += landNeighborAo(surfaceYFast(wx, wz + 1, wy), wy);
             final int clearance = overheadClearanceFast(wx, wy, wz);
             if (clearance <= 8) {
                 ao += (1.0f - (clearance - 1) / 8.0f) * 0.70f;
             }
             return Math.min(1.0f, ao);
+        }
+
+        private static float landNeighborAo(final int neighborY, final int wy) {
+            if (neighborY == Integer.MIN_VALUE) return 0.0f;
+            final int dy = neighborY - wy;
+            if (dy == 1) return 0.10f;
+            if (dy >= 2) return 0.26f;
+            return 0.0f;
         }
 
         /**
