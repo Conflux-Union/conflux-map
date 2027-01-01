@@ -248,13 +248,10 @@ final class MapInfoLabels {
      * explored/persisted columns (live capture, disk cache or a historical snapshot) come next,
      * and unexplored columns fall back to the same predicted biome sample and LOD as the rendered
      * underlay - the 2D prediction tiles in flat view or the 2.5D oblique prediction cache, which
-     * is the only predicted source the oblique renderer populates. Returns null when the server
-     * forbids the biome map or no source has a resolvable biome identifier.
+     * is the only predicted source the oblique renderer populates. Returns null when no source
+     * has a resolvable biome identifier.
      */
     private String cursorBiomeName(final int blockX, final int blockZ, final MapFrameContext frame) {
-        if (!screen.companion.biomeMapAllowed()) {
-            return null;
-        }
         final SessionGuard.Session session = screen.viewSession();
         final MapLayer layer = screen.viewLayer();
         final ClientWorld world = screen.client().world;
