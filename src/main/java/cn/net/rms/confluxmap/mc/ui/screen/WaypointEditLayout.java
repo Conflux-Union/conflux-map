@@ -34,6 +34,15 @@ final class WaypointEditLayout {
     /** First caption top: keeps the same clearance below the title as the title has to the edge. */
     static final int CONTENT_TOP = 24;
 
+    /**
+     * Unified creation modal tabs replace the title band: 20px tabs sit 2px above the first
+     * caption at {@link #CONTENT_TOP}, and the pair spans {@link #FORM_WIDTH} exactly.
+     */
+    static final int CREATE_TAB_Y = 2;
+    static final int CREATE_TAB_HEIGHT = FIELD_HEIGHT;
+    static final int CREATE_TAB_GAP = 4;
+    static final int CREATE_TAB_WIDTH = (FORM_WIDTH - CREATE_TAB_GAP) / 2;
+
     /** Footer buttons sit at {@code height - 32} and are FIELD_HEIGHT tall. */
     static final int FOOTER_MARGIN = 32;
     static final int FOOTER_CLEARANCE = 8;
@@ -111,15 +120,27 @@ final class WaypointEditLayout {
     }
 
     static DetailsRows detailsRows(int screenHeight, boolean images) {
+        return detailsRows(screenHeight, images, false);
+    }
+
+    /**
+     * {@code tabs} keeps the form below the unified creation modal's tab band instead of
+     * collapsing it into the title band on tight screens.
+     */
+    static DetailsRows detailsRows(int screenHeight, boolean images, boolean tabs) {
         int bottom = footerY(screenHeight) - STATUS_FOOTER_OFFSET;
-        Rows base = rows(screenHeight - 2 * (FIELD_HEIGHT + ATTACHMENT_GAP) - STATUS_FOOTER_OFFSET, images);
+        Rows base = rows(screenHeight - 2 * (FIELD_HEIGHT + ATTACHMENT_GAP) - STATUS_FOOTER_OFFSET, images, tabs);
         int note = (images ? base.imageY() : base.markerY()) + FIELD_HEIGHT + ATTACHMENT_GAP;
         int products = note + FIELD_HEIGHT + ATTACHMENT_GAP;
-        int top = base.titleY() + LABEL_HEIGHT + 2;
+        int top = tabs ? CONTENT_TOP : base.titleY() + LABEL_HEIGHT + 2;
         return new DetailsRows(base, note, products, top, bottom, Math.max(0, products + FIELD_HEIGHT - bottom));
     }
 
     static Rows rows(final int screenHeight, final boolean images) {
+        return rows(screenHeight, images, false);
+    }
+
+    static Rows rows(final int screenHeight, final boolean images, final boolean tabs) {
         final int labeledRows = 5;
         final int blockHeight = labeledRows * LABELED_ROW_HEIGHT + FIELD_HEIGHT;
         final int gapCount = labeledRows;
@@ -129,8 +150,8 @@ final class WaypointEditLayout {
         final int roomForGaps = footerY(screenHeight) - CONTENT_TOP - blockHeight - FIELD_HEIGHT - 3;
         final boolean tight = images && roomForGaps < gapCount;
         final int gap = images ? Math.max(0, Math.min(normalGap, roomForGaps / (gapCount + 1))) : normalGap;
-        final int titleY = tight ? 2 : TITLE_Y;
-        final int contentTop = tight ? 13 : CONTENT_TOP;
+        final int titleY = tight && !tabs ? 2 : TITLE_Y;
+        final int contentTop = tight && !tabs ? 13 : CONTENT_TOP;
 
         int y = contentTop + LABEL_HEIGHT + LABEL_CONTROL_GAP;
         final int nameFieldY = y;

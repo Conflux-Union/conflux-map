@@ -941,7 +941,7 @@ final class ConfigRows {
                 );
                 y = addToggleRow(
                     y, "confluxmap.config.interface.tool_group_hover_expand",
-                    () -> source().toolGroupHoverExpand, v -> config.toolGroupHoverExpand = v,
+                    () -> config.toolGroupHoverExpand, v -> config.toolGroupHoverExpand = v,
                     true, null, "confluxmap.config.interface.tool_group_hover_expand.tooltip"
                 );
                 y = addEnumRow(

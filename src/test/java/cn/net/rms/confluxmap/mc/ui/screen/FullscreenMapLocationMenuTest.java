@@ -25,7 +25,7 @@ class FullscreenMapLocationMenuTest {
     void teleportStaysFirstWhetherOrNotTheCommandIsUsable() {
         assertEquals(List.of(
             FullscreenMapLocationMenu.Action.TELEPORT,
-            FullscreenMapLocationMenu.Action.SET_WAYPOINT,
+            FullscreenMapLocationMenu.Action.CREATE_MARKER,
             FullscreenMapLocationMenu.Action.SHARE_LOCATION,
             FullscreenMapLocationMenu.Action.HIGHLIGHT
         ), FullscreenMapLocationMenu.actions(false, false));
@@ -42,7 +42,7 @@ class FullscreenMapLocationMenuTest {
     void replacesHighlightWithClearOnlyForTheCurrentTarget() {
         assertEquals(List.of(
             FullscreenMapLocationMenu.Action.TELEPORT,
-            FullscreenMapLocationMenu.Action.SET_WAYPOINT,
+            FullscreenMapLocationMenu.Action.CREATE_MARKER,
             FullscreenMapLocationMenu.Action.SHARE_LOCATION,
             FullscreenMapLocationMenu.Action.CLEAR_HIGHLIGHT
         ), FullscreenMapLocationMenu.actions(false, true));
@@ -59,16 +59,29 @@ class FullscreenMapLocationMenuTest {
     void usesPlayerHighlightActionsWhenRightClickingAPlayer() {
         assertEquals(List.of(
             FullscreenMapLocationMenu.Action.TELEPORT,
-            FullscreenMapLocationMenu.Action.SET_WAYPOINT,
+            FullscreenMapLocationMenu.Action.CREATE_MARKER,
             FullscreenMapLocationMenu.Action.SHARE_LOCATION,
             FullscreenMapLocationMenu.Action.HIGHLIGHT_PLAYER
         ), FullscreenMapLocationMenu.actions(false, false, true));
         assertEquals(List.of(
             FullscreenMapLocationMenu.Action.TELEPORT,
-            FullscreenMapLocationMenu.Action.SET_WAYPOINT,
+            FullscreenMapLocationMenu.Action.CREATE_MARKER,
             FullscreenMapLocationMenu.Action.SHARE_LOCATION,
             FullscreenMapLocationMenu.Action.CLEAR_PLAYER_HIGHLIGHT
         ), FullscreenMapLocationMenu.actions(false, true, true));
+    }
+
+    @Test
+    void emptyLocationOffersOneMergedCreationEntry() {
+        final List<FullscreenMapLocationMenu.Action> actions =
+            FullscreenMapLocationMenu.actions(false, false);
+        assertEquals(1L, actions.stream()
+            .filter(action -> action == FullscreenMapLocationMenu.Action.CREATE_MARKER)
+            .count());
+        assertEquals("confluxmap.map.location_menu.create_marker",
+            FullscreenMapLocationMenu.Action.CREATE_MARKER.translationKey());
+        assertFalse(actions.contains(FullscreenMapLocationMenu.Action.EDIT_WAYPOINT),
+            "an empty location must not show the edit action");
     }
 
     @Test
@@ -216,13 +229,13 @@ class FullscreenMapLocationMenuTest {
     @Test
     void placementActionsStayEnabledWithoutAGroundAnswer() {
         assertTrue(FullscreenMapLocationMenu.actionEnabled(
-            FullscreenMapLocationMenu.Action.SET_WAYPOINT, true, false
+            FullscreenMapLocationMenu.Action.CREATE_MARKER, true, false
         ));
         assertTrue(FullscreenMapLocationMenu.actionEnabled(
             FullscreenMapLocationMenu.Action.SHARE_LOCATION, true, false
         ));
         assertFalse(FullscreenMapLocationMenu.actionEnabled(
-            FullscreenMapLocationMenu.Action.SET_WAYPOINT, false, false
+            FullscreenMapLocationMenu.Action.CREATE_MARKER, false, false
         ));
         assertFalse(FullscreenMapLocationMenu.actionEnabled(
             FullscreenMapLocationMenu.Action.SHARE_LOCATION, false, false
@@ -322,14 +335,14 @@ class FullscreenMapLocationMenuTest {
         );
         assertEquals(List.of(
             FullscreenMapLocationMenu.Action.TELEPORT,
-            FullscreenMapLocationMenu.Action.SET_WAYPOINT,
+            FullscreenMapLocationMenu.Action.CREATE_MARKER,
             FullscreenMapLocationMenu.Action.SHARE_LOCATION,
             FullscreenMapLocationMenu.Action.HIGHLIGHT,
             FullscreenMapLocationMenu.Action.LOOT
         ), FullscreenMapLocationMenu.actions(false, false, false, true));
         assertEquals(List.of(
             FullscreenMapLocationMenu.Action.TELEPORT,
-            FullscreenMapLocationMenu.Action.SET_WAYPOINT,
+            FullscreenMapLocationMenu.Action.CREATE_MARKER,
             FullscreenMapLocationMenu.Action.SHARE_LOCATION,
             FullscreenMapLocationMenu.Action.HIGHLIGHT
         ), FullscreenMapLocationMenu.actions(false, false, false, false));

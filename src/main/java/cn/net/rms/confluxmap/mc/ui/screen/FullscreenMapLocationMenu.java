@@ -36,10 +36,9 @@ final class FullscreenMapLocationMenu {
     };
 
     enum Action {
-        ADD_NODE("confluxmap.travel.add"),
+        CREATE_MARKER("confluxmap.map.location_menu.create_marker"),
         NAVIGATE("confluxmap.travel.start"),
         CANCEL_NAVIGATION("confluxmap.travel.cancel"),
-        SET_WAYPOINT("confluxmap.map.location_menu.set_waypoint"),
         EDIT_WAYPOINT("confluxmap.map.location_menu.edit_waypoint"),
         DELETE_WAYPOINT("confluxmap.map.location_menu.delete_waypoint"),
         SHARE_LOCATION("confluxmap.map.location_menu.share_location"),
@@ -79,7 +78,7 @@ final class FullscreenMapLocationMenu {
         final boolean currentTargetHighlighted,
         final boolean playerTarget
     ) {
-        final Action edit = existingWaypoint ? Action.EDIT_WAYPOINT : Action.SET_WAYPOINT;
+        final Action edit = existingWaypoint ? Action.EDIT_WAYPOINT : Action.CREATE_MARKER;
         final Action share = existingWaypoint ? Action.SHARE_WAYPOINT : Action.SHARE_LOCATION;
         final Action highlight = playerTarget
             ? currentTargetHighlighted ? Action.CLEAR_PLAYER_HIGHLIGHT : Action.HIGHLIGHT_PLAYER

@@ -13,6 +13,33 @@ final class WaypointEditLayoutTest {
     private static final int MAX_GUI_HEIGHT = 480;
 
     @Test
+    void createTabsSpanTheFormWidthAndClearTheContentTop() {
+        assertEquals(WaypointEditLayout.FORM_WIDTH,
+            WaypointEditLayout.CREATE_TAB_WIDTH * 2 + WaypointEditLayout.CREATE_TAB_GAP);
+        assertTrue(WaypointEditLayout.CREATE_TAB_Y + WaypointEditLayout.CREATE_TAB_HEIGHT
+            <= WaypointEditLayout.CONTENT_TOP, "tabs must clear the first caption row");
+    }
+
+    @Test
+    void tabbedFormKeepsItsCaptionBelowTheTabsAtEveryHeight() {
+        for (int height = MIN_GUI_HEIGHT; height <= MAX_GUI_HEIGHT; height++) {
+            final var rows = WaypointEditLayout.rows(height, false, true);
+            assertEquals(WaypointEditLayout.CONTENT_TOP, WaypointEditLayout.labelY(rows.nameFieldY()),
+                "tabbed form at height " + height);
+            final var details = WaypointEditLayout.detailsRows(height, true, true);
+            assertEquals(WaypointEditLayout.CONTENT_TOP, details.top(),
+                "tabbed details viewport at height " + height);
+            assertEquals(WaypointEditLayout.FORM_WIDTH,
+                WaypointEditLayout.CREATE_TAB_WIDTH * 2 + WaypointEditLayout.CREATE_TAB_GAP);
+        }
+        for (int height = MIN_GUI_HEIGHT; height <= MAX_GUI_HEIGHT; height++) {
+            final var rows = WaypointEditLayout.detailsRows(height, true, true).form(0);
+            assertEquals(WaypointEditLayout.CONTENT_TOP, WaypointEditLayout.labelY(rows.nameFieldY()),
+                "tabbed details rows at height " + height);
+        }
+    }
+
+    @Test
     void travelRowsKeepCaptionsAndValidationClearOfTheFixedFooter() {
         for (int height = MIN_GUI_HEIGHT; height <= MAX_GUI_HEIGHT; height++) {
             final var rows = WaypointEditLayout.travelRows(height);

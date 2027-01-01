@@ -80,7 +80,7 @@ final class MapLocationMenuController {
     private FullscreenMapLocationMenu.Bounds fadingMenuBounds;
     /** The menu's current buttons, so the reveal frame fades them with the panel. */
     private final List<ButtonWidget> menuButtons = new ArrayList<>();
-    private ButtonWidget setWaypointLocationButton;
+    private ButtonWidget createMarkerLocationButton;
     private ButtonWidget shareLocationButton;
     private ButtonWidget teleportLocationButton;
     private String teleportLocationUnavailableKey;
@@ -139,7 +139,7 @@ final class MapLocationMenuController {
     }
 
     void clearButtons() {
-        setWaypointLocationButton = null;
+        createMarkerLocationButton = null;
         shareLocationButton = null;
         teleportLocationButton = null;
         teleportLocationUnavailableKey = null;
@@ -204,11 +204,11 @@ final class MapLocationMenuController {
             menuButtons.add(button);
             button.active = spec.active();
             switch (spec.action()) {
-                case SET_WAYPOINT -> setWaypointLocationButton = button;
+                case CREATE_MARKER -> createMarkerLocationButton = button;
                 case SHARE_LOCATION -> shareLocationButton = button;
                 case TELEPORT -> teleportLocationButton = button;
                 case EDIT_WAYPOINT, DELETE_WAYPOINT, SHARE_WAYPOINT, HIGHLIGHT, HIGHLIGHT_WAYPOINT,
-                     CLEAR_HIGHLIGHT, HIGHLIGHT_PLAYER, CLEAR_PLAYER_HIGHLIGHT, LOOT, ADD_NODE, NAVIGATE, CANCEL_NAVIGATION -> {
+                     CLEAR_HIGHLIGHT, HIGHLIGHT_PLAYER, CLEAR_PLAYER_HIGHLIGHT, LOOT, NAVIGATE, CANCEL_NAVIGATION -> {
                 }
             }
         }
@@ -320,9 +320,7 @@ final class MapLocationMenuController {
         final var app = ConfluxMapClient.get();
         if (playerId == null && screen.viewingLiveWorld() && app.companionSession().waypointsAllowed()
             && TravelNode.supported(screen.viewSession().dimension())) {
-            if (!existingWaypoint && app.navigation().store().writable()) {
-                actions.add(FullscreenMapLocationMenu.Action.ADD_NODE);
-            } else if (existingWaypoint && !waypoint.sibling() && TravelNode.supported(waypoint.dimensionId())
+            if (existingWaypoint && !waypoint.sibling() && TravelNode.supported(waypoint.dimensionId())
                 && TravelNode.supported(screen.gameBridge.session().dimension())) {
                 actions.add(app.navigation().navigatingTo(waypoint)
                     ? FullscreenMapLocationMenu.Action.CANCEL_NAVIGATION : FullscreenMapLocationMenu.Action.NAVIGATE);
@@ -538,34 +536,37 @@ final class MapLocationMenuController {
                 }
             }
             case CANCEL_NAVIGATION -> ConfluxMapClient.get().navigation().cancel();
-            case ADD_NODE -> {
+            case CREATE_MARKER -> {
                 final var app = ConfluxMapClient.get();
-                if (screen.viewingLiveWorld() && app.companionSession().waypointsAllowed()
-                    && app.navigation().store().writable()
-                    && TravelNode.supported(screen.viewSession().dimension())) {
-                    screen.gameBridge.player().ifPresent(player -> screen.openChildScreen(
-                        new TravelNodeEditScreen(returnTo, new TravelNode(
-                            UUID.randomUUID(), Texts.translatable("confluxmap.travel.portal").getString(),
-                            TravelNode.Kind.PORTAL, screen.viewSession().dimension(), target.blockX(),
-                            travelNodeY(target, player.blockY()), target.blockZ()
-                        ))
-                    ));
-                }
-            }
-            case SET_WAYPOINT -> {
-                if (!ConfluxMapClient.get().companionSession().waypointsAllowed()) {
+                if (!app.companionSession().waypointsAllowed()) {
                     return;
                 }
-                screen.gameBridge.player().ifPresent(player -> screen.openChildScreen(
-                    WaypointEditScreen.forCreate(
+                screen.gameBridge.player().ifPresent(player -> {
+                    // The Travel Node tab is offered only where the old separate entry was
+                    // available: a live world's writable travel store, not a player target.
+                    final TravelNode travelSeed = playerId == null && screen.viewingLiveWorld()
+                        && app.navigation().store().writable()
+                        && TravelNode.supported(screen.viewSession().dimension())
+                        ? new TravelNode(
+                            UUID.randomUUID(),
+                            Texts.translatable("confluxmap.travel.portal").getString(),
+                            TravelNode.Kind.PORTAL,
+                            screen.viewSession().dimension(),
+                            target.blockX(),
+                            travelNodeY(target, player.blockY()),
+                            target.blockZ()
+                        )
+                        : null;
+                    screen.openChildScreen(WaypointEditScreen.forCreate(
                         returnTo,
                         screen.viewSession().dimension(),
                         target.blockX(),
                         target.placementY(player.blockY()),
                         target.blockZ(),
-                        screen::viewWaypointStore
-                    )
-                ));
+                        screen::viewWaypointStore,
+                        travelSeed
+                    ));
+                });
             }
             case EDIT_WAYPOINT -> {
                 if (waypoint != null) {
@@ -657,7 +658,7 @@ final class MapLocationMenuController {
             return;
         }
         final ConfluxMapEvents.LocationAction mapped = switch (action) {
-            case SET_WAYPOINT -> ConfluxMapEvents.LocationAction.SET_WAYPOINT;
+            case CREATE_MARKER -> ConfluxMapEvents.LocationAction.SET_WAYPOINT;
             case EDIT_WAYPOINT -> ConfluxMapEvents.LocationAction.EDIT_WAYPOINT;
             case DELETE_WAYPOINT -> ConfluxMapEvents.LocationAction.DELETE_WAYPOINT;
             case SHARE_LOCATION -> ConfluxMapEvents.LocationAction.SHARE_LOCATION;
@@ -669,7 +670,7 @@ final class MapLocationMenuController {
             case HIGHLIGHT_PLAYER -> ConfluxMapEvents.LocationAction.HIGHLIGHT_PLAYER;
             case CLEAR_PLAYER_HIGHLIGHT -> ConfluxMapEvents.LocationAction.CLEAR_PLAYER_HIGHLIGHT;
             // Client-only actions without a public LocationAction counterpart.
-            case LOOT, ADD_NODE, NAVIGATE, CANCEL_NAVIGATION -> null;
+            case LOOT, NAVIGATE, CANCEL_NAVIGATION -> null;
         };
         if (mapped == null) {
             return;
@@ -841,7 +842,7 @@ final class MapLocationMenuController {
 
     private static String actionTooltipKey(final FullscreenMapLocationMenu.Action action) {
         return switch (action) {
-            case SET_WAYPOINT -> "confluxmap.map.location_menu.set_waypoint.tooltip";
+            case CREATE_MARKER -> "confluxmap.map.location_menu.create_marker.tooltip";
             case EDIT_WAYPOINT -> "confluxmap.map.location_menu.edit_waypoint.tooltip";
             case DELETE_WAYPOINT -> "confluxmap.map.location_menu.delete_waypoint.tooltip";
             case SHARE_LOCATION -> "confluxmap.map.location_menu.share_location.tooltip";
@@ -853,7 +854,6 @@ final class MapLocationMenuController {
             case HIGHLIGHT_PLAYER -> "confluxmap.map.location_menu.highlight_player.tooltip";
             case CLEAR_PLAYER_HIGHLIGHT -> "confluxmap.map.location_menu.clear_player_highlight.tooltip";
             case LOOT -> "confluxmap.map.location_menu.loot.tooltip";
-            case ADD_NODE -> "confluxmap.travel.add.tooltip";
             case NAVIGATE -> "confluxmap.travel.start.tooltip";
             case CANCEL_NAVIGATION -> "confluxmap.travel.cancel.tooltip";
         };
@@ -862,7 +862,7 @@ final class MapLocationMenuController {
         if (locationMenuTarget == null || locationMenuTarget.blockY().isPresent()) {
             return false;
         }
-        return (setWaypointLocationButton != null && Widgets.isHoveredOrFocused(setWaypointLocationButton))
+        return (createMarkerLocationButton != null && Widgets.isHoveredOrFocused(createMarkerLocationButton))
             || (shareLocationButton != null && Widgets.isHoveredOrFocused(shareLocationButton));
     }
 }
