@@ -25,6 +25,12 @@ final class MapKeyboard {
         return Math.floorMod(current + (reverse ? -1 : 1), count);
     }
 
+    /** Whether any directional pan key is currently held. */
+    boolean panHeld() {
+        return held.containsKey(MAP_UP) || held.containsKey(MAP_DOWN)
+            || held.containsKey(MAP_LEFT) || held.containsKey(MAP_RIGHT);
+    }
+
     boolean press(final KeybindAction action, final int key, final long now) {
         if (action == MAP_DIMENSION) {
             if (dimensionHeld) return false;

@@ -227,19 +227,7 @@ final class MapLocationMenuController {
     ) {
         final MinecraftClient client = MinecraftClient.getInstance();
         final boolean playerPresent = client.player != null;
-        final SessionGuard.Session viewed = screen.viewSession();
-        final SessionGuard.Session live = screen.gameBridge.session();
-        final TeleportCommandAccess.Result teleportAccess = TeleportCommandAccess.evaluate(
-            client,
-            screen.config.teleportCommand,
-            live,
-            viewed.world(),
-            viewed.dimension(),
-            // A live session can always resolve the landing after the target chunk loads
-            // (ground, or void at the pre-teleport Y); only a browsed session needs a
-            // known screen.height up front, and an API landing resolver can supply one.
-            teleportPositionKnownForMenu(target)
-        );
+        final TeleportCommandAccess.Result teleportAccess = evaluateTeleportAccess(target);
         final boolean teleportCommandAvailable = teleportAccess.available();
         teleportLocationUnavailableKey = teleportAccess.reasonKey();
         final boolean existingWaypoint = FullscreenMapLocationMenu.isSavedWaypoint(
@@ -642,6 +630,79 @@ final class MapLocationMenuController {
         return api != null && api.resolveTeleportLanding(
             target.blockX(), target.blockZ(), screen.viewSession().dimension(), false
         ).isPresent();
+    }
+
+    /**
+     * Teleport permission for one captured target. Shared by the location menu's TELEPORT button
+     * and the keyboard snap shortcut so singleplayer/server permissions behave identically.
+     */
+    private TeleportCommandAccess.Result evaluateTeleportAccess(
+        final FullscreenMapLocationMenu.Target target
+    ) {
+        final MinecraftClient client = MinecraftClient.getInstance();
+        final SessionGuard.Session viewed = screen.viewSession();
+        final SessionGuard.Session live = screen.gameBridge.session();
+        return TeleportCommandAccess.evaluate(
+            client,
+            screen.config.teleportCommand,
+            live,
+            viewed.world(),
+            viewed.dimension(),
+            // A live session can always resolve the landing after the target chunk loads
+            // (ground, or void at the pre-teleport Y); only a browsed session needs a
+            // known screen.height up front, and an API landing resolver can supply one.
+            teleportPositionKnownForMenu(target)
+        );
+    }
+
+    private FullscreenMapLocationMenu.Target targetAtColumn(final int blockX, final int blockZ) {
+        return FullscreenMapLocationMenu.targetAt(
+            blockX, screen.groundAt(blockX, blockZ), blockZ
+        );
+    }
+
+    /**
+     * Keyboard shortcut: teleport to the snapped waypoint through the same target, permission
+     * and action path as the location menu's Teleport action.
+     */
+    boolean teleportToWaypoint(final WaypointRenderEntry waypoint) {
+        if (waypoint == null) {
+            return false;
+        }
+        final FullscreenMapLocationMenu.Target target = targetAtColumn(
+            (int) Math.floor(waypoint.x()), (int) Math.floor(waypoint.z())
+        );
+        return teleportToTarget(target, waypoint);
+    }
+
+    /** Whether the keyboard snap hint should advertise teleporting to this waypoint. */
+    boolean canTeleportToWaypoint(final WaypointRenderEntry waypoint) {
+        if (waypoint == null) {
+            return false;
+        }
+        return evaluateTeleportAccess(targetAtColumn(
+            (int) Math.floor(waypoint.x()), (int) Math.floor(waypoint.z())
+        )).available();
+    }
+
+    /** Keyboard shortcut fallback: teleport to the map center under the active crosshair. */
+    boolean teleportToMapCenter() {
+        return teleportToTarget(targetAtColumn(
+            (int) Math.floor(screen.centerX()), (int) Math.floor(screen.centerZ())
+        ), null);
+    }
+
+    private boolean teleportToTarget(
+        final FullscreenMapLocationMenu.Target target,
+        final WaypointRenderEntry waypoint
+    ) {
+        if (!evaluateTeleportAccess(target).available()) {
+            return false;
+        }
+        runLocationAction(
+            FullscreenMapLocationMenu.Action.TELEPORT, target, waypoint, null, null, screen
+        );
+        return true;
     }
 
     /** Reports an executed location action to API listeners; skips coordinate-less calls. */

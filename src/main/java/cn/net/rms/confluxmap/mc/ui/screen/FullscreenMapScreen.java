@@ -29,6 +29,7 @@ import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfile;
+import cn.net.rms.confluxmap.core.navigation.WaypointSnapNavigator;
 import cn.net.rms.confluxmap.core.net.shared.SharedWaypointAvailability;
 import cn.net.rms.confluxmap.core.portal.PortalMarker;
 import cn.net.rms.confluxmap.core.portal.PortalService;
@@ -262,6 +263,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     /** Null when MaliLib owns the binding and closes this screen through the shared action handler. */
     private final KeyBinding openMapKey;
     private final MapKeyboard keyboard = new MapKeyboard();
+    /** Magnetic waypoint lock driven only by keyboard panning; mouse drag exits it. */
+    private final WaypointSnapNavigator<UUID> waypointSnap = new WaypointSnapNavigator<>();
+    /** Waypoint currently locked by {@link #waypointSnap}, or null when no snap is active. */
+    WaypointRenderEntry snappedWaypoint;
+    /** True while a directional pan key is held, so the center crosshair stays visible. */
+    private boolean keyboardPanActive;
     final GameBridge gameBridge;
     private final MapWorldService mapWorlds;
     private final TileService tiles;
@@ -1355,6 +1362,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (!displayModeAvailable(mode)) {
             return;
         }
+        exitKeyboardNavigation();
         final FullscreenDisplayMode current = displayMode();
         if (mode == FullscreenDisplayMode.CHUNK_LOAD_STATE) timingOverlay.close();
         if (mode == FullscreenDisplayMode.BIOME) {
@@ -1491,6 +1499,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      */
     @Override
     public void onClose() {
+        exitKeyboardNavigation();
         // An expanded group collapses alongside the close fade: its buttons fly back into
         // their group button while the screen sinks, and die with the switch instead of
         // vanishing mid-flight at the fade's first frame.
@@ -1558,6 +1567,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     public void removed() {
         keyboard.reset();
         coordinateEditor.resetForRebuild();
+        exitKeyboardNavigation();
         final boolean childTransition = openingChildScreen;
         openingChildScreen = false;
         final boolean confirmingDelete = timeline != null && timeline.isConfirmingDelete();
@@ -1793,6 +1803,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 return true;
             }
         }
+        if (handleKeyboardTeleportKey(keyCode, controlDown, altDown, shiftActive)) {
+            return true;
+        }
         if (controlDown || altDown) {
             keyboard.cancelShift(shiftActive);
         }
@@ -1837,6 +1850,48 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             && !isPointerInteracting() && !coordinateEditor.isEditing() && !embeddedSplitPass;
     }
 
+    /**
+     * T teleports to the keyboard-snapped waypoint, or to the center crosshair while panning
+     * without a snap. Text fields and open popups keep their own typing/input first, and the
+     * teleport itself runs through the location menu's shared permission and action path.
+     */
+    private boolean handleKeyboardTeleportKey(
+        final int keyCode,
+        final boolean controlDown,
+        final boolean altDown,
+        final boolean shiftActive
+    ) {
+        if (keyCode != Keys.T || controlDown || altDown || shiftActive) {
+            return false;
+        }
+        if (getFocused() instanceof TextFieldWidget) {
+            return false;
+        }
+        if (timeline != null || !canNavigateMap(false)) {
+            return false;
+        }
+        if (snappedWaypoint != null) {
+            locationMenu.teleportToWaypoint(snappedWaypoint);
+            return true;
+        }
+        if (keyboardPanActive || keyboard.panHeld()) {
+            locationMenu.teleportToMapCenter();
+            return true;
+        }
+        return false;
+    }
+
+    private void clearWaypointSnap() {
+        waypointSnap.cancel();
+        snappedWaypoint = null;
+    }
+
+    /** Leaves keyboard-snap mode completely so mouse browsing returns to its untouched path. */
+    private void exitKeyboardNavigation() {
+        clearWaypointSnap();
+        keyboardPanActive = false;
+    }
+
     private void updateKeyboard(final MapFrameContext frame) {
         if (!MinecraftClient.getInstance().isWindowFocused()) {
             keyboard.reset();
@@ -1844,20 +1899,118 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             mapPointerPress = false;
             regionSelectPress = false;
             regionSelectDragging = false;
+            exitKeyboardNavigation();
             return;
         }
         if (!canNavigateMap(frame.embeddedSplitPass())) {
             keyboard.clearMotion();
+            exitKeyboardNavigation();
             return;
         }
-        final MapKeyboard.Motion motion = keyboard.advance(System.nanoTime());
-        if (motion == null) return;
-        final MapProjection.WorldPoint panDelta = frame.projection()
-            .screenPanToWorldDelta(motion.x(), motion.z());
-        camera.setCenter(camera.centerX() + panDelta.x(), camera.centerZ() + panDelta.z());
-        camera.setScale(config.clampFullscreenMapScale(
-            camera.scale() * Math.pow(ZOOM_STEP, motion.zoomSteps())
-        ));
+        final long now = System.nanoTime();
+        final MapKeyboard.Motion motion = keyboard.advance(now);
+        if (motion != null) {
+            final MapProjection.WorldPoint panDelta = frame.projection()
+                .screenPanToWorldDelta(motion.x(), motion.z());
+            camera.setCenter(camera.centerX() + panDelta.x(), camera.centerZ() + panDelta.z());
+            if (motion.zoomSteps() != 0) {
+                camera.setScale(config.clampFullscreenMapScale(
+                    camera.scale() * Math.pow(ZOOM_STEP, motion.zoomSteps())
+                ));
+            }
+        }
+        final boolean panKeysHeld = keyboard.panHeld();
+        keyboardPanActive = panKeysHeld;
+        if (frame.embeddedSplitPass() || timeline != null) {
+            clearWaypointSnap();
+            return;
+        }
+        if (motion != null && motion.zoomSteps() != 0) {
+            clearWaypointSnap();
+            return;
+        }
+        if (motion == null && !panKeysHeld && !waypointSnap.snapped()) {
+            snappedWaypoint = null;
+            return;
+        }
+        final boolean shiftHeld = Keys.isKeyDown(Keys.LEFT_SHIFT) || Keys.isKeyDown(Keys.RIGHT_SHIFT);
+        final MapProjection projection = camera.projection(
+            frame.projection().isOblique(), camera.centerX(), camera.centerZ(),
+            frame.viewportWidth(), frame.viewportHeight()
+        );
+        final List<WaypointRenderEntry> waypoints = waypointsForRender(frame.viewSession().dimension());
+        final List<WaypointSnapNavigator.Candidate<UUID>> candidates =
+            snapCandidates(frame, projection, waypoints);
+        final WaypointSnapNavigator.Snap<UUID> snap = waypointSnap.update(
+            new WaypointSnapNavigator.Input<>(
+                now,
+                candidates,
+                frame.viewportWidth() / 2.0,
+                frame.viewportHeight() / 2.0,
+                motion == null ? 0.0 : motion.x(),
+                motion == null ? 0.0 : motion.z(),
+                panKeysHeld,
+                shiftHeld
+            )
+        );
+        if (snap == null) {
+            snappedWaypoint = null;
+            return;
+        }
+        snappedWaypoint = findWaypoint(waypoints, snap.key());
+        if (snappedWaypoint == null) {
+            clearWaypointSnap();
+            return;
+        }
+        if (snap.pullScreenX() != 0.0 || snap.pullScreenY() != 0.0) {
+            final MapProjection.WorldPoint pull = projection.screenPanToWorldDelta(
+                snap.pullScreenX(), snap.pullScreenY()
+            );
+            camera.setCenter(camera.centerX() + pull.x(), camera.centerZ() + pull.z());
+        }
+    }
+
+    private List<WaypointSnapNavigator.Candidate<UUID>> snapCandidates(
+        final MapFrameContext frame,
+        final MapProjection projection,
+        final List<WaypointRenderEntry> waypoints
+    ) {
+        final List<WaypointSnapNavigator.Candidate<UUID>> candidates = new ArrayList<>();
+        final float markerHalfSize = config.waypointMapIconSize * 0.5f;
+        for (final WaypointRenderEntry waypoint : waypoints) {
+            if (!FullscreenMapLocationMenu.isSavedWaypoint(waypoint)) {
+                continue;
+            }
+            final MapProjection.ScreenPoint sp = projection.project(
+                waypoint.x(), waypoint.y(), waypoint.z()
+            );
+            if (sp.x() < -markerHalfSize || sp.x() > frame.viewportWidth() + markerHalfSize
+                || sp.y() < -markerHalfSize || sp.y() > frame.viewportHeight() + markerHalfSize) {
+                continue;
+            }
+            if (mapOverlayIntersectsUi(
+                sp.x() - markerHalfSize - 1f, sp.y() - markerHalfSize - 1f,
+                sp.x() + markerHalfSize + 1f, sp.y() + markerHalfSize + 1f
+            )) {
+                continue;
+            }
+            candidates.add(new WaypointSnapNavigator.Candidate<>(
+                waypoint.id(), sp.x(), sp.y(), waypoint.x(), waypoint.z()
+            ));
+        }
+        return candidates;
+    }
+
+    private static WaypointRenderEntry findWaypoint(
+        final List<WaypointRenderEntry> waypoints,
+        final UUID id
+    ) {
+        for (final WaypointRenderEntry waypoint : waypoints) {
+            if (waypoint.id().equals(id)) {
+                return waypoint;
+            }
+        }
+        return null;
     }
 
     /**
@@ -2165,6 +2318,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     //#else
     public boolean mouseDragged(final double mouseX, final double mouseY, final int button, final double deltaX, final double deltaY) {
     //#endif
+        exitKeyboardNavigation();
         if (button == MouseButtons.LEFT
             && annotations.isPointerDown()
             && annotations.dragPointer(mouseX, mouseY, deltaX, deltaY)) {
@@ -2243,6 +2397,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         }
         if (coordinateEditor.isEditing()) {
             return true;
+        }
+        if (amount != 0) {
+            exitKeyboardNavigation();
         }
         if (timeline != null && timeline.isPointInBar(mouseY)) {
             return timeline.scrollBy(amount);
@@ -2438,6 +2595,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         drawRegionSelection(draw, mouseX, mouseY, frame);
         annotations.drawMeasureOverlay(draw, mouseX, mouseY, frame);
         exportControls.drawExportSelection(draw, mouseX, mouseY, frame);
+        drawKeyboardSnapChrome(draw, frame);
         infoLabels.drawDimensionLabel(draw);
         infoLabels.drawLayerLabel(draw);
         infoLabels.drawPredictionLabel(draw);
@@ -2462,6 +2620,29 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             MapCompass.draw(compassFrame, this.client, draw, font());
         }
         locationMenu.drawLocationMenu(draw);
+    }
+
+    /**
+     * Center crosshair while keyboard-panning or snapped, plus the sharp-bordered waypoint hint
+     * with its teleport shortcut. Popups and mouse-driven modes keep the map chrome clean.
+     */
+    private void drawKeyboardSnapChrome(final GuiDraw draw, final MapFrameContext frame) {
+        if (frame.embeddedSplitPass() || timeline != null || isClosing()
+            || locationMenu.isOpen() || selectors.dropdownOpen()
+            || annotations.isColorMenuOpen() || exportControls.selecting()) {
+            return;
+        }
+        final boolean snapped = snappedWaypoint != null && waypointSnap.snapped();
+        if (!keyboardPanActive && !snapped) {
+            return;
+        }
+        MapKeyboardSnapOverlay.drawCrosshair(draw, frame);
+        if (snapped) {
+            final boolean teleportAvailable = locationMenu.canTeleportToWaypoint(snappedWaypoint);
+            MapKeyboardSnapOverlay.drawSnapHint(
+                draw, this.textRenderer, frame, snappedWaypoint, teleportAvailable
+            );
+        }
     }
 
 
@@ -3128,6 +3309,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     void selectViewTarget(final FullscreenMapBrowseService.Target target) {
+        exitKeyboardNavigation();
         final SessionGuard.Session previous = viewSession();
         final boolean targetChanged = !target.world().equals(previous.world())
             || !target.dimension().equals(previous.dimension());
@@ -3183,6 +3365,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     private void enterTimeline() {
+        exitKeyboardNavigation();
         toolPanel.close();
         selectors.closeDropdown();
         annotations.resetForTargetChange();
@@ -4120,7 +4303,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         for (final ScreenMarker marker : markers) {
             final WaypointRenderEntry waypoint = marker.waypoint();
             final boolean selected = waypointHighlightState.matchesEntry(waypoint, currentDimension);
-            final boolean isHovered = waypoint == hoveredWaypoint || selected;
+            final boolean keyboardSnapped = snappedWaypoint != null
+                && waypoint.id().equals(snappedWaypoint.id());
+            final boolean isHovered = waypoint == hoveredWaypoint || selected || keyboardSnapped;
             final WaypointVerticalRelation relation = playerView
                 .map(player -> WaypointVerticalRelation.between(waypoint.y(), player.y()))
                 .orElse(WaypointVerticalRelation.NONE);
