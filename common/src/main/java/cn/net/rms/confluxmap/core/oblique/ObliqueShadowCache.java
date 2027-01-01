@@ -345,32 +345,32 @@ public final class ObliqueShadowCache {
             waterSheenR = 168;
             waterSheenG = 200;
             waterSheenB = 242;
-            waterBaseSheen = 0.008f;
-            waterCrestSheen = 0.100f;
+            waterBaseSheen = 0.006f;
+            waterCrestSheen = 0.065f;
         } else if (hour24 == 18) {
             waterSheenR = 255;
             waterSheenG = 208;
             waterSheenB = 138;
-            waterBaseSheen = 0.022f;
-            waterCrestSheen = 0.260f;
+            waterBaseSheen = 0.014f;
+            waterCrestSheen = 0.100f;
         } else if (hour24 == 6) {
             waterSheenR = 255;
             waterSheenG = 218;
             waterSheenB = 168;
-            waterBaseSheen = 0.020f;
-            waterCrestSheen = 0.220f;
+            waterBaseSheen = 0.012f;
+            waterCrestSheen = 0.090f;
         } else if (hour24 == 8 || hour24 == 16) {
             waterSheenR = 252;
             waterSheenG = 245;
             waterSheenB = 224;
-            waterBaseSheen = 0.015f;
-            waterCrestSheen = 0.180f;
+            waterBaseSheen = 0.010f;
+            waterCrestSheen = 0.070f;
         } else {
             waterSheenR = 225;
             waterSheenG = 246;
             waterSheenB = 255;
-            waterBaseSheen = 0.012f;
-            waterCrestSheen = 0.160f;
+            waterBaseSheen = 0.008f;
+            waterCrestSheen = 0.055f;
         }
         boolean hasBrightOverlay = preset.nightGlowStrength() > 0.01f;
 
@@ -410,8 +410,9 @@ public final class ObliqueShadowCache {
                         final int bwx = (int) Math.floor(hits.hitWorldX(idx));
                         final int bwy = (int) Math.floor(hits.hitWy[idx] - 0.05f);
                         final int bwz = (int) Math.floor(hits.hitWorldZ(idx));
-                        final float rawAo = aoProbe.computeShellAo(bwx, bwy, bwz);
-                        ao = isWater ? rawAo * 0.55f : rawAo;
+                        ao = isWater
+                            ? aoProbe.computeWaterAo(bwx, bwy, bwz)
+                            : aoProbe.computeShellAo(bwx, bwy, bwz);
                     }
                 }
 
@@ -481,36 +482,14 @@ public final class ObliqueShadowCache {
 
     private static float waterRippleFactor(final double wx, final double wz) {
         // Low-frequency organic phase warp breaks up regular grid/dot repetition
-        final double warp = Math.sin(wx * 0.045 + wz * 0.031) * 1.6
-            + Math.sin(wx * -0.029 + wz * 0.053 + 2.1) * 1.2;
-        // Elongated wave bands (~22-block crest spacing) with gentle cross-swell
-        final double w1 = Math.sin(wz * 0.28 + wx * 0.06 + warp);
-        final double w2 = Math.sin(wz * 0.19 - wx * 0.09 + warp * 0.65 + 1.7);
-        final double patch = 0.65 + 0.35 * Math.sin(wx * 0.038 - wz * 0.024 + 0.9);
+        final double warp = Math.sin(wx * 0.041 + wz * 0.029) * 1.6
+            + Math.sin(wx * -0.027 + wz * 0.049 + 2.1) * 1.2;
+        // Broad elongated wave bands (~28-block crest spacing) with gentle cross-swell
+        final double w1 = Math.sin(wz * 0.22 + wx * 0.05 + warp);
+        final double w2 = Math.sin(wz * 0.15 - wx * 0.07 + warp * 0.65 + 1.7);
+        final double patch = 0.65 + 0.35 * Math.sin(wx * 0.034 - wz * 0.022 + 0.9);
         final float crest = (float) Math.max(0.0, (w1 * 0.62 + w2 * 0.38) * 0.5 + 0.5);
         return (float) (crest * crest * crest * patch);
-    }
-
-    private static float computeShellAo(
-        final ObliqueColumnSource view,
-        final int wx, final int wy, final int wz
-    ) {
-        float ao = 0.0f;
-        final int dW = view.neighborSurfaceY(wx - 1, wz, wy) - wy;
-        if (dW == 1) ao += 0.10f; else if (dW >= 2) ao += 0.26f;
-        final int dE = view.neighborSurfaceY(wx + 1, wz, wy) - wy;
-        if (dE == 1) ao += 0.10f; else if (dE >= 2) ao += 0.26f;
-        final int dN = view.neighborSurfaceY(wx, wz - 1, wy) - wy;
-        if (dN == 1) ao += 0.10f; else if (dN >= 2) ao += 0.26f;
-        final int dS = view.neighborSurfaceY(wx, wz + 1, wy) - wy;
-        if (dS == 1) ao += 0.10f; else if (dS >= 2) ao += 0.26f;
-
-        final int clearance = view.overheadClearance(wx, wy, wz);
-        if (clearance <= 8) {
-            // Strong dark crevice AO directly under bridges, arches, and tree canopies
-            ao += (1.0f - (clearance - 1) / 8.0f) * 0.70f;
-        }
-        return Math.min(1.0f, ao);
     }
 
     private static void dilateTransparentRgb(final int[] rgba) {
@@ -1008,19 +987,51 @@ public final class ObliqueShadowCache {
 
         float computeShellAo(final int wx, final int wy, final int wz) {
             float ao = 0.0f;
-            final int dW = surfaceYFast(wx - 1, wz, wy) - wy;
-            if (dW == 1) ao += 0.10f; else if (dW >= 2) ao += 0.26f;
-            final int dE = surfaceYFast(wx + 1, wz, wy) - wy;
-            if (dE == 1) ao += 0.10f; else if (dE >= 2) ao += 0.26f;
-            final int dN = surfaceYFast(wx, wz - 1, wy) - wy;
-            if (dN == 1) ao += 0.10f; else if (dN >= 2) ao += 0.26f;
-            final int dS = surfaceYFast(wx, wz + 1, wy) - wy;
-            if (dS == 1) ao += 0.10f; else if (dS >= 2) ao += 0.26f;
+            ao += landNeighborAo(surfaceYFast(wx - 1, wz, wy), wy);
+            ao += landNeighborAo(surfaceYFast(wx + 1, wz, wy), wy);
+            ao += landNeighborAo(surfaceYFast(wx, wz - 1, wy), wy);
+            ao += landNeighborAo(surfaceYFast(wx, wz + 1, wy), wy);
             final int clearance = overheadClearanceFast(wx, wy, wz);
             if (clearance <= 8) {
                 ao += (1.0f - (clearance - 1) / 8.0f) * 0.70f;
             }
             return Math.min(1.0f, ao);
+        }
+
+        private static float landNeighborAo(final int neighborY, final int wy) {
+            if (neighborY == Integer.MIN_VALUE) return 0.0f;
+            final int dy = neighborY - wy;
+            if (dy == 1) return 0.10f;
+            if (dy >= 2) return 0.26f;
+            return 0.0f;
+        }
+
+        /**
+         * Contact AO for water surfaces: because a water surface sits 2/16 blocks below a full
+         * cube at the same integer Y, even a flush same-Y solid shoreline ({@code dy == 0}) casts
+         * a subtle rim shadow into adjacent water, while neighboring water columns return their
+         * seabed ({@code dy < 0}) and contribute zero AO.
+         */
+        float computeWaterAo(final int wx, final int wy, final int wz) {
+            float ao = 0.0f;
+            ao += waterNeighborAo(surfaceYFast(wx - 1, wz, wy), wy);
+            ao += waterNeighborAo(surfaceYFast(wx + 1, wz, wy), wy);
+            ao += waterNeighborAo(surfaceYFast(wx, wz - 1, wy), wy);
+            ao += waterNeighborAo(surfaceYFast(wx, wz + 1, wy), wy);
+            final int clearance = overheadClearanceFast(wx, wy, wz);
+            if (clearance <= 8) {
+                ao += (1.0f - (clearance - 1) / 8.0f) * 0.42f;
+            }
+            return Math.min(0.85f, ao);
+        }
+
+        private static float waterNeighborAo(final int neighborY, final int wy) {
+            if (neighborY == Integer.MIN_VALUE) return 0.0f;
+            final int dy = neighborY - wy;
+            if (dy < 0) return 0.0f;
+            if (dy == 0) return 0.24f;
+            if (dy == 1) return 0.30f;
+            return 0.36f;
         }
 
         private int surfaceYFast(final int wx, final int wz, final int refY) {
@@ -1033,15 +1044,7 @@ public final class ObliqueShadowCache {
                 lastExplored = lastShell != null || view.isChunkExplored(cx, cz);
             }
             if (lastShell != null) {
-                final int colIdx = ((wz & 15) << 4) | (wx & 15);
-                final int start = lastShell.columnStart(colIdx);
-                final int end = lastShell.columnEnd(colIdx);
-                for (int i = start; i < end; i++) {
-                    if (CompositeColumnView.isNonOccludingAoShape(lastShell.nodeShape(i))) continue;
-                    final int y = lastShell.nodeYTop(i);
-                    if (y <= refY + 6) return y;
-                }
-                return Integer.MIN_VALUE;
+                return CompositeColumnView.shellNeighborSurfaceY(lastShell, wx & 15, wz & 15, refY);
             }
             if (!lastExplored && view.predictedSource() != null) {
                 return view.predictedSource().sampleSolidTopY(wx, wz, view.predictedSampleLod());

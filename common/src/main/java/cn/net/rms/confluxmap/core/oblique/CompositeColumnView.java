@@ -418,6 +418,33 @@ public final class CompositeColumnView implements ObliqueColumnSource {
             || shape == ShellShape.DECOR_SMALL;
     }
 
+    /**
+     * Queries a {@link ChunkShell} column for local AO near {@code refY}: returns the top Y of the
+     * highest occluding node reaching into or below {@code refY + 6} (covering both surfaces at or
+     * below {@code refY + 6} and tall/stratified walls or cliffs spanning across {@code refY + 6}).
+     * Returns {@link Integer#MIN_VALUE} if no occluding node has {@code nodeYBottom <= refY + 6}.
+     */
+    static int shellNeighborSurfaceY(
+        final ChunkShell shell,
+        final int lx,
+        final int lz,
+        final int refY
+    ) {
+        final int colIdx = (lz << 4) | lx;
+        final int start = shell.columnStart(colIdx);
+        final int end = shell.columnEnd(colIdx);
+        final int maxWindowY = refY + 6;
+        for (int i = start; i < end; i++) {
+            if (isNonOccludingAoShape(shell.nodeShape(i))) {
+                continue;
+            }
+            if (shell.nodeYBottom(i) <= maxWindowY) {
+                return shell.nodeYTop(i);
+            }
+        }
+        return Integer.MIN_VALUE;
+    }
+
     static boolean isShellNodeShadowOccluder(final ChunkShell shell, final int nodeIdx, final float wy) {
         final ShellShape s = shell.nodeShape(nodeIdx);
         if (isNonOccludingAoShape(s)) {
@@ -459,8 +486,9 @@ public final class CompositeColumnView implements ObliqueColumnSource {
     }
 
     /**
-     * Queries the highest surface Y at {@code (wx, wz)} at or below {@code refY + 6} for local AO.
-     * Returns {@link Integer#MIN_VALUE} if unknown/void.
+     * Queries the highest occluding surface Y at {@code (wx, wz)} at or below {@code refY + 6}
+     * (or the top Y of an occluding shell node spanning across {@code refY + 6}) for local AO.
+     * Returns {@link Integer#MIN_VALUE} if unknown/void or only above the window.
      */
     public int neighborSurfaceY(final int wx, final int wz, final int refY) {
         final int cx = Math.floorDiv(wx, 16);
@@ -473,21 +501,7 @@ public final class CompositeColumnView implements ObliqueColumnSource {
             if (reg.chunkPresent[cIdx]) {
                 final ChunkShell shell = reg.shells[cIdx];
                 if (shell != null) {
-                    final int colIdx = (lz << 4) | lx;
-                    final int start = shell.columnStart(colIdx);
-                    final int end = shell.columnEnd(colIdx);
-                    int best = Integer.MIN_VALUE;
-                    for (int i = start; i < end; i++) {
-                        if (isNonOccludingAoShape(shell.nodeShape(i))) {
-                            continue;
-                        }
-                        final int y = shell.nodeYTop(i);
-                        if (y <= refY + 6) {
-                            best = y;
-                            break;
-                        }
-                    }
-                    return best;
+                    return shellNeighborSurfaceY(shell, lx, lz, refY);
                 }
             }
         }

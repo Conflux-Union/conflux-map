@@ -35,7 +35,11 @@ public interface ObliqueColumnSource {
     /** Conservative global highest Y across currently loaded/predicted regions. */
     int globalMaxY();
 
-    /** Highest solid surface Y at {@code (wx, wz)} at or below {@code refY + 6} for local AO. */
+    /**
+     * Highest occluding surface Y at {@code (wx, wz)} at or below {@code refY + 6} for local AO,
+     * or the top Y of an occluding shell node spanning across {@code refY + 6} (e.g. a tall merged
+     * cliff). Returns {@link Integer#MIN_VALUE} if unknown/void or only above the window.
+     */
     int neighborSurfaceY(int wx, int wz, int refY);
 
     /** Minimum vertical clearance above {@code (wx, wy, wz)} to an overhead solid node (or MAX_VALUE). */
