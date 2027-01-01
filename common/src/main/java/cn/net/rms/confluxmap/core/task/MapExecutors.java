@@ -51,7 +51,7 @@ public final class MapExecutors {
      */
     public MapExecutors(final int threadsPerPool) {
         this.threadsPerPool = Math.max(1, threadsPerPool);
-        this.obliqueMeshThreads = Math.max(1, Math.min(4, this.threadsPerPool));
+        this.obliqueMeshThreads = Math.max(1, Math.min(12, this.threadsPerPool));
         tiles = Executors.newFixedThreadPool(this.threadsPerPool, factory("ConfluxMap-Tile"));
         side = Executors.newFixedThreadPool(this.threadsPerPool, factory("ConfluxMap-Side"));
         scans = Executors.newFixedThreadPool(SCAN_THREADS, factory("ConfluxMap-Scan"));

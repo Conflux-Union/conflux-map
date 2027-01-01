@@ -35,6 +35,7 @@ public final class ChunkMeshData {
     private final int originY;
     private final int originZ;
     private final int lod;
+    private final int spanBlocks;
     private final int minY;
     private final int maxY;
     private final int vertexCount;
@@ -51,6 +52,7 @@ public final class ChunkMeshData {
         final int originY,
         final int originZ,
         final int lod,
+        final int spanBlocks,
         final int minY,
         final int maxY,
         final int vertexCount,
@@ -65,6 +67,7 @@ public final class ChunkMeshData {
         this.originY = originY;
         this.originZ = originZ;
         this.lod = lod;
+        this.spanBlocks = spanBlocks;
         this.minY = minY;
         this.maxY = maxY;
         this.vertexCount = vertexCount;
@@ -86,8 +89,20 @@ public final class ChunkMeshData {
         final int originZ,
         final int lod
     ) {
+        return empty(originX, originY, originZ, lod, 16);
+    }
+
+    /** Returns an empty mesh with explicit horizontal world span in blocks. */
+    public static ChunkMeshData empty(
+        final int originX,
+        final int originY,
+        final int originZ,
+        final int lod,
+        final int spanBlocks
+    ) {
         return new ChunkMeshData(
-            originX, originY, originZ, lod, 0, 0, 0, 0, 0, 0, true, EMPTY_BUFFER, EMPTY_BUFFER
+            originX, originY, originZ, lod, Math.max(16, spanBlocks),
+            0, 0, 0, 0, 0, 0, true, EMPTY_BUFFER, EMPTY_BUFFER
         );
     }
 
@@ -134,6 +149,35 @@ public final class ChunkMeshData {
         final float precomputedMinRelY,
         final float precomputedMaxRelY
     ) {
+        return build(
+            originX, originY, originZ, lod, 16,
+            vertexInts, vertexCount,
+            solidOpaqueIndices, solidOpaqueIndexCount,
+            cutoutIndices, cutoutIndexCount,
+            translucentIndices, translucentIndexCount,
+            precomputedMinRelY, precomputedMaxRelY,
+            null
+        );
+    }
+
+    static ChunkMeshData build(
+        final int originX,
+        final int originY,
+        final int originZ,
+        final int lod,
+        final int spanBlocks,
+        final int[] vertexInts,
+        final int vertexCount,
+        final int[] solidOpaqueIndices,
+        final int solidOpaqueIndexCount,
+        final int[] cutoutIndices,
+        final int cutoutIndexCount,
+        final int[] translucentIndices,
+        final int translucentIndexCount,
+        final float precomputedMinRelY,
+        final float precomputedMaxRelY,
+        final short[] shortIndexScratch
+    ) {
         if (vertexCount < 0
             || solidOpaqueIndexCount < 0
             || cutoutIndexCount < 0
@@ -143,7 +187,7 @@ public final class ChunkMeshData {
         final int opaqueIndexCount = solidOpaqueIndexCount + cutoutIndexCount;
         final int indexCount = opaqueIndexCount + translucentIndexCount;
         if (vertexCount == 0 || indexCount == 0) {
-            return empty(originX, originY, originZ, lod);
+            return empty(originX, originY, originZ, lod, spanBlocks);
         }
 
         final int expectedVertsInts = vertexCount * MeshVertexFormat.VERTEX_INTS;
@@ -175,14 +219,28 @@ public final class ChunkMeshData {
         final ByteBuffer ib = ByteBuffer.allocate(indexBytes).order(ByteOrder.LITTLE_ENDIAN);
         if (useShortIndices) {
             final java.nio.ShortBuffer ibShorts = ib.asShortBuffer();
-            for (int i = 0; i < solidOpaqueIndexCount; i++) {
-                ibShorts.put((short) solidOpaqueIndices[i]);
-            }
-            for (int i = 0; i < cutoutIndexCount; i++) {
-                ibShorts.put((short) cutoutIndices[i]);
-            }
-            for (int i = 0; i < translucentIndexCount; i++) {
-                ibShorts.put((short) translucentIndices[i]);
+            if (shortIndexScratch != null && shortIndexScratch.length >= indexCount) {
+                int dst = 0;
+                for (int i = 0; i < solidOpaqueIndexCount; i++) {
+                    shortIndexScratch[dst++] = (short) solidOpaqueIndices[i];
+                }
+                for (int i = 0; i < cutoutIndexCount; i++) {
+                    shortIndexScratch[dst++] = (short) cutoutIndices[i];
+                }
+                for (int i = 0; i < translucentIndexCount; i++) {
+                    shortIndexScratch[dst++] = (short) translucentIndices[i];
+                }
+                ibShorts.put(shortIndexScratch, 0, indexCount);
+            } else {
+                for (int i = 0; i < solidOpaqueIndexCount; i++) {
+                    ibShorts.put((short) solidOpaqueIndices[i]);
+                }
+                for (int i = 0; i < cutoutIndexCount; i++) {
+                    ibShorts.put((short) cutoutIndices[i]);
+                }
+                for (int i = 0; i < translucentIndexCount; i++) {
+                    ibShorts.put((short) translucentIndices[i]);
+                }
             }
         } else {
             final java.nio.IntBuffer ibInts = ib.asIntBuffer();
@@ -221,7 +279,7 @@ public final class ChunkMeshData {
         final int maxY = (int) Math.ceil(maxWorldY);
 
         return new ChunkMeshData(
-            originX, originY, originZ, lod, minY, maxY,
+            originX, originY, originZ, lod, Math.max(16, spanBlocks), minY, maxY,
             vertexCount, indexCount, solidOpaqueIndexCount, opaqueIndexCount, useShortIndices,
             readOnlyVb, readOnlyIb
         );
@@ -231,6 +289,8 @@ public final class ChunkMeshData {
     public int originY() { return originY; }
     public int originZ() { return originZ; }
     public int lod() { return lod; }
+    /** Horizontal world footprint of this mesh in blocks (16 for chunk meshes, {@code 16 << lod} for macro-tiles). */
+    public int spanBlocks() { return spanBlocks; }
 
     /** Minimum world-space Y covered by emitted vertices, floored. Zero for an empty mesh. */
     public int minY() { return minY; }

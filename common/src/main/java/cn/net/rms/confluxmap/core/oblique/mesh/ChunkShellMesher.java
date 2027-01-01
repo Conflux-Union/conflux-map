@@ -47,6 +47,16 @@ public final class ChunkShellMesher {
     private ChunkShellMesher() {
     }
 
+    /**
+     * Returns the number of chunks along each axis grouped into one mesh at {@code lod}:
+     * {@code 1} for detail LOD 0 (16x16 blocks) and {@code 2^lod} for coarse LODs 1-4
+     * (32..256 blocks, always a uniform 16x16 heightfield grid per macro-tile).
+     */
+    public static int coarseMacroChunks(final int lod) {
+        final int clamped = Math.max(MIN_LOD, Math.min(MAX_LOD, lod));
+        return clamped == 0 ? 1 : (1 << clamped);
+    }
+
     /** Builds the detail (LOD 0) mesh for one 16x16 chunk. */
     public static ChunkMeshData meshDetail(
         final ObliqueColumnSource view,
@@ -56,7 +66,7 @@ public final class ChunkShellMesher {
         return meshChunk(view, chunkX, chunkZ, 0);
     }
 
-    /** Builds the coarse heightfield mesh for LOD 1-4 (stride {@code 2^lod} blocks). */
+    /** Builds the coarse heightfield mesh for one 16x16 chunk at LOD 1-4 (stride {@code 2^lod} blocks). */
     public static ChunkMeshData meshCoarse(
         final ObliqueColumnSource view,
         final int chunkX,
@@ -67,6 +77,35 @@ public final class ChunkShellMesher {
             throw new IllegalArgumentException("Coarse LOD must be 1.." + MAX_LOD + ": " + lod);
         }
         return meshChunk(view, chunkX, chunkZ, lod);
+    }
+
+    /**
+     * Builds a coarse macro-tile mesh covering {@code (2^lod) x (2^lod)} chunks ({@code 16 << lod}
+     * blocks per side, uniformly 16x16 coarse heightfield cells at stride {@code 2^lod}) for
+     * {@code lod} in {@code 1..4}. Never touches Frame 2 {@link ChunkShell}s and reduces mesh,
+     * VBO, and draw-call counts by {@code 4x..256x} compared to per-chunk coarse meshing.
+     */
+    public static ChunkMeshData meshCoarseMacro(
+        final ObliqueColumnSource view,
+        final int macroX,
+        final int macroZ,
+        final int lod
+    ) {
+        if (view == null) {
+            throw new NullPointerException("view");
+        }
+        if (lod < 1 || lod > MAX_LOD) {
+            throw new IllegalArgumentException("Coarse macro LOD must be 1.." + MAX_LOD + ": " + lod);
+        }
+        final Scratch scratch = THREAD_SCRATCH.get();
+        try {
+            final int stride = 1 << lod;
+            final int spanBlocks = 16 << lod;
+            meshCoarseGrid(scratch, view, macroX * spanBlocks, macroZ * spanBlocks, lod, stride, 16, spanBlocks);
+            return scratch.finish(lod, spanBlocks);
+        } finally {
+            scratch.release();
+        }
     }
 
     /**
@@ -98,9 +137,10 @@ public final class ChunkShellMesher {
                     meshK1Detail(scratch, view, chunkX, chunkZ);
                 }
             } else {
-                meshCoarse(scratch, view, chunkX, chunkZ, lod);
+                final int stride = 1 << lod;
+                meshCoarseGrid(scratch, view, chunkX * 16, chunkZ * 16, lod, stride, 16 / stride, 16);
             }
-            return scratch.finish(lod);
+            return scratch.finish(lod, 16);
         } finally {
             scratch.release();
         }
@@ -119,6 +159,9 @@ public final class ChunkShellMesher {
     ) {
         s.resetFor(view, Scratch.MODE_SHELL, chunkX, chunkZ);
         s.centerShell = shell;
+        s.aoShells[4] = shell;
+        s.aoShellLoaded[4] = true;
+        s.populateCenterShellOccCache(shell);
         final int baseWx = chunkX * 16;
         final int baseWz = chunkZ * 16;
         final int chunkWater = shell.chunkWaterArgb() != 0 ? shell.chunkWaterArgb() : 0xA83F76E4;
@@ -235,40 +278,41 @@ public final class ChunkShellMesher {
         s.resetFor(view, Scratch.MODE_K1, chunkX, chunkZ);
         final int baseWx = chunkX * 16;
         final int baseWz = chunkZ * 16;
-        for (int dz = -K1_BORDER; dz < 16 + K1_BORDER; dz++) {
-            final int wz = baseWz + dz;
-            for (int dx = -K1_BORDER; dx < 16 + K1_BORDER; dx++) {
-                CompositeColumnView.K1Column col = view.sampleK1(baseWx + dx, wz);
-                if (col == null) {
-                    col = CompositeColumnView.K1Column.UNKNOWN;
-                }
-                s.k1Grid[(dz + K1_BORDER) * K1_GRID + (dx + K1_BORDER)] = col;
-                s.k1GridLoaded[(dz + K1_BORDER) * K1_GRID + (dx + K1_BORDER)] = true;
-            }
-        }
+        view.sampleK1Grid(baseWx - K1_BORDER, baseWz - K1_BORDER, 1, K1_GRID, K1_GRID, 0, s.k1Buf);
+        final byte[] flags = s.k1Buf.flags;
+        final short[] surfaceY = s.k1Buf.surfaceY;
+        final short[] floorY = s.k1Buf.floorY;
+        final int[] topArgb = s.k1Buf.topArgb;
+        final int[] sideArgb = s.k1Buf.sideArgb;
+        final int[] floorArgb = s.k1Buf.floorArgb;
+        final byte[] blockLight = s.k1Buf.blockLight;
         for (int lz = 0; lz < 16; lz++) {
+            final int row = (lz + K1_BORDER) * K1_GRID + K1_BORDER;
+            final int wz = baseWz + lz;
             for (int lx = 0; lx < 16; lx++) {
-                final CompositeColumnView.K1Column col = s.k1GridCell(lx, lz);
-                if (col == null || !col.valid() || col.voidColumn()) {
+                final int slot = row + lx;
+                final byte f = flags[slot];
+                if ((f & ObliqueColumnSource.K1GridBuffer.FLAG_VALID) == 0
+                    || (f & ObliqueColumnSource.K1GridBuffer.FLAG_VOID) != 0) {
                     continue;
                 }
                 final int wx = baseWx + lx;
-                final int wz = baseWz + lz;
-                if (col.water()) {
-                    s.emitK1SolidColumn(
-                        lx, lz, wx, wz, col.floorY(),
-                        col.floorArgb(), CompositeColumnView.darkenSide(col.floorArgb()), 0
+                if ((f & ObliqueColumnSource.K1GridBuffer.FLAG_WATER) != 0) {
+                    final int fArgb = floorArgb[slot];
+                    s.emitK1SolidColumnFast(
+                        lx, lz, wx, wz, floorY[slot],
+                        fArgb, CompositeColumnView.darkenSide(fArgb), 0
                     );
-                    s.emitK1WaterColumn(
-                        lx, lz, wx, wz, col.surfaceY(), col.floorY(),
-                        col.topArgb(), col.sideArgb(), col.blockLight()
+                    s.emitK1WaterColumnFast(
+                        lx, lz, wx, wz, surfaceY[slot], floorY[slot],
+                        topArgb[slot], sideArgb[slot], blockLight[slot] & 0xF
                     );
-                } else if (isPredictedTreeColumn(col)) {
-                    s.emitK1PredictedTreeColumn(lx, lz, wx, wz, col);
+                } else if ((f & ObliqueColumnSource.K1GridBuffer.FLAG_TREE) != 0) {
+                    s.emitK1PredictedTreeColumnFast(lx, lz, wx, wz, slot);
                 } else {
-                    s.emitK1SolidColumn(
-                        lx, lz, wx, wz, col.surfaceY(),
-                        col.topArgb(), col.sideArgb(), col.blockLight()
+                    s.emitK1SolidColumnFast(
+                        lx, lz, wx, wz, surfaceY[slot],
+                        topArgb[slot], sideArgb[slot], blockLight[slot] & 0xF
                     );
                 }
             }
@@ -276,49 +320,51 @@ public final class ChunkShellMesher {
     }
 
     // ------------------------------------------------------------------------------------
-    // Coarse heightfield meshing (LOD 1-4)
+    // Coarse heightfield meshing (LOD 1-4, both single-chunk and macro-tile)
     // ------------------------------------------------------------------------------------
 
-    private static void meshCoarse(
+    private static void meshCoarseGrid(
         final Scratch s,
         final ObliqueColumnSource view,
-        final int chunkX,
-        final int chunkZ,
-        final int lod
+        final int originX,
+        final int originZ,
+        final int lod,
+        final int stride,
+        final int cells,
+        final int spanBlocks
     ) {
-        s.resetFor(view, Scratch.MODE_COARSE, chunkX, chunkZ);
-        final int stride = 1 << lod;
-        final int cells = 16 / stride;
+        s.resetForOrigin(view, Scratch.MODE_COARSE, originX, originZ);
         final int gridSize = cells + 2;
         final int sampleLod = Math.max(0, lod - 1);
         s.coarseLod = lod;
         s.coarseStride = stride;
         s.coarseCells = cells;
         s.coarseGridSize = gridSize;
-        s.coarseOriginX = chunkX * 16;
-        s.coarseOriginZ = chunkZ * 16;
+        s.coarseOriginX = originX;
+        s.coarseOriginZ = originZ;
 
-        for (int ez = 0; ez < gridSize; ez++) {
-            final int cellJ = ez - 1;
-            final int sampleWz = s.coarseOriginZ + cellJ * stride + (stride >> 1);
-            for (int ex = 0; ex < gridSize; ex++) {
-                final int cellI = ex - 1;
-                final int sampleWx = s.coarseOriginX + cellI * stride + (stride >> 1);
-                CompositeColumnView.K1Column col = view.sampleK1(sampleWx, sampleWz, sampleLod);
-                if (col == null) {
-                    col = CompositeColumnView.K1Column.UNKNOWN;
-                }
-                s.coarseGrid[ez * gridSize + ex] = col;
-            }
-        }
+        final int halfStride = stride >> 1;
+        view.sampleK1Grid(
+            originX - stride + halfStride,
+            originZ - stride + halfStride,
+            stride,
+            gridSize,
+            gridSize,
+            sampleLod,
+            s.k1Buf
+        );
 
+        final byte[] flags = s.k1Buf.flags;
         for (int j = 0; j < cells; j++) {
+            final int row = (j + 1) * gridSize + 1;
             for (int i = 0; i < cells; i++) {
-                final CompositeColumnView.K1Column col = s.coarseGridCell(i, j);
-                if (col == null || !col.valid() || col.voidColumn()) {
+                final int slot = row + i;
+                final byte f = flags[slot];
+                if ((f & ObliqueColumnSource.K1GridBuffer.FLAG_VALID) == 0
+                    || (f & ObliqueColumnSource.K1GridBuffer.FLAG_VOID) != 0) {
                     continue;
                 }
-                s.emitCoarseCell(i, j, col);
+                s.emitCoarseCellFast(i, j, slot);
             }
         }
     }
@@ -392,20 +438,26 @@ public final class ChunkShellMesher {
         static final int MODE_K1 = 1;
         static final int MODE_COARSE = 2;
 
-        private static final int COARSE_MAX_GRID = 10 * 10; // LOD 1: (8 + 2)^2
-
         static final int BUCKET_SOLID = 0;
         static final int BUCKET_CUTOUT = 1;
         static final int BUCKET_TRANSLUCENT = 2;
 
-        int[] vertexInts = new int[256 * MeshVertexFormat.VERTEX_INTS];
+        private static final byte OCC_UNKNOWN = 0;
+        private static final byte OCC_EMPTY = 1;
+        private static final byte OCC_SINGLE_OCCLUDER = 2;
+        private static final byte OCC_SINGLE_OPAQUE_CUBE = 3;
+        private static final byte OCC_SINGLE_NON_OCCLUDER = 4;
+        private static final byte OCC_COMPLEX = 5;
+
+        int[] vertexInts = new int[512 * MeshVertexFormat.VERTEX_INTS];
         int vertexCount;
-        int[] opaqueIndices = new int[512];
+        int[] opaqueIndices = new int[1024];
         int opaqueIndexCount;
         int[] cutoutIndices = new int[128];
         int cutoutIndexCount;
-        int[] translucentIndices = new int[256];
+        int[] translucentIndices = new int[512];
         int translucentIndexCount;
+        short[] shortIndexScratch = new short[2048];
         float minRelY = Float.POSITIVE_INFINITY;
         float maxRelY = Float.NEGATIVE_INFINITY;
 
@@ -421,6 +473,13 @@ public final class ChunkShellMesher {
         final ChunkShell[] aoShells = new ChunkShell[9];
         final boolean[] aoShellLoaded = new boolean[9];
 
+        final byte[] shellOccKind = new byte[K1_GRID * K1_GRID];
+        final int[] shellOccBot = new int[K1_GRID * K1_GRID];
+        final int[] shellOccTop = new int[K1_GRID * K1_GRID];
+
+        final ObliqueColumnSource.K1GridBuffer k1Buf =
+            new ObliqueColumnSource.K1GridBuffer(K1_GRID * K1_GRID);
+
         final CompositeColumnView.K1Column[] k1Grid =
             new CompositeColumnView.K1Column[K1_GRID * K1_GRID];
         final boolean[] k1GridLoaded = new boolean[K1_GRID * K1_GRID];
@@ -431,13 +490,14 @@ public final class ChunkShellMesher {
         int coarseGridSize;
         int coarseOriginX;
         int coarseOriginZ;
-        final CompositeColumnView.K1Column[] coarseGrid =
-            new CompositeColumnView.K1Column[COARSE_MAX_GRID];
 
         final int[] coverA = new int[ChunkShell.MAX_LAYERS_PER_COL_WIRE + 2];
         final int[] coverB = new int[ChunkShell.MAX_LAYERS_PER_COL_WIRE + 2];
         final float[] fCoverA = new float[ChunkShell.MAX_LAYERS_PER_COL_WIRE * 2 + 4];
         final float[] fCoverB = new float[ChunkShell.MAX_LAYERS_PER_COL_WIRE * 2 + 4];
+
+        private int resolvedQuadArgb;
+        private int resolvedQuadTexSlot;
 
         void resetFor(
             final ObliqueColumnSource view,
@@ -445,13 +505,24 @@ public final class ChunkShellMesher {
             final int chunkX,
             final int chunkZ
         ) {
-            this.view = view;
-            this.mode = mode;
+            resetForOrigin(view, mode, chunkX * 16, chunkZ * 16);
             this.chunkX = chunkX;
             this.chunkZ = chunkZ;
-            this.originX = chunkX * 16;
+        }
+
+        void resetForOrigin(
+            final ObliqueColumnSource view,
+            final int mode,
+            final int originX,
+            final int originZ
+        ) {
+            this.view = view;
+            this.mode = mode;
+            this.chunkX = originX >> 4;
+            this.chunkZ = originZ >> 4;
+            this.originX = originX;
             this.originY = 0;
-            this.originZ = chunkZ * 16;
+            this.originZ = originZ;
             this.vertexCount = 0;
             this.opaqueIndexCount = 0;
             this.cutoutIndexCount = 0;
@@ -463,9 +534,77 @@ public final class ChunkShellMesher {
             this.currentSideTexSlot = 0;
             this.currentTopTintArgb = 0xFFFFFFFF;
             this.currentSideTintArgb = 0xFFFFFFFF;
-            Arrays.fill(aoShellLoaded, false);
-            Arrays.fill(aoShells, null);
-            Arrays.fill(k1GridLoaded, false);
+            if (mode == MODE_SHELL) {
+                Arrays.fill(aoShellLoaded, false);
+                Arrays.fill(aoShells, null);
+                Arrays.fill(k1GridLoaded, false);
+                Arrays.fill(shellOccKind, OCC_UNKNOWN);
+            }
+        }
+
+        void populateCenterShellOccCache(final ChunkShell shell) {
+            for (int lz = 0; lz < 16; lz++) {
+                final int outRow = (lz + K1_BORDER) * K1_GRID + K1_BORDER;
+                final int colRow = lz << 4;
+                for (int lx = 0; lx < 16; lx++) {
+                    final int colIdx = colRow | lx;
+                    final int start = shell.columnStart(colIdx);
+                    final int end = shell.columnEnd(colIdx);
+                    final int slot = outRow + lx;
+                    if (start == end) {
+                        shellOccKind[slot] = OCC_EMPTY;
+                    } else if (end - start == 1) {
+                        if (isOpaqueFullCubeNode(shell, start)) {
+                            shellOccKind[slot] = OCC_SINGLE_OPAQUE_CUBE;
+                            shellOccBot[slot] = shell.nodeYBottom(start);
+                            shellOccTop[slot] = shell.nodeYTop(start);
+                        } else if (isOccluderNode(shell, start)) {
+                            shellOccKind[slot] = OCC_SINGLE_OCCLUDER;
+                            shellOccBot[slot] = shell.nodeYBottom(start);
+                            shellOccTop[slot] = shell.nodeYTop(start);
+                        } else {
+                            shellOccKind[slot] = OCC_SINGLE_NON_OCCLUDER;
+                        }
+                    } else {
+                        shellOccKind[slot] = OCC_COMPLEX;
+                    }
+                }
+            }
+        }
+
+        private byte loadShellOccSlot(final int slot, final int wx, final int wz) {
+            final ChunkShell shell = shellFor(wx >> 4, wz >> 4);
+            if (shell == null) {
+                shellOccKind[slot] = OCC_COMPLEX;
+                return OCC_COMPLEX;
+            }
+            if (shell.isEmpty()) {
+                shellOccKind[slot] = OCC_EMPTY;
+                return OCC_EMPTY;
+            }
+            final int colIdx = ((wz & 15) << 4) | (wx & 15);
+            final int start = shell.columnStart(colIdx);
+            final int end = shell.columnEnd(colIdx);
+            final byte kind;
+            if (start == end) {
+                kind = OCC_EMPTY;
+            } else if (end - start == 1) {
+                if (isOpaqueFullCubeNode(shell, start)) {
+                    kind = OCC_SINGLE_OPAQUE_CUBE;
+                    shellOccBot[slot] = shell.nodeYBottom(start);
+                    shellOccTop[slot] = shell.nodeYTop(start);
+                } else if (isOccluderNode(shell, start)) {
+                    kind = OCC_SINGLE_OCCLUDER;
+                    shellOccBot[slot] = shell.nodeYBottom(start);
+                    shellOccTop[slot] = shell.nodeYTop(start);
+                } else {
+                    kind = OCC_SINGLE_NON_OCCLUDER;
+                }
+            } else {
+                kind = OCC_COMPLEX;
+            }
+            shellOccKind[slot] = kind;
+            return kind;
         }
 
         private int currentTopTexSlot;
@@ -499,22 +638,126 @@ public final class ChunkShellMesher {
             this.currentSideTexSlot = 0;
             this.currentTopTintArgb = 0xFFFFFFFF;
             this.currentSideTintArgb = 0xFFFFFFFF;
-            Arrays.fill(aoShellLoaded, false);
-            Arrays.fill(aoShells, null);
-            Arrays.fill(k1GridLoaded, false);
-            Arrays.fill(k1Grid, null);
-            Arrays.fill(coarseGrid, null);
+            if (mode == MODE_SHELL) {
+                Arrays.fill(aoShellLoaded, false);
+                Arrays.fill(aoShells, null);
+                Arrays.fill(k1GridLoaded, false);
+                Arrays.fill(k1Grid, null);
+            }
         }
 
-        ChunkMeshData finish(final int lod) {
+        ChunkMeshData finish(final int lod, final int spanBlocks) {
+            final int totalIndices = opaqueIndexCount + cutoutIndexCount + translucentIndexCount;
+            if (vertexCount <= 65_535 && totalIndices > shortIndexScratch.length) {
+                int cap = shortIndexScratch.length;
+                while (cap < totalIndices) {
+                    cap <<= 1;
+                }
+                shortIndexScratch = new short[cap];
+            }
             return ChunkMeshData.build(
-                originX, originY, originZ, lod,
+                originX, originY, originZ, lod, spanBlocks,
                 vertexInts, vertexCount,
                 opaqueIndices, opaqueIndexCount,
                 cutoutIndices, cutoutIndexCount,
                 translucentIndices, translucentIndexCount,
-                minRelY, maxRelY
+                minRelY, maxRelY,
+                shortIndexScratch
             );
+        }
+
+        private void resolveQuadColorAndTex(
+            final int faceDir,
+            final int baseArgb,
+            final int attrFlags
+        ) {
+            if ((attrFlags & MeshVertexFormat.ATTR_FLUID) == 0
+                && (currentTopTexSlot != 0 || currentSideTexSlot != 0)) {
+                final boolean useTop = faceDir == MeshVertexFormat.FACE_POS_Y
+                    || faceDir >= MeshVertexFormat.FACE_DIAG_NEG_X_POS_Z;
+                final int rawSlot = useTop ? currentTopTexSlot : currentSideTexSlot;
+                final int baseId = BlockTextureRegistry.baseTexId(rawSlot);
+                if (baseId != BlockTextureRegistry.UNTEXTURED && BlockTextureRegistry.isSlotAvailable(baseId)) {
+                    final int rawOverId = BlockTextureRegistry.overlayTexId(rawSlot);
+                    final boolean hadOverlay = rawOverId != BlockTextureRegistry.UNTEXTURED;
+                    final boolean overAvail = hadOverlay && BlockTextureRegistry.isSlotAvailable(rawOverId);
+                    final int effectiveOverId = overAvail ? rawOverId : BlockTextureRegistry.UNTEXTURED;
+                    resolvedQuadTexSlot = BlockTextureRegistry.packTexSlot(baseId, effectiveOverId);
+                    final int tint = (hadOverlay && !overAvail)
+                        ? 0xFFFFFFFF
+                        : (useTop ? currentTopTintArgb : currentSideTintArgb);
+                    final int tintedWithAlpha = (baseArgb & 0xFF000000) | (tint & 0x00FFFFFF);
+                    resolvedQuadArgb = MeshVertexFormat.shadeArgbForFace(tintedWithAlpha, faceDir);
+                    return;
+                }
+            }
+            resolvedQuadTexSlot = 0;
+            resolvedQuadArgb = MeshVertexFormat.shadeArgbForFace(baseArgb, faceDir);
+        }
+
+        /** Appends a 4-vertex quad with pre-resolved color and texture slot in one bulk bounds check. */
+        private void appendQuad4(
+            final int bucket,
+            final float x0, final float y0, final float z0, final int a0,
+            final float x1, final float y1, final float z1, final int a1,
+            final float x2, final float y2, final float z2, final int a2,
+            final float x3, final float y3, final float z3, final int a3,
+            final int outArgb,
+            final int texSlot
+        ) {
+            final int v0 = vertexCount;
+            vertexCount = v0 + 4;
+            final int base = v0 * MeshVertexFormat.VERTEX_INTS;
+            final int needed = base + 4 * MeshVertexFormat.VERTEX_INTS;
+            if (needed > vertexInts.length) {
+                vertexInts = Arrays.copyOf(vertexInts, Math.max(vertexInts.length << 1, needed));
+            }
+            final int ox = originX;
+            final int oy = originY;
+            final int oz = originZ;
+            final float ry0 = y0 - oy;
+            final float ry1 = y1 - oy;
+            final float ry2 = y2 - oy;
+            final float ry3 = y3 - oy;
+            final float loY = Math.min(Math.min(ry0, ry1), Math.min(ry2, ry3));
+            final float hiY = Math.max(Math.max(ry0, ry1), Math.max(ry2, ry3));
+            if (loY < minRelY) minRelY = loY;
+            if (hiY > maxRelY) maxRelY = hiY;
+
+            final int[] vi = vertexInts;
+            vi[base]      = Float.floatToRawIntBits(x0 - ox);
+            vi[base + 1]  = Float.floatToRawIntBits(ry0);
+            vi[base + 2]  = Float.floatToRawIntBits(z0 - oz);
+            vi[base + 3]  = a0;
+            vi[base + 4]  = outArgb;
+            vi[base + 5]  = texSlot;
+
+            vi[base + 6]  = Float.floatToRawIntBits(x1 - ox);
+            vi[base + 7]  = Float.floatToRawIntBits(ry1);
+            vi[base + 8]  = Float.floatToRawIntBits(z1 - oz);
+            vi[base + 9]  = a1;
+            vi[base + 10] = outArgb;
+            vi[base + 11] = texSlot;
+
+            vi[base + 12] = Float.floatToRawIntBits(x2 - ox);
+            vi[base + 13] = Float.floatToRawIntBits(ry2);
+            vi[base + 14] = Float.floatToRawIntBits(z2 - oz);
+            vi[base + 15] = a2;
+            vi[base + 16] = outArgb;
+            vi[base + 17] = texSlot;
+
+            vi[base + 18] = Float.floatToRawIntBits(x3 - ox);
+            vi[base + 19] = Float.floatToRawIntBits(ry3);
+            vi[base + 20] = Float.floatToRawIntBits(z3 - oz);
+            vi[base + 21] = a3;
+            vi[base + 22] = outArgb;
+            vi[base + 23] = texSlot;
+
+            appendQuadIndices(bucket, v0, v0 + 1, v0 + 2, v0 + 3);
+        }
+
+        private static int aoLevel(final boolean s1, final boolean s2, final boolean corner) {
+            return (s1 && s2) ? 0 : (3 - ((s1 ? 1 : 0) + (s2 ? 1 : 0) + (corner ? 1 : 0)));
         }
 
         // ---- Vertex / index emission ---------------------------------------------------
@@ -726,82 +969,87 @@ public final class ChunkShellMesher {
             final int matClass
         ) {
             final int baseColor = faceDir == MeshVertexFormat.FACE_POS_Y ? topArgb : sideArgb;
-            final int shaded = MeshVertexFormat.shadeArgbForFace(baseColor, faceDir);
+            resolveQuadColorAndTex(faceDir, baseColor, attrFlags);
+            final int outArgb = resolvedQuadArgb;
+            final int texSlot = resolvedQuadTexSlot;
             final int light = Math.max(0, Math.min(15, blockLight));
             final int bucket = bucketForAttrFlags(attrFlags);
+            final int baseAttrs = MeshVertexFormat.packAttributes(faceDir, 0, light, attrFlags, 0, matClass);
 
-            final int v0;
-            final int v1;
-            final int v2;
-            final int v3;
+            final int a0;
+            final int a1;
+            final int a2;
+            final int a3;
             switch (faceDir) {
                 case MeshVertexFormat.FACE_POS_X:
-                    v0 = addIntFaceVertex(faceDir, x1, y0, z1, x1, y0, -1, z1 - 1, 1, shaded, light, attrFlags, matClass);
-                    v1 = addIntFaceVertex(faceDir, x1, y0, z0, x1, y0, -1, z0, -1, shaded, light, attrFlags, matClass);
-                    v2 = addIntFaceVertex(faceDir, x1, y1, z0, x1, y1 - 1, 1, z0, -1, shaded, light, attrFlags, matClass);
-                    v3 = addIntFaceVertex(faceDir, x1, y1, z1, x1, y1 - 1, 1, z1 - 1, 1, shaded, light, attrFlags, matClass);
+                    a0 = baseAttrs | (intAoX(x1, y0, -1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    a1 = baseAttrs | (intAoX(x1, y0, -1, z0, -1) << MeshVertexFormat.AO_SHIFT);
+                    a2 = baseAttrs | (intAoX(x1, y1 - 1, 1, z0, -1) << MeshVertexFormat.AO_SHIFT);
+                    a3 = baseAttrs | (intAoX(x1, y1 - 1, 1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    appendQuad4(bucket, x1, y0, z1, a0, x1, y0, z0, a1, x1, y1, z0, a2, x1, y1, z1, a3, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_NEG_X:
-                    v0 = addIntFaceVertex(faceDir, x0, y0, z0, x0 - 1, y0, -1, z0, -1, shaded, light, attrFlags, matClass);
-                    v1 = addIntFaceVertex(faceDir, x0, y0, z1, x0 - 1, y0, -1, z1 - 1, 1, shaded, light, attrFlags, matClass);
-                    v2 = addIntFaceVertex(faceDir, x0, y1, z1, x0 - 1, y1 - 1, 1, z1 - 1, 1, shaded, light, attrFlags, matClass);
-                    v3 = addIntFaceVertex(faceDir, x0, y1, z0, x0 - 1, y1 - 1, 1, z0, -1, shaded, light, attrFlags, matClass);
+                    a0 = baseAttrs | (intAoX(x0 - 1, y0, -1, z0, -1) << MeshVertexFormat.AO_SHIFT);
+                    a1 = baseAttrs | (intAoX(x0 - 1, y0, -1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    a2 = baseAttrs | (intAoX(x0 - 1, y1 - 1, 1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    a3 = baseAttrs | (intAoX(x0 - 1, y1 - 1, 1, z0, -1) << MeshVertexFormat.AO_SHIFT);
+                    appendQuad4(bucket, x0, y0, z0, a0, x0, y0, z1, a1, x0, y1, z1, a2, x0, y1, z0, a3, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_POS_Y:
-                    v0 = addIntFaceVertex(faceDir, x0, y1, z0, y1, x0, -1, z0, -1, shaded, light, attrFlags, matClass);
-                    v1 = addIntFaceVertex(faceDir, x0, y1, z1, y1, x0, -1, z1 - 1, 1, shaded, light, attrFlags, matClass);
-                    v2 = addIntFaceVertex(faceDir, x1, y1, z1, y1, x1 - 1, 1, z1 - 1, 1, shaded, light, attrFlags, matClass);
-                    v3 = addIntFaceVertex(faceDir, x1, y1, z0, y1, x1 - 1, 1, z0, -1, shaded, light, attrFlags, matClass);
+                    a0 = baseAttrs | (intAoY(y1, x0, -1, z0, -1) << MeshVertexFormat.AO_SHIFT);
+                    a1 = baseAttrs | (intAoY(y1, x0, -1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    a2 = baseAttrs | (intAoY(y1, x1 - 1, 1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    a3 = baseAttrs | (intAoY(y1, x1 - 1, 1, z0, -1) << MeshVertexFormat.AO_SHIFT);
+                    appendQuad4(bucket, x0, y1, z0, a0, x0, y1, z1, a1, x1, y1, z1, a2, x1, y1, z0, a3, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_NEG_Y:
-                    v0 = addIntFaceVertex(faceDir, x0, y0, z0, y0 - 1, x0, -1, z0, -1, shaded, light, attrFlags, matClass);
-                    v1 = addIntFaceVertex(faceDir, x1, y0, z0, y0 - 1, x1 - 1, 1, z0, -1, shaded, light, attrFlags, matClass);
-                    v2 = addIntFaceVertex(faceDir, x1, y0, z1, y0 - 1, x1 - 1, 1, z1 - 1, 1, shaded, light, attrFlags, matClass);
-                    v3 = addIntFaceVertex(faceDir, x0, y0, z1, y0 - 1, x0, -1, z1 - 1, 1, shaded, light, attrFlags, matClass);
+                    a0 = baseAttrs | (intAoY(y0 - 1, x0, -1, z0, -1) << MeshVertexFormat.AO_SHIFT);
+                    a1 = baseAttrs | (intAoY(y0 - 1, x1 - 1, 1, z0, -1) << MeshVertexFormat.AO_SHIFT);
+                    a2 = baseAttrs | (intAoY(y0 - 1, x1 - 1, 1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    a3 = baseAttrs | (intAoY(y0 - 1, x0, -1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    appendQuad4(bucket, x0, y0, z0, a0, x1, y0, z0, a1, x1, y0, z1, a2, x0, y0, z1, a3, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_POS_Z:
-                    v0 = addIntFaceVertex(faceDir, x0, y0, z1, z1, x0, -1, y0, -1, shaded, light, attrFlags, matClass);
-                    v1 = addIntFaceVertex(faceDir, x1, y0, z1, z1, x1 - 1, 1, y0, -1, shaded, light, attrFlags, matClass);
-                    v2 = addIntFaceVertex(faceDir, x1, y1, z1, z1, x1 - 1, 1, y1 - 1, 1, shaded, light, attrFlags, matClass);
-                    v3 = addIntFaceVertex(faceDir, x0, y1, z1, z1, x0, -1, y1 - 1, 1, shaded, light, attrFlags, matClass);
+                    a0 = baseAttrs | (intAoZ(z1, x0, -1, y0, -1) << MeshVertexFormat.AO_SHIFT);
+                    a1 = baseAttrs | (intAoZ(z1, x1 - 1, 1, y0, -1) << MeshVertexFormat.AO_SHIFT);
+                    a2 = baseAttrs | (intAoZ(z1, x1 - 1, 1, y1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    a3 = baseAttrs | (intAoZ(z1, x0, -1, y1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    appendQuad4(bucket, x0, y0, z1, a0, x1, y0, z1, a1, x1, y1, z1, a2, x0, y1, z1, a3, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_NEG_Z:
-                    v0 = addIntFaceVertex(faceDir, x1, y0, z0, z0 - 1, x1 - 1, 1, y0, -1, shaded, light, attrFlags, matClass);
-                    v1 = addIntFaceVertex(faceDir, x0, y0, z0, z0 - 1, x0, -1, y0, -1, shaded, light, attrFlags, matClass);
-                    v2 = addIntFaceVertex(faceDir, x0, y1, z0, z0 - 1, x0, -1, y1 - 1, 1, shaded, light, attrFlags, matClass);
-                    v3 = addIntFaceVertex(faceDir, x1, y1, z0, z0 - 1, x1 - 1, 1, y1 - 1, 1, shaded, light, attrFlags, matClass);
+                    a0 = baseAttrs | (intAoZ(z0 - 1, x1 - 1, 1, y0, -1) << MeshVertexFormat.AO_SHIFT);
+                    a1 = baseAttrs | (intAoZ(z0 - 1, x0, -1, y0, -1) << MeshVertexFormat.AO_SHIFT);
+                    a2 = baseAttrs | (intAoZ(z0 - 1, x0, -1, y1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    a3 = baseAttrs | (intAoZ(z0 - 1, x1 - 1, 1, y1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
+                    appendQuad4(bucket, x1, y0, z0, a0, x0, y0, z0, a1, x0, y1, z0, a2, x1, y1, z0, a3, outArgb, texSlot);
                     break;
                 default:
                     throw new IllegalArgumentException("Invalid box faceDir: " + faceDir);
             }
-            appendQuadIndices(bucket, v0, v1, v2, v3);
         }
 
-        private int addIntFaceVertex(
-            final int faceDir,
-            final int vx, final int vy, final int vz,
-            final int outN, final int b1, final int o1, final int b2, final int o2,
-            final int shaded, final int light, final int attrFlags, final int matClass
-        ) {
-            final boolean s1;
-            final boolean s2;
-            final boolean corner;
-            if (faceDir <= MeshVertexFormat.FACE_NEG_X) {
-                s1 = isSolid(outN, b1 + o1, b2);
-                s2 = isSolid(outN, b1, b2 + o2);
-                corner = isSolid(outN, b1 + o1, b2 + o2);
-            } else if (faceDir <= MeshVertexFormat.FACE_NEG_Y) {
-                s1 = isSolid(b1 + o1, outN, b2);
-                s2 = isSolid(b1, outN, b2 + o2);
-                corner = isSolid(b1 + o1, outN, b2 + o2);
-            } else {
-                s1 = isSolid(b1 + o1, b2, outN);
-                s2 = isSolid(b1, b2 + o2, outN);
-                corner = isSolid(b1 + o1, b2 + o2, outN);
-            }
-            final int ao = (s1 && s2) ? 0 : (3 - ((s1 ? 1 : 0) + (s2 ? 1 : 0) + (corner ? 1 : 0)));
-            final int attrs = MeshVertexFormat.packAttributes(faceDir, ao, light, attrFlags, 0, matClass);
-            return appendVertex(vx, vy, vz, attrs, shaded);
+        private int intAoX(final int outX, final int by, final int oy, final int bz, final int oz) {
+            final boolean s1 = isSolid(outX, by + oy, bz);
+            final boolean s2 = isSolid(outX, by, bz + oz);
+            if (s1 && s2) return 0;
+            final boolean corner = isSolid(outX, by + oy, bz + oz);
+            return 3 - ((s1 ? 1 : 0) + (s2 ? 1 : 0) + (corner ? 1 : 0));
+        }
+
+        private int intAoY(final int outY, final int bx, final int ox, final int bz, final int oz) {
+            final boolean s1 = isSolid(bx + ox, outY, bz);
+            final boolean s2 = isSolid(bx, outY, bz + oz);
+            if (s1 && s2) return 0;
+            final boolean corner = isSolid(bx + ox, outY, bz + oz);
+            return 3 - ((s1 ? 1 : 0) + (s2 ? 1 : 0) + (corner ? 1 : 0));
+        }
+
+        private int intAoZ(final int outZ, final int bx, final int ox, final int by, final int oy) {
+            final boolean s1 = isSolid(bx + ox, by, outZ);
+            final boolean s2 = isSolid(bx, by + oy, outZ);
+            if (s1 && s2) return 0;
+            final boolean corner = isSolid(bx + ox, by + oy, outZ);
+            return 3 - ((s1 ? 1 : 0) + (s2 ? 1 : 0) + (corner ? 1 : 0));
         }
 
         private int addFaceVertex(
@@ -1042,8 +1290,24 @@ public final class ChunkShellMesher {
         }
 
         private boolean isSolidShell(final int wx, final int wy, final int wz) {
-            final int cx = Math.floorDiv(wx, 16);
-            final int cz = Math.floorDiv(wz, 16);
+            final int relX = wx - originX;
+            final int relZ = wz - originZ;
+            if (relX >= -K1_BORDER && relX < 16 + K1_BORDER
+                && relZ >= -K1_BORDER && relZ < 16 + K1_BORDER) {
+                final int slot = (relZ + K1_BORDER) * K1_GRID + (relX + K1_BORDER);
+                byte kind = shellOccKind[slot];
+                if (kind == OCC_UNKNOWN) {
+                    kind = loadShellOccSlot(slot, wx, wz);
+                }
+                if (kind == OCC_SINGLE_OPAQUE_CUBE || kind == OCC_SINGLE_OCCLUDER) {
+                    return wy <= shellOccTop[slot] && wy >= shellOccBot[slot];
+                }
+                if (kind == OCC_EMPTY || kind == OCC_SINGLE_NON_OCCLUDER) {
+                    return false;
+                }
+            }
+            final int cx = wx >> 4;
+            final int cz = wz >> 4;
             final ChunkShell shell = shellFor(cx, cz);
             if (shell == null) {
                 if (cx == chunkX && cz == chunkZ) {
@@ -1054,9 +1318,7 @@ public final class ChunkShellMesher {
             if (shell.isEmpty()) {
                 return false;
             }
-            final int lx = Math.floorMod(wx, 16);
-            final int lz = Math.floorMod(wz, 16);
-            final int colIdx = (lz << 4) | lx;
+            final int colIdx = ((wz & 15) << 4) | (wx & 15);
             final int start = shell.columnStart(colIdx);
             final int end = shell.columnEnd(colIdx);
             for (int i = start; i < end; i++) {
@@ -1071,8 +1333,33 @@ public final class ChunkShellMesher {
             return false;
         }
 
+        private boolean isSolidK1Slot(final int slot, final int wy) {
+            if (wy <= k1Buf.solidTopY[slot]) {
+                return true;
+            }
+            if ((k1Buf.flags[slot] & ObliqueColumnSource.K1GridBuffer.FLAG_TREE) != 0) {
+                final int canopyTopY = k1Buf.surfaceY[slot];
+                if (wy <= canopyTopY) {
+                    final int floorY = k1Buf.floorY[slot];
+                    final int canopyThickness = (canopyTopY - floorY) >= 5 ? 3 : 2;
+                    final int canopyBottomY = Math.min(
+                        Math.max(floorY + 2, canopyTopY - canopyThickness + 1),
+                        canopyTopY
+                    );
+                    return wy >= canopyBottomY;
+                }
+            }
+            return false;
+        }
+
         private boolean isSolidK1(final int wx, final int wy, final int wz) {
-            return isK1ColumnSolidAt(sampleNeighborK1(wx, wz), wy);
+            final int relX = wx - originX;
+            final int relZ = wz - originZ;
+            if (relX >= -K1_BORDER && relX < 16 + K1_BORDER
+                && relZ >= -K1_BORDER && relZ < 16 + K1_BORDER) {
+                return isSolidK1Slot((relZ + K1_BORDER) * K1_GRID + (relX + K1_BORDER), wy);
+            }
+            return isK1ColumnSolidAt(view.sampleK1(wx, wz), wy);
         }
 
         private boolean isSolidCoarse(final int wx, final int wy, final int wz) {
@@ -1081,9 +1368,7 @@ public final class ChunkShellMesher {
             if (ex < 0 || ex >= coarseGridSize || ez < 0 || ez >= coarseGridSize) {
                 return false;
             }
-            final CompositeColumnView.K1Column col = coarseGrid[ez * coarseGridSize + ex];
-            return col != null && col.valid() && !col.voidColumn()
-                && wy <= Math.floor(k1SolidTopY(col) - 1.0f + EPS);
+            return wy <= k1Buf.solidTopY[ez * coarseGridSize + ex];
         }
 
         /** Caches +/-1 border K=1 columns so shell-to-K=1 boundary AO and face culling never re-sample. */
@@ -1118,14 +1403,6 @@ public final class ChunkShellMesher {
                 aoShellLoaded[slot] = true;
             }
             return aoShells[slot];
-        }
-
-        private CompositeColumnView.K1Column k1GridCell(final int lx, final int lz) {
-            return k1Grid[(lz + K1_BORDER) * K1_GRID + (lx + K1_BORDER)];
-        }
-
-        private CompositeColumnView.K1Column coarseGridCell(final int i, final int j) {
-            return coarseGrid[(j + 1) * coarseGridSize + (i + 1)];
         }
 
         private static boolean isOccluderNode(final ChunkShell shell, final int i) {
@@ -1293,13 +1570,44 @@ public final class ChunkShellMesher {
                 }
                 final int nwx = wx + dx;
                 final int nwz = wz + dz;
-                final ChunkShell nShell = shellFor(Math.floorDiv(nwx, 16), Math.floorDiv(nwz, 16));
+                final int nSlot = ((nwz - originZ) + K1_BORDER) * K1_GRID + ((nwx - originX) + K1_BORDER);
+                byte occKind = shellOccKind[nSlot];
+                if (occKind == OCC_UNKNOWN) {
+                    occKind = loadShellOccSlot(nSlot, nwx, nwz);
+                }
+                if (occKind == OCC_SINGLE_OPAQUE_CUBE) {
+                    final int na = Math.max(y0, shellOccBot[nSlot]);
+                    final int nb = Math.min(y1, shellOccTop[nSlot] + 1);
+                    if (na <= y0 && nb >= y1) {
+                        continue;
+                    }
+                    if (nb > na) {
+                        if (na > y0) {
+                            emitIntFace(faceDir, x0, y0, z0, x1, na, z1,
+                                topArgb, sideArgb, blockLight, attrFlags, matClass);
+                        }
+                        if (nb < y1) {
+                            emitIntFace(faceDir, x0, nb, z0, x1, y1, z1,
+                                topArgb, sideArgb, blockLight, attrFlags, matClass);
+                        }
+                        continue;
+                    }
+                    emitIntFace(faceDir, x0, y0, z0, x1, y1, z1,
+                        topArgb, sideArgb, blockLight, attrFlags, matClass);
+                    continue;
+                }
+                if (occKind == OCC_EMPTY
+                    || occKind == OCC_SINGLE_OCCLUDER
+                    || (opaque && occKind == OCC_SINGLE_NON_OCCLUDER)) {
+                    emitIntFace(faceDir, x0, y0, z0, x1, y1, z1,
+                        topArgb, sideArgb, blockLight, attrFlags, matClass);
+                    continue;
+                }
+                final ChunkShell nShell = shellFor(nwx >> 4, nwz >> 4);
                 int coverCount = 0;
                 if (nShell != null) {
                     if (!nShell.isEmpty()) {
-                        final int nlx = Math.floorMod(nwx, 16);
-                        final int nlz = Math.floorMod(nwz, 16);
-                        final int nCol = (nlz << 4) | nlx;
+                        final int nCol = ((nwz & 15) << 4) | (nwx & 15);
                         final int ns = nShell.columnStart(nCol);
                         final int ne = nShell.columnEnd(nCol);
                         for (int j = ns; j < ne && coverCount < coverA.length; j++) {
@@ -2015,26 +2323,24 @@ public final class ChunkShellMesher {
             }
         }
 
-        // ---- K=1 fallback emission -----------------------------------------------------
+        // ---- K=1 fallback emission (zero-allocation primitive grid path) ---------------
 
-        void emitK1PredictedTreeColumn(
+        void emitK1PredictedTreeColumnFast(
             final int lx,
             final int lz,
             final int wx,
             final int wz,
-            final CompositeColumnView.K1Column col
+            final int slot
         ) {
-            final int groundY = col.floorY();
-            final int canopyTopY = col.surfaceY();
+            final int groundY = k1Buf.floorY[slot];
+            final int canopyTopY = k1Buf.surfaceY[slot];
             final int treeHeight = canopyTopY - groundY;
-            final int groundArgb = col.floorArgb();
-            // 1. Underlying terrain ground column so air/trunks are visible under canopies.
-            emitK1SolidColumn(
+            final int groundArgb = k1Buf.floorArgb[slot];
+            emitK1SolidColumnFast(
                 lx, lz, wx, wz, groundY,
                 groundArgb, CompositeColumnView.darkenSide(groundArgb), 0
             );
 
-            // 2. Floating leafy canopy crown (top 2-3 blocks of the stylized tree).
             final int canopyThickness = treeHeight >= 5 ? 3 : 2;
             final int canopyBottomY = Math.max(groundY + 2, canopyTopY - canopyThickness + 1);
             final int x0 = wx;
@@ -2043,31 +2349,32 @@ public final class ChunkShellMesher {
             final int z1 = wz + 1;
             final int y0 = Math.min(canopyBottomY, canopyTopY);
             final int y1 = canopyTopY + 1;
-            final int topArgb = col.topArgb();
-            final int sideArgb = col.sideArgb();
-            final int light = col.blockLight();
+            final int topArgb = k1Buf.topArgb[slot];
+            final int sideArgb = k1Buf.sideArgb[slot];
+            final int light = k1Buf.blockLight[slot] & 0xF;
             emitIntFace(MeshVertexFormat.FACE_POS_Y, x0, y0, z0, x1, y1, z1,
                 topArgb, sideArgb, light, 0, MeshVertexFormat.MAT_FOLIAGE);
             emitIntFace(MeshVertexFormat.FACE_NEG_Y, x0, y0, z0, x1, y1, z1,
                 sideArgb, sideArgb, light, 0, MeshVertexFormat.MAT_FOLIAGE);
+
+            final byte[] flags = k1Buf.flags;
+            final short[] surfY = k1Buf.surfaceY;
+            final short[] flrY = k1Buf.floorY;
             for (int d = 0; d < 4; d++) {
-                final int dx;
-                final int dz;
+                final int nSlot;
                 final int faceDir;
                 switch (d) {
-                    case 0: dx = 1; dz = 0; faceDir = MeshVertexFormat.FACE_POS_X; break;
-                    case 1: dx = -1; dz = 0; faceDir = MeshVertexFormat.FACE_NEG_X; break;
-                    case 2: dx = 0; dz = 1; faceDir = MeshVertexFormat.FACE_POS_Z; break;
-                    default: dx = 0; dz = -1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
+                    case 0: nSlot = slot + 1; faceDir = MeshVertexFormat.FACE_POS_X; break;
+                    case 1: nSlot = slot - 1; faceDir = MeshVertexFormat.FACE_NEG_X; break;
+                    case 2: nSlot = slot + K1_GRID; faceDir = MeshVertexFormat.FACE_POS_Z; break;
+                    default: nSlot = slot - K1_GRID; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
                 }
-                final CompositeColumnView.K1Column nb = k1GridCell(lx + dx, lz + dz);
-                if (isPredictedTreeColumn(nb)) {
-                    final int nbHeight = nb.surfaceY() - nb.floorY();
-                    final int nbThickness = nbHeight >= 5 ? 3 : 2;
-                    final int nbY0 = Math.min(
-                        Math.max(nb.floorY() + 2, nb.surfaceY() - nbThickness + 1), nb.surfaceY()
-                    );
-                    final int nbY1 = nb.surfaceY() + 1;
+                if ((flags[nSlot] & ObliqueColumnSource.K1GridBuffer.FLAG_TREE) != 0) {
+                    final int nbTop = surfY[nSlot];
+                    final int nbFloor = flrY[nSlot];
+                    final int nbThickness = (nbTop - nbFloor) >= 5 ? 3 : 2;
+                    final int nbY0 = Math.min(Math.max(nbFloor + 2, nbTop - nbThickness + 1), nbTop);
+                    final int nbY1 = nbTop + 1;
                     if (nbY0 <= y0 && nbY1 >= y1) {
                         continue;
                     }
@@ -2076,8 +2383,7 @@ public final class ChunkShellMesher {
                     topArgb, sideArgb, light, 0, MeshVertexFormat.MAT_FOLIAGE);
             }
 
-            // 3. Visible 1x1 wooden trunk beneath canopy centers / sparse grid anchors.
-            if (y0 > groundY + 1 && isPredictedTrunkColumn(lx, lz, wx, wz, canopyTopY)) {
+            if (y0 > groundY + 1 && isPredictedTrunkColumnFast(slot, wx, wz, canopyTopY)) {
                 final int trunkY0 = groundY + 1;
                 final int trunkY1 = y0;
                 emitIntFace(MeshVertexFormat.FACE_POS_X, x0, trunkY0, z0, x1, trunkY1, z1,
@@ -2091,27 +2397,27 @@ public final class ChunkShellMesher {
             }
         }
 
-        private boolean isPredictedTrunkColumn(
-            final int lx,
-            final int lz,
+        private boolean isPredictedTrunkColumnFast(
+            final int slot,
             final int wx,
             final int wz,
             final int canopyTopY
         ) {
             boolean allNeighborsFoliage = true;
             boolean strictPeak = true;
+            final byte[] flags = k1Buf.flags;
+            final short[] surfY = k1Buf.surfaceY;
             for (int d = 0; d < 4; d++) {
-                final int dx = d == 0 ? 1 : (d == 1 ? -1 : 0);
-                final int dz = d == 2 ? 1 : (d == 3 ? -1 : 0);
-                final CompositeColumnView.K1Column nb = k1GridCell(lx + dx, lz + dz);
-                if (!isPredictedTreeColumn(nb)) {
+                final int nSlot = d == 0 ? slot + 1 : (d == 1 ? slot - 1 : (d == 2 ? slot + K1_GRID : slot - K1_GRID));
+                if ((flags[nSlot] & ObliqueColumnSource.K1GridBuffer.FLAG_TREE) == 0) {
                     allNeighborsFoliage = false;
                     continue;
                 }
-                if (nb.surfaceY() > canopyTopY) {
+                final int nbY = surfY[nSlot];
+                if (nbY > canopyTopY) {
                     return false;
                 }
-                if (nb.surfaceY() == canopyTopY) {
+                if (nbY == canopyTopY) {
                     strictPeak = false;
                 }
             }
@@ -2123,7 +2429,7 @@ public final class ChunkShellMesher {
                 && Math.floorMod(wz, 3) == 1;
         }
 
-        void emitK1SolidColumn(
+        void emitK1SolidColumnFast(
             final int lx,
             final int lz,
             final int wx,
@@ -2138,22 +2444,23 @@ public final class ChunkShellMesher {
             final int z0 = wz;
             final int z1 = wz + 1;
             final int topY = topBlockY + 1;
+            final int slot = (lz + K1_BORDER) * K1_GRID + (lx + K1_BORDER);
             emitIntFace(MeshVertexFormat.FACE_POS_Y, x0, topBlockY, z0, x1, topY, z1,
                 topArgb, sideArgb, blockLight, 0, MeshVertexFormat.MAT_DEFAULT);
+            final short[] solidTop = k1Buf.solidTopY;
             for (int d = 0; d < 4; d++) {
-                final int dx;
-                final int dz;
+                final int nSlot;
                 final int faceDir;
                 switch (d) {
-                    case 0: dx = 1; dz = 0; faceDir = MeshVertexFormat.FACE_POS_X; break;
-                    case 1: dx = -1; dz = 0; faceDir = MeshVertexFormat.FACE_NEG_X; break;
-                    case 2: dx = 0; dz = 1; faceDir = MeshVertexFormat.FACE_POS_Z; break;
-                    default: dx = 0; dz = -1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
+                    case 0: nSlot = slot + 1; faceDir = MeshVertexFormat.FACE_POS_X; break;
+                    case 1: nSlot = slot - 1; faceDir = MeshVertexFormat.FACE_NEG_X; break;
+                    case 2: nSlot = slot + K1_GRID; faceDir = MeshVertexFormat.FACE_POS_Z; break;
+                    default: nSlot = slot - K1_GRID; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
                 }
-                final CompositeColumnView.K1Column ncol = k1GridCell(lx + dx, lz + dz);
+                final int nSolid = solidTop[nSlot];
                 final int base;
-                if (ncol != null && ncol.valid() && !ncol.voidColumn()) {
-                    final int nTop = Math.round(k1SolidTopY(ncol));
+                if (nSolid != Short.MIN_VALUE) {
+                    final int nTop = nSolid + 1;
                     if (topY <= nTop) {
                         continue;
                     }
@@ -2166,7 +2473,7 @@ public final class ChunkShellMesher {
             }
         }
 
-        void emitK1WaterColumn(
+        void emitK1WaterColumnFast(
             final int lx,
             final int lz,
             final int wx,
@@ -2189,26 +2496,51 @@ public final class ChunkShellMesher {
             final int waterDepth = Math.max(
                 1, Math.min(MeshVertexFormat.WATER_DEPTH_MASK, Math.round(waterTop - waterBottom))
             );
-            final int attrFlags =
-                MeshVertexFormat.ATTR_TRANSLUCENT | MeshVertexFormat.ATTR_FLUID;
-            emitFace(MeshVertexFormat.FACE_POS_Y, x0, waterBottom, z0, x1, waterTop, z1,
-                topArgb, sideArgb, blockLight, attrFlags, waterDepth, MeshVertexFormat.MAT_WATER);
+            final int attrFlags = MeshVertexFormat.ATTR_TRANSLUCENT | MeshVertexFormat.ATTR_FLUID;
+            final int light = Math.max(0, Math.min(15, blockLight));
+            final int slot = (lz + K1_BORDER) * K1_GRID + (lx + K1_BORDER);
+
+            // Fast integer-grid top water quad (no Math.rint / computeAo).
+            final int outY = (int) Math.floor(waterTop);
+            final boolean oNx = isSolidK1Slot(slot - 1, outY);
+            final boolean oPx = isSolidK1Slot(slot + 1, outY);
+            final boolean oNz = isSolidK1Slot(slot - K1_GRID, outY);
+            final boolean oPz = isSolidK1Slot(slot + K1_GRID, outY);
+            final int ao0 = aoLevel(oNx, oNz, isSolidK1Slot(slot - K1_GRID - 1, outY));
+            final int ao1 = aoLevel(oNx, oPz, isSolidK1Slot(slot + K1_GRID - 1, outY));
+            final int ao2 = aoLevel(oPx, oPz, isSolidK1Slot(slot + K1_GRID + 1, outY));
+            final int ao3 = aoLevel(oPx, oNz, isSolidK1Slot(slot - K1_GRID + 1, outY));
+            final int topAttrs = MeshVertexFormat.packAttributes(
+                MeshVertexFormat.FACE_POS_Y, 0, light, attrFlags, waterDepth, MeshVertexFormat.MAT_WATER
+            );
+            appendQuad4(
+                BUCKET_TRANSLUCENT,
+                x0, waterTop, z0, topAttrs | (ao0 << MeshVertexFormat.AO_SHIFT),
+                x0, waterTop, z1, topAttrs | (ao1 << MeshVertexFormat.AO_SHIFT),
+                x1, waterTop, z1, topAttrs | (ao2 << MeshVertexFormat.AO_SHIFT),
+                x1, waterTop, z0, topAttrs | (ao3 << MeshVertexFormat.AO_SHIFT),
+                topArgb, 0
+            );
+
+            final byte[] flags = k1Buf.flags;
+            final short[] surfY = k1Buf.surfaceY;
+            final short[] solidTop = k1Buf.solidTopY;
             for (int d = 0; d < 4; d++) {
-                final int dx;
-                final int dz;
+                final int nSlot;
                 final int faceDir;
                 switch (d) {
-                    case 0: dx = 1; dz = 0; faceDir = MeshVertexFormat.FACE_POS_X; break;
-                    case 1: dx = -1; dz = 0; faceDir = MeshVertexFormat.FACE_NEG_X; break;
-                    case 2: dx = 0; dz = 1; faceDir = MeshVertexFormat.FACE_POS_Z; break;
-                    default: dx = 0; dz = -1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
+                    case 0: nSlot = slot + 1; faceDir = MeshVertexFormat.FACE_POS_X; break;
+                    case 1: nSlot = slot - 1; faceDir = MeshVertexFormat.FACE_NEG_X; break;
+                    case 2: nSlot = slot + K1_GRID; faceDir = MeshVertexFormat.FACE_POS_Z; break;
+                    default: nSlot = slot - K1_GRID; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
                 }
-                final CompositeColumnView.K1Column ncol = k1GridCell(lx + dx, lz + dz);
+                final byte nf = flags[nSlot];
                 final float base;
-                if (ncol != null && ncol.valid() && !ncol.voidColumn()) {
-                    final float nTop = ncol.water()
-                        ? ncol.surfaceY() + 14.0f * INV16
-                        : k1SolidTopY(ncol);
+                if ((nf & ObliqueColumnSource.K1GridBuffer.FLAG_VALID) != 0
+                    && (nf & ObliqueColumnSource.K1GridBuffer.FLAG_VOID) == 0) {
+                    final float nTop = (nf & ObliqueColumnSource.K1GridBuffer.FLAG_WATER) != 0
+                        ? surfY[nSlot] + 14.0f * INV16
+                        : solidTop[nSlot] + 1.0f;
                     if (waterTop <= nTop + EPS) {
                         continue;
                     }
@@ -2218,43 +2550,157 @@ public final class ChunkShellMesher {
                 }
                 if (base < waterTop - EPS) {
                     emitFace(faceDir, x0, base, z0, x1, waterTop, z1,
-                        topArgb, sideArgb, blockLight, attrFlags, waterDepth, MeshVertexFormat.MAT_WATER);
+                        topArgb, sideArgb, light, attrFlags, waterDepth, MeshVertexFormat.MAT_WATER);
                 }
             }
         }
 
-        // ---- Coarse emission (LOD 1-4) -------------------------------------------------
+        // ---- Coarse emission (LOD 1-4, fast integer-grid path) -------------------------
 
-        void emitCoarseCell(
-            final int i,
-            final int j,
-            final CompositeColumnView.K1Column col
+        private int coarseSolidTopBlockY(final int nSlot) {
+            final byte nf = k1Buf.flags[nSlot];
+            if ((nf & ObliqueColumnSource.K1GridBuffer.FLAG_VALID) == 0
+                || (nf & ObliqueColumnSource.K1GridBuffer.FLAG_VOID) != 0) {
+                return Integer.MIN_VALUE;
+            }
+            return (nf & ObliqueColumnSource.K1GridBuffer.FLAG_WATER) != 0
+                ? k1Buf.floorY[nSlot]
+                : k1Buf.surfaceY[nSlot];
+        }
+
+        private void emitCoarseTopQuad(
+            final int slot,
+            final int gs,
+            final float x0, final float x1, final float z0, final float z1,
+            final float yTop,
+            final int aoCheckY,
+            final int topArgb,
+            final int light,
+            final int attrFlags,
+            final int waterDepth,
+            final int matClass,
+            final int bucket
         ) {
+            final short[] solid = k1Buf.solidTopY;
+            final boolean oNx = aoCheckY <= solid[slot - 1];
+            final boolean oPx = aoCheckY <= solid[slot + 1];
+            final boolean oNz = aoCheckY <= solid[slot - gs];
+            final boolean oPz = aoCheckY <= solid[slot + gs];
+            final int ao0 = aoLevel(oNx, oNz, aoCheckY <= solid[slot - gs - 1]);
+            final int ao1 = aoLevel(oNx, oPz, aoCheckY <= solid[slot + gs - 1]);
+            final int ao2 = aoLevel(oPx, oPz, aoCheckY <= solid[slot + gs + 1]);
+            final int ao3 = aoLevel(oPx, oNz, aoCheckY <= solid[slot - gs + 1]);
+            final int baseAttrs = MeshVertexFormat.packAttributes(
+                MeshVertexFormat.FACE_POS_Y, 0, light, attrFlags, waterDepth, matClass
+            );
+            appendQuad4(
+                bucket,
+                x0, yTop, z0, baseAttrs | (ao0 << MeshVertexFormat.AO_SHIFT),
+                x0, yTop, z1, baseAttrs | (ao1 << MeshVertexFormat.AO_SHIFT),
+                x1, yTop, z1, baseAttrs | (ao2 << MeshVertexFormat.AO_SHIFT),
+                x1, yTop, z0, baseAttrs | (ao3 << MeshVertexFormat.AO_SHIFT),
+                topArgb, 0
+            );
+        }
+
+        private void emitCoarseSideQuad(
+            final int faceDir,
+            final int nSlot,
+            final int perpStep,
+            final float x0, final float y0, final float z0,
+            final float x1, final float y1, final float z1,
+            final int sideArgb,
+            final int light,
+            final int attrFlags,
+            final int waterDepth,
+            final int matClass,
+            final int bucket
+        ) {
+            final short[] solid = k1Buf.solidTopY;
+            final int hMid = solid[nSlot];
+            final int hNeg = solid[nSlot - perpStep];
+            final int hPos = solid[nSlot + perpStep];
+            final int yLo = (int) Math.floor(y0);
+            final int yHi = (int) Math.ceil(y1) - 1;
+            final boolean sMidLo = (yLo - 1) <= hMid;
+            final boolean sMidHi = (yHi + 1) <= hMid;
+            final int aoLoNeg = aoLevel(sMidLo, yLo <= hNeg, (yLo - 1) <= hNeg);
+            final int aoLoPos = aoLevel(sMidLo, yLo <= hPos, (yLo - 1) <= hPos);
+            final int aoHiNeg = aoLevel(sMidHi, yHi <= hNeg, (yHi + 1) <= hNeg);
+            final int aoHiPos = aoLevel(sMidHi, yHi <= hPos, (yHi + 1) <= hPos);
+            final int shaded = MeshVertexFormat.shadeArgbForFace(sideArgb, faceDir);
+            final int baseAttrs = MeshVertexFormat.packAttributes(
+                faceDir, 0, light, attrFlags, waterDepth, matClass
+            );
+            switch (faceDir) {
+                case MeshVertexFormat.FACE_POS_X:
+                    appendQuad4(bucket,
+                        x1, y0, z1, baseAttrs | (aoLoPos << MeshVertexFormat.AO_SHIFT),
+                        x1, y0, z0, baseAttrs | (aoLoNeg << MeshVertexFormat.AO_SHIFT),
+                        x1, y1, z0, baseAttrs | (aoHiNeg << MeshVertexFormat.AO_SHIFT),
+                        x1, y1, z1, baseAttrs | (aoHiPos << MeshVertexFormat.AO_SHIFT),
+                        shaded, 0);
+                    break;
+                case MeshVertexFormat.FACE_NEG_X:
+                    appendQuad4(bucket,
+                        x0, y0, z0, baseAttrs | (aoLoNeg << MeshVertexFormat.AO_SHIFT),
+                        x0, y0, z1, baseAttrs | (aoLoPos << MeshVertexFormat.AO_SHIFT),
+                        x0, y1, z1, baseAttrs | (aoHiPos << MeshVertexFormat.AO_SHIFT),
+                        x0, y1, z0, baseAttrs | (aoHiNeg << MeshVertexFormat.AO_SHIFT),
+                        shaded, 0);
+                    break;
+                case MeshVertexFormat.FACE_POS_Z:
+                    appendQuad4(bucket,
+                        x0, y0, z1, baseAttrs | (aoLoNeg << MeshVertexFormat.AO_SHIFT),
+                        x1, y0, z1, baseAttrs | (aoLoPos << MeshVertexFormat.AO_SHIFT),
+                        x1, y1, z1, baseAttrs | (aoHiPos << MeshVertexFormat.AO_SHIFT),
+                        x0, y1, z1, baseAttrs | (aoHiNeg << MeshVertexFormat.AO_SHIFT),
+                        shaded, 0);
+                    break;
+                default:
+                    appendQuad4(bucket,
+                        x1, y0, z0, baseAttrs | (aoLoPos << MeshVertexFormat.AO_SHIFT),
+                        x0, y0, z0, baseAttrs | (aoLoNeg << MeshVertexFormat.AO_SHIFT),
+                        x0, y1, z0, baseAttrs | (aoHiNeg << MeshVertexFormat.AO_SHIFT),
+                        x1, y1, z0, baseAttrs | (aoHiPos << MeshVertexFormat.AO_SHIFT),
+                        shaded, 0);
+                    break;
+            }
+        }
+
+        void emitCoarseCellFast(final int i, final int j, final int slot) {
             final int stride = coarseStride;
+            final int gs = coarseGridSize;
             final float x0 = coarseOriginX + i * stride;
             final float x1 = x0 + stride;
             final float z0 = coarseOriginZ + j * stride;
             final float z1 = z0 + stride;
             final float skirt = Math.max(12.0f, stride * 2.5f);
+            final byte f = k1Buf.flags[slot];
 
-            if (col.water()) {
-                // 1. Opaque seafloor cell beneath translucent water so zoomed-out oceans/rivers
-                //    never become transparent holes to the background void.
-                final float floorTop = col.floorY() + 1.0f;
-                final int floorArgb = col.floorArgb();
+            if ((f & ObliqueColumnSource.K1GridBuffer.FLAG_WATER) != 0) {
+                final int floorY = k1Buf.floorY[slot];
+                final float floorTop = floorY + 1.0f;
+                final int floorArgb = k1Buf.floorArgb[slot];
                 final int floorSide = CompositeColumnView.darkenSide(floorArgb);
-                emitFace(MeshVertexFormat.FACE_POS_Y, x0, floorTop - 1.0f, z0, x1, floorTop, z1,
-                    floorArgb, floorSide, 0, 0);
+                emitCoarseTopQuad(
+                    slot, gs, x0, x1, z0, z1, floorTop, floorY + 1,
+                    floorArgb, 0, 0, 0, MeshVertexFormat.MAT_DEFAULT, BUCKET_SOLID
+                );
                 for (int d = 0; d < 4; d++) {
-                    final int di = d == 0 ? 1 : (d == 1 ? -1 : 0);
-                    final int dj = d == 2 ? 1 : (d == 3 ? -1 : 0);
-                    final int faceDir = d == 0 ? MeshVertexFormat.FACE_POS_X
-                        : (d == 1 ? MeshVertexFormat.FACE_NEG_X
-                            : (d == 2 ? MeshVertexFormat.FACE_POS_Z : MeshVertexFormat.FACE_NEG_Z));
-                    final CompositeColumnView.K1Column ncol = coarseGridCell(i + di, j + dj);
+                    final int nSlot;
+                    final int perpStep;
+                    final int faceDir;
+                    switch (d) {
+                        case 0: nSlot = slot + 1; perpStep = gs; faceDir = MeshVertexFormat.FACE_POS_X; break;
+                        case 1: nSlot = slot - 1; perpStep = gs; faceDir = MeshVertexFormat.FACE_NEG_X; break;
+                        case 2: nSlot = slot + gs; perpStep = 1; faceDir = MeshVertexFormat.FACE_POS_Z; break;
+                        default: nSlot = slot - gs; perpStep = 1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
+                    }
+                    final int nSolidBlock = coarseSolidTopBlockY(nSlot);
                     final float base;
-                    if (ncol != null && ncol.valid() && !ncol.voidColumn()) {
-                        final float nSolidTop = coarseSolidTopY(ncol);
+                    if (nSolidBlock != Integer.MIN_VALUE) {
+                        final float nSolidTop = nSolidBlock + 1.0f;
                         if (floorTop <= nSolidTop + EPS) {
                             continue;
                         }
@@ -2262,37 +2708,47 @@ public final class ChunkShellMesher {
                     } else {
                         base = floorTop - skirt;
                     }
-                    emitFace(faceDir, x0, base, z0, x1, floorTop, z1,
-                        floorArgb, floorSide, 0, 0);
+                    emitCoarseSideQuad(
+                        faceDir, nSlot, perpStep, x0, base, z0, x1, floorTop, z1,
+                        floorSide, 0, 0, 0, MeshVertexFormat.MAT_DEFAULT, BUCKET_SOLID
+                    );
                 }
 
-                // 2. Translucent water surface above seafloor with internal water walls culled.
-                float waterTop = col.surfaceY() + 14.0f * INV16;
+                final int surfaceY = k1Buf.surfaceY[slot];
+                float waterTop = surfaceY + 14.0f * INV16;
                 if (waterTop <= floorTop) {
                     waterTop = floorTop + 0.0625f;
                 }
                 final int waterDepth = Math.max(
                     1, Math.min(MeshVertexFormat.WATER_DEPTH_MASK, Math.round(waterTop - floorTop))
                 );
-                final int waterFlags =
-                    MeshVertexFormat.ATTR_TRANSLUCENT | MeshVertexFormat.ATTR_FLUID;
-                final int light = col.blockLight();
-                final int topArgb = col.topArgb();
-                final int sideArgb = col.sideArgb();
-                emitFace(MeshVertexFormat.FACE_POS_Y, x0, floorTop, z0, x1, waterTop, z1,
-                    topArgb, sideArgb, light, waterFlags, waterDepth, MeshVertexFormat.MAT_WATER);
+                final int waterFlags = MeshVertexFormat.ATTR_TRANSLUCENT | MeshVertexFormat.ATTR_FLUID;
+                final int light = k1Buf.blockLight[slot] & 0xF;
+                final int topArgb = k1Buf.topArgb[slot];
+                final int sideArgb = k1Buf.sideArgb[slot];
+                emitCoarseTopQuad(
+                    slot, gs, x0, x1, z0, z1, waterTop, (int) Math.floor(waterTop),
+                    topArgb, light, waterFlags, waterDepth, MeshVertexFormat.MAT_WATER, BUCKET_TRANSLUCENT
+                );
+                final byte[] flags = k1Buf.flags;
+                final short[] surfY = k1Buf.surfaceY;
                 for (int d = 0; d < 4; d++) {
-                    final int di = d == 0 ? 1 : (d == 1 ? -1 : 0);
-                    final int dj = d == 2 ? 1 : (d == 3 ? -1 : 0);
-                    final int faceDir = d == 0 ? MeshVertexFormat.FACE_POS_X
-                        : (d == 1 ? MeshVertexFormat.FACE_NEG_X
-                            : (d == 2 ? MeshVertexFormat.FACE_POS_Z : MeshVertexFormat.FACE_NEG_Z));
-                    final CompositeColumnView.K1Column ncol = coarseGridCell(i + di, j + dj);
+                    final int nSlot;
+                    final int perpStep;
+                    final int faceDir;
+                    switch (d) {
+                        case 0: nSlot = slot + 1; perpStep = gs; faceDir = MeshVertexFormat.FACE_POS_X; break;
+                        case 1: nSlot = slot - 1; perpStep = gs; faceDir = MeshVertexFormat.FACE_NEG_X; break;
+                        case 2: nSlot = slot + gs; perpStep = 1; faceDir = MeshVertexFormat.FACE_POS_Z; break;
+                        default: nSlot = slot - gs; perpStep = 1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
+                    }
+                    final byte nf = flags[nSlot];
                     final float base;
-                    if (ncol != null && ncol.valid() && !ncol.voidColumn()) {
-                        final float nTop = ncol.water()
-                            ? ncol.surfaceY() + 14.0f * INV16
-                            : coarseSolidTopY(ncol);
+                    if ((nf & ObliqueColumnSource.K1GridBuffer.FLAG_VALID) != 0
+                        && (nf & ObliqueColumnSource.K1GridBuffer.FLAG_VOID) == 0) {
+                        final float nTop = (nf & ObliqueColumnSource.K1GridBuffer.FLAG_WATER) != 0
+                            ? surfY[nSlot] + 14.0f * INV16
+                            : surfY[nSlot] + 1.0f;
                         if (waterTop <= nTop + EPS) {
                             continue;
                         }
@@ -2301,33 +2757,38 @@ public final class ChunkShellMesher {
                         base = Math.max(floorTop, waterTop - skirt);
                     }
                     if (base < waterTop - EPS) {
-                        emitFace(faceDir, x0, base, z0, x1, waterTop, z1,
-                            topArgb, sideArgb, light, waterFlags, waterDepth, MeshVertexFormat.MAT_WATER);
+                        emitCoarseSideQuad(
+                            faceDir, nSlot, perpStep, x0, base, z0, x1, waterTop, z1,
+                            sideArgb, light, waterFlags, waterDepth, MeshVertexFormat.MAT_WATER, BUCKET_TRANSLUCENT
+                        );
                     }
                 }
                 return;
             }
 
-            final float topY = col.surfaceY() + 1.0f;
-            final int light = col.blockLight();
-            final int topArgb = col.topArgb();
-            final int sideArgb = col.sideArgb();
-            emitFace(MeshVertexFormat.FACE_POS_Y, x0, topY - 1.0f, z0, x1, topY, z1,
-                topArgb, sideArgb, light, 0);
+            final int surfaceY = k1Buf.surfaceY[slot];
+            final float topY = surfaceY + 1.0f;
+            final int light = k1Buf.blockLight[slot] & 0xF;
+            final int topArgb = k1Buf.topArgb[slot];
+            final int sideArgb = k1Buf.sideArgb[slot];
+            emitCoarseTopQuad(
+                slot, gs, x0, x1, z0, z1, topY, surfaceY + 1,
+                topArgb, light, 0, 0, MeshVertexFormat.MAT_DEFAULT, BUCKET_SOLID
+            );
             for (int d = 0; d < 4; d++) {
-                final int di;
-                final int dj;
+                final int nSlot;
+                final int perpStep;
                 final int faceDir;
                 switch (d) {
-                    case 0: di = 1; dj = 0; faceDir = MeshVertexFormat.FACE_POS_X; break;
-                    case 1: di = -1; dj = 0; faceDir = MeshVertexFormat.FACE_NEG_X; break;
-                    case 2: di = 0; dj = 1; faceDir = MeshVertexFormat.FACE_POS_Z; break;
-                    default: di = 0; dj = -1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
+                    case 0: nSlot = slot + 1; perpStep = gs; faceDir = MeshVertexFormat.FACE_POS_X; break;
+                    case 1: nSlot = slot - 1; perpStep = gs; faceDir = MeshVertexFormat.FACE_NEG_X; break;
+                    case 2: nSlot = slot + gs; perpStep = 1; faceDir = MeshVertexFormat.FACE_POS_Z; break;
+                    default: nSlot = slot - gs; perpStep = 1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
                 }
-                final CompositeColumnView.K1Column ncol = coarseGridCell(i + di, j + dj);
+                final int nSolidBlock = coarseSolidTopBlockY(nSlot);
                 final float base;
-                if (ncol != null && ncol.valid() && !ncol.voidColumn()) {
-                    final float nSolidTop = coarseSolidTopY(ncol);
+                if (nSolidBlock != Integer.MIN_VALUE) {
+                    final float nSolidTop = nSolidBlock + 1.0f;
                     if (topY <= nSolidTop + EPS) {
                         continue;
                     }
@@ -2335,13 +2796,11 @@ public final class ChunkShellMesher {
                 } else {
                     base = topY - skirt;
                 }
-                emitFace(faceDir, x0, base, z0, x1, topY, z1,
-                    topArgb, sideArgb, light, 0);
+                emitCoarseSideQuad(
+                    faceDir, nSlot, perpStep, x0, base, z0, x1, topY, z1,
+                    sideArgb, light, 0, 0, MeshVertexFormat.MAT_DEFAULT, BUCKET_SOLID
+                );
             }
-        }
-
-        private static float coarseSolidTopY(final CompositeColumnView.K1Column col) {
-            return col.water() ? col.floorY() + 1.0f : col.surfaceY() + 1.0f;
         }
     }
 }

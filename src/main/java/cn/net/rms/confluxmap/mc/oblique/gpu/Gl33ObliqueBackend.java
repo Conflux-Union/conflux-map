@@ -80,7 +80,9 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private static final int FALLBACK_SHADOW_SIZE = 1024;
     private static final int MIN_TEXTURE_SIZE = 1024;
     private static final long DEFAULT_GPU_MESH_BUDGET_BYTES = 192L * 1024L * 1024L;
-    private static final int MAX_GPU_UPLOADS_PER_FRAME = 128;
+    private static final int MAX_GPU_UPLOADS_PER_FRAME = 512;
+    private static final int MIN_GPU_UPLOADS_PER_FRAME = 32;
+    private static final long MAX_GPU_UPLOAD_NANOS = 4_000_000L;
     private static final int MIN_TERRAIN_Y = -64;
     private static final int MAX_TERRAIN_Y = 320;
     private static final float FOG_DENSITY = 0.38f;
@@ -436,10 +438,21 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
 
             drawListScratch.clear();
             final int[] uploadsRemaining = { MAX_GPU_UPLOADS_PER_FRAME };
+            final long uploadDeadlineNanos = System.nanoTime() + MAX_GPU_UPLOAD_NANOS;
+            int uploadsDone = 0;
             for (int i = 0; i < drawableEntriesScratch.size(); i++) {
+                final int before = uploadsRemaining[0];
                 final GpuMesh mesh = obtainGpuMesh(drawableEntriesScratch.get(i), frameIndex, uploadsRemaining);
                 if (mesh != null) {
                     drawListScratch.add(mesh);
+                }
+                if (uploadsRemaining[0] != before) {
+                    uploadsDone++;
+                    if (uploadsDone >= MIN_GPU_UPLOADS_PER_FRAME
+                        && (uploadsDone & 7) == 0
+                        && System.nanoTime() >= uploadDeadlineNanos) {
+                        uploadsRemaining[0] = 0;
+                    }
                 }
             }
             evictGpuMeshes(frameIndex);
@@ -1383,7 +1396,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             if (!ObliqueRenderBackend.intersectsClipFrustum(
                 lightViewProj,
                 mesh.originX, mesh.minY, mesh.originZ,
-                mesh.originX + 16.0, mesh.maxY, mesh.originZ + 16.0
+                mesh.originX + mesh.spanBlocks, mesh.maxY, mesh.originZ + mesh.spanBlocks
             )) {
                 continue;
             }
@@ -1430,8 +1443,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         }
         drawRingBytes.position(0).limit(requiredBytes);
         GL15.glBindBuffer(GL31.GL_UNIFORM_BUFFER, drawUbo);
-        GL15.glBufferData(GL31.GL_UNIFORM_BUFFER, drawUboCapacityBytes, GL15.GL_STREAM_DRAW);
-        GL15.glBufferSubData(GL31.GL_UNIFORM_BUFFER, 0L, drawRingBytes);
+        GL15.glBufferData(GL31.GL_UNIFORM_BUFFER, drawRingBytes, GL15.GL_STREAM_DRAW);
         drawRingBytes.clear();
     }
 
@@ -1466,7 +1478,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             if (!ObliqueRenderBackend.intersectsClipFrustum(
                 lightViewProj,
                 mesh.originX, mesh.minY, mesh.originZ,
-                mesh.originX + 16.0, mesh.maxY, mesh.originZ + 16.0
+                mesh.originX + mesh.spanBlocks, mesh.maxY, mesh.originZ + mesh.spanBlocks
             )) {
                 continue;
             }
@@ -1544,7 +1556,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             final double fz = camera.forward().z();
             for (int i = 0; i < drawList.size(); i++) {
                 final GpuMesh mesh = drawList.get(i);
-                mesh.forwardDepth = (mesh.originX + 8.0) * fx + (mesh.originZ + 8.0) * fz;
+                final double halfSpan = mesh.spanBlocks * 0.5;
+                mesh.forwardDepth = (mesh.originX + halfSpan) * fx + (mesh.originZ + halfSpan) * fz;
             }
             // Front-to-back sort maximizes Early-Z hardware rejection for solid opaque terrain.
             drawList.sort(Gl33ObliqueBackend::compareFrontToBack);
@@ -1978,7 +1991,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 vertexCount, indexCount, solidOpaqueCount, cutoutCount, opaqueCount,
                 translucentOffset, translucentCount, indexGlType, indexBytesPerElement,
                 entry.originX(), entry.originY(), entry.originZ(),
-                data.minY(), data.maxY(),
+                data.spanBlocks(), data.minY(), data.maxY(),
                 gpuBytes, frameIndex
             );
         } catch (final RuntimeException | Error error) {
@@ -2227,6 +2240,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         final int translucentCount;
         final int indexGlType;
         final int indexBytesPerElement;
+        final float spanBlocks;
         final int minY;
         final int maxY;
         final long gpuBytes;
@@ -2254,6 +2268,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             final float originX,
             final float originY,
             final float originZ,
+            final float spanBlocks,
             final int minY,
             final int maxY,
             final long gpuBytes,
@@ -2275,6 +2290,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             this.originX = originX;
             this.originY = originY;
             this.originZ = originZ;
+            this.spanBlocks = spanBlocks;
             this.minY = minY;
             this.maxY = maxY;
             this.gpuBytes = gpuBytes;

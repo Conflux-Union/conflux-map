@@ -51,6 +51,31 @@ public final class CompositeColumnView implements ObliqueColumnSource {
             return sampleColumn(wx, wz);
         }
 
+        /**
+         * Bulk-fills only unexplored slots ({@code out.flags[slot] == 0}) in a {@code gridW x gridH}
+         * grid at spacing {@code step}. Production implementations override this to resolve each
+         * predicted tile once with zero per-column allocations.
+         */
+        default void sampleGridMissing(
+            final int startWx,
+            final int startWz,
+            final int step,
+            final int gridW,
+            final int gridH,
+            final int sampleLod,
+            final ObliqueColumnSource.K1GridBuffer out
+        ) {
+            int slot = 0;
+            for (int gz = 0; gz < gridH; gz++) {
+                final int wz = startWz + gz * step;
+                for (int gx = 0; gx < gridW; gx++, slot++) {
+                    if (out.flags[slot] == 0) {
+                        out.writeColumn(slot, sampleColumn(startWx + gx * step, wz, sampleLod));
+                    }
+                }
+            }
+        }
+
         /** Zero-allocation fast height probe for 3D shadow ray-marching and local AO. */
         default int sampleSolidTopY(final int wx, final int wz) {
             final K1Column col = sampleColumn(wx, wz);
@@ -357,6 +382,108 @@ public final class CompositeColumnView implements ObliqueColumnSource {
             return predictedSource.sampleColumn(wx, wz);
         }
         return K1Column.UNKNOWN;
+    }
+
+    @Override
+    public void sampleK1Grid(
+        final int startWx,
+        final int startWz,
+        final int step,
+        final int gridW,
+        final int gridH,
+        final int sampleLod,
+        final K1GridBuffer out
+    ) {
+        final int total = gridW * gridH;
+        out.clear(total);
+        final PredictedSource pred = this.predictedSource;
+        if (regions.isEmpty()) {
+            if (pred != null) {
+                pred.sampleGridMissing(startWx, startWz, step, gridW, gridH, sampleLod, out);
+            }
+            return;
+        }
+        int cachedRx = Integer.MIN_VALUE;
+        int cachedRz = Integer.MIN_VALUE;
+        RegionEnvelope cachedReg = null;
+        boolean anyMissing = false;
+        int slot = 0;
+        for (int gz = 0; gz < gridH; gz++) {
+            final int wz = startWz + gz * step;
+            final int rz = wz >> 8;
+            final int czInReg = (wz >> 4) & 15;
+            final int lz = wz & 15;
+            final int colRow = lz << 4;
+            for (int gx = 0; gx < gridW; gx++, slot++) {
+                final int wx = startWx + gx * step;
+                final int rx = wx >> 8;
+                if (rx != cachedRx || rz != cachedRz) {
+                    cachedRx = rx;
+                    cachedRz = rz;
+                    cachedReg = regions.get(ChunkKeys.pack(rx, rz));
+                }
+                if (cachedReg != null) {
+                    final int cIdx = (czInReg << 4) | ((wx >> 4) & 15);
+                    if (cachedReg.chunkPresent[cIdx]) {
+                        final ChunkShell shell = cachedReg.shells[cIdx];
+                        if (shell != null) {
+                            writeShellTopToGrid(shell, colRow | (wx & 15), slot, out);
+                            continue;
+                        }
+                        final K1Column[] k1 = cachedReg.k1Fallbacks[cIdx];
+                        if (k1 != null) {
+                            final K1Column c = k1[colRow | (wx & 15)];
+                            if (c != null) {
+                                out.writeColumn(slot, c);
+                            } else {
+                                out.writeVoid(slot);
+                            }
+                            continue;
+                        }
+                        out.writeVoid(slot);
+                        continue;
+                    }
+                }
+                anyMissing = true;
+            }
+        }
+        if (anyMissing && pred != null) {
+            pred.sampleGridMissing(startWx, startWz, step, gridW, gridH, sampleLod, out);
+        }
+    }
+
+    private static void writeShellTopToGrid(
+        final ChunkShell shell,
+        final int colIdx,
+        final int slot,
+        final K1GridBuffer out
+    ) {
+        final int start = shell.columnStart(colIdx);
+        final int end = shell.columnEnd(colIdx);
+        if (start == end) {
+            out.writeVoid(slot);
+            return;
+        }
+        final int topIdx = start;
+        final short sy = shell.nodeYTop(topIdx);
+        final int topArgb = shell.nodeTopArgb(topIdx);
+        final int sideArgb = shell.nodeSideArgb(topIdx);
+        final int bl = shell.nodeBlockLight(topIdx);
+        if (shell.nodeShape(topIdx) == ShellShape.FLUID_SURFACE) {
+            final int floorY;
+            final int floorArgb;
+            if (topIdx + 1 < end) {
+                floorY = shell.nodeYTop(topIdx + 1);
+                floorArgb = shell.nodeTopArgb(topIdx + 1);
+            } else {
+                final int depth = Math.max(1, ShellShape.fluidDepthBucket(shell.nodeMeta(topIdx)) * 2);
+                floorY = sy - depth;
+                floorArgb = topArgb;
+            }
+            out.writeWater(slot, sy, floorY, topArgb, sideArgb, floorArgb, bl);
+        } else {
+            out.writeSolid(slot, sy, topArgb, sideArgb, bl);
+        }
     }
 
     /**

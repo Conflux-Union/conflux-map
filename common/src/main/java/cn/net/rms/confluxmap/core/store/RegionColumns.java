@@ -680,6 +680,75 @@ public final class RegionColumns {
     }
 
     /**
+     * Bulk-copies a regular grid slice belonging to this region under a single monitor acquisition
+     * into caller-owned primitive arrays, eliminating per-column lock contention and record
+     * allocation during Full-3D chunk/macro-tile meshing.
+     *
+     * <p>For each grid cell {@code (gx, gz)} in {@code [gxStart..gxEnd) x [gzStart..gzEnd)},
+     * writes into index {@code gz * gridW + gx}:
+     * <ul>
+     *   <li>{@code outState[slot] = 1}: explored v7 column populated in the primitive arrays</li>
+     *   <li>{@code outState[slot] = 2}: v7 unexplored, but a {@link ChunkShell} exists in
+     *       {@code outShells[slot]}</li>
+     *   <li>{@code outState[slot] = 0}: untouched (unexplored)</li>
+     * </ul>
+     */
+    public synchronized void sampleRawGridSlice(
+        final int startWx,
+        final int startWz,
+        final int step,
+        final int gridW,
+        final int gxStart,
+        final int gxEnd,
+        final int gzStart,
+        final int gzEnd,
+        final boolean xaero,
+        final byte[] outState,
+        final byte[] outKind,
+        final short[] outSurfaceY,
+        final int[] outBaseArgb,
+        final int[] outTintArgb,
+        final int[] outOverlayArgb,
+        final byte[] outFluidDepth,
+        final byte[] outLight,
+        final ChunkShell[] outShells
+    ) {
+        final int[] activeBase = xaero ? xaeroBaseArgb : baseArgb;
+        final int[] activeOverlay = xaero ? xaeroOverlayArgb : overlayArgb;
+        for (int gz = gzStart; gz < gzEnd; gz++) {
+            final int lz = (startWz + gz * step) & 255;
+            final int czRow = (lz >> 4) * CHUNKS;
+            final int rowBase = lz * SIZE;
+            final int outRow = gz * gridW;
+            for (int gx = gxStart; gx < gxEnd; gx++) {
+                final int lx = (startWx + gx * step) & 255;
+                final int chunkIndex = czRow + (lx >> 4);
+                final int slot = outRow + gx;
+                if (SampleSource.byOrdinal(chunkSource[chunkIndex]).isExplored()) {
+                    final int idx = rowBase + lx;
+                    final byte k = kind[idx];
+                    if (k != SurfaceKind.UNKNOWN.ordinal()) {
+                        outState[slot] = 1;
+                        outKind[slot] = k;
+                        outSurfaceY[slot] = surfaceY[idx];
+                        outBaseArgb[slot] = activeBase[idx];
+                        outTintArgb[slot] = tintArgb[idx];
+                        outOverlayArgb[slot] = activeOverlay[idx];
+                        outFluidDepth[slot] = fluidDepth[idx];
+                        outLight[slot] = light[idx];
+                        continue;
+                    }
+                }
+                final ChunkShell shell = chunkShells[chunkIndex];
+                if (shell != null) {
+                    outState[slot] = 2;
+                    outShells[slot] = shell;
+                }
+            }
+        }
+    }
+
+    /**
      * Terrain height used by the detailed relief stencil. Land always uses its visible surface;
      * water/ice optionally expose the recorded floor so bathymetry can shade independently below
      * a flat water surface. Void/unknown columns carry no usable height - the same rule

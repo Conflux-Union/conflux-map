@@ -43,11 +43,13 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     /** Maximum number of frustum-visible chunk cells collected per {@link #collectVisible} call. */
     public static final int MAX_VISIBLE_CHUNKS = 16_384;
     /** Default concurrent background worker tasks when an async executor is supplied. */
-    public static final int DEFAULT_ASYNC_CONCURRENCY = 4;
+    public static final int DEFAULT_ASYNC_CONCURRENCY = 8;
     /** Upper bound on pending async build keys queued per frame (center-out priority). */
-    public static final int MAX_ASYNC_QUEUE_SIZE = 2_048;
+    public static final int MAX_ASYNC_QUEUE_SIZE = 4_096;
     /** Maximum meshes a single worker submission builds before yielding cooperatively to the pool. */
-    private static final int MAX_WORKER_BATCH = 8;
+    private static final int MAX_WORKER_BATCH = 64;
+    /** Number of queued keys a background worker claims per lock acquisition to minimize contention. */
+    private static final int WORKER_POLL_BATCH = 8;
 
     private final ObliqueColumnSource view;
     private final ChunkMeshCache cache;
@@ -85,7 +87,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
 
     /** Reusable scratch arrays for zero-allocation frustum culling and ring ordering. */
     private final int[] chunkBoundsScratch = new int[2];
+    private final int[] lodResidentCountsScratch = new int[ChunkShellMesher.MAX_LOD + 1];
     private final LongSet visitedRegions = new LongSet();
+    private final LongSet coveredCoarseFallbacks = new LongSet();
     private final FrustumPlanes frustum = new FrustumPlanes();
     private long[] candidateChunks = new long[1024];
     private int[] candidateRadii = new int[1024];
@@ -104,7 +108,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     private final ConcurrentLinkedQueue<CompletedBuild> completedAsyncBuilds =
         new ConcurrentLinkedQueue<>();
     private int activeWorkers;
-    private long feedGeneration;
+    private volatile long feedGeneration;
     private long collectCallSerial;
     private long asyncFailureCount;
     private long lastFailureLogNanos;
@@ -453,9 +457,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             }
         }
 
-        final int visibleCount = collectFrustumOrderedChunks(
+        final int visibleCount = collectFrustumOrderedCells(
             minChunkX, maxChunkX, minChunkZ, maxChunkZ,
-            focusChunkX, focusChunkZ, loY, hiY + 1
+            focusChunkX, focusChunkZ, effectiveLod, loY, hiY + 1
         );
         if (visibleCount <= 0) {
             cache.trimRetaining(emittedThisFrame, evictionListener);
@@ -463,16 +467,29 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         }
 
         final boolean detailLod = effectiveLod <= 1;
+        final int tilesPerRegionShift = 4 - effectiveLod;
+        cache.copyResidentCountsByLod(lodResidentCountsScratch);
+        boolean anyOtherLodResident = false;
+        boolean anyCoarserLodResident = false;
+        for (int l = ChunkShellMesher.MIN_LOD; l <= ChunkShellMesher.MAX_LOD; l++) {
+            if (l != effectiveLod && lodResidentCountsScratch[l] > 0) {
+                anyOtherLodResident = true;
+                if (l > effectiveLod) {
+                    anyCoarserLodResident = true;
+                }
+            }
+        }
+        coveredCoarseFallbacks.clear();
 
-        // Phase 1: visit all visible chunks, fire deduplicated region hydration hooks, and
-        // immediately pin every cache hit in emittedThisFrame so Phase 2 builds can NEVER evict
-        // an already-visible chunk from the outer rings.
+        // Phase 1: visit all visible chunks/macro-tiles, fire deduplicated region hydration hooks,
+        // and immediately pin every cache hit in emittedThisFrame so Phase 2 builds can NEVER
+        // evict an already-visible tile from the outer rings.
         for (int idx = 0; idx < visibleCount; idx++) {
             final long packed = orderedChunks[idx];
-            final int cx = unpackX(packed);
-            final int cz = unpackZ(packed);
-            final int regionX = Math.floorDiv(cx, 16);
-            final int regionZ = Math.floorDiv(cz, 16);
+            final int tx = unpackX(packed);
+            final int tz = unpackZ(packed);
+            final int regionX = tx >> tilesPerRegionShift;
+            final int regionZ = tz >> tilesPerRegionShift;
             if (visitedRegions.add(packCoords(regionX, regionZ))) {
                 if (detailLod) {
                     frameView.onRegionVisitedForDetail(regionX, regionZ);
@@ -482,14 +499,17 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             }
 
             final ChunkMeshKey key = new ChunkMeshKey(
-                dimension, layerType, effectiveLod, cx, cz, contentEpoch
+                dimension, layerType, effectiveLod, tx, tz, contentEpoch
             );
             final ChunkMeshData cached = cache.get(key);
             if (cached != null) {
                 emittedThisFrame.add(key);
+                if (anyCoarserLodResident) {
+                    markCoveredCoarserParents(effectiveLod, tx, tz);
+                }
                 final boolean needsShellUpgrade = effectiveLod == 0
                     && k1FallbackKeys.contains(key)
-                    && frameView.getShell(cx, cz) != null;
+                    && frameView.getShell(tx, tz) != null;
                 final boolean needsStaleRebuild = staleKeys.contains(key);
                 if (needsShellUpgrade || needsStaleRebuild) {
                     if (asyncExecutor != null && maxBuildsPerFrame == 0) {
@@ -531,6 +551,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         hitEntriesScratch.clear();
 
         int minMissingRing = maxChunkRadius > 0 ? (maxChunkRadius + 1) : 0;
+        final int macroChunks = 1 << effectiveLod;
+        final int focusTx = focusChunkX >> effectiveLod;
+        final int focusTz = focusChunkZ >> effectiveLod;
 
         // Phase 2: process shell upgrades and cache misses in center-out order.
         if (asyncExecutor != null && maxBuildsPerFrame == 0) {
@@ -541,16 +564,18 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             }
             for (int i = 0; i < missKeysScratch.size(); i++) {
                 final ChunkMeshKey missKey = missKeysScratch.get(i);
-                emitCachedFallbackLod(
-                    dimension, layerType, effectiveLod,
-                    missKey.chunkX(), missKey.chunkZ(), contentEpoch, sink
-                );
-                if (frameView.chunkYBounds(missKey.chunkX(), missKey.chunkZ(), chunkBoundsScratch)) {
+                if (anyOtherLodResident) {
+                    emitCachedFallbackLod(
+                        dimension, layerType, effectiveLod,
+                        missKey.chunkX(), missKey.chunkZ(), contentEpoch, sink
+                    );
+                }
+                if (hasDataForCell(frameView, effectiveLod, missKey.chunkX(), missKey.chunkZ())) {
                     if (maxChunkRadius > 0) {
                         final int ring = Math.max(
-                            Math.abs(missKey.chunkX() - focusChunkX),
-                            Math.abs(missKey.chunkZ() - focusChunkZ)
-                        );
+                            Math.abs(missKey.chunkX() - focusTx),
+                            Math.abs(missKey.chunkZ() - focusTz)
+                        ) * macroChunks;
                         if (ring < minMissingRing) {
                             minMissingRing = ring;
                         }
@@ -576,9 +601,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                 totalBuilds++;
                 final boolean hadShellBeforeMesh =
                     effectiveLod == 0 && frameView.getShell(key.chunkX(), key.chunkZ()) != null;
-                final ChunkMeshData upgraded = ChunkShellMesher.meshChunk(
-                    frameView, key.chunkX(), key.chunkZ(), effectiveLod
-                );
+                final ChunkMeshData upgraded = buildMeshForKey(frameView, key);
                 staleKeys.remove(key);
                 if (effectiveLod == 0 && !hadShellBeforeMesh) {
                     k1FallbackKeys.add(key);
@@ -588,6 +611,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                 if (upgraded != null && !upgraded.isEmpty()) {
                     final long revision = nextMeshRevision.incrementAndGet();
                     emittedThisFrame.add(key);
+                    if (anyCoarserLodResident) {
+                        markCoveredCoarserParents(effectiveLod, key.chunkX(), key.chunkZ());
+                    }
                     populatedKeys.add(key);
                     meshRevisions.put(key, revision);
                     cache.putRetaining(key, upgraded, emittedThisFrame, evictionListener);
@@ -626,17 +652,19 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         }
         for (int i = 0; i < missKeysScratch.size(); i++) {
             final ChunkMeshKey key = missKeysScratch.get(i);
-            final int cx = key.chunkX();
-            final int cz = key.chunkZ();
+            final int tx = key.chunkX();
+            final int tz = key.chunkZ();
             if (buildsThisFrame >= maxBuildsPerFrame) {
-                emitCachedFallbackLod(
-                    dimension, layerType, effectiveLod, cx, cz, contentEpoch, sink
-                );
-                if (frameView.chunkYBounds(cx, cz, chunkBoundsScratch)) {
+                if (anyOtherLodResident) {
+                    emitCachedFallbackLod(
+                        dimension, layerType, effectiveLod, tx, tz, contentEpoch, sink
+                    );
+                }
+                if (hasDataForCell(frameView, effectiveLod, tx, tz)) {
                     if (maxChunkRadius > 0) {
                         final int ring = Math.max(
-                            Math.abs(cx - focusChunkX), Math.abs(cz - focusChunkZ)
-                        );
+                            Math.abs(tx - focusTx), Math.abs(tz - focusTz)
+                        ) * macroChunks;
                         if (ring < minMissingRing) {
                             minMissingRing = ring;
                         }
@@ -647,16 +675,14 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                 }
                 continue;
             }
-            if (!frameView.chunkYBounds(cx, cz, chunkBoundsScratch)) {
+            if (!hasDataForCell(frameView, effectiveLod, tx, tz)) {
                 continue;
             }
             buildsThisFrame++;
             totalBuilds++;
             final boolean hadShellBeforeMesh =
-                effectiveLod == 0 && frameView.getShell(cx, cz) != null;
-            final ChunkMeshData built = ChunkShellMesher.meshChunk(
-                frameView, cx, cz, effectiveLod
-            );
+                effectiveLod == 0 && frameView.getShell(tx, tz) != null;
+            final ChunkMeshData built = buildMeshForKey(frameView, key);
             if (built == null || built.isEmpty()) {
                 markKnownEmptyLocked(key);
                 k1FallbackKeys.remove(key);
@@ -669,6 +695,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             }
             final long revision = nextMeshRevision.incrementAndGet();
             emittedThisFrame.add(key);
+            if (anyCoarserLodResident) {
+                markCoveredCoarserParents(effectiveLod, tx, tz);
+            }
             populatedKeys.add(key);
             meshRevisions.put(key, revision);
             cache.putRetaining(key, built, emittedThisFrame, evictionListener);
@@ -686,27 +715,84 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         }
     }
 
+    private static ChunkMeshData buildMeshForKey(
+        final ObliqueColumnSource source,
+        final ChunkMeshKey key
+    ) {
+        final int lod = key.lod();
+        if (lod <= 0) {
+            return ChunkShellMesher.meshChunk(source, key.chunkX(), key.chunkZ(), 0);
+        }
+        return ChunkShellMesher.meshCoarseMacro(source, key.chunkX(), key.chunkZ(), lod);
+    }
+
+    private boolean hasDataForCell(
+        final ObliqueColumnSource frameView,
+        final int lod,
+        final int tx,
+        final int tz
+    ) {
+        if (lod <= 0) {
+            return frameView.chunkYBounds(tx, tz, chunkBoundsScratch);
+        }
+        if (frameView.predictedSource() != null) {
+            return true;
+        }
+        final int tilesPerRegionShift = 4 - lod;
+        if (!frameView.regionYBounds(tx >> tilesPerRegionShift, tz >> tilesPerRegionShift, chunkBoundsScratch)) {
+            return false;
+        }
+        if (lod >= ChunkShellMesher.MAX_LOD) {
+            return true;
+        }
+        final int span = 1 << lod;
+        final int baseCx = tx << lod;
+        final int baseCz = tz << lod;
+        for (int dz = 0; dz < span; dz++) {
+            for (int dx = 0; dx < span; dx++) {
+                if (frameView.chunkYBounds(baseCx + dx, baseCz + dz, chunkBoundsScratch)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /**
-     * Two-level (region 256x256 -> chunk 16x16) 6-plane frustum culling expanding outward in
+     * Two-level (region 256x256 -> chunk/macro-tile) 6-plane frustum culling expanding outward in
      * region Chebyshev rings around the focus region so extreme zoom-outs stop as soon as
-     * {@link #MAX_VISIBLE_CHUNKS} nearest chunks are guaranteed, followed by O(N) counting sort.
+     * {@link #MAX_VISIBLE_CHUNKS} nearest cells are guaranteed, followed by O(N) counting sort.
+     * At LOD 0 cells are 16x16 chunks; at LOD 1..4 cells are 32..256-block macro-tiles (reducing
+     * visible mesh/draw counts by 4x..256x).
      */
-    private int collectFrustumOrderedChunks(
+    private int collectFrustumOrderedCells(
         final int minChunkX,
         final int maxChunkX,
         final int minChunkZ,
         final int maxChunkZ,
         final int focusChunkX,
         final int focusChunkZ,
+        final int effectiveLod,
         final double loY,
         final double hiYExclusive
     ) {
-        final int minRx = Math.floorDiv(minChunkX, 16);
-        final int maxRx = Math.floorDiv(maxChunkX, 16);
-        final int minRz = Math.floorDiv(minChunkZ, 16);
-        final int maxRz = Math.floorDiv(maxChunkZ, 16);
-        final int focusRx = Math.max(minRx, Math.min(maxRx, Math.floorDiv(focusChunkX, 16)));
-        final int focusRz = Math.max(minRz, Math.min(maxRz, Math.floorDiv(focusChunkZ, 16)));
+        final int minTileX = minChunkX >> effectiveLod;
+        final int maxTileX = maxChunkX >> effectiveLod;
+        final int minTileZ = minChunkZ >> effectiveLod;
+        final int maxTileZ = maxChunkZ >> effectiveLod;
+        final int focusTileX = Math.max(minTileX, Math.min(maxTileX, focusChunkX >> effectiveLod));
+        final int focusTileZ = Math.max(minTileZ, Math.min(maxTileZ, focusChunkZ >> effectiveLod));
+
+        final int tilesPerRegionShift = 4 - effectiveLod;
+        final int tilesPerRegion = 1 << tilesPerRegionShift;
+        final double tileSpan = 16 << effectiveLod;
+
+        final int minRx = minTileX >> tilesPerRegionShift;
+        final int maxRx = maxTileX >> tilesPerRegionShift;
+        final int minRz = minTileZ >> tilesPerRegionShift;
+        final int maxRz = maxTileZ >> tilesPerRegionShift;
+        final int focusRx = Math.max(minRx, Math.min(maxRx, focusTileX >> tilesPerRegionShift));
+        final int focusRz = Math.max(minRz, Math.min(maxRz, focusTileZ >> tilesPerRegionShift));
         final int maxRegionRing = Math.max(
             Math.max(focusRx - minRx, maxRx - focusRx),
             Math.max(focusRz - minRz, maxRz - focusRz)
@@ -724,8 +810,8 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                 final boolean zEdge = rz == focusRz - rr || rz == focusRz + rr;
                 final double regMinZ = rz * 256.0;
                 final double regMaxZ = regMinZ + 256.0;
-                final int cz0 = Math.max(minChunkZ, rz * 16);
-                final int cz1 = Math.min(maxChunkZ, rz * 16 + 15);
+                final int tz0 = Math.max(minTileZ, rz << tilesPerRegionShift);
+                final int tz1 = Math.min(maxTileZ, (rz << tilesPerRegionShift) + tilesPerRegion - 1);
                 for (int rx = rxLo; rx <= rxHi; rx++) {
                     if (rr > 0 && !zEdge && rx != focusRx - rr && rx != focusRx + rr) {
                         continue;
@@ -737,29 +823,32 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                     )) {
                         continue;
                     }
-                    final int cx0 = Math.max(minChunkX, rx * 16);
-                    final int cx1 = Math.min(maxChunkX, rx * 16 + 15);
-                    for (int cz = cz0; cz <= cz1; cz++) {
-                        final double cMinZ = cz * 16.0;
-                        final double cMaxZ = cMinZ + 16.0;
-                        final int dz = Math.abs(cz - focusChunkZ);
-                        for (int cx = cx0; cx <= cx1; cx++) {
-                            final double cMinX = cx * 16.0;
-                            if (!frustum.intersectsAabb(
-                                cMinX, loY, cMinZ, cMinX + 16.0, hiYExclusive, cMaxZ
-                            )) {
-                                continue;
+                    final int tx0 = Math.max(minTileX, rx << tilesPerRegionShift);
+                    final int tx1 = Math.min(maxTileX, (rx << tilesPerRegionShift) + tilesPerRegion - 1);
+                    final boolean skipTileTest = tilesPerRegion == 1;
+                    for (int tz = tz0; tz <= tz1; tz++) {
+                        final double tMinZ = tz * tileSpan;
+                        final double tMaxZ = tMinZ + tileSpan;
+                        final int dz = Math.abs(tz - focusTileZ);
+                        for (int tx = tx0; tx <= tx1; tx++) {
+                            if (!skipTileTest) {
+                                final double tMinX = tx * tileSpan;
+                                if (!frustum.intersectsAabb(
+                                    tMinX, loY, tMinZ, tMinX + tileSpan, hiYExclusive, tMaxZ
+                                )) {
+                                    continue;
+                                }
                             }
                             if (count >= candidateChunks.length) {
                                 final int nextCap = candidateChunks.length << 1;
                                 candidateChunks = Arrays.copyOf(candidateChunks, nextCap);
                                 candidateRadii = Arrays.copyOf(candidateRadii, nextCap);
                             }
-                            final int r = Math.max(Math.abs(cx - focusChunkX), dz);
+                            final int r = Math.max(Math.abs(tx - focusTileX), dz);
                             if (r > maxRadius) {
                                 maxRadius = r;
                             }
-                            candidateChunks[count] = packCoords(cx, cz);
+                            candidateChunks[count] = packCoords(tx, tz);
                             candidateRadii[count] = r;
                             count++;
                         }
@@ -856,65 +945,104 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     }
 
     private void runAsyncWorkerLoop(final long expectedGeneration) {
+        final ChunkMeshKey[] batchKeys = new ChunkMeshKey[WORKER_POLL_BATCH];
+        final ChunkMeshData[] batchMeshes = new ChunkMeshData[WORKER_POLL_BATCH];
+        final boolean[] batchHadShell = new boolean[WORKER_POLL_BATCH];
+        final boolean[] batchFailed = new boolean[WORKER_POLL_BATCH];
+        final Throwable[] batchErrors = new Throwable[WORKER_POLL_BATCH];
         try {
+            final ObliqueColumnSource workerView = view.freshReader();
             int batchBuilt = 0;
             while (batchBuilt < MAX_WORKER_BATCH) {
-                final ChunkMeshKey nextKey;
+                final int maxPoll = Math.min(WORKER_POLL_BATCH, MAX_WORKER_BATCH - batchBuilt);
+                int polled = 0;
                 synchronized (this) {
                     if (feedGeneration != expectedGeneration) {
                         return;
                     }
-                    nextKey = pollNextAsyncKeyLocked();
-                    if (nextKey == null) {
-                        return;
+                    while (polled < maxPoll) {
+                        final ChunkMeshKey nextKey = pollNextAsyncKeyLocked();
+                        if (nextKey == null) {
+                            break;
+                        }
+                        inFlightKeys.add(nextKey);
+                        cancelledInFlightKeys.remove(nextKey);
+                        batchKeys[polled++] = nextKey;
                     }
-                    inFlightKeys.add(nextKey);
-                    cancelledInFlightKeys.remove(nextKey);
+                }
+                if (polled == 0) {
+                    return;
                 }
 
-                ChunkMeshData built = null;
-                boolean hadShell = false;
-                boolean failed = false;
-                Throwable failure = null;
+                int builtCount = 0;
                 try {
-                    final ObliqueColumnSource workerView = view.freshReader();
-                    hadShell = nextKey.lod() == 0
-                        && workerView.getShell(nextKey.chunkX(), nextKey.chunkZ()) != null;
-                    built = ChunkShellMesher.meshChunk(
-                        workerView, nextKey.chunkX(), nextKey.chunkZ(), nextKey.lod()
-                    );
-                } catch (final Throwable t) {
-                    if (t instanceof VirtualMachineError vmError) {
-                        throw vmError;
+                    for (int i = 0; i < polled; i++) {
+                        if (feedGeneration != expectedGeneration) {
+                            break;
+                        }
+                        final ChunkMeshKey nextKey = batchKeys[i];
+                        ChunkMeshData built = null;
+                        boolean hadShell = false;
+                        boolean failed = false;
+                        Throwable failure = null;
+                        try {
+                            hadShell = nextKey.lod() == 0
+                                && workerView.getShell(nextKey.chunkX(), nextKey.chunkZ()) != null;
+                            built = buildMeshForKey(workerView, nextKey);
+                        } catch (final Throwable t) {
+                            if (t instanceof VirtualMachineError vmError) {
+                                throw vmError;
+                            }
+                            failed = true;
+                            failure = t;
+                        }
+                        batchMeshes[i] = built;
+                        batchHadShell[i] = hadShell;
+                        batchFailed[i] = failed;
+                        batchErrors[i] = failure;
+                        builtCount++;
                     }
-                    failed = true;
-                    failure = t;
-                }
-
-                boolean shouldLogFailure = false;
-                synchronized (this) {
-                    inFlightKeys.remove(nextKey);
-                    final boolean cancelled = cancelledInFlightKeys.remove(nextKey);
-                    if (failed) {
-                        final long nowNanos = System.nanoTime();
-                        if (asyncFailureCount < 5L || nowNanos - lastFailureLogNanos >= 5_000_000_000L) {
-                            lastFailureLogNanos = nowNanos;
-                            shouldLogFailure = true;
+                } finally {
+                    ChunkMeshKey logKey = null;
+                    Throwable logError = null;
+                    synchronized (this) {
+                        for (int i = 0; i < polled; i++) {
+                            final ChunkMeshKey k = batchKeys[i];
+                            inFlightKeys.remove(k);
+                            final boolean cancelled = cancelledInFlightKeys.remove(k);
+                            if (i < builtCount) {
+                                if (batchFailed[i] && logError == null) {
+                                    final long nowNanos = System.nanoTime();
+                                    if (asyncFailureCount < 5L
+                                        || nowNanos - lastFailureLogNanos >= 5_000_000_000L) {
+                                        lastFailureLogNanos = nowNanos;
+                                        logKey = k;
+                                        logError = batchErrors[i];
+                                    }
+                                }
+                                if (!cancelled && feedGeneration == expectedGeneration) {
+                                    completedAsyncBuilds.offer(new CompletedBuild(
+                                        k, batchMeshes[i], batchHadShell[i],
+                                        expectedGeneration, batchFailed[i]
+                                    ));
+                                }
+                            }
+                            batchKeys[i] = null;
+                            batchMeshes[i] = null;
+                            batchErrors[i] = null;
                         }
                     }
-                    if (!cancelled && feedGeneration == expectedGeneration) {
-                        completedAsyncBuilds.offer(
-                            new CompletedBuild(nextKey, built, hadShell, expectedGeneration, failed)
+                    if (logError != null && logKey != null) {
+                        LOGGER.warn(
+                            "ConfluxMap async oblique mesh build failed for chunk ({}, {}) lod {}",
+                            logKey.chunkX(), logKey.chunkZ(), logKey.lod(), logError
                         );
                     }
                 }
-                if (shouldLogFailure && failure != null) {
-                    LOGGER.warn(
-                        "ConfluxMap async oblique mesh build failed for chunk ({}, {}) lod {}",
-                        nextKey.chunkX(), nextKey.chunkZ(), nextKey.lod(), failure
-                    );
+                batchBuilt += builtCount;
+                if (builtCount < polled) {
+                    return;
                 }
-                batchBuilt++;
             }
         } finally {
             synchronized (this) {
@@ -981,31 +1109,69 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         }
     }
 
+    private void markCoveredCoarserParents(final int targetLod, final int tx, final int tz) {
+        for (int coarser = targetLod + 1; coarser <= ChunkShellMesher.MAX_LOD; coarser++) {
+            if (lodResidentCountsScratch[coarser] <= 0) {
+                continue;
+            }
+            final int shift = coarser - targetLod;
+            coveredCoarseFallbacks.add(packLodCoords(coarser, tx >> shift, tz >> shift));
+        }
+    }
+
+    private static long packLodCoords(final int lod, final int tx, final int tz) {
+        return (((long) (lod & 0x7)) << 60)
+            | (((long) (tx & 0x3FFFFFFF)) << 30)
+            | (tz & 0x3FFFFFFFL);
+    }
+
     /**
      * When the target LOD is not yet cached and this frame's build budget is full (or building
-     * asynchronously), emits the nearest already-cached LOD for the same chunk so zooming across
-     * LOD thresholds never blanks out the map while the target LOD streams in.
+     * asynchronously), emits the nearest already-cached LOD covering the same footprint so zooming
+     * across LOD thresholds never blanks out the map while the target LOD streams in. Coarser
+     * macro-tile fallbacks are deduplicated and skipped whenever a finer child is already resident.
      */
     private void emitCachedFallbackLod(
         final DimensionId dimension,
         final MapLayer.Type layerType,
         final int targetLod,
-        final int chunkX,
-        final int chunkZ,
+        final int tileX,
+        final int tileZ,
         final long contentEpoch,
         final Consumer<MeshEntry> sink
     ) {
         final int maxDelta = ChunkShellMesher.MAX_LOD - ChunkShellMesher.MIN_LOD;
         for (int delta = 1; delta <= maxDelta; delta++) {
             final int coarser = targetLod + delta;
-            if (coarser <= ChunkShellMesher.MAX_LOD) {
-                if (tryEmitCachedLod(dimension, layerType, coarser, chunkX, chunkZ, contentEpoch, sink)) {
-                    return;
+            if (coarser <= ChunkShellMesher.MAX_LOD && lodResidentCountsScratch[coarser] > 0) {
+                final int ptx = tileX >> delta;
+                final int ptz = tileZ >> delta;
+                final long parentTag = packLodCoords(coarser, ptx, ptz);
+                if (!coveredCoarseFallbacks.contains(parentTag)) {
+                    if (tryEmitCachedLod(dimension, layerType, coarser, ptx, ptz, contentEpoch, sink)) {
+                        coveredCoarseFallbacks.add(parentTag);
+                        return;
+                    }
                 }
             }
             final int finer = targetLod - delta;
-            if (finer >= ChunkShellMesher.MIN_LOD) {
-                if (tryEmitCachedLod(dimension, layerType, finer, chunkX, chunkZ, contentEpoch, sink)) {
+            if (finer >= ChunkShellMesher.MIN_LOD
+                && delta <= 2
+                && lodResidentCountsScratch[finer] > 0) {
+                final int span = 1 << delta;
+                final int baseX = tileX << delta;
+                final int baseZ = tileZ << delta;
+                boolean emittedAny = false;
+                for (int dz = 0; dz < span; dz++) {
+                    for (int dx = 0; dx < span; dx++) {
+                        if (tryEmitCachedLod(
+                            dimension, layerType, finer, baseX + dx, baseZ + dz, contentEpoch, sink
+                        )) {
+                            emittedAny = true;
+                        }
+                    }
+                }
+                if (emittedAny) {
                     return;
                 }
             }
@@ -1016,15 +1182,15 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         final DimensionId dimension,
         final MapLayer.Type layerType,
         final int lod,
-        final int chunkX,
-        final int chunkZ,
+        final int tileX,
+        final int tileZ,
         final long contentEpoch,
         final Consumer<MeshEntry> sink
     ) {
         final ChunkMeshKey fallbackKey = new ChunkMeshKey(
-            dimension, layerType, lod, chunkX, chunkZ, contentEpoch
+            dimension, layerType, lod, tileX, tileZ, contentEpoch
         );
-        if (staleKeys.contains(fallbackKey)) {
+        if (staleKeys.contains(fallbackKey) || emittedThisFrame.contains(fallbackKey)) {
             return false;
         }
         final ChunkMeshData fallback = cache.get(fallbackKey);
@@ -1088,6 +1254,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         }
         drainCompletedAsyncBuilds();
         final LongSet dirtyChunkCoords = new LongSet();
+        final LongSet dirtyCoarseTiles = detailOnly ? null : new LongSet();
         final LongSet dirtyRegions = new LongSet();
         for (int i = 0; i < chunks.size(); i++) {
             final ChunkDelta c = chunks.get(i);
@@ -1100,18 +1267,62 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             }
             for (int dz = -1; dz <= 1; dz++) {
                 for (int dx = -1; dx <= 1; dx++) {
-                    final long coord = packCoords(c.chunkX() + dx, c.chunkZ() + dz);
+                    final int ncx = c.chunkX() + dx;
+                    final int ncz = c.chunkZ() + dz;
+                    final long coord = packCoords(ncx, ncz);
                     if (dirtyChunkCoords.add(coord)) {
-                        pruneKnownEmptyChunkLocked(coord, dimension, layerType, detailOnly);
+                        pruneKnownEmptyChunkLocked(coord, dimension, layerType, true);
+                    }
+                    if (dirtyCoarseTiles != null) {
+                        for (int l = 1; l <= ChunkShellMesher.MAX_LOD; l++) {
+                            final int tx = ncx >> l;
+                            final int tz = ncz >> l;
+                            if (dirtyCoarseTiles.add(packLodCoords(l, tx, tz))) {
+                                pruneKnownEmptyTileLocked(packCoords(tx, tz), dimension, layerType, l);
+                            }
+                        }
                     }
                 }
             }
         }
-        final Predicate<ChunkMeshKey> predicate = key -> key.dimension().equals(dimension)
-            && key.layerType() == layerType
-            && (!detailOnly || key.lod() == 0)
-            && dirtyChunkCoords.contains(packCoords(key.chunkX(), key.chunkZ()));
+        final Predicate<ChunkMeshKey> predicate = key -> {
+            if (!key.dimension().equals(dimension) || key.layerType() != layerType) {
+                return false;
+            }
+            final int klod = key.lod();
+            if (klod == 0) {
+                return dirtyChunkCoords.contains(packCoords(key.chunkX(), key.chunkZ()));
+            }
+            if (detailOnly || dirtyCoarseTiles == null) {
+                return false;
+            }
+            return dirtyCoarseTiles.contains(packLodCoords(klod, key.chunkX(), key.chunkZ()));
+        };
         invalidateMatchingLocked(predicate, asyncExecutor != null && maxBuildsPerFrame == 0, false);
+    }
+
+    private void pruneKnownEmptyTileLocked(
+        final long tileCoord,
+        final DimensionId dimension,
+        final MapLayer.Type layerType,
+        final int targetLod
+    ) {
+        final List<ChunkMeshKey> bucket = knownEmptyByChunk.get(tileCoord);
+        if (bucket == null) {
+            return;
+        }
+        for (int i = bucket.size() - 1; i >= 0; i--) {
+            final ChunkMeshKey key = bucket.get(i);
+            if (key.dimension().equals(dimension)
+                && key.layerType() == layerType
+                && key.lod() == targetLod) {
+                knownEmpty.remove(key);
+                bucket.remove(i);
+            }
+        }
+        if (bucket.isEmpty()) {
+            knownEmptyByChunk.remove(tileCoord);
+        }
     }
 
     private void pruneKnownEmptyChunkLocked(
@@ -1156,11 +1367,20 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         final int maxCx = regionX * 16 + 16;
         final int minCz = regionZ * 16 - 1;
         final int maxCz = regionZ * 16 + 16;
-        final Predicate<ChunkMeshKey> predicate = key -> key.dimension().equals(dimension)
-            && key.layerType() == layerType
-            && (!detailOnly || key.lod() == 0)
-            && key.chunkX() >= minCx && key.chunkX() <= maxCx
-            && key.chunkZ() >= minCz && key.chunkZ() <= maxCz;
+        final Predicate<ChunkMeshKey> predicate = key -> {
+            if (!key.dimension().equals(dimension)
+                || key.layerType() != layerType
+                || (detailOnly && key.lod() != 0)) {
+                return false;
+            }
+            final int shift = Math.max(0, Math.min(ChunkShellMesher.MAX_LOD, key.lod()));
+            final int keyMinCx = key.chunkX() << shift;
+            final int keyMaxCx = keyMinCx + (1 << shift) - 1;
+            final int keyMinCz = key.chunkZ() << shift;
+            final int keyMaxCz = keyMinCz + (1 << shift) - 1;
+            return keyMinCx <= maxCx && keyMaxCx >= minCx
+                && keyMinCz <= maxCz && keyMaxCz >= minCz;
+        };
         invalidateMatchingLocked(predicate, asyncExecutor != null && maxBuildsPerFrame == 0, true);
     }
 
@@ -1290,10 +1510,12 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         final int regionX,
         final int regionZ
     ) {
-        return key.dimension().equals(dimension)
-            && key.layerType() == layerType
-            && Math.floorDiv(key.chunkX(), 16) == regionX
-            && Math.floorDiv(key.chunkZ(), 16) == regionZ;
+        if (!key.dimension().equals(dimension) || key.layerType() != layerType) {
+            return false;
+        }
+        final int shift = Math.max(0, Math.min(ChunkShellMesher.MAX_LOD, key.lod()));
+        return ((key.chunkX() << shift) >> 4) == regionX
+            && ((key.chunkZ() << shift) >> 4) == regionZ;
     }
 
     /** 6-plane clip-space frustum extracted from a column-major OpenGL view-projection matrix. */

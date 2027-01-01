@@ -19,6 +19,7 @@ public final class ChunkMeshCache {
 
     private final long maxBytes;
     private final LinkedHashMap<ChunkMeshKey, ChunkMeshData> entries;
+    private final int[] countsByLod = new int[ChunkShellMesher.MAX_LOD + 1];
 
     private long residentBytes;
     private long evictions;
@@ -91,11 +92,13 @@ public final class ChunkMeshCache {
         final ChunkMeshData previous = entries.remove(key);
         if (previous != null) {
             residentBytes -= previous.estimatedHeapBytes();
+            adjustLodCount(key.lod(), -1);
         }
         final long meshBytes = mesh.estimatedHeapBytes();
         if (meshBytes <= maxBytes) {
             entries.put(key, mesh);
             residentBytes += meshBytes;
+            adjustLodCount(key.lod(), 1);
         } else {
             if (previous != null) {
                 evictions++;
@@ -140,6 +143,7 @@ public final class ChunkMeshCache {
             }
             it.remove();
             residentBytes -= candidate.getValue().estimatedHeapBytes();
+            adjustLodCount(candidateKey.lod(), -1);
             evictions++;
             if (onEvicted != null) {
                 onEvicted.accept(candidateKey);
@@ -153,13 +157,14 @@ public final class ChunkMeshCache {
         final ChunkMeshData removed = entries.remove(key);
         if (removed != null) {
             residentBytes -= removed.estimatedHeapBytes();
+            adjustLodCount(key.lod(), -1);
         }
         return removed;
     }
 
     /**
      * Removes every entry for {@code (dimension, chunkX, chunkZ)} across all layers, LODs, and
-     * epochs.
+     * epochs (including coarse macro-tile meshes whose footprint contains {@code (chunkX, chunkZ)}).
      *
      * @return number of entries removed
      */
@@ -169,13 +174,17 @@ public final class ChunkMeshCache {
         final int chunkZ
     ) {
         Objects.requireNonNull(dimension, "dimension");
-        return removeWhere(key -> key.dimension().equals(dimension)
-            && key.chunkX() == chunkX
-            && key.chunkZ() == chunkZ);
+        return removeWhere(key -> {
+            if (!key.dimension().equals(dimension)) {
+                return false;
+            }
+            final int shift = Math.max(0, Math.min(ChunkShellMesher.MAX_LOD, key.lod()));
+            return (chunkX >> shift) == key.chunkX() && (chunkZ >> shift) == key.chunkZ();
+        });
     }
 
     /**
-     * Removes every entry whose chunk coordinates fall inside region
+     * Removes every entry whose chunk/macro-tile footprint falls inside region
      * {@code (regionX, regionZ)} (16x16 chunks per region) for {@code dimension}.
      *
      * @return number of entries removed
@@ -186,9 +195,14 @@ public final class ChunkMeshCache {
         final int regionZ
     ) {
         Objects.requireNonNull(dimension, "dimension");
-        return removeWhere(key -> key.dimension().equals(dimension)
-            && Math.floorDiv(key.chunkX(), 16) == regionX
-            && Math.floorDiv(key.chunkZ(), 16) == regionZ);
+        return removeWhere(key -> {
+            if (!key.dimension().equals(dimension)) {
+                return false;
+            }
+            final int shift = Math.max(0, Math.min(ChunkShellMesher.MAX_LOD, key.lod()));
+            return ((key.chunkX() << shift) >> 4) == regionX
+                && ((key.chunkZ() << shift) >> 4) == regionZ;
+        });
     }
 
     /**
@@ -215,10 +229,23 @@ public final class ChunkMeshCache {
     /** Clears all cached meshes and resets session statistics (resident bytes return to 0). */
     public synchronized void clear() {
         entries.clear();
+        java.util.Arrays.fill(countsByLod, 0);
         residentBytes = 0L;
         evictions = 0L;
         hits = 0L;
         misses = 0L;
+    }
+
+    /** Copies the current resident entry counts for LODs {@code 0..MAX_LOD} into {@code out}. */
+    public synchronized void copyResidentCountsByLod(final int[] out) {
+        final int len = Math.min(out.length, countsByLod.length);
+        System.arraycopy(countsByLod, 0, out, 0, len);
+    }
+
+    private void adjustLodCount(final int lod, final int delta) {
+        if (lod >= 0 && lod < countsByLod.length) {
+            countsByLod[lod] = Math.max(0, countsByLod[lod] + delta);
+        }
     }
 
     private int removeWhere(final java.util.function.Predicate<ChunkMeshKey> predicate) {
@@ -230,6 +257,7 @@ public final class ChunkMeshCache {
             if (predicate.test(entry.getKey())) {
                 it.remove();
                 residentBytes -= entry.getValue().estimatedHeapBytes();
+                adjustLodCount(entry.getKey().lod(), -1);
                 removed++;
             }
         }
