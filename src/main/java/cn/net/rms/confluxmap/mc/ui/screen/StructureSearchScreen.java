@@ -11,6 +11,7 @@ import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.predict.BiomeTable;
 import cn.net.rms.confluxmap.core.predict.CubiomesBiomeIds;
 import cn.net.rms.confluxmap.core.predict.StructureIndex;
+import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.mc.ui.BiomeLabels;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import cn.net.rms.confluxmap.mc.predict.StructureMarkerService;
@@ -52,6 +53,7 @@ final class StructureSearchScreen extends SplitMapScreen {
 
     private final FullscreenMapScreen parent;
     private final StructureMarkerService structures;
+    private final SessionGuard.Session session;
     private final DimensionId dimension;
     private final ConfluxConfig config;
     private final CompanionSession companion;
@@ -77,12 +79,14 @@ final class StructureSearchScreen extends SplitMapScreen {
     StructureSearchScreen(
         final FullscreenMapScreen parent,
         final StructureMarkerService structures,
+        final SessionGuard.Session session,
         final DimensionId dimension,
         final List<StructureIndex.StructureType> available
     ) {
         super(Texts.translatable("confluxmap.screen.map_search.title"), parent);
         this.parent = parent;
         this.structures = structures;
+        this.session = session;
         this.dimension = dimension;
         final ConfluxMapClient app = ConfluxMapClient.get();
         this.config = app.config();
@@ -286,6 +290,8 @@ final class StructureSearchScreen extends SplitMapScreen {
 
     @Override
     public void onClose() {
+        // Back/Esc leaves the search flow for the map; temporary search markers must not linger.
+        parent.clearStructureSearchSelection();
         requestClose(parent);
     }
 
@@ -293,19 +299,14 @@ final class StructureSearchScreen extends SplitMapScreen {
         if (!companion.structureSearchAllowed()) {
             return;
         }
-        // Structure candidates are marked on the map only by structure icons,
-        // so locating one needs the icon layer on; biome locating does not.
-        if (!config.predictionShowStructures) {
-            config.predictionShowStructures = true;
-            saveConfig();
-        }
         MinecraftAccess.setScreen(
             MinecraftClient.getInstance(),
-            new StructureCandidateScreen(this, parent, structures, dimension, type)
+            new StructureCandidateScreen(this, parent, structures, session, dimension, type)
         );
     }
 
     private void locate(final Identifier biome) {
+        parent.clearStructureSearchSelection();
         MinecraftAccess.setScreen(
             MinecraftClient.getInstance(),
             new BiomeCandidateScreen(this, parent, dimension, biome)

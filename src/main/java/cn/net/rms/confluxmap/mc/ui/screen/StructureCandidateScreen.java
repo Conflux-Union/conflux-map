@@ -7,6 +7,7 @@ import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.predict.SearchOrder;
 import cn.net.rms.confluxmap.core.predict.StructureIndex;
+import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.mc.predict.StructureMarkerService;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.ui.StructureIconCatalog;
@@ -23,6 +24,7 @@ final class StructureCandidateScreen extends CandidateQueryScreen<StructureIndex
 
     private final FullscreenMapScreen map;
     private final StructureMarkerService structures;
+    private final SessionGuard.Session originSession;
     private final DimensionId dimension;
     private final StructureIndex.StructureType type;
     private List<StructureIndex.Marker> results = List.of();
@@ -33,6 +35,7 @@ final class StructureCandidateScreen extends CandidateQueryScreen<StructureIndex
         final StructureSearchScreen picker,
         final FullscreenMapScreen map,
         final StructureMarkerService structures,
+        final SessionGuard.Session originSession,
         final DimensionId dimension,
         final StructureIndex.StructureType type
     ) {
@@ -41,6 +44,7 @@ final class StructureCandidateScreen extends CandidateQueryScreen<StructureIndex
         ));
         this.map = map;
         this.structures = structures;
+        this.originSession = originSession;
         this.dimension = dimension;
         this.type = type;
     }
@@ -136,6 +140,7 @@ final class StructureCandidateScreen extends CandidateQueryScreen<StructureIndex
         searching = true;
         statusKey = "confluxmap.screen.structure_candidates.searching";
         scrollOffset = 0;
+        map.clearStructureSearchSelection();
         rebuild();
         try {
             ConfluxMapClient.get().executors().side().execute(() -> {
@@ -173,11 +178,22 @@ final class StructureCandidateScreen extends CandidateQueryScreen<StructureIndex
             || MinecraftAccess.screen(MinecraftClient.getInstance()) != this) {
             return;
         }
+        final SessionGuard.Session current = map.viewSession();
+        if (originSession == null || !originSession.equals(current)
+            || !current.dimension().equals(dimension)) {
+            results = List.of();
+            searching = false;
+            statusKey = "confluxmap.screen.structure_candidates.failed";
+            map.clearStructureSearchSelection();
+            rebuild();
+            return;
+        }
         results = found.markers();
         searching = false;
         statusKey = found.complete()
             ? (results.isEmpty() ? "confluxmap.screen.structure_candidates.not_found" : null)
             : "confluxmap.screen.structure_candidates.incomplete";
+        map.showStructureSearchResults(originSession, results);
         if (!results.isEmpty()) {
             focusRow(results.get(0));
         }
@@ -185,13 +201,28 @@ final class StructureCandidateScreen extends CandidateQueryScreen<StructureIndex
     }
 
     @Override
+    public void onClose() {
+        // Back/Esc returns to the structure picker; candidate markers are temporary previews.
+        map.clearStructureSearchSelection();
+        super.onClose();
+    }
+
+    @Override
     protected boolean canFocusRow() {
-        return structures.availableTypes(dimension).contains(type);
+        return originSession != null
+            && originSession.equals(map.viewSession())
+            && map.viewSession().dimension().equals(dimension)
+            && structures.availableTypes(dimension).contains(type);
     }
 
     @Override
     protected void focusRow(final StructureIndex.Marker marker) {
-        map.focusStructure(marker);
+        if (originSession == null || !originSession.equals(map.viewSession())
+            || !map.viewSession().dimension().equals(dimension)) {
+            map.clearStructureSearchSelection();
+            return;
+        }
+        map.focusStructure(originSession, marker);
     }
 
     @Override

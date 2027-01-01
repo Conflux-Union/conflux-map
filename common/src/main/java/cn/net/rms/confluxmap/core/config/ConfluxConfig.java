@@ -23,7 +23,7 @@ import java.util.UUID;
  * {@link #SCHEMA_VERSION} and adding a migration in {@link ConfigIo}.
  */
 public final class ConfluxConfig {
-    public static final int SCHEMA_VERSION = 14;
+    public static final int SCHEMA_VERSION = 15;
     public static final String DEFAULT_TELEPORT_COMMAND = "execute in {dimension} run tp @s {x} {y} {z}";
     public static final int DEFAULT_MINIMAP_SIZE = 90;
     public static final int MINIMAP_ZOOM_LEVEL_COUNT = 5;
@@ -74,8 +74,8 @@ public final class ConfluxConfig {
     public static final double MIN_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM = 0.0625;
     /** Largest fullscreen-map zoom multiplier the renderer can display. */
     public static final double MAX_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM = 4.0;
-    /** Preserve the old default: hide only at the furthest 0.0625x zoom. */
-    public static final double DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM = 0.0625;
+    /** Hide structure icons once zoomed out to 0.25x, before the map turns into icon clutter. */
+    public static final double DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM = 0.25;
     public static final int MIN_STRUCTURE_ICON_SIZE = 12;
     public static final int MAX_STRUCTURE_ICON_SIZE = 28;
     public static final int DEFAULT_STRUCTURE_ICON_SIZE = 18;
@@ -98,6 +98,8 @@ public final class ConfluxConfig {
     private static final double LEGACY_MIN_PREDICTION_STRUCTURE_ICON_HIDE_SCALE = 0.25;
     /** Schema-v4 upper bound for the now-retired blocks-per-pixel setting. */
     private static final double LEGACY_MAX_PREDICTION_STRUCTURE_ICON_HIDE_SCALE = 16.0;
+    /** Schema-v5..v14 default for the structure hide zoom, retired as far too late. */
+    private static final double LEGACY_DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM = 0.0625;
     /** Schema-v9 default for the trail retention window, retired as far too long. */
     private static final int LEGACY_PLAYER_TRAIL_DURATION_SECONDS = 120;
     /** Schema-v10 default teleport command; could not switch dimensions. */
@@ -1009,6 +1011,11 @@ public final class ConfluxConfig {
         }
         predictionStructureMaxLod = null;
         predictionStructureIconHideScale = null;
+        if (schemaVersion >= 5 && schemaVersion < 15
+            && predictionStructureIconHideZoom == LEGACY_DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM) {
+            // Schemas v5..v14 shipped 0.0625 as the default; only that exact value migrates.
+            predictionStructureIconHideZoom = DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM;
+        }
         predictionStructureIconHideZoom = clamp(
             predictionStructureIconHideZoom,
             MIN_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM,

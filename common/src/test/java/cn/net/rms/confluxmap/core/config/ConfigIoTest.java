@@ -651,6 +651,16 @@ class ConfigIoTest {
             ConfluxConfig.MIN_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM,
             io.load().predictionStructureIconHideZoom
         );
+
+        Files.writeString(
+            file,
+            "{\"schemaVersion\":14,\"predictionStructureIconHideZoom\":0.0625}",
+            StandardCharsets.UTF_8
+        );
+        assertEquals(
+            ConfluxConfig.DEFAULT_PREDICTION_STRUCTURE_ICON_HIDE_ZOOM,
+            io.load().predictionStructureIconHideZoom
+        );
     }
 
     @Test
