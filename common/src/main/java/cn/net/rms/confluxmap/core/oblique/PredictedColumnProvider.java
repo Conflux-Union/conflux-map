@@ -158,6 +158,11 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
     }
 
     @Override
+    public int sampleSurfaceY(final int wx, final int wz, final int sampleLod) {
+        return sampleSurfaceYInternal(wx, wz, sampleLod, false);
+    }
+
+    @Override
     public short[] regionSolidTopY(final int regionX, final int regionZ) {
         final CachedTile tile = getOrSampleTile(0, regionX, regionZ);
         return tile != null ? tile.solidTopY : null;
@@ -203,6 +208,25 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         final int lx = Math.floorMod(wx, tileSpan) >> lod;
         final int lz = Math.floorMod(wz, tileSpan) >> lod;
         final short y = tile.solidTopY[(lz << 8) | lx];
+        return y == Short.MIN_VALUE ? Integer.MIN_VALUE : y;
+    }
+
+    private int sampleSurfaceYInternal(
+        final int wx, final int wz, final int requestedLod, final boolean cacheOnlyMode
+    ) {
+        final int lod = Math.max(0, Math.min(MAX_SAMPLE_LOD, requestedLod));
+        final int tileSpan = 256 << lod;
+        final int tx = Math.floorDiv(wx, tileSpan);
+        final int tz = Math.floorDiv(wz, tileSpan);
+        final CachedTile tile = cacheOnlyMode
+            ? getCachedTile(lod, tx, tz)
+            : getOrSampleTile(lod, tx, tz);
+        if (tile == null) {
+            return Integer.MIN_VALUE;
+        }
+        final int lx = Math.floorMod(wx, tileSpan) >> lod;
+        final int lz = Math.floorMod(wz, tileSpan) >> lod;
+        final short y = tile.surfaceTopY[(lz << 8) | lx];
         return y == Short.MIN_VALUE ? Integer.MIN_VALUE : y;
     }
 
@@ -409,6 +433,11 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         @Override
         public int sampleSolidTopY(final int wx, final int wz, final int sampleLod) {
             return sampleSolidTopYInternal(wx, wz, sampleLod, true);
+        }
+
+        @Override
+        public int sampleSurfaceY(final int wx, final int wz, final int sampleLod) {
+            return sampleSurfaceYInternal(wx, wz, sampleLod, true);
         }
 
         @Override

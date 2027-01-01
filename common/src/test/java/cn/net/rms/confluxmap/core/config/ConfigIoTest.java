@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
+import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.predict.StructureIndex;
 import cn.net.rms.confluxmap.core.survey.SurveyReminderSchedule;
@@ -36,6 +37,36 @@ class ConfigIoTest {
         assertEquals(100, config.fullscreenMinZoomPercent);
         assertEquals(100, config.fullscreenMaxZoomPercent);
         assertTrue(Files.readString(file).contains("\"fullscreenMinZoomPercent\": 100"));
+    }
+
+    @Test
+    void retiredObliqueQualityTierLoadsOldFilesButAlwaysClampsToDefault(@TempDir final Path tmp)
+        throws IOException {
+        final Path file = tmp.resolve("config.json");
+        final ConfigIo io = new ConfigIo(file, LOGGER);
+        Files.writeString(
+            file,
+            "{\"schemaVersion\":" + ConfluxConfig.SCHEMA_VERSION
+                + ",\"obliqueQualityTier\":\"DEEP\"}",
+            StandardCharsets.UTF_8
+        );
+
+        final ConfluxConfig loaded = io.load();
+        assertEquals(ChunkShell.QualityTier.STANDARD, ConfluxConfig.DEFAULT_OBLIQUE_QUALITY_TIER);
+        assertEquals(ConfluxConfig.DEFAULT_OBLIQUE_QUALITY_TIER, loaded.obliqueQualityTier);
+        assertTrue(Files.readString(file).contains("\"obliqueQualityTier\": \"STANDARD\""));
+
+        // A hand-edited null/unknown value must not break loading either.
+        Files.writeString(
+            file,
+            "{\"schemaVersion\":" + ConfluxConfig.SCHEMA_VERSION
+                + ",\"obliqueQualityTier\":\"COMPACT\"}",
+            StandardCharsets.UTF_8
+        );
+        assertEquals(
+            ChunkShell.QualityTier.STANDARD,
+            io.load().obliqueQualityTier
+        );
     }
 
     @Test

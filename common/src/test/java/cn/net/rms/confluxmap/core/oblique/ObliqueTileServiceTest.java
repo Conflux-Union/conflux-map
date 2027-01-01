@@ -211,8 +211,15 @@ final class ObliqueTileServiceTest {
             );
             oblique.requestTile(lod4Key);
             assertTrue(awaitUpload(uploadBus, lod4Key, drained));
-            assertNull(oblique.shadowState(lod4Key),
-                "LODs above MAX_SHADOW_LOD must never allocate 5-slot shadow buffers");
+            assertNotNull(oblique.shadowState(lod4Key),
+                "LOD 4 within MAX_SHADOW_LOD captures K=1 shadow hits");
+            final ObliqueTileKey lod6Key = new ObliqueTileKey(
+                WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 6, 0, -1
+            );
+            oblique.requestTile(lod6Key);
+            assertTrue(awaitUpload(uploadBus, lod6Key, drained));
+            assertNotNull(oblique.shadowState(lod6Key),
+                "LOD 6 (highest map LOD) within MAX_SHADOW_LOD captures K=1 shadow hits");
 
             // 4. Rasterize LOD 0 detail tile -> MUST trigger lazy Frame 2 hydration to LOADED!
             final ObliqueTileKey lod0Key = new ObliqueTileKey(

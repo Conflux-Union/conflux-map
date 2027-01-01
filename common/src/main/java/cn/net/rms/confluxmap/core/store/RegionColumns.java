@@ -613,6 +613,29 @@ public final class RegionColumns {
         System.arraycopy(light, sourceOffset, outLight, destinationOffset, length);
     }
 
+    /**
+     * Allocation-free coarse shadow height probe. Packs {@code solidTop << 16 | surfaceY} for an
+     * explored column with real data, where water's solid top is its seafloor; returns
+     * {@link Integer#MIN_VALUE} for unexplored, unknown, or void columns.
+     */
+    public synchronized int shadowHeightPairAt(final int localX, final int localZ) {
+        final int chunkIndex = (localZ >> 4) * CHUNKS + (localX >> 4);
+        if (!SampleSource.byOrdinal(chunkSource[chunkIndex]).isExplored()) {
+            return Integer.MIN_VALUE;
+        }
+        final int index = localZ * SIZE + localX;
+        final SurfaceKind surfaceKind = SurfaceKind.byOrdinal(kind[index]);
+        final short sy = surfaceY[index];
+        if (surfaceKind == SurfaceKind.UNKNOWN || surfaceKind == SurfaceKind.VOID
+            || sy == ChunkSnapshot.NO_SURFACE) {
+            return Integer.MIN_VALUE;
+        }
+        final int solid = surfaceKind == SurfaceKind.WATER
+            ? sy - Math.max(1, fluidDepth[index] & 0xFF)
+            : sy;
+        return (solid << 16) | (sy & 0xFFFF);
+    }
+
     /** Highest real surface at one column, or {@link ChunkSnapshot#NO_SURFACE} for unknown/void. */
     public synchronized short surfaceYAt(final int localX, final int localZ) {
         final int index = localZ * SIZE + localX;

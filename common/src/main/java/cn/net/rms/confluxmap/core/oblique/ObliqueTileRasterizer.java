@@ -20,7 +20,8 @@ import cn.net.rms.confluxmap.core.model.ShellShapeGeometry;
  *       with exact per-pixel orthographic depth buffer and separate {@code waterZ} translucent water
  *       composition.</li>
  *   <li>{@code LOD 2–6}: automatically degrades to {@code K=1} heightfield oblique projection
- *       (never triggers Frame 2 lazy loading or 5-slot shadow buffers).</li>
+ *       (never triggers Frame 2 lazy loading) while still capturing the half-resolution hit
+ *       buffer for decoupled 5-slot shadows within {@link ObliqueShadowCache#MAX_SHADOW_LOD}.</li>
  * </ul>
  */
 public final class ObliqueTileRasterizer {

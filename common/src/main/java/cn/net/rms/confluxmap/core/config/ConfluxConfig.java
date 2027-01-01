@@ -516,8 +516,16 @@ public final class ConfluxConfig {
     /** Permanent local opt-out selected through the survey reminder's chat action. */
     public boolean surveyReminderDismissed;
 
-    /** 2.5D Lite Mode shell capture detail tier (Section 2.2: COMPACT / STANDARD / DEEP). */
-    public ChunkShell.QualityTier obliqueQualityTier = ChunkShell.QualityTier.STANDARD;
+    /** Fixed 2.5D shell capture depth: the former selectable tier setting is retired. */
+    public static final ChunkShell.QualityTier DEFAULT_OBLIQUE_QUALITY_TIER =
+        ChunkShell.QualityTier.STANDARD;
+    /**
+     * Retired standalone 2.5D terrain depth setting. Kept so older {@code confluxmap.json}
+     * files still deserialize; {@link #normalize()} always resets it to
+     * {@link #DEFAULT_OBLIQUE_QUALITY_TIER} and runtime capture never reads it.
+     */
+    @Deprecated
+    public ChunkShell.QualityTier obliqueQualityTier = DEFAULT_OBLIQUE_QUALITY_TIER;
     /** 2.5D Lite Mode decoupled 5-slot dynamic shadow + AO + warm night glow overlay. */
     public boolean obliqueShowShadows = true;
     /** 2.5D Lite Mode unexplored cubiomes 2.5D terrain & 2-layer water continuation. */
@@ -668,7 +676,7 @@ public final class ConfluxConfig {
         c.surveyReminderGameOpenMillis = surveyReminderGameOpenMillis;
         c.surveyReminderNextPromptAtMillis = surveyReminderNextPromptAtMillis;
         c.surveyReminderDismissed = surveyReminderDismissed;
-        c.obliqueQualityTier = obliqueQualityTier;
+        c.obliqueQualityTier = DEFAULT_OBLIQUE_QUALITY_TIER;
         c.obliqueShowShadows = obliqueShowShadows;
         c.obliqueShowPrediction = obliqueShowPrediction;
         c.obliqueAutoDaylight = obliqueAutoDaylight;
@@ -1053,9 +1061,7 @@ public final class ConfluxConfig {
         if (surveyReminderNextPromptAtMillis <= 0L) {
             surveyReminderNextPromptAtMillis = SurveyReminderSchedule.FIRST_DELAY_MILLIS;
         }
-        if (obliqueQualityTier == null) {
-            obliqueQualityTier = ChunkShell.QualityTier.STANDARD;
-        }
+        obliqueQualityTier = DEFAULT_OBLIQUE_QUALITY_TIER;
         obliqueManualHour = clamp(obliqueManualHour, 0, 22) & ~1;
     }
 

@@ -145,7 +145,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     private volatile boolean terrainDiffMode;
     private volatile boolean shadowsEnabled = true;
 
-    /** Latest visible {@code LOD 0–1} keys & target shadow slot published by the 2.5D viewport. */
+    /** Latest visible {@code LOD 0–MAX_SHADOW_LOD} keys & target shadow slot published by the 2.5D viewport. */
     private volatile List<ObliqueTileKey> visibleDetailKeys = List.of();
     private volatile int targetShadowSlot = DaylightAtmosphere.LOCKED_SHADOW_SLOT;
     private volatile int displayShadowSlot = DaylightAtmosphere.LOCKED_SHADOW_SLOT;
@@ -421,7 +421,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
     }
 
     /**
-     * Publishes the active 2.5D viewport geometry, visible {@code LOD 0–1} keys, and eviction-pin
+     * Publishes the active 2.5D viewport geometry, visible {@code LOD 0–MAX_SHADOW_LOD} keys, and eviction-pin
      * world region bounds to the shared {@link ViewportPinRegistry} (Section 3.2.5 & 5.2).
      */
     public void setViewport(
@@ -495,7 +495,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
      * Updates the target daylight hour/shadow slot and resolves the whole-screen synchronized
      * display shadow slot (Section 5.2: NEVER mix shadow angles across tiles on screen!).
      *
-     * @return the shadow slot {@code 0..4} that EVERY visible {@code LOD 0–1} tile should display
+     * @return the shadow slot {@code 0..4} that EVERY visible {@code LOD 0–MAX_SHADOW_LOD} tile should display
      */
     public int resolveSynchronizedShadowSlot(final DaylightAtmosphere.HourPreset targetPreset) {
         final int target = targetPreset.shadowSlot();
@@ -550,7 +550,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         return target;
     }
 
-    /** Returns the RAM shadow state for {@code key}, or {@code null} if absent / LOD 2+. */
+    /** Returns the RAM shadow state for {@code key}, or {@code null} if absent or above {@code MAX_SHADOW_LOD}. */
     public ShadowTileState shadowState(final ObliqueTileKey key) {
         return shadowStates.get(key);
     }
@@ -823,8 +823,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             if (dimension != null && !dimension.equals(key.dimension())) {
                 continue;
             }
-            final double stepScale = key.lod() <= 1 ? 1.0 : (double) (1 << (key.lod() - 1));
-            final double shadowPad = ObliqueShadowCache.MAX_SHADOW_STEPS * stepScale + 4.0;
+            final double shadowPad = ObliqueShadowCache.shadowFootprintPad(key.lod());
             if (tileIntersectsWorldBox(key, minWx, minY, minWz, maxWx, maxY, maxWz, vScale, shadowPad)) {
                 entry.getValue().slots.invalidateAll();
                 entry.getValue().clearFailedSlots();
@@ -906,8 +905,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             final ObliqueTileKey key = entry.getKey();
             if (key.baseLayer().type() != layerType) continue;
             if (dimension != null && !dimension.equals(key.dimension())) continue;
-            final double stepScale = key.lod() <= 1 ? 1.0 : (double) (1 << (key.lod() - 1));
-            final double shadowPad = ObliqueShadowCache.MAX_SHADOW_STEPS * stepScale + 4.0;
+            final double shadowPad = ObliqueShadowCache.shadowFootprintPad(key.lod());
             if (!tileIntersectsWorldBox(key, fMinWx, fMinY, fMinWz, fMaxWx, fMaxY, fMaxWz, vScale, shadowPad)) {
                 continue;
             }
@@ -983,8 +981,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
             final ObliqueTileKey key = entry.getKey();
             if (key.baseLayer().type() != layerType) continue;
             if (dimension != null && !dimension.equals(key.dimension())) continue;
-            final double stepScale = key.lod() <= 1 ? 1.0 : (double) (1 << (key.lod() - 1));
-            final double shadowPad = ObliqueShadowCache.MAX_SHADOW_STEPS * stepScale + 4.0;
+            final double shadowPad = ObliqueShadowCache.shadowFootprintPad(key.lod());
             if (!tileIntersectsWorldBox(key, fMinWx, minY, fMinWz, fMaxWx, maxY, fMaxWz, vScale, shadowPad)) {
                 continue;
             }

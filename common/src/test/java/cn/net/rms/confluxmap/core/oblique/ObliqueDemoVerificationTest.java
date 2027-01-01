@@ -593,6 +593,119 @@ class ObliqueDemoVerificationTest {
         assertNotNull(ObliqueShadowCache.unpackRgba8Overlay(null, p14, skirtBase.hitBuffer(), skirtView));
     }
 
+    @Test
+    void coarseLodShadowsRenderWithBoundedCaches() {
+        final CompositeColumnView view = new CompositeColumnView();
+        view.setPredictedSource(new CompositeColumnView.PredictedSource() {
+            private int heightAt(final int wx) {
+                return wx >= 100 && wx < 400 ? 200 : 64;
+            }
+
+            @Override
+            public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
+                return sampleColumn(wx, wz, 0);
+            }
+
+            @Override
+            public CompositeColumnView.K1Column sampleColumn(
+                final int wx, final int wz, final int sampleLod
+            ) {
+                final int y = heightAt(wx);
+                return new CompositeColumnView.K1Column(
+                    true, false, (short) y, 0xFF5FA038, 0xFF866043,
+                    false, 0, y, 0xFF5FA038, 15
+                );
+            }
+
+            @Override
+            public int sampleSolidTopY(final int wx, final int wz) {
+                return heightAt(wx);
+            }
+
+            @Override
+            public int sampleSolidTopY(final int wx, final int wz, final int sampleLod) {
+                return heightAt(wx);
+            }
+
+            @Override
+            public int sampleSurfaceY(final int wx, final int wz, final int sampleLod) {
+                return heightAt(wx);
+            }
+
+            @Override
+            public int defaultMinY() {
+                return 0;
+            }
+
+            @Override
+            public int defaultMaxY() {
+                return 255;
+            }
+        });
+
+        final ObliqueProjection proj = ObliqueProjection.liteDefault(CardinalYaw.NORTH);
+        final ObliqueTileRasterizer.Scratch scratch = new ObliqueTileRasterizer.Scratch();
+        final DaylightAtmosphere.HourPreset p14 = DaylightAtmosphere.presetForHour(14);
+        for (final int lod : new int[]{4, 5, 6}) {
+            final ObliqueTileKey key = new ObliqueTileKey(
+                DEMO_WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, lod, 0, 0
+            );
+            final ObliqueTileRasterizer.BaseTileResult base = ObliqueTileRasterizer.rasterizeBaseTile(
+                key, proj, view, scratch, true
+            );
+            assertNotNull(base);
+            assertNotNull(base.hitBuffer(), "LOD " + lod + " must capture shadow hit buffer");
+            final ObliqueShadowCache.TileShadowSlots slots = new ObliqueShadowCache.TileShadowSlots();
+            assertTrue(
+                ObliqueShadowCache.computeSlot(
+                    slots, p14.shadowSlot(), key, proj, view, base.hitBuffer()
+                ),
+                "LOD " + lod + " coarse shadow slot must commit without errors"
+            );
+            final int shadowBits = countShadowBits(slots, p14.shadowSlot());
+            assertTrue(shadowBits > 0, "LOD " + lod + " ridge must cast coarse shadows, got " + shadowBits);
+            assertNotNull(
+                ObliqueShadowCache.unpackRgba8Overlay(slots, p14, base.hitBuffer(), view),
+                "LOD " + lod + " coarse shadow overlay must unpack"
+            );
+        }
+
+        // Far-coordinate flat coarse tile: no shadow bits, no OOB in the coarse height grid.
+        final CompositeColumnView farView = new CompositeColumnView();
+        farView.setPredictedSource(new CompositeColumnView.PredictedSource() {
+            @Override
+            public CompositeColumnView.K1Column sampleColumn(final int wx, final int wz) {
+                return new CompositeColumnView.K1Column(
+                    true, false, (short) 64, 0xFF5FA038, 0xFF866043,
+                    false, 0, 64, 0xFF5FA038, 15
+                );
+            }
+
+            @Override
+            public int sampleSolidTopY(final int wx, final int wz, final int sampleLod) {
+                return 64;
+            }
+
+            @Override
+            public int sampleSurfaceY(final int wx, final int wz, final int sampleLod) {
+                return 64;
+            }
+        });
+        final int farBase = 20_000_000;
+        final ObliqueTileKey farKey = new ObliqueTileKey(
+            DEMO_WORLD, DimensionId.OVERWORLD, MapLayer.SURFACE, CardinalYaw.NORTH, 6,
+            Math.floorDiv(farBase, 4096), Math.floorDiv((int) Math.floor(farBase * 0.75), 4096)
+        );
+        final ObliqueTileRasterizer.BaseTileResult farBaseResult =
+            ObliqueTileRasterizer.rasterizeBaseTile(farKey, proj, farView, scratch, true);
+        final ObliqueShadowCache.TileShadowSlots farSlots = new ObliqueShadowCache.TileShadowSlots();
+        assertTrue(ObliqueShadowCache.computeSlot(
+            farSlots, p14.shadowSlot(), farKey, proj, farView, farBaseResult.hitBuffer()
+        ));
+        assertEquals(0, countShadowBits(farSlots, p14.shadowSlot()),
+            "Flat coarse terrain at far coordinates must not self-shadow");
+    }
+
     private static CompositeColumnView buildSingleColumnOverlayScene(
         final int floorY,
         final int waterY,
