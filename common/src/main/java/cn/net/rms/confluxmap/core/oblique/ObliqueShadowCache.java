@@ -1062,19 +1062,7 @@ public final class ObliqueShadowCache {
                 lastExplored = lastShell != null || view.isChunkExplored(cx, cz);
             }
             if (lastShell != null) {
-                final int colIdx = ((wz & 15) << 4) | (wx & 15);
-                final int start = lastShell.columnStart(colIdx);
-                final int end = lastShell.columnEnd(colIdx);
-                int spanningTop = Integer.MIN_VALUE;
-                for (int i = start; i < end; i++) {
-                    if (CompositeColumnView.isNonOccludingAoShape(lastShell.nodeShape(i))) continue;
-                    final int y = lastShell.nodeYTop(i);
-                    if (y <= refY + 6) return y;
-                    if (lastShell.nodeYBottom(i) <= refY + 6) {
-                        spanningTop = y;
-                    }
-                }
-                return spanningTop;
+                return CompositeColumnView.shellNeighborSurfaceY(lastShell, wx & 15, wz & 15, refY);
             }
             if (!lastExplored && view.predictedSource() != null) {
                 return view.predictedSource().sampleSolidTopY(wx, wz, view.predictedSampleLod());

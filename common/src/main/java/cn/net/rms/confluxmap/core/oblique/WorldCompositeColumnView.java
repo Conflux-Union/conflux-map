@@ -292,19 +292,7 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
             if (reg != null) {
                 final ChunkShell shell = reg.chunkShell((wx >> 4) & 15, (wz >> 4) & 15);
                 if (shell != null) {
-                    final int colIdx = ((wz & 15) << 4) | (wx & 15);
-                    final int start = shell.columnStart(colIdx);
-                    final int end = shell.columnEnd(colIdx);
-                    for (int i = start; i < end; i++) {
-                        if (CompositeColumnView.isNonOccludingAoShape(shell.nodeShape(i))) {
-                            continue;
-                        }
-                        final int y = shell.nodeYTop(i);
-                        if (y <= refY + 6) {
-                            return y;
-                        }
-                    }
-                    return Integer.MIN_VALUE;
+                    return CompositeColumnView.shellNeighborSurfaceY(shell, wx & 15, wz & 15, refY);
                 }
             }
         }
