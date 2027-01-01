@@ -171,6 +171,12 @@ final class MapCoordinateEditor {
             && mouseY >= fieldY && mouseY < fieldY + FIELD_HEIGHT;
     }
 
+    boolean panelContains(final double mouseX, final double mouseY) {
+        return state.isEditing()
+            && mouseX >= panelLeft && mouseX < panelLeft + panelWidth
+            && mouseY >= panelTop && mouseY < panelTop + panelHeight;
+    }
+
     void beginEditing() {
         if (field == null) {
             installField();
@@ -234,9 +240,11 @@ final class MapCoordinateEditor {
         );
         panelWidth = Math.min(maxPanelWidth, desiredWidth);
         fieldWidth = Math.max(1, panelWidth - 2 * PANEL_PADDING);
-        panelHeight = PANEL_PADDING + fontHeight + CAPTION_GAP + FIELD_HEIGHT + PANEL_PADDING;
+        final int bottomPadding = 3;
+        final int bottomMargin = 2;
+        panelHeight = PANEL_PADDING + fontHeight + CAPTION_GAP + FIELD_HEIGHT + bottomPadding;
         panelLeft = (screen.width - panelWidth) / 2;
-        panelTop = Math.max(0, screen.height - FullscreenMapScreen.MARGIN - panelHeight);
+        panelTop = Math.max(0, screen.height - bottomMargin - panelHeight);
         fieldX = panelLeft + PANEL_PADDING;
         fieldY = panelTop + PANEL_PADDING + fontHeight + CAPTION_GAP;
     }

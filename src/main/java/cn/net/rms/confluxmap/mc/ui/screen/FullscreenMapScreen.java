@@ -1878,7 +1878,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 //#else
                 super.mouseClicked(mouseX, mouseY, button);
                 //#endif
-            } else {
+            } else if (!coordinateEditor.panelContains(mouseX, mouseY)) {
                 regionSelection = null;
                 coordinateEditor.cancel();
             }
@@ -2231,6 +2231,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     public boolean mouseScrolled(final double mouseX, final double mouseY, final double amount) {
     //#endif
         if (isClosing()) {
+            return true;
+        }
+        if (coordinateEditor.isEditing()) {
             return true;
         }
         if (timeline != null && timeline.isPointInBar(mouseY)) {
