@@ -9,6 +9,7 @@ import cn.net.rms.confluxmap.core.navigation.TravelNetwork;
 import cn.net.rms.confluxmap.core.navigation.TravelNode;
 import cn.net.rms.confluxmap.core.navigation.TravelNode.Kind;
 import cn.net.rms.confluxmap.core.navigation.TravelStore;
+import cn.net.rms.confluxmap.core.util.CoordinateInput;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import java.util.List;
 import net.minecraft.client.gui.screen.Screen;
@@ -149,7 +150,7 @@ final class TravelNodeEditScreen extends ConfluxScreen {
     }
 
     private static Integer coordinate(final TextFieldWidget field) {
-        return MapCoordinateJumpScreen.parseCoordinate(Widgets.text(field));
+        return CoordinateInput.parseCoordinate(Widgets.text(field));
     }
 
     private void validateForm() {

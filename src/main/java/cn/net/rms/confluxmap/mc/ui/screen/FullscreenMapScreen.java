@@ -119,6 +119,7 @@ import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.widget.ClickableWidget;
+import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.render.GameRenderer;
 //#if MC>=12108 && MC<12111
@@ -140,7 +141,7 @@ import net.minecraft.util.math.MathHelper;
  * fullscreen-map zoom limits. The displayed LOD is derived from that scale
  * ({@link #currentLod()}) so zooming out smoothly walks up the tile
  * pyramid {@link TileService} composes in core/. Each rendered pass reads an
- * immutable {@link MapFrameContext}, so split-map and coordinate-jump backdrop
+ * immutable {@link MapFrameContext}, so split-map and modal form backdrop
  * passes never rewrite this screen's fields.
  *
  * <p>Never calls {@link TileTextureManager#beginFrame()} on the live manager - that owner call
@@ -213,9 +214,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     );
     private static final Identifier MAP_IMPORT_ICON = Ids.of(
         "confluxmap", "textures/gui/map_import.png"
-    );
-    private static final Identifier MAP_COORDINATE_JUMP_ICON = Ids.of(
-        "confluxmap", "textures/gui/map_coordinate_jump.png"
     );
     private static final Identifier MAP_LOADED_RANGE_ICON = Ids.of(
         "confluxmap", "textures/gui/map_loaded_range.png"
@@ -348,8 +346,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private final MapLoadedRangeOverlay loadedRange = new MapLoadedRangeOverlay();
     private final MapScreenHost screenHost = new Host();
     private final MapTargetAccess targetAccess = new TargetAccess();
-    private MapIconButton coordinateJumpButton;
-    private MapCoordinateJumpScreen coordinateJump;
+    final MapCoordinateEditor coordinateEditor;
     private final MapInfoLabels infoLabels;
     private final ObliqueTileService obliqueTiles;
     private final ObliqueShadowTexturePool obliqueShadowPool;
@@ -448,6 +445,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         this.locationMenu = new MapLocationMenuController(this);
         this.exportControls = new MapExportSelectionController(screenHost);
         this.loadStateOverlay = new MapLoadStateOverlay();
+        this.coordinateEditor = new MapCoordinateEditor(this);
         this.infoLabels = new MapInfoLabels(this);
         this.obliqueTiles = app.obliqueTileService();
         this.obliqueShadowPool = app.obliqueShadowTexturePool();
@@ -648,6 +646,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     @Override
     protected void init() {
         mapViewReleased = false;
+        coordinateEditor.resetForRebuild();
         camera.setScale(config.clampFullscreenMapScale(camera.scale()));
         if (applyServerRestriction()) {
             return;
@@ -682,6 +681,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     void rebuildWaypointControls() {
         syncObliqueCaptureState();
+        coordinateEditor.resetForRebuild();
         clearMapWidgets();
         expansionButtons.clear();
         sharedAvailability = viewSharedAvailability();
@@ -725,7 +725,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final int step = CONTROL_SIZE + CONTROL_GAP;
         compass = compassBeside(width, width, top, compassYaw(), MapCompass.letterWidth(font()));
         compassFrame = compass;
-        addCoordinateJumpButton(x, y);
         y += step;
         final int groupTop = y;
         viewGroupButton = addToolGroupButton(
@@ -785,16 +784,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 addWidget(flying.button());
             }
         }
-    }
-
-
-    private void addCoordinateJumpButton(final int x, final int y) {
-        final String jumpKey = "confluxmap.map.coordinate_jump";
-        coordinateJumpButton = addDrawableChild(new MapIconButton(
-            x, y, MAP_COORDINATE_JUMP_ICON, Texts.translatable(jumpKey),
-            button -> openCoordinateJump()
-        ));
-        setHoverTooltip(coordinateJumpButton, jumpKey);
+        coordinateEditor.installField();
     }
 
     private void toggleLoadedRange() {
@@ -810,25 +800,24 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         rebuildWaypointControls();
     }
 
-    private void openCoordinateJump() {
-        coordinateJump = new MapCoordinateJumpScreen(this);
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), coordinateJump);
-    }
-
-    /** The live map behind a form that floats over it, such as the coordinate jump or the rectangle size form. */
+    /** The live map behind a form that floats over it, such as the rectangle size form. */
     void renderMapBackdrop(final GuiDraw draw, final int width, final int height, final float tickDelta) {
         renderContents(draw, -1, -1, tickDelta, frameForViewport(width, height));
     }
 
-    void coordinateJumpRemoved(final MapCoordinateJumpScreen dialog, final boolean returnedToMap) {
-        if (coordinateJump != dialog) {
-            return;
-        }
-        coordinateJump = null;
-        if (!returnedToMap) {
-            releaseMapView();
-            detachMapScreen();
-        }
+    MapCoordinateEditor coordinateEditor() {
+        return coordinateEditor;
+    }
+
+    void focusCoordinateField(final TextFieldWidget target) {
+        setFocused(target);
+        //#if MC<11904
+        target.setTextFieldFocused(true);
+        //#endif
+    }
+
+    void clearCoordinateFieldFocus() {
+        setFocused(null);
     }
 
     void jumpToCoordinates(final int blockX, final int blockZ) {
@@ -1405,6 +1394,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     @Override
     public void tick() {
         super.tick();
+        coordinateEditor.tick();
         camera.invalidatePickCache();
         if (applyServerRestriction()) {
             return;
@@ -1515,7 +1505,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     /** Called when the map or any descendant screen is externally replaced without returning. */
     void releaseFromExternalClose() {
-        coordinateJump = null;
+        coordinateEditor.resetForRebuild();
         if (timeline != null) {
             timeline.finishConfirmDelete();
         }
@@ -1559,13 +1549,14 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     @Override
     public void removed() {
         keyboard.reset();
+        coordinateEditor.resetForRebuild();
         final boolean childTransition = openingChildScreen;
         openingChildScreen = false;
         final boolean confirmingDelete = timeline != null && timeline.isConfirmingDelete();
-        if (!childTransition && coordinateJump == null && !confirmingDelete) {
+        if (!childTransition && !confirmingDelete) {
             releaseMapView();
         }
-        if (coordinateJump == null && !confirmingDelete) {
+        if (!confirmingDelete) {
             detachMapScreen();
         }
         super.removed();
@@ -1636,6 +1627,24 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return true;
         }
     //#endif
+        if (coordinateEditor.isEditing()) {
+            if (keyCode == Keys.ESCAPE) {
+                coordinateEditor.cancel();
+                return true;
+            }
+            if (keyCode == Keys.ENTER || keyCode == Keys.KP_ENTER) {
+                coordinateEditor.submit();
+                return true;
+            }
+            if (keyCode == Keys.TAB) {
+                return true;
+            }
+            //#if MC>=12109
+            //$$ return super.keyPressed(input);
+            //#else
+            return super.keyPressed(keyCode, scanCode, modifiers);
+            //#endif
+        }
         regionSelection = null;
         final boolean controlDown = (modifiers & (Keys.MOD_CONTROL | Keys.MOD_SUPER)) != 0;
         final boolean altDown = (modifiers & Keys.MOD_ALT) != 0;
@@ -1817,7 +1826,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private boolean canNavigateMap(final boolean embeddedSplitPass) {
         return !isClosing() && !selectors.dropdownOpen() && !locationMenu.isOpen()
             && !annotations.isColorMenuOpen() && !exportControls.selecting()
-            && !isPointerInteracting() && coordinateJump == null && !embeddedSplitPass;
+            && !isPointerInteracting() && !coordinateEditor.isEditing() && !embeddedSplitPass;
     }
 
     private void updateKeyboard(final MapFrameContext frame) {
@@ -1859,6 +1868,20 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     public boolean mouseClicked(final double mouseX, final double mouseY, final int button) {
     //#endif
         if (isClosing()) {
+            return true;
+        }
+        if (coordinateEditor.isEditing()) {
+            mapPointerPress = false;
+            if (coordinateEditor.fieldContains(mouseX, mouseY)) {
+                //#if MC>=12109
+                //$$ super.mouseClicked(click, doubledClick);
+                //#else
+                super.mouseClicked(mouseX, mouseY, button);
+                //#endif
+            } else {
+                regionSelection = null;
+                coordinateEditor.cancel();
+            }
             return true;
         }
         if (button == MouseButtons.LEFT && consumesRetiringButtonClick(mouseX, mouseY)) {
@@ -1935,6 +1958,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             mapPointerPress = false;
             return true;
         }
+        if (button == MouseButtons.LEFT && coordinateEditor.handleReadoutClick(mouseX, mouseY)) {
+            mapPointerPress = false;
+            return true;
+        }
+        coordinateEditor.resetClickMemory();
         if (isOverMapControls(mouseX, mouseY)) {
             mapPointerPress = false;
             return true;
@@ -2163,7 +2191,6 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         final int top = MARGIN + this.textRenderer.fontHeight + 5;
         final boolean waypointControls = mouseX >= left && mouseX <= width - MARGIN
             && mouseY >= top && mouseY <= waypointControlsBottom;
-        if (coordinateJumpButton != null && coordinateJumpButton.isMouseOver(mouseX, mouseY)) return true;
         return waypointControls
             || annotationToolbarBounds != null && annotationToolbarBounds.contains(mouseX, mouseY)
             || annotationColorMenuBounds != null && annotationColorMenuBounds.contains(mouseX, mouseY);
@@ -2319,6 +2346,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         final MatrixStack matrices = draw.matrices();
+        coordinateEditor.beginFrame();
         applyToolGroupFlight();
         final TileService visibleTiles = viewTiles();
         if (mapBrowser.browsing()) {
@@ -2409,7 +2437,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             timingOverlay.drawBanner(draw, frame);
         }
         infoLabels.drawScaleLabel(draw, frame);
-        infoLabels.drawCursorCoords(draw, mouseX, mouseY, frame);
+        if (!frame.embeddedSplitPass() && coordinateEditor.isEditing()) {
+            coordinateEditor.drawEditorPanel(draw, frame);
+        } else {
+            infoLabels.drawCursorCoords(draw, mouseX, mouseY, frame);
+        }
         infoLabels.drawUpdateBadge(draw, frame);
         if (!frame.embeddedSplitPass() && !mapBrowser.browsing() && !exportControls.selecting()
             && frame.projection().isOblique()) {
@@ -2680,6 +2712,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             );
         } else if (annotationTooltip != null) {
             tooltip = annotationTooltip;
+        } else if (!coordinateEditor.isEditing() && coordinateEditor.isReadoutHovered()) {
+            tooltip = Texts.translatable(MapCoordinateEditor.hoverHintKey());
         } else if (hoveredStructure != null) {
             final Text baseTip = Texts.translatable(
                 hoveredStructure.state() == StructureIndex.State.VERIFIED
@@ -2994,7 +3028,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         return buildFrame(camera.centerX(), camera.centerZ(), width, height, false, null);
     }
 
-    /** Immutable frame for an alternate fullscreen-sized backdrop (coordinate jump dialog). */
+    /** Immutable frame for an alternate fullscreen-sized backdrop (modal form). */
     private MapFrameContext frameForViewport(final int viewportWidth, final int viewportHeight) {
         return buildFrame(camera.centerX(), camera.centerZ(), viewportWidth, viewportHeight, false, null);
     }

@@ -148,11 +148,15 @@ public final class LegacyWaypointPortClientTest implements ClientModInitializer 
             case 8 -> {
                 if (!(field(field(map, "loadedRange"), "coverage") instanceof ChunkLoadCoverage coverage)
                     || coverage.loaded().isEmpty()) return false;
-                click(map, "confluxmap.map.coordinate_jump");
-                check(client.currentScreen instanceof MapCoordinateJumpScreen, "Coordinate form did not open");
-                Widgets.setText((TextFieldWidget) field(client.currentScreen, "xField"), "-3200");
-                Widgets.setText((TextFieldWidget) field(client.currentScreen, "zField"), "1800");
-                client.currentScreen.keyPressed(Keys.ENTER, 0, 0);
+                final double readoutX = map.width / 2.0;
+                final double readoutY = map.height - 11;
+                check(map.coordinateEditor().handleReadoutClick(readoutX, readoutY),
+                    "First readout click was not consumed");
+                check(map.coordinateEditor().handleReadoutClick(readoutX, readoutY),
+                    "Second readout click was not consumed");
+                check(map.coordinateEditor().isEditing(), "Inline coordinate editor did not open");
+                Widgets.setText(map.coordinateEditor().field(), "-3200 1800");
+                map.keyPressed(Keys.ENTER, 0, 0);
             }
             case 9 -> {
                 check(client.currentScreen == map && map.centerBlockX() == -3200 && map.centerBlockZ() == 1800,
