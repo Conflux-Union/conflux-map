@@ -201,6 +201,13 @@ final class StructureCandidateScreen extends CandidateQueryScreen<StructureIndex
     }
 
     @Override
+    public void onClose() {
+        // Back/Esc returns to the structure picker; candidate markers are temporary previews.
+        map.clearStructureSearchSelection();
+        super.onClose();
+    }
+
+    @Override
     protected boolean canFocusRow() {
         return originSession != null
             && originSession.equals(map.viewSession())

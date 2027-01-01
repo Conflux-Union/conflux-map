@@ -290,6 +290,8 @@ final class StructureSearchScreen extends SplitMapScreen {
 
     @Override
     public void onClose() {
+        // Back/Esc leaves the search flow for the map; temporary search markers must not linger.
+        parent.clearStructureSearchSelection();
         requestClose(parent);
     }
 

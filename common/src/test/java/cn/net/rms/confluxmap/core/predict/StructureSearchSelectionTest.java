@@ -68,6 +68,20 @@ class StructureSearchSelectionTest {
     }
 
     @Test
+    void clearDropsShownAndFocusedMarkers() {
+        final StructureSearchSelection selection = new StructureSearchSelection();
+        final StructureIndex.Marker marker = marker(10, 20);
+        selection.show(OVERWORLD_SESSION, List.of(marker));
+        selection.focus(OVERWORLD_SESSION, marker);
+
+        selection.clear();
+
+        assertTrue(selection.isEmpty());
+        assertNull(selection.focused());
+        assertTrue(selection.activeMarkers(OVERWORLD_SESSION, true).isEmpty());
+    }
+
+    @Test
     void switchingWorldOrDimensionClearsStaleMarkers() {
         final StructureSearchSelection selection = new StructureSearchSelection();
         selection.show(OVERWORLD_SESSION, List.of(marker(1, 2)));
