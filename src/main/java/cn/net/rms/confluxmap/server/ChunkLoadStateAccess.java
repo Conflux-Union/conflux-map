@@ -19,26 +19,44 @@ public final class ChunkLoadStateAccess {
     }
 
     public static Optional<State> read(final ServerWorld world, final ChunkPos pos) {
-        final ChunkHolder holder;
-        //#if MC>=260100
-        //$$ holder = world.getChunkSource().chunkMap.getVisibleChunkIfPresent(chunkLong(pos));
-        //#elseif MC>=12100
-        //$$ holder = world.getChunkManager().chunkLoadingManager.getChunkHolder(chunkLong(pos));
-        //#else
-        holder = world.getChunkManager().threadedAnvilChunkStorage.getChunkHolder(chunkLong(pos));
-        //#endif
+        final ChunkHolder holder = chunkHolder(world, chunkLong(pos));
         if (holder == null) {
             return Optional.empty();
         }
-        //#if MC>=260100
-        //$$ final int level = holder.getTicketLevel();
-        //#else
-        final int level = holder.getLevel();
-        //#endif
+        final int level = ticketLevel(holder);
         final ChunkLoadBand band = ChunkLoadBand.fromTicketLevel(level);
         return band == ChunkLoadBand.UNLOADED
             ? Optional.empty()
             : Optional.of(new State(level, band));
+    }
+
+    /**
+     * Presence probe for viewport scans without allocating intermediate state. A chunk is
+     * loaded exactly when {@link #read} exposes a non-unloaded band for it, so the timing
+     * overlay and the load-state overlay agree on which chunks exist on the server.
+     */
+    public static boolean isLoaded(final ServerWorld world, final int chunkX, final int chunkZ) {
+        final ChunkHolder holder = chunkHolder(world, chunkLong(chunkX, chunkZ));
+        return holder != null
+            && ChunkLoadBand.fromTicketLevel(ticketLevel(holder)) != ChunkLoadBand.UNLOADED;
+    }
+
+    private static ChunkHolder chunkHolder(final ServerWorld world, final long key) {
+        //#if MC>=260100
+        //$$ return world.getChunkSource().chunkMap.getVisibleChunkIfPresent(key);
+        //#elseif MC>=12100
+        //$$ return world.getChunkManager().chunkLoadingManager.getChunkHolder(key);
+        //#else
+        return world.getChunkManager().threadedAnvilChunkStorage.getChunkHolder(key);
+        //#endif
+    }
+
+    private static int ticketLevel(final ChunkHolder holder) {
+        //#if MC>=260100
+        //$$ return holder.getTicketLevel();
+        //#else
+        return holder.getLevel();
+        //#endif
     }
 
     private static long chunkLong(final ChunkPos pos) {
@@ -46,6 +64,14 @@ public final class ChunkLoadStateAccess {
         //$$ return pos.pack();
         //#else
         return pos.toLong();
+        //#endif
+    }
+
+    private static long chunkLong(final int chunkX, final int chunkZ) {
+        //#if MC>=260100
+        //$$ return ChunkPos.pack(chunkX, chunkZ);
+        //#else
+        return ChunkPos.toLong(chunkX, chunkZ);
         //#endif
     }
 }

@@ -73,7 +73,7 @@ final class ChunkTimingServiceTest {
     }
 
     @Test
-    void exceptionSkippingEndResetsOnNextTickAndIgnoresNonPositiveElapsed() {
+    void exceptionSkippingEndResetsOnNextTickAndIgnoresNegativeElapsed() {
         final var samples = new ChunkTimingService.Samples();
         final var viewport = new LoadStateSubscribeC2S(1, 0, true, 0, 0, 0, 0);
         samples.setPendingRegions(new ArrayList<>(List.of(viewport)));
@@ -97,5 +97,58 @@ final class ChunkTimingServiceTest {
         final TimingSnapshotS2C snap = samples.snapshot(viewport);
         assertEquals(1, snap.entries().size());
         assertTrue(snap.entries().get(0).nanosPerTick() >= 19_000);
+    }
+
+    @Test
+    void loadedChunksWithoutTickWorkAreReportedWithZeroCost() {
+        final var samples = new ChunkTimingService.Samples();
+        final var viewport = new LoadStateSubscribeC2S(1, 0, true, 0, 0, 2, 1);
+        samples.setPendingRegions(new ArrayList<>(List.of(viewport)));
+
+        for (int tick = 0; tick < ChunkTimingService.WINDOW; tick++) {
+            samples.latchTick();
+            if (tick == 1) {
+                assertTrue(samples.start(0, 0) > 0);
+                samples.record(0, 0, 4_000);
+            }
+            assertEquals(tick == ChunkTimingService.WINDOW - 1, samples.finishTick());
+        }
+
+        // Border/ticking chunks that never ran tickChunk, had no entity, or had no block
+        // entity still exist on the server and must not leave holes in the overlay.
+        final var snapshot = samples.snapshot(viewport, (x, z) ->
+            (x == 0 && z == 0) || (x == 1 && z == 0) || (x == 2 && z == 1));
+
+        assertEquals(
+            new TimingSnapshotS2C(1, List.of(
+                new TimingSnapshotS2C.Entry(0, 0, 200),
+                new TimingSnapshotS2C.Entry(1, 0, 0),
+                new TimingSnapshotS2C.Entry(2, 1, 0)
+            )),
+            snapshot
+        );
+    }
+
+    @Test
+    void zeroElapsedSamplesAreKeptAndNegativeElapsedIsDropped() {
+        final var samples = new ChunkTimingService.Samples();
+        final var viewport = new LoadStateSubscribeC2S(3, 0, true, 1, 1, 2, 1);
+        samples.setPendingRegions(new ArrayList<>(List.of(viewport)));
+
+        for (int tick = 0; tick < ChunkTimingService.WINDOW; tick++) {
+            samples.latchTick();
+            if (tick == 0) {
+                // Sub-resolution work on Windows reports 0 ns; it must still create an entry.
+                samples.record(1, 1, 0);
+                samples.record(2, 1, -5_000);
+            }
+            assertEquals(tick == ChunkTimingService.WINDOW - 1, samples.finishTick());
+        }
+
+        // No loaded-chunk probe: the entries here come solely from recorded samples.
+        assertEquals(
+            new TimingSnapshotS2C(3, List.of(new TimingSnapshotS2C.Entry(1, 1, 0))),
+            samples.snapshot(viewport)
+        );
     }
 }
