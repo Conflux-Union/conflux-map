@@ -81,6 +81,19 @@ public final class ToolGroupHoverModel {
         }
     }
 
+    /**
+     * Whether a change of the open tool group must exit an active drawing or measure
+     * tool. Only an explicit change (clicking a group button or pressing Escape) exits
+     * the tool; a hover-driven collapse or switch leaves the chosen tool active so the
+     * user can keep drawing or measuring after the button strip folds away.
+     */
+    public static boolean exitsDrawingTool(
+        final boolean leavingDrawing,
+        final boolean explicitChange
+    ) {
+        return leavingDrawing && explicitChange;
+    }
+
     private final long closeGraceMillis;
     private final int hoverPadding;
     private final int bridgePadding;

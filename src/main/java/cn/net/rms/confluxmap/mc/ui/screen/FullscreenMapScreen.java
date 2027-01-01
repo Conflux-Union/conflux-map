@@ -867,18 +867,23 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             // Clicking an open group closes it; keep hover from immediately reopening the
             // button under the cursor until the pointer leaves it.
             toolGroupHover.suppressUntilPointerLeaves(group.ordinal());
-            applyToolGroupChange(null);
+            applyToolGroupChange(null, true);
             return;
         }
-        applyToolGroupChange(group);
+        applyToolGroupChange(group, true);
     }
 
     /**
      * Opens, switches, or closes the exclusive tool group. The current group's expanded
      * buttons are handed to a fly-back first so hover switches and clicks share the same
-     * collapse animation.
+     * collapse animation. Only an explicit change (click or Escape) exits an active
+     * drawing or measure tool; a hover-driven collapse or switch leaves the chosen tool
+     * active so the map stays usable after the button strip folds away.
      */
-    private void applyToolGroupChange(final FullscreenMapToolPanel.Group target) {
+    private void applyToolGroupChange(
+        final FullscreenMapToolPanel.Group target,
+        final boolean explicitChange
+    ) {
         final FullscreenMapToolPanel.Group current = toolPanel.openGroup();
         if (current == target) {
             return;
@@ -887,7 +892,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         retireExpandedGroupButtons();
         toolPanel.setOpen(target);
         annotations.closeColorMenu();
-        if (leavingDrawing) {
+        if (ToolGroupHoverModel.exitsDrawingTool(leavingDrawing, explicitChange)) {
             annotations.selectAnnotationTool(AnnotationTool.SELECT);
             return;
         }
@@ -909,6 +914,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             toolGroupHover.reset();
             return;
         }
+        if (isPointerInteracting() || locationMenu.isOpen() || selectors.dropdownOpen()) {
+            // Freeze hover state while a drag, stroke, or open menu owns the pointer so
+            // the panel cannot open, switch, or collapse underneath it.
+            return;
+        }
         final FullscreenMapToolPanel.Group openGroup = toolPanel.openGroup();
         final int openGroupId = openGroup == null ? -1 : openGroup.ordinal();
         final ToolGroupHoverModel.Decision decision = toolGroupHover.update(
@@ -924,11 +934,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (decision.action() == ToolGroupHoverModel.Action.OPEN) {
             final FullscreenMapToolPanel.Group target = toolGroupAt(decision.groupId());
             if (target != null) {
-                applyToolGroupChange(target);
+                applyToolGroupChange(target, false);
             }
         } else if (decision.action() == ToolGroupHoverModel.Action.CLOSE) {
             if (openGroup != null && openGroup.ordinal() == decision.groupId()) {
-                applyToolGroupChange(null);
+                applyToolGroupChange(null, false);
             }
         }
     }
@@ -1849,10 +1859,23 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             locationMenu.dismissLocationMenu();
             return true;
         }
+        if (keyCode == Keys.ESCAPE && annotations.isDrawingToolActive()) {
+            // Escape always exits an active drawing or measure tool, even after hover
+            // collapsed the DRAWING strip out from under it.
+            if (toolPanel.isOpen(FullscreenMapToolPanel.Group.DRAWING)) {
+                toolGroupHover.suppressUntilPointerLeaves(
+                    FullscreenMapToolPanel.Group.DRAWING.ordinal()
+                );
+                applyToolGroupChange(null, true);
+            } else {
+                annotations.selectAnnotationTool(AnnotationTool.SELECT);
+            }
+            return true;
+        }
         if (keyCode == Keys.ESCAPE && toolPanel.openGroup() != null) {
             final FullscreenMapToolPanel.Group closing = toolPanel.openGroup();
             toolGroupHover.suppressUntilPointerLeaves(closing.ordinal());
-            applyToolGroupChange(null);
+            applyToolGroupChange(null, true);
             return true;
         }
         //#if MC>=12109

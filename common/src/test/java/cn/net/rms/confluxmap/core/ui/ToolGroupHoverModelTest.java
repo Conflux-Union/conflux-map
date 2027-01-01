@@ -1,6 +1,8 @@
 package cn.net.rms.confluxmap.core.ui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.net.rms.confluxmap.core.ui.ToolGroupHoverModel.Action;
 import cn.net.rms.confluxmap.core.ui.ToolGroupHoverModel.Decision;
@@ -289,6 +291,33 @@ final class ToolGroupHoverModelTest {
             Decision.close(0),
             model.update(160L, true, 400, 300, primaries, 0, List.of(), false)
         );
+    }
+
+    @Test
+    void hoverCollapseOrSwitchNeverExitsActiveDrawingTool() {
+        assertFalse(ToolGroupHoverModel.exitsDrawingTool(true, false));
+    }
+
+    @Test
+    void explicitCloseOrSwitchFromDrawingExitsActiveTool() {
+        assertTrue(ToolGroupHoverModel.exitsDrawingTool(true, true));
+    }
+
+    @Test
+    void leavingOtherGroupsNeverExitsDrawingTool() {
+        assertFalse(ToolGroupHoverModel.exitsDrawingTool(false, true));
+        assertFalse(ToolGroupHoverModel.exitsDrawingTool(false, false));
+    }
+
+    @Test
+    void hoverCloseDecisionForDrawingGroupIsNotExplicit() {
+        final ToolGroupHoverModel model = new ToolGroupHoverModel();
+        // DRAWING is group id 2; open it, leave, and let the grace window expire.
+        update(model, 0L, 111, 61, 2, false);
+        assertEquals(Decision.NONE, update(model, 10L, 400, 300, 2, false));
+        final Decision decision = update(model, 210L, 400, 300, 2, false);
+        assertEquals(Decision.close(2), decision);
+        assertFalse(ToolGroupHoverModel.exitsDrawingTool(true, false));
     }
 
     @Test
