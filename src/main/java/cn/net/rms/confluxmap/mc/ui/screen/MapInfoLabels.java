@@ -185,6 +185,7 @@ final class MapInfoLabels {
     ) {
         // Vanilla reports a minimized window's pointer at Integer.MAX_VALUE on every axis.
         if (!cursorOnScreen(mouseX, mouseY, frame.viewportWidth(), frame.viewportHeight())) {
+            screen.coordinateEditor.clearReadoutObservation();
             return;
         }
         final String text;
@@ -226,13 +227,9 @@ final class MapInfoLabels {
             final String biomeName = cursorBiomeName(blockX, blockZ, frame.lod());
             text = blockX + ", " + blockZ + (biomeName == null ? "" : " · " + biomeName);
         }
-        final int textWidth = screen.font().getWidth(text);
-        draw.drawTextWithShadow(
-            screen.font(),
-            text,
-            frame.viewportWidth() / 2f - textWidth / 2f,
-            frame.viewportHeight() - MARGIN - 10,
-            TEXT_COLOR
+        screen.coordinateEditor.renderReadout(
+            draw, text, mouseX, mouseY, frame,
+            !frame.embeddedSplitPass() && !screen.exportControls.selecting()
         );
     }
 

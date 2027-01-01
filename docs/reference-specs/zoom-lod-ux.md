@@ -243,10 +243,14 @@ itself, not from any separate rendering path:
   over 0.7 seconds along a standard exponential ease-out curve (value
   approaches its target following a `1 − 2^(−10t)` shape), giving a light
   inertial "fling" after a fast drag.
-- **Jump-to-coordinate**: clicking directly on the coordinate readout turns
-  it into an editable text field pre-filled with the current view-center
-  coordinate. Typing new X/Z values and confirming re-centers the view
-  exactly on that point instantly (no animated pan, no zoom change).
+- **Jump-to-coordinate**: double-clicking directly on the bottom-centre
+  coordinate readout turns it into an inline editable text field pre-filled
+  with the current view-center coordinate (`X, Z`). Entering `X Z` or `X Y Z`
+  (comma or whitespace separated) and pressing `Enter` re-centers the view
+  exactly on that point instantly (no animated pan, no zoom change); invalid
+  input keeps the editor open with a red border, while `Esc` or a click
+  outside cancels. Hovering the readout shows a highlighted plate and a
+  short hint.
 
 ### Zoom mechanics
 

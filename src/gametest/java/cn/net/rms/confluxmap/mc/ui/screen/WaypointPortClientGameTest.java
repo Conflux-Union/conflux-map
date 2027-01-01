@@ -126,11 +126,17 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$             context.waitFor(client -> field(field(map, "loadedRange"), "coverage") instanceof ChunkLoadCoverage coverage
 //$$                 && !coverage.loaded().isEmpty(), 100);
 //$$             context.takeScreenshot("map-loaded-range-dashed");
-//$$             click(context, "confluxmap.map.coordinate_jump");
-//$$             context.waitForScreen(MapCoordinateJumpScreen.class);
 //$$             context.runOnClient(client -> {
-//$$                 ((TextFieldWidget) field(client.currentScreen, "xField")).setText("-3200");
-//$$                 ((TextFieldWidget) field(client.currentScreen, "zField")).setText("1800");
+//$$                 final double readoutX = client.getWindow().getScaledWidth() / 2.0;
+//$$                 final double readoutY = client.getWindow().getScaledHeight() - 11;
+//$$                 if (!map.coordinateEditor().handleReadoutClick(readoutX, readoutY)
+//$$                     || !map.coordinateEditor().handleReadoutClick(readoutX, readoutY)) {
+//$$                     throw new AssertionError("Coordinate readout clicks were not consumed");
+//$$                 }
+//$$                 if (!map.coordinateEditor().isEditing()) {
+//$$                     throw new AssertionError("Double-clicking the readout did not open the inline editor");
+//$$                 }
+//$$                 ((TextFieldWidget) field(field(map, "coordinateEditor"), "field")).setText("-3200 1800");
 //$$             });
 //$$             input.pressKey(GLFW.GLFW_KEY_ENTER);
 //$$             context.waitFor(client -> client.currentScreen == map && map.centerBlockX() == -3200 && map.centerBlockZ() == 1800, 100);

@@ -153,4 +153,17 @@ final class MapKeyboardTest {
         assertEquals(0, MapKeyboard.nextIndex(0, 1, true));
         assertEquals(-1, MapKeyboard.nextIndex(0, 0, false));
     }
+
+    @Test
+    void panHeldTracksOnlyHeldDirectionalKeys() {
+        final var input = new MapKeyboard();
+        assertFalse(input.panHeld());
+        input.press(MAP_ZOOM_OUT, Keys.SPACE, 0);
+        input.press(MAP_DIMENSION, Keys.R, 0);
+        assertFalse(input.panHeld());
+        input.press(MAP_UP, Keys.W, 0);
+        assertTrue(input.panHeld());
+        input.release(Keys.W, action -> false);
+        assertFalse(input.panHeld());
+    }
 }

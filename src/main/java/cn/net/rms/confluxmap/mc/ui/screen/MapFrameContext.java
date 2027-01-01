@@ -12,7 +12,7 @@ import java.util.Objects;
  * Immutable snapshot of everything one rendered map frame needs: viewport geometry, projection,
  * viewed target identity and data access.
  *
- * <p>Both the regular fullscreen pass and the split-map embedded pass (and the coordinate-jump
+ * <p>Both the regular fullscreen pass and the split-map embedded pass (and a modal form's
  * backdrop) render through their own frame instance. Renderers read geometry from this frame
  * only, so the host screen's size and camera fields are never rewritten for a pass. The frame
  * also carries the ground-height sampler and surface picker the 2.5D projection drapes overlays

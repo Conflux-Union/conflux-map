@@ -455,29 +455,32 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 //$$         context.setScreen(() -> FullscreenMapScreen.focusedOnWaypoint(DimensionId.OVERWORLD, player.x(), player.z()));
 //$$         var map = context.computeOnClient(client -> (FullscreenMapScreen) MinecraftAccess.screen(client));
 //$$         double initialScale = context.computeOnClient(client -> map.scale());
-//$$         context.runOnClient(client -> {
-//$$             var jump = labeledWidget(map, "confluxmap.map.coordinate_jump");
-//$$             var view = labeledWidget(map, "confluxmap.map.tools.view");
-//$$             if (jump.getX() != view.getX() || jump.getY() >= view.getY()) {
-//$$                 throw new AssertionError("Map toolbar buttons are not vertically aligned");
-//$$             }
-//$$         });
 //$$         context.takeScreenshot("map-before-coordinate-jump");
-//$$         clickLabeledWidget(context, "confluxmap.map.coordinate_jump");
-//$$         context.waitForScreen(MapCoordinateJumpScreen.class);
 //$$         context.runOnClient(client -> {
 //$$             if (!(boolean) field(map, "openAnnounced")) {
-//$$                 throw new AssertionError("Opening the coordinate dialog closed the world map");
+//$$                 throw new AssertionError("Opening the coordinate editor closed the world map");
+//$$             }
+//$$             final double readoutX = client.getWindow().getGuiScaledWidth() / 2.0;
+//$$             final double readoutY = client.getWindow().getGuiScaledHeight() - 11;
+//$$             if (!map.coordinateEditor().handleReadoutClick(readoutX, readoutY)
+//$$                 || !map.coordinateEditor().handleReadoutClick(readoutX, readoutY)) {
+//$$                 throw new AssertionError("Coordinate readout clicks were not consumed");
+//$$             }
+//$$             if (!map.coordinateEditor().isEditing()) {
+//$$                 throw new AssertionError("Double-clicking the readout did not open the inline editor");
 //$$             }
 //$$         });
 //$$         context.runOnClient(client -> {
-//$$             var jump = MinecraftAccess.screen(client);
-//$$             var x = (net.minecraft.client.gui.components.EditBox) field(jump, "xField");
-//$$             var z = (net.minecraft.client.gui.components.EditBox) field(jump, "zField");
-//$$             x.setValue("30000001");
-//$$             if ((boolean) field(jump, "valid")) throw new AssertionError("Out-of-range coordinate enabled jump");
-//$$             x.setValue("-3456");
-//$$             z.setValue("-789");
+//$$             var edit = (net.minecraft.client.gui.components.EditBox)
+//$$                 field(field(map, "coordinateEditor"), "field");
+//$$             edit.setValue("30000001");
+//$$             if (!map.coordinateEditor().state().isInvalid()) {
+//$$                 throw new AssertionError("Out-of-range coordinate was not marked invalid");
+//$$             }
+//$$             edit.setValue("-3456, -789");
+//$$             if (map.coordinateEditor().state().isInvalid()) {
+//$$                 throw new AssertionError("Valid inline coordinate was marked invalid");
+//$$             }
 //$$         });
 //$$         context.takeScreenshot("map-coordinate-jump");
 //$$         context.getInput().pressKey(InputConstants.KEY_RETURN);
