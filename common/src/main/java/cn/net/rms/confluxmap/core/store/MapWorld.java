@@ -5,6 +5,7 @@ import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -35,6 +36,19 @@ public final class MapWorld {
 
     public ColumnStore store(final MapLayer layer) {
         return stores.computeIfAbsent(layer.cacheId(), id -> new ColumnStore());
+    }
+
+    /**
+     * Recorded biome resource id at one world column from already loaded explored data of
+     * {@code layer}, or empty when that layer has no store or the column was never captured.
+     * Read-only: does not allocate a store for an untouched layer.
+     */
+    public Optional<String> biomeAt(final MapLayer layer, final int blockX, final int blockZ) {
+        if (layer == null) {
+            return Optional.empty();
+        }
+        final ColumnStore store = stores.get(layer.cacheId());
+        return store == null ? Optional.empty() : store.biomeAt(blockX, blockZ);
     }
 
     /**

@@ -9,6 +9,7 @@ import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.util.ChunkKeys;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -43,6 +44,9 @@ public final class CompositeColumnView implements ObliqueColumnSource {
 
     /** Optional predicted terrain source for unexplored columns. */
     public interface PredictedSource {
+        /** Highest sample LOD a predicted source may cache. */
+        int MAX_SAMPLE_LOD = 4;
+
         /** Returns a 2-layer-capable column (land/foliage/water+seafloor) for world {@code (wx, wz)}. */
         K1Column sampleColumn(int wx, int wz);
 
@@ -92,6 +96,33 @@ public final class CompositeColumnView implements ObliqueColumnSource {
 
         default int defaultMaxY() {
             return 255;
+        }
+
+        /**
+         * Predicted biome id at one world column from an already cached tile at {@code sampleLod},
+         * or empty when that tile has not been sampled. Implementations must never trigger
+         * sampling here: render-thread callers use this for cursor readouts.
+         */
+        default OptionalInt cachedBiomeAt(final int wx, final int wz, final int sampleLod) {
+            return OptionalInt.empty();
+        }
+
+        /**
+         * Cached predicted biome at a world column, preferring {@code sampleLod} and then
+         * consulting coarser cached tiles (up to {@link #MAX_SAMPLE_LOD}) that stand in while the
+         * exact LOD tile composes. Never triggers sampling.
+         */
+        default OptionalInt cachedBiomeAtOrCoarser(
+            final int wx, final int wz, final int sampleLod
+        ) {
+            final int start = Math.max(0, Math.min(MAX_SAMPLE_LOD, sampleLod));
+            for (int lod = start; lod <= MAX_SAMPLE_LOD; lod++) {
+                final OptionalInt biome = cachedBiomeAt(wx, wz, lod);
+                if (biome.isPresent()) {
+                    return biome;
+                }
+            }
+            return OptionalInt.empty();
         }
     }
 

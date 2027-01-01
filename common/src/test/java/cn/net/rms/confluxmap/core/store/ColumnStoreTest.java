@@ -11,6 +11,7 @@ import cn.net.rms.confluxmap.core.model.ChunkSnapshotArrays;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
 import java.util.Arrays;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 class ColumnStoreTest {
@@ -192,6 +193,66 @@ class ColumnStoreTest {
 
         assertEquals(ChunkSnapshot.NO_SURFACE, store.region(0, 0).reliefYAt(8, 8, false));
         assertEquals(ChunkSnapshot.NO_SURFACE, store.region(0, 0).reliefYAt(8, 8, true));
+    }
+
+    @Test
+    void biomeAtReturnsRecordedBiomeForExploredColumnsAcrossRegions() {
+        final ColumnStore store = new ColumnStore();
+        final String[] biomeIds = new String[ChunkSnapshot.COLUMNS];
+        Arrays.fill(biomeIds, "minecraft:plains");
+        biomeIds[5] = "minecraft:desert";
+        store.put(snapshotWithBiomes(0, 0, biomeIds), SampleSource.REAL_LIVE);
+
+        assertEquals(Optional.of("minecraft:plains"), store.biomeAt(0, 0));
+        assertEquals(Optional.of("minecraft:desert"), store.biomeAt(5, 0));
+
+        final String[] negative = new String[ChunkSnapshot.COLUMNS];
+        Arrays.fill(negative, "minecraft:taiga");
+        store.put(snapshotWithBiomes(-1, -1, negative), SampleSource.REAL_LIVE);
+
+        assertEquals(Optional.of("minecraft:taiga"), store.biomeAt(-1, -1));
+        assertEquals(Optional.of("minecraft:taiga"), store.biomeAt(-16, -16));
+        assertTrue(store.biomeAt(-17, -1).isEmpty(), "an uncaptured chunk must not report a biome");
+    }
+
+    @Test
+    void biomeAtIgnoresPredictionAndEmptyCapturedBiomes() {
+        final ColumnStore store = new ColumnStore();
+        final String[] biomeIds = new String[ChunkSnapshot.COLUMNS];
+        Arrays.fill(biomeIds, "minecraft:plains");
+        store.put(snapshotWithBiomes(0, 0, biomeIds), SampleSource.PREDICTED);
+        assertTrue(
+            store.biomeAt(0, 0).isEmpty(),
+            "predicted columns are not explored data and must not answer the biome readout"
+        );
+
+        store.put(snapshotWithBiomes(0, 0, biomeIds), SampleSource.IMPORTED);
+        assertEquals(Optional.of("minecraft:plains"), store.biomeAt(0, 0));
+
+        store.put(snapshot(1, 0), SampleSource.REAL_LIVE);
+        assertTrue(store.biomeAt(16, 0).isEmpty(), "captured columns without a biome id stay empty");
+    }
+
+    private static ChunkSnapshot snapshotWithBiomes(
+        final int chunkX, final int chunkZ, final String[] biomeIds
+    ) {
+        final short[] surfaceY = new short[ChunkSnapshot.COLUMNS];
+        Arrays.fill(surfaceY, (short) 64);
+        final byte[] kind = new byte[ChunkSnapshot.COLUMNS];
+        Arrays.fill(kind, (byte) SurfaceKind.LAND.ordinal());
+        return new ChunkSnapshot(
+            chunkX,
+            chunkZ,
+            1L,
+            surfaceY,
+            biomeIds,
+            new byte[ChunkSnapshot.COLUMNS],
+            new int[ChunkSnapshot.COLUMNS],
+            new int[ChunkSnapshot.COLUMNS],
+            new int[ChunkSnapshot.COLUMNS],
+            kind,
+            new byte[ChunkSnapshot.COLUMNS]
+        );
     }
 
     private static ChunkSnapshot snapshot(final int chunkX, final int chunkZ) {

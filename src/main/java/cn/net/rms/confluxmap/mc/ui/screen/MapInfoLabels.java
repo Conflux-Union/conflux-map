@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.ConfluxMapClient;
+import cn.net.rms.confluxmap.compat.Ids;
 import cn.net.rms.confluxmap.compat.Regs;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.model.DimensionId;
@@ -9,8 +10,10 @@ import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.net.MapSyncProgress;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.oblique.ObliqueProjection;
+import cn.net.rms.confluxmap.core.oblique.ObliqueTileService;
 import cn.net.rms.confluxmap.core.predict.PredictionDimensions;
 import cn.net.rms.confluxmap.core.predict.WorldPreset;
+import cn.net.rms.confluxmap.core.store.MapWorld;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.update.UpdateCheckService;
 import cn.net.rms.confluxmap.core.util.Clamp;
@@ -208,7 +211,7 @@ final class MapInfoLabels {
         } else if (frame.projection().isOblique()) {
             final ObliqueProjection.PickHit hit = screen.cursorPickHit(mouseX, mouseY);
             if (hit != null) {
-                final String biomeName = cursorBiomeName(hit.blockX(), hit.blockZ(), frame.lod());
+                final String biomeName = cursorBiomeName(hit.blockX(), hit.blockZ(), frame);
                 text = hit.blockX() + ", " + hit.blockY() + ", " + hit.blockZ()
                     + (biomeName == null ? "" : " · " + biomeName);
             } else {
@@ -216,14 +219,14 @@ final class MapInfoLabels {
                     frame.projection().screenToWorldAtReferenceY(mouseX, mouseY);
                 final int blockX = (int) Math.floor(cursor.x());
                 final int blockZ = (int) Math.floor(cursor.z());
-                final String biomeName = cursorBiomeName(blockX, blockZ, frame.lod());
+                final String biomeName = cursorBiomeName(blockX, blockZ, frame);
                 text = blockX + ", " + blockZ + (biomeName == null ? "" : " · " + biomeName);
             }
         } else {
             final var cursor = frame.cursorWorld(mouseX, mouseY);
             final int blockX = (int) Math.floor(cursor.x());
             final int blockZ = (int) Math.floor(cursor.z());
-            final String biomeName = cursorBiomeName(blockX, blockZ, frame.lod());
+            final String biomeName = cursorBiomeName(blockX, blockZ, frame);
             text = blockX + ", " + blockZ + (biomeName == null ? "" : " · " + biomeName);
         }
         final int textWidth = screen.font().getWidth(text);
@@ -242,10 +245,13 @@ final class MapInfoLabels {
 
     /**
      * Best-effort biome name at the given column, for the footer readout. Loaded real chunks win;
-     * unexplored columns fall back to the same predicted biome sample and LOD as the rendered
-     * underlay. Returns null when neither source has a resolvable biome identifier.
+     * explored/persisted columns (live capture, disk cache or a historical snapshot) come next,
+     * and unexplored columns fall back to the same predicted biome sample and LOD as the rendered
+     * underlay - the 2D prediction tiles in flat view or the 2.5D oblique prediction cache, which
+     * is the only predicted source the oblique renderer populates. Returns null when no source
+     * has a resolvable biome identifier.
      */
-    private String cursorBiomeName(final int blockX, final int blockZ, final int lod) {
+    private String cursorBiomeName(final int blockX, final int blockZ, final MapFrameContext frame) {
         final SessionGuard.Session session = screen.viewSession();
         final MapLayer layer = screen.viewLayer();
         final ClientWorld world = screen.client().world;
@@ -264,16 +270,48 @@ final class MapInfoLabels {
                 }
             }
         }
+        final MapWorld mapWorld = screen.viewMapWorlds().current();
+        if (mapWorld != null) {
+            final Optional<String> recorded = mapWorld.biomeAt(layer, blockX, blockZ);
+            if (recorded.isPresent()) {
+                final String name = recordedBiomeDisplayName(recorded.get());
+                if (name != null) {
+                    return name;
+                }
+            }
+        }
         if (!screen.predictionActive(layer, session, screen.biomeMode())) {
             return null;
         }
-        final OptionalInt predicted = screen.predictionTiles.predictedBiomeAt(
-            session.dimension(), layer, lod, blockX, blockZ
-        );
+        final OptionalInt predicted;
+        if (frame.projection().isOblique()) {
+            final ObliqueTileService oblique = ConfluxMapClient.get().obliqueTileService();
+            if (oblique == null) {
+                return null;
+            }
+            final int obliqueLod = CpuObliqueBackend.selectObliqueLod(
+                frame.projection().blocksPerPixel(), screen.config.mapQuality
+            );
+            predicted = oblique.predictedBiomeAt(layer, obliqueLod, blockX, blockZ);
+        } else {
+            predicted = screen.predictionTiles.predictedBiomeAt(
+                session.dimension(), layer, frame.lod(), blockX, blockZ
+            );
+        }
         if (predicted.isEmpty()) {
             return null;
         }
-        return BiomeLabels.predictedDisplayName(predicted.getAsInt());
+        final String name = BiomeLabels.predictedDisplayName(predicted.getAsInt());
+        return name.isEmpty() ? null : name;
+    }
+
+    /** Parses a recorded biome resource id defensively; malformed imported data must not crash the footer. */
+    private static String recordedBiomeDisplayName(final String biomeId) {
+        try {
+            return BiomeLabels.displayName(Ids.of(biomeId));
+        } catch (final RuntimeException invalidId) {
+            return null;
+        }
     }
 
     /** Top-centre notice while tick acceleration pins the 2.5D daylight to 14:00; drops a row below another banner. */

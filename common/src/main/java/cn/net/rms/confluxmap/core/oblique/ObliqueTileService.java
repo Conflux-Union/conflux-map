@@ -31,6 +31,7 @@ import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.TileUpdate;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -688,6 +689,34 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         return createColumnView(key, false);
     }
 
+    /**
+     * Seed-predicted biome id at one world column for the 2.5D view's oblique tile LOD, read from
+     * the same cached {@link PredictedColumnProvider} tiles the rasterizer consumed. Render-thread
+     * safe: it only reads already sampled tiles and never triggers native sampling. Applies the
+     * rendered prediction gates ({@code predictionEnabled}, {@code obliqueShowPrediction}, server
+     * policy, supported layer/dimension); returns empty when prediction is off, out of scope, or
+     * the containing tile has not composed yet.
+     */
+    public OptionalInt predictedBiomeAt(
+        final MapLayer layer,
+        final int obliqueLod,
+        final int blockX,
+        final int blockZ
+    ) {
+        final MapWorld world = mapWorlds.current();
+        if (world == null || !predictionGateOpen(layer)) {
+            return OptionalInt.empty();
+        }
+        final CompositeColumnView.PredictedSource source =
+            resolvePredictedSource(world.session().dimension(), layer);
+        if (source == null) {
+            return OptionalInt.empty();
+        }
+        return source.cachedBiomeAtOrCoarser(
+            blockX, blockZ, predictedSampleLod(obliqueLod)
+        );
+    }
+
     private ObliqueColumnSource createColumnView(
         final ObliqueTileKey key,
         final boolean cacheOnlyPredicted
@@ -704,7 +733,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         if (cacheOnlyPredicted && pred instanceof PredictedColumnProvider provider) {
             pred = provider.cacheOnlyView();
         }
-        final int sampleLod = key.lod() >= 2 ? Math.min(4, key.lod() - 1) : 0;
+        final int sampleLod = predictedSampleLod(key.lod());
         return new WorldCompositeColumnView(
             store,
             key.baseLayer().type(),
@@ -1142,6 +1171,27 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         return null;
     }
 
+    /**
+     * Settings, server-policy and layer gates shared by the oblique prediction renderer and the
+     * cursor biome lookup. Seed availability is checked separately by {@link #resolvePredictedSource}.
+     */
+    private boolean predictionGateOpen(final MapLayer layer) {
+        return predictionState != null
+            && config.predictionEnabled
+            && config.obliqueShowPrediction
+            && serverAllowsPrediction.getAsBoolean()
+            && layer != null
+            && (layer.type() == MapLayer.Type.SURFACE || layer.type() == MapLayer.Type.END_SURFACE);
+    }
+
+    /** Oblique tile LOD to predicted sample LOD used by both column view composition and cursor reads. */
+    private static int predictedSampleLod(final int obliqueLod) {
+        final int clamped = Math.max(0, obliqueLod);
+        return clamped >= 2
+            ? Math.min(CompositeColumnView.PredictedSource.MAX_SAMPLE_LOD, clamped - 1)
+            : 0;
+    }
+
     private CompositeColumnView.PredictedSource resolvePredictedSource(
         final DimensionId dimension,
         final MapLayer layer
@@ -1149,13 +1199,7 @@ public final class ObliqueTileService implements TilePlane, WorldMutationListene
         if (overridePredictedSource != null) {
             return overridePredictedSource;
         }
-        if (predictionState == null
-            || !config.predictionEnabled
-            || !config.obliqueShowPrediction
-            || !serverAllowsPrediction.getAsBoolean()) {
-            return null;
-        }
-        if (layer.type() != MapLayer.Type.SURFACE && layer.type() != MapLayer.Type.END_SURFACE) {
+        if (!predictionGateOpen(layer)) {
             return null;
         }
         if (!predictionState.cubiomesBacked(dimension)) {
