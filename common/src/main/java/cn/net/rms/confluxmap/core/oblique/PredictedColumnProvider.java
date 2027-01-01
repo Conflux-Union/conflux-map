@@ -10,6 +10,7 @@ import cn.net.rms.confluxmap.core.predict.DerivedGrid;
 import cn.net.rms.confluxmap.core.predict.LodSampling;
 import cn.net.rms.confluxmap.core.predict.PredictionPalette;
 import cn.net.rms.confluxmap.core.util.Argb;
+import java.lang.ref.WeakReference;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -501,17 +502,36 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
 
     private static final class LastTileCache {
         private static final int SLOTS = 4;
-        final PredictedColumnProvider[] owners = new PredictedColumnProvider[SLOTS];
-        final int[] lods = new int[SLOTS];
-        final int[] txs = new int[SLOTS];
-        final int[] tzs = new int[SLOTS];
-        final CachedTile[] tiles = new CachedTile[SLOTS];
-        int nextSlot;
+
+        /** Weakly-held slot so replaced providers and their ~2MB tile grids stay GC-eligible. */
+        private static final class Slot {
+            WeakReference<PredictedColumnProvider> owner;
+            WeakReference<CachedTile> tile;
+            int lod;
+            int tx;
+            int tz;
+        }
+
+        private final Slot[] slots = new Slot[SLOTS];
+        private int nextSlot;
 
         CachedTile find(final PredictedColumnProvider owner, final int lod, final int tx, final int tz) {
             for (int i = 0; i < SLOTS; i++) {
-                if (owners[i] == owner && lods[i] == lod && txs[i] == tx && tzs[i] == tz && tiles[i] != null) {
-                    return tiles[i];
+                final Slot slot = slots[i];
+                if (slot == null || slot.owner == null) {
+                    continue;
+                }
+                final PredictedColumnProvider cachedOwner = slot.owner.get();
+                if (cachedOwner == null) {
+                    slots[i] = null;
+                    continue;
+                }
+                if (cachedOwner == owner && slot.lod == lod && slot.tx == tx && slot.tz == tz) {
+                    final CachedTile tile = slot.tile != null ? slot.tile.get() : null;
+                    if (tile != null) {
+                        return tile;
+                    }
+                    slots[i] = null;
                 }
             }
             return null;
@@ -519,18 +539,32 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
 
         void store(final PredictedColumnProvider owner, final int lod, final int tx, final int tz, final CachedTile tile) {
             for (int i = 0; i < SLOTS; i++) {
-                if (owners[i] == owner && lods[i] == lod && txs[i] == tx && tzs[i] == tz) {
-                    tiles[i] = tile;
+                final Slot slot = slots[i];
+                if (slot == null || slot.owner == null) {
+                    continue;
+                }
+                final PredictedColumnProvider cachedOwner = slot.owner.get();
+                if (cachedOwner == null) {
+                    slots[i] = null;
+                    continue;
+                }
+                if (cachedOwner == owner && slot.lod == lod && slot.tx == tx && slot.tz == tz) {
+                    slot.tile = new WeakReference<>(tile);
                     return;
                 }
             }
-            final int slot = nextSlot;
-            nextSlot = (slot + 1) & (SLOTS - 1);
-            owners[slot] = owner;
-            lods[slot] = lod;
-            txs[slot] = tx;
-            tzs[slot] = tz;
-            tiles[slot] = tile;
+            final int index = nextSlot;
+            nextSlot = (index + 1) & (SLOTS - 1);
+            Slot slot = slots[index];
+            if (slot == null) {
+                slot = new Slot();
+                slots[index] = slot;
+            }
+            slot.owner = new WeakReference<>(owner);
+            slot.tile = new WeakReference<>(tile);
+            slot.lod = lod;
+            slot.tx = tx;
+            slot.tz = tz;
         }
     }
 

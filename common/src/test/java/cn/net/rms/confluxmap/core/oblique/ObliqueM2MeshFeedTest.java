@@ -523,18 +523,18 @@ class ObliqueM2MeshFeedTest {
             FreeOrbitCamera.of(-24.0, 64.0, -24.0, 0.0, 89.0, 64.0, 64.0, 1.0)
         );
 
-        for (final int detailLod : new int[] { 0, 1 }) {
-            view.reset();
-            collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, detailLod, EPOCH);
-            assertFalse(view.detailCalls.isEmpty(), "detail hooks fired at LOD " + detailLod);
-            assertTrue(view.coarseCalls.isEmpty(), "coarse hooks must not fire at LOD " + detailLod);
-            assertEquals(view.detailCalls.size(), new HashSet<>(view.detailCalls).size(),
-                "detail region hooks are deduplicated per frame");
-            assertTrue(view.detailCalls.contains(regionCoord(-1, -1)));
-            assertTrue(view.detailCalls.contains(regionCoord(0, 0)));
-        }
+        // LOD 0 alone uses the detail tier (Frame 2 shell hydration); LOD 1 uses coarse macro
+        // meshes and therefore shares the coarse-only hydration tier with LOD 2..4.
+        view.reset();
+        collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, 0, EPOCH);
+        assertFalse(view.detailCalls.isEmpty(), "detail hooks fired at LOD 0");
+        assertTrue(view.coarseCalls.isEmpty(), "coarse hooks must not fire at LOD 0");
+        assertEquals(view.detailCalls.size(), new HashSet<>(view.detailCalls).size(),
+            "detail region hooks are deduplicated per frame");
+        assertTrue(view.detailCalls.contains(regionCoord(-1, -1)));
+        assertTrue(view.detailCalls.contains(regionCoord(0, 0)));
 
-        for (final int coarseLod : new int[] { 2, 3, 4 }) {
+        for (final int coarseLod : new int[] { 1, 2, 3, 4 }) {
             view.reset();
             collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, projection, coarseLod, EPOCH);
             assertFalse(view.coarseCalls.isEmpty(), "coarse hooks fired at LOD " + coarseLod);
@@ -544,6 +544,44 @@ class ObliqueM2MeshFeedTest {
             assertTrue(view.coarseCalls.contains(regionCoord(-1, -1)));
             assertTrue(view.coarseCalls.contains(regionCoord(0, 0)));
         }
+    }
+
+    @Test
+    void mixedLodFallbackEmitsOnlySharedCoarserParentWithoutFinerChildrenAlongside() {
+        final CompositeColumnView meshSource = new CompositeColumnView();
+        for (int cz = 0; cz < 4; cz++) {
+            for (int cx = 0; cx < 4; cx++) {
+                meshSource.putChunkShell(cx, cz, fullPatchShell(64));
+            }
+        }
+        final ChunkMeshCache cache = new ChunkMeshCache();
+        final ChunkMeshKey parentKey = key(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 2, 0, 0, EPOCH
+        );
+        final ChunkMeshKey finerKey = key(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, 2, 0, EPOCH
+        );
+        final ChunkMeshData parentMesh = ChunkShellMesher.meshCoarseMacro(meshSource, 0, 0, 2);
+        assertFalse(parentMesh.isEmpty());
+        cache.put(parentKey, parentMesh);
+        final ChunkMeshData finerMesh = ChunkShellMesher.meshChunk(meshSource, 2, 0, 0);
+        assertFalse(finerMesh.isEmpty());
+        cache.put(finerKey, finerMesh);
+
+        // Target LOD 1 has two sibling misses under the same cached LOD-2 parent; the second
+        // sibling also has a cached LOD-0 child. Budget 0 forces the fallback path for both.
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(
+            new CompositeColumnView(), cache, 0
+        );
+        final FreeOrbitProjection proj = new FreeOrbitProjection(
+            FreeOrbitCamera.of(128.0, 64.0, 128.0, 0.0, 89.0, 512.0, 512.0, 0.6)
+        );
+        final List<ObliqueMeshFeed.MeshEntry> entries = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 1, EPOCH
+        );
+        assertEquals(1, entries.size(),
+            "Shared coarser parent fallback must be emitted once, never alongside finer children");
+        assertEquals(parentKey, entries.get(0).key());
     }
 
     @Test

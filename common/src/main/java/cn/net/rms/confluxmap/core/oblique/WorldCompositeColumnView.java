@@ -73,10 +73,18 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
         if (store == null) {
             return null;
         }
-        if (rx == cachedRx && rz == cachedRz) {
+        if (cachedRegion != null && rx == cachedRx && rz == cachedRz) {
             return cachedRegion;
         }
         final RegionColumns reg = store.region(rx, rz);
+        if (reg == null) {
+            // Never cache absent-region lookups: a long-lived reader would otherwise keep
+            // observing stale null after disk hydration populates the region.
+            cachedRx = Integer.MIN_VALUE;
+            cachedRz = Integer.MIN_VALUE;
+            cachedRegion = null;
+            return null;
+        }
         cachedRx = rx;
         cachedRz = rz;
         cachedRegion = reg;

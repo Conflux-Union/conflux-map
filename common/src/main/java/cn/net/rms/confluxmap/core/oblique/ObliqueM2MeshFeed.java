@@ -90,6 +90,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     private final int[] lodResidentCountsScratch = new int[ChunkShellMesher.MAX_LOD + 1];
     private final LongSet visitedRegions = new LongSet();
     private final LongSet coveredCoarseFallbacks = new LongSet();
+    private final LongSet emittedCoarseFallbacks = new LongSet();
     private final FrustumPlanes frustum = new FrustumPlanes();
     private long[] candidateChunks = new long[1024];
     private int[] candidateRadii = new int[1024];
@@ -466,7 +467,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             return;
         }
 
-        final boolean detailLod = effectiveLod <= 1;
+        // LOD 1 uses coarse macro meshes and never reads Frame 2 shells, so only LOD 0 needs
+        // detail-tier region hydration hooks.
+        final boolean detailLod = effectiveLod == 0;
         final int tilesPerRegionShift = 4 - effectiveLod;
         cache.copyResidentCountsByLod(lodResidentCountsScratch);
         boolean anyOtherLodResident = false;
@@ -480,6 +483,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             }
         }
         coveredCoarseFallbacks.clear();
+        emittedCoarseFallbacks.clear();
 
         // Phase 1: visit all visible chunks/macro-tiles, fire deduplicated region hydration hooks,
         // and immediately pin every cache hit in emittedThisFrame so Phase 2 builds can NEVER
@@ -951,7 +955,6 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         final boolean[] batchFailed = new boolean[WORKER_POLL_BATCH];
         final Throwable[] batchErrors = new Throwable[WORKER_POLL_BATCH];
         try {
-            final ObliqueColumnSource workerView = view.freshReader();
             int batchBuilt = 0;
             while (batchBuilt < MAX_WORKER_BATCH) {
                 final int maxPoll = Math.min(WORKER_POLL_BATCH, MAX_WORKER_BATCH - batchBuilt);
@@ -986,6 +989,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                         boolean failed = false;
                         Throwable failure = null;
                         try {
+                            // Fresh reader per build so long-lived workers never carry stale null
+                            // region lookups across disk hydration or cache eviction.
+                            final ObliqueColumnSource workerView = view.freshReader();
                             hadShell = nextKey.lod() == 0
                                 && workerView.getShell(nextKey.chunkX(), nextKey.chunkZ()) != null;
                             built = buildMeshForKey(workerView, nextKey);
@@ -1141,6 +1147,17 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         final Consumer<MeshEntry> sink
     ) {
         final int maxDelta = ChunkShellMesher.MAX_LOD - ChunkShellMesher.MIN_LOD;
+        // If any coarser ancestor was already emitted as a fallback in this frame, it already
+        // covers this cell: never fall through to finer children (avoids double-draw/Z-fighting).
+        for (int delta = 1; delta <= maxDelta; delta++) {
+            final int coarser = targetLod + delta;
+            if (coarser <= ChunkShellMesher.MAX_LOD
+                && emittedCoarseFallbacks.contains(
+                    packLodCoords(coarser, tileX >> delta, tileZ >> delta)
+                )) {
+                return;
+            }
+        }
         for (int delta = 1; delta <= maxDelta; delta++) {
             final int coarser = targetLod + delta;
             if (coarser <= ChunkShellMesher.MAX_LOD && lodResidentCountsScratch[coarser] > 0) {
@@ -1150,6 +1167,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                 if (!coveredCoarseFallbacks.contains(parentTag)) {
                     if (tryEmitCachedLod(dimension, layerType, coarser, ptx, ptz, contentEpoch, sink)) {
                         coveredCoarseFallbacks.add(parentTag);
+                        emittedCoarseFallbacks.add(parentTag);
                         return;
                     }
                 }
