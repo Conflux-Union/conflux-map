@@ -12,6 +12,7 @@ import cn.net.rms.confluxmap.core.predict.PredictionPalette;
 import cn.net.rms.confluxmap.core.util.Argb;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -33,7 +34,8 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
     private static final int SNOW_SIDE = 0xFFDDE8EE;
     private static final int LOG_SIDE = 0xFF6B5133;
     private static final int MAX_CACHED_TILES = 128;
-    private static final int MAX_SAMPLE_LOD = 4;
+    private static final int MAX_SAMPLE_LOD =
+        CompositeColumnView.PredictedSource.MAX_SAMPLE_LOD;
 
     private record TileCacheCoord(int lod, int tx, int tz) {
     }
@@ -128,6 +130,26 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         synchronized (cacheLock) {
             return tileCache.size();
         }
+    }
+
+    /**
+     * Predicted biome id at one world column from an already sampled tile cache entry at
+     * {@code sampleLod}, or empty when that tile has not been sampled. Never triggers native
+     * sampling, so render-thread callers can query it safely.
+     */
+    @Override
+    public OptionalInt cachedBiomeAt(final int wx, final int wz, final int sampleLod) {
+        final int lod = Math.max(0, Math.min(MAX_SAMPLE_LOD, sampleLod));
+        final int tileSpan = 256 << lod;
+        final int tx = Math.floorDiv(wx, tileSpan);
+        final int tz = Math.floorDiv(wz, tileSpan);
+        final CachedTile tile = getCachedTile(lod, tx, tz);
+        if (tile == null) {
+            return OptionalInt.empty();
+        }
+        final int lx = Math.floorMod(wx, tileSpan) >> lod;
+        final int lz = Math.floorMod(wz, tileSpan) >> lod;
+        return OptionalInt.of(tile.baseline.biomeId[BaselineGrid.index(lx, lz)]);
     }
 
     /**
@@ -437,6 +459,11 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         @Override
         public int defaultMaxY() {
             return PredictedColumnProvider.this.defaultMaxY();
+        }
+
+        @Override
+        public OptionalInt cachedBiomeAt(final int wx, final int wz, final int sampleLod) {
+            return PredictedColumnProvider.this.cachedBiomeAt(wx, wz, sampleLod);
         }
     }
 }
