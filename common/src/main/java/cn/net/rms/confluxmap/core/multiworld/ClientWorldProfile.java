@@ -136,12 +136,16 @@ public final class ClientWorldProfile {
         if (list == null || list.isEmpty()) {
             return DimensionSignatureMatch.ABSENT;
         }
+        boolean hadComparable = false;
         for (final DimensionSignature signature : list) {
             if (signature.matches(observation)) {
                 return DimensionSignatureMatch.MATCH;
             }
+            if (signature.hasOverlappingField(observation)) {
+                hadComparable = true;
+            }
         }
-        return DimensionSignatureMatch.CONFLICT;
+        return hadComparable ? DimensionSignatureMatch.CONFLICT : DimensionSignatureMatch.ABSENT;
     }
 
     /** Learns the observation's seed/spawn signature for its dimension. */
@@ -194,7 +198,7 @@ public final class ClientWorldProfile {
             final String dimensionKey = observation.dimension().toString();
             final List<DimensionSignature> list = signatures().get(dimensionKey);
             if (list != null) {
-                changed |= list.removeIf(signature -> signature.matches(observation));
+                changed |= list.removeIf(signature -> signature.matchesForUnbind(observation));
                 if (list.isEmpty()) {
                     signatures().remove(dimensionKey);
                 }
@@ -340,6 +344,18 @@ public final class ClientWorldProfile {
                 }
             }
             return compared;
+        }
+
+        boolean hasOverlappingField(final ClientWorldObservation observation) {
+            return (observation.seedHash().isPresent() && hasSeed)
+                || (observation.spawnPos().isPresent() && hasSpawnPos);
+        }
+
+        boolean matchesForUnbind(final ClientWorldObservation observation) {
+            if (hasSpawnPos && observation.spawnPos().isEmpty()) {
+                return false;
+            }
+            return matches(observation);
         }
 
         boolean compatibleWith(final ClientWorldObservation observation) {

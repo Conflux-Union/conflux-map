@@ -37,9 +37,11 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointIo;
+import cn.net.rms.confluxmap.core.waypoint.library.MapScreenshotIndex;
 import cn.net.rms.confluxmap.core.waypoint.library.WaypointCollection;
 import cn.net.rms.confluxmap.core.waypoint.library.WaypointLibraryService;
 import cn.net.rms.confluxmap.core.waypoint.library.WaypointMetadata;
+import cn.net.rms.confluxmap.core.waypoint.library.WaypointMediaService;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -1054,6 +1056,326 @@ class ClientMultiworldServiceTest {
 
         assertNotEquals(lobby.worldId(), survival.worldId());
         assertEquals(2, registry.profiles(lobby.serverId()).size());
+    }
+
+    @Test
+    void mergeProfilesPreservesSnapshotsMediaAndScreenshotIndex() throws Exception {
+        final Path registryFile = tempDir.resolve("client_worlds.json");
+        final ClientWorldProfileResolver resolver = persistingResolver(registryFile);
+        final ClientMultiworldService service = new ClientMultiworldService(
+            null, new CompanionSession(), resolver, tempDir.resolve("cache"), Runnable::run
+        );
+        final ClientStoreRoots roots = ClientStoreRoots.under(tempDir, tempDir.resolve("cache"));
+        service.onGameJoin(11L);
+        final WorldIdentity sourceIdentity = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile source = service.currentProfile().orElseThrow();
+        final ClientWorldProfile target = resolver.resolve(
+            sourceIdentity.serverId(),
+            new ClientWorldObservation(OptionalLong.of(22L), Map.of("brand", "target"))
+        ).profile();
+        final WorldIdentity targetIdentity = WorldIdentity.multiplayer(ADDRESS, target.storageId());
+
+        // 1. Timeline snapshot under source
+        final Path srcSnap = roots.snapshotsRoot().resolve(sourceIdentity.serverId())
+            .resolve(sourceIdentity.worldId()).resolve("2026-12-31_12-00-00");
+        Files.createDirectories(srcSnap);
+        Files.writeString(srcSnap.resolve("meta.json"), "{\"ok\":true}");
+
+        // 2. Waypoint media photo under source
+        final UUID wpId = UUID.randomUUID();
+        final UUID photoId = UUID.randomUUID();
+        final Path mediaRoot = roots.confluxRoot().resolve("waypoint-media");
+        final Path srcMediaDir = mediaRoot.resolve(sourceIdentity.serverId()).resolve(sourceIdentity.worldId());
+        Files.createDirectories(srcMediaDir);
+        Files.writeString(srcMediaDir.resolve(photoId + ".png"), "fake-png");
+        Files.writeString(srcMediaDir.resolve("index.json"), """
+            {
+              "schemaVersion": 1,
+              "bindings": {
+                "local/%s": [
+                  {"id": "%s", "extension": "png", "caption": "camp", "width": 100, "height": 80, "rotation": 0.0}
+                ]
+              }
+            }
+            """.formatted(wpId, photoId));
+
+        // 3. Map screenshot index entry scoped to source
+        final Path screenshotIndexFile = roots.confluxRoot().resolve("map-screenshots.json");
+        final Path screenshotsDir = tempDir.resolve("screenshots");
+        Files.createDirectories(screenshotsDir);
+        final Path png = screenshotsDir.resolve("2026-12-31_shot.png");
+        Files.writeString(png, "fake-shot");
+        final MapScreenshotIndex writer = new MapScreenshotIndex(
+            screenshotIndexFile, screenshotsDir, Runnable::run, LOGGER
+        );
+        writer.save(
+            new MapScreenshotIndex.Location(
+                MapScreenshotIndex.Scope.of(sourceIdentity, DimensionId.OVERWORLD), 10, 64, 20
+            ),
+            png, 12345L
+        );
+
+        final ClientMultiworldService.ProfileMergeResult result = service.mergeProfiles(
+            source.id(), target.id()
+        ).join();
+        assertEquals(ClientMultiworldService.ProfileMergeStatus.APPLIED, result.status());
+
+        // Snapshot migrated
+        assertTrue(Files.isRegularFile(roots.snapshotsRoot().resolve(targetIdentity.serverId())
+            .resolve(targetIdentity.worldId()).resolve("2026-12-31_12-00-00").resolve("meta.json")));
+        assertFalse(Files.exists(srcSnap));
+
+        // Waypoint media migrated & source directory cleaned
+        final WaypointMediaService mediaReader = new WaypointMediaService(mediaRoot, Runnable::run);
+        final List<WaypointMediaService.Photo> photos = mediaReader.list(
+            new WaypointMediaService.Key(targetIdentity, false, wpId)
+        ).join();
+        assertEquals(1, photos.size());
+        assertEquals(photoId, photos.get(0).id());
+        assertFalse(Files.exists(srcMediaDir));
+
+        // Map screenshot index rewritten to target
+        final MapScreenshotIndex reader = new MapScreenshotIndex(
+            screenshotIndexFile, screenshotsDir, Runnable::run, LOGGER
+        );
+        assertEquals(
+            1,
+            reader.list(MapScreenshotIndex.Scope.of(targetIdentity, DimensionId.OVERWORLD)).size()
+        );
+        assertTrue(
+            reader.list(MapScreenshotIndex.Scope.of(sourceIdentity, DimensionId.OVERWORLD)).isEmpty()
+        );
+    }
+
+    @Test
+    void mergeProfilesFailsAndPreservesSourceWhenWaypointsFileIsCorrupt() throws Exception {
+        final Path registryFile = tempDir.resolve("client_worlds.json");
+        final ClientWorldProfileResolver resolver = persistingResolver(registryFile);
+        final ClientMultiworldService service = new ClientMultiworldService(
+            null, new CompanionSession(), resolver, tempDir.resolve("cache"), Runnable::run
+        );
+        final ClientStoreRoots roots = ClientStoreRoots.under(tempDir, tempDir.resolve("cache"));
+        service.onGameJoin(11L);
+        final WorldIdentity sourceIdentity = service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile source = service.currentProfile().orElseThrow();
+        final ClientWorldProfile target = resolver.resolve(
+            sourceIdentity.serverId(),
+            new ClientWorldObservation(OptionalLong.of(22L), Map.of("brand", "target"))
+        ).profile();
+
+        final Path sourceWp = WorldStorageMigration.file(
+            roots.waypointRoot(), sourceIdentity, ".json", LOGGER
+        );
+        Files.createDirectories(sourceWp.getParent());
+        Files.writeString(sourceWp, "{not-valid-json");
+
+        final ClientMultiworldService.ProfileMergeResult result = service.mergeProfiles(
+            source.id(), target.id()
+        ).join();
+        assertEquals(ClientMultiworldService.ProfileMergeStatus.FAILED, result.status());
+        assertTrue(Files.exists(sourceWp), "corrupt source file must stay untouched, not quarantined or deleted");
+        assertEquals(2, resolver.profiles(sourceIdentity.serverId()).size());
+    }
+
+    @Test
+    void sharedStarOnTargetDoesNotDropSourceSharedMetadataOnMerge() throws Exception {
+        final Path sourceFile = tempDir.resolve("src-lib.json");
+        final Path targetFile = tempDir.resolve("dst-lib.json");
+        final UUID sharedId = UUID.randomUUID();
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final Path root = tempDir.resolve("lib");
+            final WorldIdentity srcWorld = WorldIdentity.multiplayer(ADDRESS, "src");
+            final WorldIdentity dstWorld = WorldIdentity.multiplayer(ADDRESS, "dst");
+            final WaypointLibraryService svc = new WaypointLibraryService(root, executors, LOGGER);
+            svc.onSessionChanged(new SessionGuard.Session(1L, srcWorld, DimensionId.OVERWORLD));
+            svc.library().put(
+                sharedId, true,
+                new WaypointMetadata("Shared note", java.util.Set.of("raid"), false, java.util.Set.of())
+            );
+            svc.save();
+            svc.flush();
+
+            svc.onSessionChanged(new SessionGuard.Session(2L, dstWorld, DimensionId.OVERWORLD));
+            svc.library().setStarred(sharedId, true, true);
+            svc.save();
+            svc.flush();
+
+            final Path srcPath = WorldStorageMigration.file(root, srcWorld, ".json", LOGGER);
+            final Path dstPath = WorldStorageMigration.file(root, dstWorld, ".json", LOGGER);
+            WaypointLibraryService.mergeFiles(srcPath, dstPath, LOGGER);
+
+            final WaypointLibraryService reader = new WaypointLibraryService(root, executors, LOGGER);
+            reader.onSessionChanged(new SessionGuard.Session(3L, dstWorld, DimensionId.OVERWORLD));
+            final WaypointMetadata merged = reader.library().get(sharedId, true);
+            assertEquals("Shared note", merged.note());
+            assertTrue(merged.tags().contains("raid"));
+            assertTrue(merged.starred(), "target's existing star must be preserved");
+        } finally {
+            executors.shutdown(2000L);
+        }
+    }
+
+    @Test
+    void proxyJoinWithIdenticalSeedAndSpawnStaysAmbiguous() {
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), UUID::randomUUID
+        ));
+        final SpawnPos commonSpawn = new SpawnPos(0, 64, 0);
+
+        service.onGameJoin(11L);
+        service.onSpawnPosition(commonSpawn);
+        service.resolve(ADDRESS).orElseThrow();
+
+        // Proxy switch to another backend with identical (seed, spawn) must stay AMBIGUOUS.
+        service.onGameJoin(11L);
+        service.onSpawnPosition(commonSpawn);
+        assertEquals(ClientWorldResolution.State.AMBIGUOUS, service.resolveProfile(ADDRESS).state());
+        assertTrue(service.resolve(ADDRESS).isEmpty());
+
+        // Same for seedless 26.4+ proxy switch with identical spawn.
+        final ClientMultiworldService seedless = service(new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), UUID::randomUUID
+        ));
+        seedless.onGameJoin(OptionalLong.empty());
+        seedless.onSpawnPosition(commonSpawn);
+        seedless.resolve(ADDRESS).orElseThrow();
+
+        seedless.onGameJoin(OptionalLong.empty());
+        seedless.onSpawnPosition(commonSpawn);
+        assertEquals(ClientWorldResolution.State.AMBIGUOUS, seedless.resolveProfile(ADDRESS).state());
+    }
+
+    @Test
+    void sameDimensionRespawnWithoutSpawnPacketDoesNotUnbindSiblingProfile() {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            registry, UUID::randomUUID
+        ));
+        final SpawnPos spawnA = new SpawnPos(100, 64, 100);
+        final SpawnPos spawnB = new SpawnPos(500, 70, -300);
+
+        service.onGameJoin(11L);
+        service.onSpawnPosition(spawnA);
+        final WorldIdentity worldA = service.resolve(ADDRESS).orElseThrow();
+        service.onGameJoin(11L);
+        service.onSpawnPosition(spawnB);
+        service.resolve(ADDRESS).orElseThrow();
+        final ClientWorldProfile profileB = service.currentProfile().orElseThrow();
+
+        // Return to A, die/respawn without a follow-up spawn packet, then observe late signals.
+        service.onGameJoin(11L);
+        service.onSpawnPosition(spawnA);
+        assertEquals(worldA, service.resolve(ADDRESS).orElseThrow());
+
+        service.onRespawn(11L);
+        service.observeSignals(Map.of("brand", "paper", "commands", "c", "biomes", "b"));
+
+        assertEquals(
+            ClientWorldProfile.DimensionSignatureMatch.MATCH,
+            profileB.matchDimension(new ClientWorldObservation(
+                OptionalLong.of(11L), Map.of(), spawnB, DimensionId.OVERWORLD
+            )),
+            "passive signal refresh on A must never unbind sibling profile B's spawn signature"
+        );
+    }
+
+    @Test
+    void ignoreSessionResumesAfterRespawnAndLateSpawnPacket() {
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            new ClientWorldProfileRegistry(), UUID::randomUUID
+        ));
+        final SpawnPos spawnA = new SpawnPos(0, 64, 0);
+        final SpawnPos spawnB = new SpawnPos(300, 66, -200);
+
+        service.onGameJoin(OptionalLong.empty());
+        service.onSpawnPosition(spawnA);
+        final WorldIdentity first = service.resolve(ADDRESS).orElseThrow();
+
+        service.ignoreCurrentSession();
+        assertTrue(service.currentSessionIgnored());
+
+        // Real packet order: onRespawn clears currentSpawnPos, then PlayerSpawnPositionS2CPacket arrives.
+        service.onRespawn(OptionalLong.empty());
+        service.onSpawnPosition(spawnB);
+        assertFalse(service.currentSessionIgnored(), "spawn jump must lift session ignore");
+        final WorldIdentity second = service.resolve(ADDRESS).orElseThrow();
+        assertNotEquals(first.worldId(), second.worldId());
+    }
+
+    @Test
+    void midSessionSetWorldSpawnDoesNotSplitActiveProfile() {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
+        final ClientMultiworldService service = service(new ClientWorldProfileResolver(
+            registry, UUID::randomUUID
+        ));
+        service.onGameJoin(11L);
+        service.onSpawnPosition(new SpawnPos(0, 64, 0));
+        final WorldIdentity first = service.resolve(ADDRESS).orElseThrow();
+
+        // Admin runs /setworldspawn mid-session (no join/respawn beforehand).
+        service.onSpawnPosition(new SpawnPos(250, 72, -120));
+        assertEquals(first, service.resolve(ADDRESS).orElseThrow());
+        assertEquals(1, registry.profiles(first.serverId()).size());
+    }
+
+    @Test
+    void velocityAuthoritativeProfileSurvivesCollidingSpawnPacket() throws Exception {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
+        final ClientWorldProfileResolver resolver = new ClientWorldProfileResolver(
+            registry, UUID::randomUUID
+        );
+        final ClientMultiworldService service = service(resolver);
+        final SpawnPos defaultSpawn = new SpawnPos(0, 64, 0);
+
+        service.onGameJoin(OptionalLong.empty());
+        service.observeAddress(ADDRESS);
+        armPendingVelocity(service, true);
+        assertTrue(service.onVelocityServerMessage(Optional.of("lobby"), false));
+        service.onSpawnPosition(defaultSpawn);
+        final WorldIdentity lobby = service.resolve(ADDRESS).orElseThrow();
+
+        // Switch to a second Velocity backend whose /server arrives before its default (0,64,0) spawn.
+        service.onGameJoin(OptionalLong.empty());
+        service.observeAddress(ADDRESS);
+        armPendingVelocity(service, false);
+        assertTrue(service.onVelocityServerMessage(Optional.of("minigame"), false));
+        final WorldIdentity minigame = service.resolve(ADDRESS).orElseThrow();
+        assertNotEquals(lobby.worldId(), minigame.worldId());
+
+        service.onSpawnPosition(defaultSpawn);
+        assertEquals(minigame, service.resolve(ADDRESS).orElseThrow(),
+            "colliding default spawn must not overthrow a Velocity-authoritative profile");
+    }
+
+    @Test
+    void seedlessCrossDimensionFirstVisitNotHijackedByDefaultSpawn() {
+        final ClientWorldProfileRegistry registry = new ClientWorldProfileRegistry();
+        final ClientWorldProfileResolver resolver = new ClientWorldProfileResolver(
+            registry, UUID::randomUUID
+        );
+        final ClientMultiworldService service = service(resolver);
+        final SpawnPos defaultSpawn = new SpawnPos(0, 64, 0);
+
+        service.onGameJoin(OptionalLong.empty());
+        service.onSpawnPosition(new SpawnPos(100, 64, 100));
+        final WorldIdentity worldA = service.resolve(ADDRESS).orElseThrow();
+
+        // Another sub-world B already recorded the default (0,64,0) Nether spawn.
+        final ClientWorldProfile profileB = resolver.resolve(
+            worldA.serverId(),
+            new ClientWorldObservation(OptionalLong.empty(), Map.of(), new SpawnPos(999, 64, 999), DimensionId.OVERWORLD)
+        ).profile();
+        resolver.learnDimension(
+            worldA.serverId(), profileB.id(),
+            new ClientWorldObservation(OptionalLong.empty(), Map.of(), defaultSpawn, DimensionId.NETHER)
+        );
+
+        // World A enters Nether for the first time and receives default (0,64,0).
+        service.onRespawn(OptionalLong.empty(), DimensionId.NETHER, null);
+        service.onSpawnPosition(defaultSpawn);
+        assertEquals(worldA, service.resolve(ADDRESS).orElseThrow(),
+            "first seedless Nether visit must stay in current sub-world rather than hijacking into B");
     }
 
     private static void armPendingVelocity(final ClientMultiworldService service, final boolean mayAdopt)

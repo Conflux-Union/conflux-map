@@ -14,6 +14,7 @@ import cn.net.rms.confluxmap.core.waypoint.WaypointService;
 import cn.net.rms.confluxmap.mc.predict.ManualSeedService;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.world.ClientMultiworldService;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -48,6 +49,8 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
     private boolean migrationConfirm;
     private CompletableFuture<MapCacheMigration.Result> migrationFuture;
     private CompletableFuture<ClientMultiworldService.ProfileMergeResult> localMergeFuture;
+    private CompletableFuture<Boolean> clearDimensionFuture;
+    private DimensionId clearingDimension;
     private String migrationMessage;
     private boolean migrationError;
     private boolean localMergeMode;
@@ -93,7 +96,9 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
         final int rowX = width / 2 - rowWidth / 2;
         final int footerWidth = Math.min(440, rowWidth);
         final int footerX = width / 2 - footerWidth / 2;
-        final boolean migrationBusy = migrationFuture != null || localMergeFuture != null;
+        final boolean migrationBusy = migrationFuture != null
+            || localMergeFuture != null
+            || clearDimensionFuture != null;
 
         sanitizeTransientState(profiles);
         if (clearDimensionMode) {
@@ -215,45 +220,32 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
 
         final boolean canMerge = authoritative && selectedMigrationId != null;
         final boolean canMigrate = !authoritative && canMigrateLegacyWaypoints(profiles);
-        final boolean showCompanionMigration = canMerge || canMigrate;
         final boolean showLocalMerge = !authoritative && profiles.size() >= 2;
         final boolean showClearDimension = !profiles.isEmpty();
-        final int footerButtonCount = 5
-            + (showCompanionMigration ? 1 : 0)
-            + (showLocalMerge ? 1 : 0)
-            + (showClearDimension ? 1 : 0);
-        final int footerButtonWidth = (footerWidth - GAP * (footerButtonCount - 1))
-            / footerButtonCount;
-        int footerIndex = 0;
-        final ButtonWidget create = addDrawableChild(Widgets.button(
-            footerX + footerIndex++ * (footerButtonWidth + GAP),
-            height - 28,
-            footerButtonWidth,
-            20,
+
+        final List<ButtonWidget> footerButtons = new ArrayList<>(8);
+        final ButtonWidget create = Widgets.button(
+            0, 0, 80, 20,
             Texts.translatable("confluxmap.screen.client_world.create"),
             ignored -> openNameEditor(null)
-        ));
+        );
         create.active = !authoritative && !migrationBusy;
+        footerButtons.add(create);
         if (canMerge) {
-            final ButtonWidget merge = addDrawableChild(Widgets.button(
-                footerX + footerIndex++ * (footerButtonWidth + GAP),
-                height - 28,
-                footerButtonWidth,
-                20,
+            final ButtonWidget merge = Widgets.button(
+                0, 0, 80, 20,
                 Texts.translatable(
                     migrationConfirm
                         ? "confluxmap.screen.client_world.merge_confirm"
                         : "confluxmap.screen.client_world.merge"
                 ),
                 ignored -> requestMerge()
-            ));
+            );
             merge.active = !migrationBusy;
+            footerButtons.add(merge);
         } else if (canMigrate) {
-            addDrawableChild(Widgets.button(
-                footerX + footerIndex++ * (footerButtonWidth + GAP),
-                height - 28,
-                footerButtonWidth,
-                20,
+            final ButtonWidget migrate = Widgets.button(
+                0, 0, 80, 20,
                 Texts.translatable("confluxmap.screen.client_world.migrate"),
                 ignored -> {
                     assigningLegacyWaypoints = true;
@@ -261,69 +253,100 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
                     migrationError = false;
                     rebuild();
                 }
-            ));
+            );
+            migrate.active = !migrationBusy;
+            footerButtons.add(migrate);
         }
         if (showLocalMerge) {
-            addDrawableChild(Widgets.button(
-                footerX + footerIndex++ * (footerButtonWidth + GAP),
-                height - 28,
-                footerButtonWidth,
-                20,
+            final ButtonWidget localMerge = Widgets.button(
+                0, 0, 80, 20,
                 Texts.translatable("confluxmap.screen.client_world.local_merge"),
                 ignored -> enterLocalMergeMode()
-            ));
+            );
+            localMerge.active = !migrationBusy;
+            footerButtons.add(localMerge);
         }
         if (showClearDimension) {
-            addDrawableChild(Widgets.button(
-                footerX + footerIndex++ * (footerButtonWidth + GAP),
-                height - 28,
-                footerButtonWidth,
-                20,
+            final ButtonWidget clearDim = Widgets.button(
+                0, 0, 80, 20,
                 Texts.translatable("confluxmap.screen.client_world.clear_dimension"),
                 ignored -> enterClearDimensionMode()
-            ));
+            );
+            clearDim.active = !migrationBusy;
+            footerButtons.add(clearDim);
         }
-        final ButtonWidget ignore = addDrawableChild(Widgets.button(
-            footerX + footerIndex++ * (footerButtonWidth + GAP),
-            height - 28,
-            footerButtonWidth,
-            20,
+        final ButtonWidget ignore = Widgets.button(
+            0, 0, 80, 20,
             Texts.translatable("confluxmap.screen.client_world.ignore_once"),
             ignored -> ignoreCurrentSession()
-        ));
-        ignore.active = !migrationBusy;
-        final ButtonWidget aliases = addDrawableChild(Widgets.button(
-            footerX + footerIndex++ * (footerButtonWidth + GAP),
-            height - 28,
-            footerButtonWidth,
-            20,
+        );
+        ignore.active = !authoritative && !migrationBusy;
+        footerButtons.add(ignore);
+        final ButtonWidget aliases = Widgets.button(
+            0, 0, 80, 20,
             Texts.translatable("confluxmap.screen.client_world.aliases"),
             ignored -> MinecraftAccess.setScreen(
                 MinecraftClient.getInstance(), new ServerAliasScreen(this)
             )
-        ));
+        );
         aliases.active = !migrationBusy && worlds.currentServerId().isPresent();
-        final ButtonWidget seedPreview = addDrawableChild(Widgets.button(
-            footerX + footerIndex++ * (footerButtonWidth + GAP),
-            height - 28,
-            footerButtonWidth,
-            20,
+        footerButtons.add(aliases);
+        final ButtonWidget seedPreview = Widgets.button(
+            0, 0, 80, 20,
             Texts.translatable("confluxmap.screen.client_world.seed_preview"),
             ignored -> MinecraftAccess.setScreen(
                 MinecraftClient.getInstance(), new ManualSeedScreen(this)
             )
-        ));
+        );
         // This is also the recovery path when the server has just gained the companion plugin;
         // it must not depend on a pre-existing client profile selection.
         seedPreview.active = manualSeedService.available();
-        addDrawableChild(Widgets.button(
-            footerX + footerIndex * (footerButtonWidth + GAP),
-            height - 28,
-            footerWidth - footerButtonWidth * footerIndex - GAP * footerIndex,
-            20,
+        footerButtons.add(seedPreview);
+        footerButtons.add(Widgets.button(
+            0, 0, 80, 20,
             Texts.translatable("confluxmap.screen.client_world.back"),
             ignored -> onClose()
         ));
+
+        layoutFooterButtons(footerButtons, footerX, footerWidth);
+    }
+
+    private void layoutFooterButtons(
+        final List<ButtonWidget> buttons,
+        final int footerX,
+        final int footerWidth
+    ) {
+        if (buttons.size() <= 4) {
+            placeFooterRow(buttons, footerX, footerWidth, height - 28);
+            return;
+        }
+        final int split = (buttons.size() + 1) / 2;
+        placeFooterRow(buttons.subList(0, split), footerX, footerWidth, height - 52);
+        placeFooterRow(buttons.subList(split, buttons.size()), footerX, footerWidth, height - 28);
+    }
+
+    private void placeFooterRow(
+        final List<ButtonWidget> row,
+        final int footerX,
+        final int footerWidth,
+        final int y
+    ) {
+        final int count = row.size();
+        if (count == 0) {
+            return;
+        }
+        final int buttonWidth = (footerWidth - GAP * (count - 1)) / count;
+        for (int i = 0; i < count; i++) {
+            final int x = footerX + i * (buttonWidth + GAP);
+            final int w = i == count - 1
+                ? footerWidth - buttonWidth * i - GAP * i
+                : buttonWidth;
+            final ButtonWidget button = row.get(i);
+            Widgets.setX(button, x);
+            Widgets.setY(button, y);
+            button.setWidth(w);
+            addDrawableChild(button);
+        }
     }
 
     private void sanitizeTransientState(final List<ClientWorldProfile> profiles) {
@@ -571,6 +594,26 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
             }
             rebuild();
         }
+        if (clearDimensionFuture != null && clearDimensionFuture.isDone()) {
+            final CompletableFuture<Boolean> completed = clearDimensionFuture;
+            final DimensionId targetDim = clearingDimension;
+            clearDimensionFuture = null;
+            clearingDimension = null;
+            boolean cleared = false;
+            try {
+                cleared = Boolean.TRUE.equals(completed.join());
+            } catch (final CompletionException | IllegalStateException ignored) {
+                cleared = false;
+            }
+            migrationError = !cleared;
+            migrationMessage = Texts.translatable(
+                cleared
+                    ? "confluxmap.screen.client_world.clear_dimension_done"
+                    : "confluxmap.screen.client_world.clear_dimension_failed",
+                targetDim == null ? "" : targetDim.toString()
+            ).getString();
+            rebuild();
+        }
         if (localMergeFuture != null && localMergeFuture.isDone()) {
             final CompletableFuture<ClientMultiworldService.ProfileMergeResult> completed =
                 localMergeFuture;
@@ -602,6 +645,26 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
                     "confluxmap.screen.client_world.local_merge_failed"
                 ).getString();
             }
+            rebuild();
+        }
+        if (clearDimensionFuture != null && clearDimensionFuture.isDone()) {
+            final CompletableFuture<Boolean> completed = clearDimensionFuture;
+            final DimensionId targetDim = clearingDimension;
+            clearDimensionFuture = null;
+            clearingDimension = null;
+            boolean cleared = false;
+            try {
+                cleared = Boolean.TRUE.equals(completed.join());
+            } catch (final CompletionException | IllegalStateException ignored) {
+                cleared = false;
+            }
+            migrationError = !cleared;
+            migrationMessage = Texts.translatable(
+                cleared
+                    ? "confluxmap.screen.client_world.clear_dimension_done"
+                    : "confluxmap.screen.client_world.clear_dimension_failed",
+                targetDim == null ? "" : targetDim.toString()
+            ).getString();
             rebuild();
         }
         if (waitingToOpenMap && ConfluxMapClient.get().sessionGuard().current().active()) {
@@ -780,6 +843,9 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
     }
 
     private void requestClearDimension(final String profileId, final DimensionId dimension) {
+        if (clearDimensionFuture != null) {
+            return;
+        }
         if (pendingClearDimension != null && pendingClearDimension.equals(dimension)) {
             if (!clearDimensionConfirm.tryConfirm(null)) {
                 rebuild();
@@ -787,14 +853,10 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
             }
             clearDimensionConfirm.reset();
             pendingClearDimension = null;
-            final boolean cleared = worlds.clearDimension(profileId, dimension);
-            migrationError = !cleared;
-            migrationMessage = Texts.translatable(
-                cleared
-                    ? "confluxmap.screen.client_world.clear_dimension_done"
-                    : "confluxmap.screen.client_world.clear_dimension_failed",
-                dimension.toString()
-            ).getString();
+            clearingDimension = dimension;
+            clearDimensionFuture = worlds.clearDimensionAsync(profileId, dimension);
+            migrationError = false;
+            migrationMessage = null;
         } else {
             clearDimensionConfirm.reset();
             clearDimensionConfirm.tryConfirm(null);
@@ -979,13 +1041,36 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
         } else if (openMapAfterSelection) {
             waitingToOpenMap = true;
             rebuild();
+        }
+        if (clearDimensionFuture != null && clearDimensionFuture.isDone()) {
+            final CompletableFuture<Boolean> completed = clearDimensionFuture;
+            final DimensionId targetDim = clearingDimension;
+            clearDimensionFuture = null;
+            clearingDimension = null;
+            boolean cleared = false;
+            try {
+                cleared = Boolean.TRUE.equals(completed.join());
+            } catch (final CompletionException | IllegalStateException ignored) {
+                cleared = false;
+            }
+            migrationError = !cleared;
+            migrationMessage = Texts.translatable(
+                cleared
+                    ? "confluxmap.screen.client_world.clear_dimension_done"
+                    : "confluxmap.screen.client_world.clear_dimension_failed",
+                targetDim == null ? "" : targetDim.toString()
+            ).getString();
+            rebuild();
         } else {
             requestClose(null);
         }
     }
 
     private int visibleRows() {
-        return Math.max(1, (height - LIST_TOP - 38) / ROW_HEIGHT);
+        final int footerReserve = !assigningLegacyWaypoints && !localMergeMode && !clearDimensionMode
+            ? 62
+            : 38;
+        return Math.max(1, (height - LIST_TOP - footerReserve) / ROW_HEIGHT);
     }
 
     @Override

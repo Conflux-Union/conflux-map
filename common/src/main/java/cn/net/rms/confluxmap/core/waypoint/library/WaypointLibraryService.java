@@ -219,9 +219,15 @@ public final class WaypointLibraryService {
             final UUID id = entry.getKey();
             final WaypointMetadata srcMeta = source.get(id, true);
             final WaypointMetadata remapped = remapCollections(srcMeta, collectionIdMap);
+            final WaypointMetadata existingShared = target.sharedMetadata()
+                .getOrDefault(id, WaypointMetadata.EMPTY);
             if (!WaypointMetadata.EMPTY.equals(remapped)
-                && WaypointMetadata.EMPTY.equals(target.get(id, true))) {
-                target.put(id, true, remapped);
+                && WaypointMetadata.EMPTY.equals(existingShared)) {
+                final boolean starred = target.isStarred(id, true) || remapped.starred();
+                target.put(id, true, new WaypointMetadata(
+                    remapped.note(), remapped.tags(), starred, remapped.collections(),
+                    remapped.resourceItems(), remapped.resourceAmounts()
+                ));
                 migrated++;
             }
         }

@@ -71,13 +71,29 @@ public final class ClientWorldProfileResolver {
         final OptionalLong previousSeedHash,
         final ClientWorldObservation observation
     ) {
+        return resolveAfterProxyWorldJoin(serverId, previousSeedHash, Optional.empty(), observation);
+    }
+
+    public ClientWorldResolution resolveAfterProxyWorldJoin(
+        final String serverId,
+        final OptionalLong previousSeedHash,
+        final Optional<SpawnPos> previousSpawnPos,
+        final ClientWorldObservation observation
+    ) {
         if (!observation.hasSignature()) {
             return ClientWorldResolution.ambiguous();
         }
-        if (observation.seedHash().isPresent()
-            && observation.spawnPos().isEmpty()
-            && previousSeedHash.isPresent()
+        if (observation.seedHash().isPresent() && previousSeedHash.isPresent()
             && previousSeedHash.getAsLong() == observation.seedHash().getAsLong()) {
+            if (observation.spawnPos().isEmpty()
+                || (previousSpawnPos.isPresent() && previousSpawnPos.equals(observation.spawnPos()))) {
+                return ClientWorldResolution.ambiguous();
+            }
+        }
+        if (observation.seedHash().isEmpty()
+            && observation.spawnPos().isPresent()
+            && previousSpawnPos.isPresent()
+            && previousSpawnPos.equals(observation.spawnPos())) {
             return ClientWorldResolution.ambiguous();
         }
         final List<ClientWorldProfile> matches = matchingProfiles(
@@ -173,6 +189,22 @@ public final class ClientWorldProfileResolver {
         selected.profile().bindVelocityServer(normalized);
         onChange.run();
         return selected;
+    }
+
+    /**
+     * Passively learns newly arrived signals/spawn onto an already-locked profile without
+     * unbinding sibling profiles that may share partial observations.
+     */
+    public ClientWorldResolution learn(
+        final String serverId,
+        final String profileId,
+        final ClientWorldObservation observation
+    ) {
+        final ClientWorldProfile profile = requireProfile(registry.mutableProfiles(serverId), profileId);
+        if (profile.bind(observation)) {
+            onChange.run();
+        }
+        return ClientWorldResolution.resolved(profile);
     }
 
     public ClientWorldResolution select(

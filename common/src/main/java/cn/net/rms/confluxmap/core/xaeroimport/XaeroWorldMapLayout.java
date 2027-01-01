@@ -165,9 +165,13 @@ public final class XaeroWorldMapLayout {
             final List<XaeroRegionFile> direct = surfaceRegions(dimensionDir);
             if (!direct.isEmpty()) {
                 final Path fileName = dimensionDir.getFileName();
-                final String layerId = fileName == null ? "surface" : fileName.toString();
+                final String rawName = fileName == null ? "surface" : fileName.toString();
+                final String layerId = "null".equals(rawName) ? "surface" : rawName;
+                final String displayName = displayNames.getOrDefault(
+                    rawName, displayNames.getOrDefault(layerId, layerId)
+                );
                 final SurfaceLayer directLayer = layer(
-                    layerId, displayNames.getOrDefault(layerId, layerId), dimensionDir, direct
+                    layerId, displayName, dimensionDir, direct
                 );
                 if (layers.stream().noneMatch(layer -> layer.dir().equals(directLayer.dir()))) {
                     layers.add(directLayer);
