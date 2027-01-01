@@ -829,6 +829,117 @@ class ChunkShellMesherTest {
         assertTrue(sawWaterDepthMeta, "Expected MAT_WATER quads with positive waterDepth");
     }
 
+    @Test
+    void mangroveSwampWaterCullsSubmergedSidesAgainstWaterloggedRootsAndTruncatedColumns() {
+        final ChunkShell.Builder b = newBuilder();
+        final short swampWaterMeta = ShellShape.fluidSurfaceMeta(14, false, 4);
+        final byte fluidFlags = (byte) (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT);
+        final int rootColor = 0xFF5A4024;
+
+        // Center swamp water column at (4, 4): surface y=62 over mud seafloor y=58 -> fluid [59, 62.875].
+        b.addSegment(4, 4, 62, 1, ShellShape.FLUID_SURFACE, swampWaterMeta, fluidFlags,
+            WATER_TOP, WATER_SIDE, 15, 0, 16);
+        b.addSegment(4, 4, 58, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+            GROUND_TOP, GROUND_SIDE, 12, 0, 0);
+
+        // +X (5, 4): waterlogged mangrove_roots at y=62 above mud seafloor at y=58 (submerged gap [59, 62]).
+        b.addSegment(5, 4, 62, 1, ShellShape.FULL_CUBE, (short) 0,
+            (byte) (ChunkShell.FLAG_WATERLOGGED | ChunkShell.FLAG_CUTOUT),
+            rootColor, rootColor, 15, 0, 16);
+        b.addSegment(5, 4, 58, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+            GROUND_TOP, GROUND_SIDE, 12, 0, 0);
+
+        // -X (3, 4): waterlogged mangrove_roots at y=62 truncated by QualityTier.maxLayers (no seafloor below).
+        b.addSegment(3, 4, 62, 1, ShellShape.FULL_CUBE, (short) 0,
+            (byte) (ChunkShell.FLAG_WATERLOGGED | ChunkShell.FLAG_CUTOUT | ChunkShell.FLAG_TRUNCATED_BY_LAYER_LIMIT),
+            rootColor, rootColor, 15, 0, 16);
+
+        // +Z (4, 5): non-waterlogged cutout mangrove_roots at y=62 truncated by layer limit.
+        b.addSegment(4, 5, 62, 1, ShellShape.FULL_CUBE, (short) 0,
+            (byte) (ChunkShell.FLAG_CUTOUT | ChunkShell.FLAG_TRUNCATED_BY_LAYER_LIMIT),
+            rootColor, rootColor, 15, 0, 16);
+
+        // -Z (4, 3): truncated FLUID_SURFACE at y=62 (depthBucket=0, no seafloor layer recorded below).
+        b.addSegment(4, 3, 62, 1, ShellShape.FLUID_SURFACE, ShellShape.fluidSurfaceMeta(14, false, 0),
+            (byte) (fluidFlags | ChunkShell.FLAG_TRUNCATED_BY_LAYER_LIMIT),
+            WATER_TOP, WATER_SIDE, 15, 0, 16);
+
+        // Second swamp water column at (10, 4) bordering submerged waterlogged seagrass at (11, 4)
+        // beneath a FLUID_SURFACE (verifies zero 2/16 sliver gap between fluid and submerged plant)
+        // and a stepped shallower seafloor at (9, 4).
+        b.addSegment(10, 4, 62, 1, ShellShape.FLUID_SURFACE, swampWaterMeta, fluidFlags,
+            WATER_TOP, WATER_SIDE, 15, 0, 16);
+        b.addSegment(10, 4, 58, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+            GROUND_TOP, GROUND_SIDE, 12, 0, 0);
+
+        b.addSegment(11, 4, 62, 1, ShellShape.FLUID_SURFACE, swampWaterMeta, fluidFlags,
+            WATER_TOP, WATER_SIDE, 15, 0, 16);
+        b.addSegment(11, 4, 60, 1, ShellShape.CROSS_PLANT, ShellShape.crossPlantMeta(12, false),
+            (byte) (ChunkShell.FLAG_WATERLOGGED | ChunkShell.FLAG_CUTOUT),
+            0xFF3C8A2E, 0xFF2E6B22, 12, 0, 0);
+        b.addSegment(11, 4, 58, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+            GROUND_TOP, GROUND_SIDE, 12, 0, 0);
+
+        b.addSegment(9, 4, 62, 1, ShellShape.FLUID_SURFACE, swampWaterMeta, fluidFlags,
+            WATER_TOP, WATER_SIDE, 15, 0, 16);
+        b.addSegment(9, 4, 60, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+            GROUND_TOP, GROUND_SIDE, 12, 0, 0);
+
+        // Genuine waterfall at (4, 12): y=70 down to y=60 beside open air above ground at y=60 in (5, 12).
+        b.addSegment(4, 12, 70, 1, ShellShape.FLUID_SURFACE, ShellShape.fluidSurfaceMeta(14, true, 6), fluidFlags,
+            WATER_TOP, WATER_SIDE, 15, 0, 16);
+        b.addSegment(4, 12, 59, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+            GROUND_TOP, GROUND_SIDE, 12, 0, 0);
+        b.addSegment(5, 12, 59, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+            GROUND_TOP, GROUND_SIDE, 15, 0, 16);
+
+        final ChunkMeshData mesh = ChunkShellMesher.meshChunk(singleChunkView(b.build()), 0, 0, 0);
+        assertValidMesh(mesh);
+
+        int centerSwampSideFaces = 0;
+        int submergedSeagrassSeamFaces = 0;
+        boolean sawGenuineWaterfallSide = false;
+        for (final QuadInfo q : decodeQuads(mesh)) {
+            if (!q.translucentRange || !MeshVertexFormat.isFluid(q.attrs)) {
+                continue;
+            }
+            if (q.faceDir == MeshVertexFormat.FACE_POS_Y || q.faceDir == MeshVertexFormat.FACE_NEG_Y) {
+                continue;
+            }
+            final float cx = 0.25f * (q.vx[0] + q.vx[1] + q.vx[2] + q.vx[3]);
+            final float cz = 0.25f * (q.vz[0] + q.vz[1] + q.vz[2] + q.vz[3]);
+            // Any side face belonging to center swamp column (4..5, 4..5)
+            final boolean onCenterCol =
+                (q.faceDir == MeshVertexFormat.FACE_POS_X && Math.abs(cx - 5.0f) < 1e-3f && cz > 4.0f && cz < 5.0f)
+                || (q.faceDir == MeshVertexFormat.FACE_NEG_X && Math.abs(cx - 4.0f) < 1e-3f && cz > 4.0f && cz < 5.0f)
+                || (q.faceDir == MeshVertexFormat.FACE_POS_Z && Math.abs(cz - 5.0f) < 1e-3f && cx > 4.0f && cx < 5.0f)
+                || (q.faceDir == MeshVertexFormat.FACE_NEG_Z && Math.abs(cz - 4.0f) < 1e-3f && cx > 4.0f && cx < 5.0f);
+            if (onCenterCol) {
+                centerSwampSideFaces++;
+            }
+            // +X / -X faces of column (10, 4) facing submerged seagrass (11, 4) and shallower shelf (9, 4)
+            final boolean onSecondColX =
+                (q.faceDir == MeshVertexFormat.FACE_POS_X && Math.abs(cx - 11.0f) < 1e-3f && cz > 4.0f && cz < 5.0f)
+                || (q.faceDir == MeshVertexFormat.FACE_NEG_X && Math.abs(cx - 10.0f) < 1e-3f && cz > 4.0f && cz < 5.0f);
+            if (onSecondColX) {
+                submergedSeagrassSeamFaces++;
+            }
+            if (q.faceDir == MeshVertexFormat.FACE_POS_X
+                && Math.abs(cx - 5.0f) < 1e-3f
+                && cz > 12.0f && cz < 13.0f
+                && q.minY() <= 60.0f + 1e-3f
+                && q.maxY() >= 70.875f - 1e-3f) {
+                sawGenuineWaterfallSide = true;
+            }
+        }
+        assertEquals(0, centerSwampSideFaces,
+            "Flat swamp water beside waterlogged roots, cutout roots, and truncated columns must emit zero vertical side faces");
+        assertEquals(0, submergedSeagrassSeamFaces,
+            "Swamp water beside submerged waterlogged seagrass and stepped seafloor must emit zero vertical side faces");
+        assertTrue(sawGenuineWaterfallSide,
+            "Genuine waterfall falling beside open air must still emit its full vertical side face");
+    }
+
     private static void assertEmpty(final ChunkMeshData mesh, final int originX, final int originZ) {
         assertTrue(mesh.isEmpty());
         assertEquals(0, mesh.vertexCount());

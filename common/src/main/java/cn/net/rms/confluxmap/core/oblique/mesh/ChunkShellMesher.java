@@ -1847,17 +1847,52 @@ public final class ChunkShellMesher {
                     for (int j = ns; j < ne && count < fCoverA.length; j++) {
                         final ShellShape nShape = nShell.nodeShape(j);
                         final byte nFlags = nShell.nodeFlags(j);
+                        final boolean isBottomNode = (j == ne - 1);
                         float na;
                         float nb;
                         if (isOpaqueFullCubeNode(nShell, j)) {
-                            na = nShell.nodeYBottom(j);
+                            // Bottom-most opaque ground stops vertical shell scanning; extend
+                            // subsurface cover to y0 so stepped riverbeds/banks never leak curtains.
+                            na = isBottomNode
+                                ? Math.min(y0, (float) nShell.nodeYBottom(j))
+                                : nShell.nodeYBottom(j);
                             nb = nShell.nodeYTop(j) + 1.0f;
                         } else if (nShape == ShellShape.FLUID_SURFACE) {
                             na = fluidNodeBottomY(nShell, ns, ne, j);
+                            if (isBottomNode) {
+                                // Handle QualityTier.maxLayers truncation below a neighbor fluid surface.
+                                na = Math.min(na, y0);
+                            }
                             nb = nShell.nodeYTop(j) + ((nShell.nodeMeta(j) & 0xF) + 1) * INV16;
                         } else if ((nFlags & ChunkShell.FLAG_WATERLOGGED) != 0) {
-                            na = nShell.nodeYTop(j);
-                            nb = nShell.nodeYTop(j) + 14.0f * INV16;
+                            na = nShell.nodeYBottom(j);
+                            if (j + 1 < ne) {
+                                // Extend through submerged water down to the next neighbor layer (e.g. mud seafloor).
+                                na = Math.min(na, nShell.nodeYTop(j + 1) + 1.0f);
+                            } else {
+                                // Bottom-most waterlogged node (e.g. truncated by maxLayers): cover down to y0.
+                                na = Math.min(na, y0);
+                            }
+                            final boolean submergedUnderFluid = j > ns
+                                && ((nShell.nodeShape(j - 1) == ShellShape.FLUID_SURFACE
+                                        && fluidNodeBottomY(nShell, ns, ne, j - 1) <= nShell.nodeYTop(j) + 1.0f + EPS)
+                                    || ((nShell.nodeFlags(j - 1) & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_WATERLOGGED)) != 0
+                                        && nShell.nodeYBottom(j - 1) <= nShell.nodeYTop(j) + 1));
+                            nb = (nShape == ShellShape.FULL_CUBE || submergedUnderFluid)
+                                ? (nShell.nodeYTop(j) + 1.0f)
+                                : (nShell.nodeYTop(j) + 14.0f * INV16);
+                        } else if (nShape == ShellShape.FULL_CUBE
+                            && (nFlags & ChunkShell.FLAG_FLUID) == 0
+                            && ((nFlags & ChunkShell.FLAG_CUTOUT) != 0
+                                || nonFluidFullCubeKind(nFlags, nShell.nodeTopArgb(j)) == FULL_CUBE_FOLIAGE)) {
+                            // Cutout/foliage full cubes (e.g. mangrove_roots, leaves) bordering water:
+                            // cover their vertical span (and subsurface if truncated bottom-most).
+                            final boolean isTruncated = (nFlags
+                                & (ChunkShell.FLAG_TRUNCATED_BY_LAYER_LIMIT | ChunkShell.FLAG_TRUNCATED_BY_SCAN_DEPTH)) != 0;
+                            na = (isBottomNode && isTruncated)
+                                ? Math.min(y0, (float) nShell.nodeYBottom(j))
+                                : nShell.nodeYBottom(j);
+                            nb = nShell.nodeYTop(j) + 1.0f;
                         } else if ((nFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT | ChunkShell.FLAG_CUTOUT)) == 0
                             && (nShape == ShellShape.SLAB_BOTTOM
                                 || nShape == ShellShape.SNOW_LAYER

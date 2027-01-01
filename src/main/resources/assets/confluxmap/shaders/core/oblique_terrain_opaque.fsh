@@ -311,15 +311,15 @@ vec4 sampleBlockAtlas(vec3 localPos, vec3 normal, vec2 quadUv, bool isDiagQuad, 
     vec2 ddx = dFdx(contUv);
     vec2 ddy = dFdy(contUv);
     float maxGrad = max(length(ddx), length(ddy));
-    if (maxGrad > 0.375) {
-        float scale = 0.375 / maxGrad;
+    if (maxGrad > 0.25) {
+        float scale = 0.25 / maxGrad;
         ddx *= scale;
         ddy *= scale;
+        maxGrad = 0.25;
     }
     vec2 atlasSize = max(vec2(textureSize(BlockAtlas, 0)), vec2(1.0));
     vec2 spritePx = max(baseRect.zw * atlasSize, vec2(1.0));
-    float mipFactor = clamp(maxGrad * 4.0, 0.5, 2.0);
-    vec2 inset = min(vec2(0.45), vec2(mipFactor) / spritePx);
+    vec2 inset = min(vec2(0.45), max(vec2(0.5) / spritePx, vec2(maxGrad)));
     vec2 clampedUv = clamp(localUv, inset, vec2(1.0) - inset);
 
     vec2 baseUv = baseRect.xy + clampedUv * baseRect.zw;
@@ -347,7 +347,7 @@ vec4 sampleBlockAtlas(vec3 localPos, vec3 normal, vec2 quadUv, bool isDiagQuad, 
         float fShade = evalFaceShade(normal);
         if (overRect.z > 1e-6 && overRect.w > 1e-6) {
             vec2 overSpritePx = max(overRect.zw * atlasSize, vec2(1.0));
-            vec2 overInset = min(vec2(0.45), vec2(mipFactor) / overSpritePx);
+            vec2 overInset = min(vec2(0.45), max(vec2(0.5) / overSpritePx, vec2(maxGrad)));
             vec2 overClampedUv = clamp(localUv, overInset, vec2(1.0) - overInset);
             vec2 overUv = overRect.xy + overClampedUv * overRect.zw;
             vec4 overTex = textureGrad(BlockAtlas, overUv, ddx * overRect.zw, ddy * overRect.zw);
