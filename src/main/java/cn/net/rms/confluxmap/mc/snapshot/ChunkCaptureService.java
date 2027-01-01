@@ -929,9 +929,7 @@ public final class ChunkCaptureService {
                 if (queue == missingShellChunks) {
                     dirtyShellChunks.discard(cx, cz);
                 }
-                final ChunkShell.QualityTier tier = config.obliqueQualityTier != null
-                    ? config.obliqueQualityTier
-                    : ChunkShell.QualityTier.STANDARD;
+                final ChunkShell.QualityTier tier = ConfluxConfig.DEFAULT_OBLIQUE_QUALITY_TIER;
                 activeShellSlice = shellExtractor.beginSliced(cx, cz, tier);
                 activeShellSliceToken = token;
                 activeShellSliceLayer = layer;

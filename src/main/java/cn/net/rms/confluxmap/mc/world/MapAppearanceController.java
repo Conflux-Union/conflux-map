@@ -3,7 +3,6 @@ package cn.net.rms.confluxmap.mc.world;
 import cn.net.rms.confluxmap.ConfluxMapMod;
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
-import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.nativepredict.GpuBackend;
 import cn.net.rms.confluxmap.nativepredict.PredictionBackend;
@@ -58,9 +57,6 @@ public final class MapAppearanceController {
 
         /** Marks all resident/demanded 2.5D base tiles stale so they recompose in place. */
         void invalidateAllBaseTiles();
-
-        /** Re-marks visible chunks for shell extraction after the quality tier changes. */
-        void recaptureShellsInView();
     }
 
     private final ConfluxConfig config;
@@ -86,7 +82,6 @@ public final class MapAppearanceController {
     private MapColorStyle appliedMapColorStyle;
     private ConfluxConfig.VoidColumnColor appliedVoidColumnColor;
     private boolean appliedNetherCeilingBedrockThickness;
-    private ChunkShell.QualityTier appliedObliqueQualityTier;
     private boolean appliedObliqueShowPrediction;
 
     /**
@@ -121,9 +116,6 @@ public final class MapAppearanceController {
             ? ConfluxConfig.VoidColumnColor.DARK_INDIGO
             : config.voidColumnColor;
         this.appliedNetherCeilingBedrockThickness = config.showNetherCeilingBedrockThickness;
-        this.appliedObliqueQualityTier = config.obliqueQualityTier == null
-            ? ChunkShell.QualityTier.STANDARD
-            : config.obliqueQualityTier;
         this.appliedObliqueShowPrediction = config.obliqueShowPrediction;
     }
 
@@ -282,24 +274,6 @@ public final class MapAppearanceController {
         ConfluxMapMod.LOGGER.info("2.5D shadows toggled to {}", enabled);
         if (save) {
             configSaver.run();
-        }
-    }
-
-    /**
-     * Changes the 2.5D shell capture quality tier: visible chunks are re-extracted and every
-     * oblique base tile is invalidated so the new shell detail is rasterized.
-     */
-    public void setObliqueQualityTier(final ChunkShell.QualityTier tier, final boolean save) {
-        final ChunkShell.QualityTier target = tier == null ? ChunkShell.QualityTier.STANDARD : tier;
-        config.obliqueQualityTier = target;
-        if (target != appliedObliqueQualityTier) {
-            oblique.recaptureShellsInView();
-            oblique.invalidateAllBaseTiles();
-            appliedObliqueQualityTier = target;
-            ConfluxMapMod.LOGGER.info("2.5D shell quality tier changed to {}", target);
-            if (save) {
-                configSaver.run();
-            }
         }
     }
 

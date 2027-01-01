@@ -442,13 +442,6 @@ public final class ConfluxMapClient implements ClientModInitializer {
                 public void invalidateAllBaseTiles() {
                     obliqueTileService.invalidateAllBaseTiles();
                 }
-
-                @Override
-                public void recaptureShellsInView() {
-                    if (chunkCapture != null) {
-                        chunkCapture.recaptureShellsInView();
-                    }
-                }
             },
             GpuBackend::configure,
             this::ensureAutoBenchmark,

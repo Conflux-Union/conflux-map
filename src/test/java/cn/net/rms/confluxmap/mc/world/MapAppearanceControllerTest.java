@@ -41,7 +41,6 @@ class MapAppearanceControllerTest {
     private boolean obliqueShadowsEnabled = true;
     private boolean obliqueTerrainDiffEnabled;
     private int obliqueBaseInvalidations;
-    private int obliqueShellRecaptures;
     private boolean failNextPredictionStyle;
     private boolean failNextTerrainVoidReload;
     private boolean failNextRecapture;
@@ -141,11 +140,6 @@ class MapAppearanceControllerTest {
                 @Override
                 public void invalidateAllBaseTiles() {
                     obliqueBaseInvalidations++;
-                }
-
-                @Override
-                public void recaptureShellsInView() {
-                    obliqueShellRecaptures++;
                 }
             },
             backend -> {
@@ -376,52 +370,32 @@ class MapAppearanceControllerTest {
         assertFalse(obliqueShadowsEnabled);
         assertEquals(0, saves);
 
-        controller.setObliqueQualityTier(ChunkShell.QualityTier.DEEP, true);
-        assertEquals(ChunkShell.QualityTier.DEEP, config.obliqueQualityTier);
-        assertEquals(1, obliqueShellRecaptures);
-        assertEquals(1, obliqueBaseInvalidations);
-        assertEquals(1, saves);
-
-        controller.setObliqueQualityTier(ChunkShell.QualityTier.DEEP, true);
-        assertEquals(1, obliqueShellRecaptures, "re-selecting the current tier must be a no-op");
-        assertEquals(1, saves);
-
         controller.setObliqueTerrainDiff(true, false);
         assertTrue(config.obliqueTerrainDiff);
         assertTrue(obliqueTerrainDiffEnabled);
-        assertEquals(1, saves);
+        assertEquals(0, saves);
 
         controller.setObliqueShowPrediction(false, false);
         assertFalse(config.obliqueShowPrediction);
-        assertEquals(2, obliqueBaseInvalidations);
-        assertEquals(1, saves);
+        assertEquals(1, obliqueBaseInvalidations);
+        assertEquals(0, saves);
 
         controller.setObliqueDaylight(false, 15, true);
         assertFalse(config.obliqueAutoDaylight);
         assertEquals(14, config.obliqueManualHour);
-        assertEquals(2, saves);
+        assertEquals(1, saves);
     }
 
     @Test
-    void obliqueQualityTierCoalescesNullToStandard() {
+    void retiredObliqueQualityTierAlwaysNormalizesToDefault() {
         assertEquals(ChunkShell.QualityTier.STANDARD, config.obliqueQualityTier);
-
-        controller.setObliqueQualityTier(null, true);
+        config.obliqueQualityTier = ChunkShell.QualityTier.DEEP;
+        config.normalize();
         assertEquals(ChunkShell.QualityTier.STANDARD, config.obliqueQualityTier);
-        assertEquals(0, obliqueShellRecaptures);
-        assertEquals(0, obliqueBaseInvalidations);
-        assertEquals(0, saves);
-
-        controller.setObliqueQualityTier(ChunkShell.QualityTier.DEEP, false);
-        assertEquals(ChunkShell.QualityTier.DEEP, config.obliqueQualityTier);
-        assertEquals(1, obliqueShellRecaptures);
-        assertEquals(1, obliqueBaseInvalidations);
-
-        controller.setObliqueQualityTier(null, true);
-        assertEquals(ChunkShell.QualityTier.STANDARD, config.obliqueQualityTier);
-        assertEquals(2, obliqueShellRecaptures);
-        assertEquals(2, obliqueBaseInvalidations);
-        assertEquals(1, saves);
+        assertEquals(
+            ChunkShell.QualityTier.STANDARD,
+            config.copy().obliqueQualityTier
+        );
     }
 
     @Test

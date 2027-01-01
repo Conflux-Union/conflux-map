@@ -7,7 +7,6 @@ import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.core.config.ConfigIo;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
-import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.portal.PortalKind;
 import cn.net.rms.confluxmap.core.predict.PredictionViewMode;
 import cn.net.rms.confluxmap.mc.net.WebMapClient;
@@ -487,13 +486,6 @@ final class ConfigRows {
                     ConfigValueLabels::percentText
                 );
                 y = addSectionRow(y, "confluxmap.screen.config.section.map_25d");
-                y = addEnumRow(
-                    y, "confluxmap.config.map.25d_quality", ChunkShell.QualityTier.values(),
-                    () -> config.obliqueQualityTier,
-                    v -> ConfluxMapClient.get().appearance().setObliqueQualityTier(v, false),
-                    ConfigValueLabels::map25dQualityKey,
-                    "confluxmap.config.map.25d_quality.tooltip"
-                );
                 y = addToggleRow(
                     y, "confluxmap.config.map.25d_shadows", () -> config.obliqueShowShadows,
                     v -> ConfluxMapClient.get().appearance().setObliqueShadows(v, false),
