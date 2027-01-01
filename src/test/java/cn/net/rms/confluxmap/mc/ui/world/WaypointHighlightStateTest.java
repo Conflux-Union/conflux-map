@@ -202,6 +202,21 @@ class WaypointHighlightStateTest {
     }
 
     @Test
+    void unknownLocationHeightKeepsSelectionReferenceY() {
+        final WaypointHighlightState state = new WaypointHighlightState();
+        state.select(WaypointHighlightState.Target.location(
+            DimensionId.OVERWORLD, 10.5, -17.0, -20.5, false
+        ));
+
+        assertEquals(-17.0, state.target().orElseThrow().y(), 0.001);
+        assertFalse(state.target().orElseThrow().yKnown());
+        assertTrue(state.matchesEntry(
+            entry(WaypointHighlightState.SELECTED_LOCATION_ID, 10.5, -20.5),
+            DimensionId.OVERWORLD
+        ));
+    }
+
+    @Test
     void knownWaypointHeightStillUsesThreeDimensionalRenderDistance() {
         final UUID id = UUID.randomUUID();
         final WaypointHighlightState state = new WaypointHighlightState();

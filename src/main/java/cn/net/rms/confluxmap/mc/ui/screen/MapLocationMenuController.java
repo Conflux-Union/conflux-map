@@ -681,9 +681,16 @@ final class MapLocationMenuController {
 
     private void selectLocationHighlight(final FullscreenMapLocationMenu.Target target) {
         final boolean yKnown = target.blockY().isPresent();
+        // Without a ground answer, anchor at the player's current height so the synthetic
+        // location's anchor depth stays consistent with the horizontal distance it displays.
+        // With no player snapshot (browsing), use the map view's reference height instead of
+        // an arbitrary fixed Y.
+        final double fallbackY = screen.gameBridge.player()
+            .map(player -> (double) target.placementY(player.blockY()))
+            .orElseGet(() -> screen.groundYOrRef(target.blockX() + 0.5, target.blockZ() + 0.5));
         screen.waypointHighlightState.select(WaypointHighlightState.Target.location(
             screen.viewSession().dimension(), target.blockX() + 0.5,
-            yKnown ? target.blockY().getAsInt() : WaypointHighlightState.DEFAULT_LOCATION_Y,
+            yKnown ? target.blockY().getAsInt() : fallbackY,
             target.blockZ() + 0.5, yKnown
         ));
     }

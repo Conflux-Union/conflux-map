@@ -174,6 +174,20 @@ final class WaypointWorldRendererDistanceTest {
     }
 
     @Test
+    void unknownHeightLocationUsesItsSelectionReferenceY() {
+        final WaypointHighlightState.Target target = WaypointHighlightState.Target.location(
+            DimensionId.OVERWORLD, 19.0, -17.0, 0.0, false
+        );
+
+        assertEquals(-17.0, WaypointWorldRenderer.selectedLocationY(target, -64, 320), 0.001);
+        assertEquals(319.0, WaypointWorldRenderer.selectedLocationY(
+            WaypointHighlightState.Target.location(
+                DimensionId.OVERWORLD, 19.0, 400.0, 0.0, false
+            ), -64, 320
+        ), 0.001);
+    }
+
+    @Test
     void beamDistanceStillFollowsVanillaViewDistance() {
         assertEquals(128.0, WaypointLabelMetrics.beamVisibleDistance(8));
     }

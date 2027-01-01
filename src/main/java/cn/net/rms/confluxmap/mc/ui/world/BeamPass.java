@@ -27,12 +27,17 @@ import net.minecraft.client.util.math.MatrixStack;
 //#if MC>=12105 && MC<260200
 //$$ import net.minecraft.client.gl.RenderPipelines;
 //#endif
-//#if MC>=12108 && MC<12109
+//#if MC>=12108 && MC<260200
 //$$ import com.mojang.blaze3d.buffers.GpuBuffer;
 //$$ import com.mojang.blaze3d.buffers.GpuBufferSlice;
 //$$ import com.mojang.blaze3d.buffers.Std140Builder;
-//$$ import net.minecraft.client.render.fog.FogRenderer;
 //$$ import org.lwjgl.system.MemoryStack;
+//#endif
+//#if MC>=12108 && MC<260100
+//$$ import net.minecraft.client.render.fog.FogRenderer;
+//#endif
+//#if MC>=260100 && MC<260200
+//$$ import net.minecraft.client.renderer.fog.FogRenderer;
 //#endif
 
 /**
@@ -42,7 +47,9 @@ import net.minecraft.client.util.math.MatrixStack;
  * view matrix captured at LAST (END runs after a deferred pack's finalize, which leaves the
  * global projection pointing at composite passes and after vanilla popped the world view);
  * every version draws additively through {@link #beginAdditiveTriangles()}, whose
- * 1.21.8 fog-slice bracket lives here. The beam geometry itself arrives from
+ * no-fade fog-slice bracket lives here (1.21.8 through 26.1; 26.2+ submits deferred nodes
+ * whose vanilla dragon-rays pipeline applies the pass's fog at draw time, so this per-pass
+ * override cannot reach them). The beam geometry itself arrives from
  * {@link WaypointBeamPainter}; this class only emits it - raw tessellator triangles before
  * 1.21.9, shared-entity-consumer batches through the vanilla dragon-rays layer on
  * 1.21.9-1.21.11, raw triangles at renderLevel's RETURN on 26.1, and submitted custom nodes
@@ -52,7 +59,7 @@ import net.minecraft.client.util.math.MatrixStack;
 final class BeamPass implements WaypointBeamPainter.Sink {
     /** The pass frame, valid between {@link #beginPass} and {@link #endPass}. */
     private OverlayFrame frame;
-    //#if MC>=12108 && MC<12109
+    //#if MC>=12108 && MC<260200
     //$$ /** Fog whose ranges sit past any real distance, so the lightning shader's fog factor stays 0. */
     //$$ private static GpuBuffer beamNoFadeFog;
     //$$ private static GpuBufferSlice beamPreviousFog;
@@ -124,17 +131,18 @@ final class BeamPass implements WaypointBeamPainter.Sink {
     }
 
     void endPass() {
-        restoreDefaultBlend();
         //#if MC>=12109 && MC<260100
         //$$ // The buffered dragon-rays layer must draw now, inside the world pass at the
         //$$ // BEFORE_TRANSLUCENT slot the raw draw used; left pending it would only flush at the
-        //$$ // next layer switch, when the world matrices are already gone.
+        //$$ // next layer switch, when the world matrices are already gone. Keep the no-fade fog
+        //$$ // installed until after this flush so the lightning shader does not fade the beam.
         //#if MC>=12111
         //$$ frame.immediate.draw(RenderLayers.dragonRays());
         //#else
         //$$ frame.immediate.draw(RenderLayer.getDragonRays());
         //#endif
         //#endif
+        restoreDefaultBlend();
         //#if MC<12109
         WorldMatrices.popModelView();
         WorldMatrices.restoreProjection();
@@ -201,6 +209,10 @@ final class BeamPass implements WaypointBeamPainter.Sink {
     //#endif
 
     //#if MC>=260200
+    //$$ // 26.2+ submits deferred custom nodes: the vanilla dragon-rays RenderType is shaded
+    //$$ // with the render pass's fog uniform at execution time, so there is no per-draw fog
+    //$$ // slice to override without replacing the vanilla RenderType/pipeline. The beam keeps
+    //$$ // its normal world fog on those lines; see the method-level note on the gate below.
     //$$ private static void submitBeamSide(
     //$$     final FabricOrderedSubmitNodeCollector beamSubmits,
     //$$     final PoseStack.Pose pose,
@@ -248,7 +260,11 @@ final class BeamPass implements WaypointBeamPainter.Sink {
      * geometry: the fog rework tightened the fog ranges and the lightning shader the beams
      * borrow multiplies the fog factor - it never blends toward the fog color - so a
      * distant full-height beam faded to zero everywhere. 1.21.5's single fog started far
-     * enough to leave the beams bright; the no-fade slice restores that.
+     * enough to leave the beams bright; the no-fade slice restores that. The same override
+     * is required on 1.21.9-1.21.11 and 26.1, where the dragon-rays pipeline still applies
+     * the vanilla fog factor; their draws must happen before {@link #restoreDefaultBlend()}.
+     * 26.2+ submits deferred nodes that are shaded with the pass fog at execution time, so
+     * this immediate override cannot affect them.
      */
     private static void beginAdditiveTriangles() {
         //#if MC<12105
@@ -261,7 +277,7 @@ final class BeamPass implements WaypointBeamPainter.Sink {
             com.mojang.blaze3d.platform.GlStateManager.DstFactor.ZERO
         );
         //#endif
-        //#if MC>=12108 && MC<12109
+        //#if MC>=12108 && MC<260200
         //$$ if (beamNoFadeFog == null) {
         //$$     beamNoFadeFog = RenderSystem.getDevice().createBuffer(
         //$$         () -> "Conflux Map waypoint no-fade fog",
@@ -294,7 +310,7 @@ final class BeamPass implements WaypointBeamPainter.Sink {
         //#if MC<12105
         RenderSystem.defaultBlendFunc();
         //#endif
-        //#if MC>=12108 && MC<12109
+        //#if MC>=12108 && MC<260200
         //$$ RenderSystem.setShaderFog(beamPreviousFog);
         //$$ beamPreviousFog = null;
         //#endif

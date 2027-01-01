@@ -183,7 +183,12 @@ public final class WorldOverlayEvents {
     //#if MC>=260100 && MC<260200
     //$$ private static GpuBufferSlice levelReturnFog;
     //$$
-    //$$ /** Entry point {@code WorldRendererMixin} drives at {@code renderLevel}'s RETURN. */
+    //$$ /**
+    //$$  * Entry point {@code WorldRendererMixin} drives at {@code renderLevel}'s RETURN.
+    //$$  * Replays the fog captured mid-pass, then {@link WaypointWorldRenderer#renderBeams}
+    //$$  * overlays its own no-fade fog for the immediate beam draw and restores the replay
+    //$$  * slice before returning; this wrapper finally restores the frame's original fog.
+    //$$  */
     //$$ public static void onLevelReturn() {
     //$$     if (active == null) {
     //$$         return;
