@@ -994,7 +994,7 @@ final class MapAnnotationController {
         // A shape still being drawn or typed takes the highlight from the selection.
         final UUID highlighted = annotationDraft == null && sizedRectanglePreview == null
             ? selectedAnnotationId : ANNOTATION_DRAFT_ID;
-        if (frame.projection().isOblique()) {
+        if (FullscreenMapScreen.isDrapedProjection(frame.projection())) {
             drawObliqueAnnotations(draw, visible, highlighted, frame);
         } else {
             final AnnotationProjection projection = new AnnotationProjection(
@@ -1074,7 +1074,7 @@ final class MapAnnotationController {
             final AnnotationPoint b = points.get(index);
             final AnnotationProjection.ScreenPoint start = projectedPoints[index - 1];
             final AnnotationProjection.ScreenPoint end = projectedPoints[index];
-            if (mapProj.isOblique()) {
+            if (FullscreenMapScreen.isDrapedProjection(mapProj)) {
                 strokeDrapedSegment(
                     matrices, frame, a.x(), a.z(), b.x(), b.z(),
                     MEASURE_STROKE_WIDTH, MEASURE_LINE_COLOR
@@ -1118,7 +1118,7 @@ final class MapAnnotationController {
                 projectObliqueAnnotationPoint(mapProj, frame, prev);
             final AnnotationProjection.ScreenPoint to =
                 projectObliqueAnnotationPoint(mapProj, frame, snapped);
-            if (mapProj.isOblique()) {
+            if (FullscreenMapScreen.isDrapedProjection(mapProj)) {
                 strokeDrapedSegment(
                     matrices, frame, prev.x(), prev.z(), snapped.x(), snapped.z(),
                     MEASURE_PREVIEW_STROKE_WIDTH, MEASURE_PREVIEW_COLOR
@@ -1152,7 +1152,7 @@ final class MapAnnotationController {
         final MapFrameContext frame,
         final AnnotationPoint pt
     ) {
-        final double y = mapProj.isOblique()
+        final double y = FullscreenMapScreen.isDrapedProjection(mapProj)
             ? frame.groundYOrRef(pt.x(), pt.z())
             : mapProj.centerY();
         final MapProjection.ScreenPoint sp = mapProj.project(pt.x(), y, pt.z());

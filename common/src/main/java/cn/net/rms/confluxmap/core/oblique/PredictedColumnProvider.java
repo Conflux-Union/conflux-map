@@ -10,6 +10,7 @@ import cn.net.rms.confluxmap.core.predict.DerivedGrid;
 import cn.net.rms.confluxmap.core.predict.LodSampling;
 import cn.net.rms.confluxmap.core.predict.PredictionPalette;
 import cn.net.rms.confluxmap.core.util.Argb;
+import java.lang.ref.WeakReference;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -32,21 +33,26 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
     private static final int SAND_SIDE = 0xFFD9CE9A;
     private static final int SNOW_SIDE = 0xFFDDE8EE;
     private static final int LOG_SIDE = 0xFF6B5133;
-    private static final int MAX_CACHED_TILES = 128;
+    private static final int MAX_CACHED_TILES = 256;
     private static final int MAX_SAMPLE_LOD = 4;
 
     private record TileCacheCoord(int lod, int tx, int tz) {
     }
 
     private static final class CachedTile {
-        final BaselineGrid baseline;
+        // Retain only the two BaselineGrid planes actually read after derivation, letting GC
+        // reclaim terrainY/fluidY/surfaceFlags (~800 KB saved per tile) so 256 cached tiles fit
+        // in roughly the same heap as 128 uncompacted tiles.
+        final int[] biomeId;
+        final int[] baseSurfaceY;
         final DerivedGrid derived;
         final short[] solidTopY;
         final short[] surfaceTopY;
         final int maxSolidY;
 
         CachedTile(final BaselineGrid baseline, final DerivedGrid derived) {
-            this.baseline = baseline;
+            this.biomeId = baseline.biomeId;
+            this.baseSurfaceY = baseline.baseSurfaceY;
             this.derived = derived;
             // Pack interior 256x256 without BaselineGrid's 1-pixel margin so direct region lookups
             // indexed by ((wz & 255) << 8) | (wx & 255) align with zero stride shear.
@@ -143,7 +149,7 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
             return Integer.MIN_VALUE;
         }
         final int idx = BaselineGrid.index(Math.floorMod(wx, 256), Math.floorMod(wz, 256));
-        final int raw = tile.baseline.baseSurfaceY[idx];
+        final int raw = tile.baseSurfaceY[idx];
         return raw == BaselineGrid.NO_SURFACE ? Integer.MIN_VALUE : raw;
     }
 
@@ -185,6 +191,189 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         final int wx, final int wz, final int sampleLod
     ) {
         return sampleColumnInternal(wx, wz, sampleLod, false);
+    }
+
+    @Override
+    public void sampleGridMissing(
+        final int startWx,
+        final int startWz,
+        final int step,
+        final int gridW,
+        final int gridH,
+        final int sampleLod,
+        final ObliqueColumnSource.K1GridBuffer out
+    ) {
+        sampleGridMissingInternal(startWx, startWz, step, gridW, gridH, sampleLod, false, out);
+    }
+
+    private void sampleGridMissingInternal(
+        final int startWx,
+        final int startWz,
+        final int step,
+        final int gridW,
+        final int gridH,
+        final int requestedLod,
+        final boolean cacheOnlyMode,
+        final ObliqueColumnSource.K1GridBuffer out
+    ) {
+        if (gridW <= 0 || gridH <= 0) {
+            return;
+        }
+        final int lod = Math.max(0, Math.min(MAX_SAMPLE_LOD, requestedLod));
+        final int tileShift = 8 + lod;
+        final int tileMask = (1 << tileShift) - 1;
+        final int endWx = startWx + (gridW - 1) * step;
+        final int endWz = startWz + (gridH - 1) * step;
+        final int minTx = startWx >> tileShift;
+        final int maxTx = endWx >> tileShift;
+        final int minTz = startWz >> tileShift;
+        final int maxTz = endWz >> tileShift;
+
+        final int waterBase = palette.waterBase;
+        final int sandBase = palette.sandBase;
+        final int snowBase = palette.snowBase;
+        final int iceBase = palette.iceBase;
+        final int iceSide = CompositeColumnView.darkenSide(iceBase);
+
+        for (int tz = minTz; tz <= maxTz; tz++) {
+            final int tileMinZ = tz << tileShift;
+            final int tileMaxZ = tileMinZ + tileMask;
+            final int gzStart = tileMinZ <= startWz ? 0 : (tileMinZ - startWz + step - 1) / step;
+            final int gzEnd = Math.min(gridH, (tileMaxZ - startWz) / step + 1);
+            if (gzStart >= gzEnd) {
+                continue;
+            }
+            for (int tx = minTx; tx <= maxTx; tx++) {
+                final int tileMinX = tx << tileShift;
+                final int tileMaxX = tileMinX + tileMask;
+                final int gxStart = tileMinX <= startWx ? 0 : (tileMinX - startWx + step - 1) / step;
+                final int gxEnd = Math.min(gridW, (tileMaxX - startWx) / step + 1);
+                if (gxStart >= gxEnd) {
+                    continue;
+                }
+                // Skip fetching/sampling a predicted tile completely if all cells in its slice
+                // are already populated by explored terrain.
+                boolean anyNeeded = false;
+                outerCheck:
+                for (int gz = gzStart; gz < gzEnd; gz++) {
+                    final int outRow = gz * gridW;
+                    for (int gx = gxStart; gx < gxEnd; gx++) {
+                        if (out.flags[outRow + gx] == 0) {
+                            anyNeeded = true;
+                            break outerCheck;
+                        }
+                    }
+                }
+                if (!anyNeeded) {
+                    continue;
+                }
+                final CachedTile tile = cacheOnlyMode
+                    ? getCachedTile(lod, tx, tz)
+                    : getOrSampleTile(lod, tx, tz);
+                if (tile == null) {
+                    continue;
+                }
+                final byte[] kinds = tile.derived.kind;
+                final int[] surfaceYs = tile.derived.surfaceY;
+                final int[] fluidDepths = tile.derived.fluidDepth;
+                final int[] biomeIds = tile.biomeId;
+                final int[] baseSurfaceYs = tile.baseSurfaceY;
+
+                int cachedBiome = Integer.MIN_VALUE;
+                BiomeTable.Entry cachedEntry = null;
+                int cachedGroundColor = 0;
+                int cachedCanopyColor = 0;
+                int cachedWaterArgb = 0;
+
+                for (int gz = gzStart; gz < gzEnd; gz++) {
+                    final int wz = startWz + gz * step;
+                    final int lz = (wz & tileMask) >> lod;
+                    final int outRow = gz * gridW;
+                    for (int gx = gxStart; gx < gxEnd; gx++) {
+                        final int slot = outRow + gx;
+                        if (out.flags[slot] != 0) {
+                            continue;
+                        }
+                        final int wx = startWx + gx * step;
+                        final int lx = (wx & tileMask) >> lod;
+                        final int idx = BaselineGrid.index(lx, lz);
+                        final SurfaceKind kind = SurfaceKind.byOrdinal(kinds[idx]);
+                        if (kind == SurfaceKind.UNKNOWN) {
+                            continue;
+                        }
+                        if (kind == SurfaceKind.VOID) {
+                            out.writeVoid(slot);
+                            continue;
+                        }
+                        final int biomeId = biomeIds[idx];
+                        if (biomeId != cachedBiome) {
+                            cachedBiome = biomeId;
+                            cachedEntry = BiomeTable.get(biomeId);
+                            cachedGroundColor = palette.groundColor(biomeId);
+                            cachedCanopyColor = palette.canopyColor(biomeId);
+                            final int waterTint = cachedEntry.waterBiome()
+                                ? BiomeTable.DEFAULT_WATER_TINT
+                                : palette.waterTint(biomeId);
+                            cachedWaterArgb = (0xA8 << 24)
+                                | (Argb.multiply(waterBase, waterTint) & 0x00FFFFFF);
+                        }
+                        final int surfaceY = surfaceYs[idx];
+                        if (kind == SurfaceKind.WATER) {
+                            final int depth = Math.max(1, fluidDepths[idx]);
+                            out.writeWater(
+                                slot, surfaceY, surfaceY - depth,
+                                cachedWaterArgb, cachedWaterArgb, SEAFLOOR_BASE, 0
+                            );
+                            continue;
+                        }
+                        final int topArgb;
+                        final int sideArgb;
+                        switch (kind) {
+                            case SAND:
+                                topArgb = sandBase;
+                                sideArgb = SAND_SIDE;
+                                break;
+                            case SNOW:
+                                topArgb = snowBase;
+                                sideArgb = SNOW_SIDE;
+                                break;
+                            case ICE:
+                                topArgb = iceBase;
+                                sideArgb = iceSide;
+                                break;
+                            case FOLIAGE:
+                                topArgb = cachedCanopyColor;
+                                sideArgb = Argb.scale(topArgb, 0.80f);
+                                break;
+                            default:
+                                topArgb = cachedGroundColor;
+                                sideArgb = cachedEntry.grassTinted()
+                                    ? (surfaceY > 110 ? STONE_SIDE : DIRT_SIDE)
+                                    : CompositeColumnView.darkenSide(topArgb);
+                                break;
+                        }
+                        final int detailedTop = palette.applyMaterialDetail(kind, biomeId, topArgb, wx, wz);
+                        if (kind == SurfaceKind.FOLIAGE) {
+                            final int baseGroundY = baseSurfaceYs[idx];
+                            if (baseGroundY != BaselineGrid.NO_SURFACE && surfaceY - baseGroundY >= 2) {
+                                final int groundArgb = palette.applyMaterialDetail(
+                                    SurfaceKind.LAND, biomeId, cachedGroundColor, wx, wz
+                                );
+                                out.writeTree(
+                                    slot, surfaceY, baseGroundY,
+                                    detailedTop, sideArgb, groundArgb, 0
+                                );
+                                continue;
+                            }
+                            final int resolvedSide = ((wx ^ wz) & 3) == 0 ? LOG_SIDE : sideArgb;
+                            out.writeSolid(slot, surfaceY, detailedTop, resolvedSide, 0);
+                            continue;
+                        }
+                        out.writeSolid(slot, surfaceY, detailedTop, sideArgb, 0);
+                    }
+                }
+            }
+        }
     }
 
     private int sampleSolidTopYInternal(
@@ -229,7 +418,7 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         if (kind == SurfaceKind.VOID) {
             return CompositeColumnView.K1Column.VOID;
         }
-        final int biomeId = tile.baseline.biomeId[idx];
+        final int biomeId = tile.biomeId[idx];
         final int surfaceY = tile.derived.surfaceY[idx];
         if (kind == SurfaceKind.WATER) {
             final int depth = Math.max(1, tile.derived.fluidDepth[idx]);
@@ -283,6 +472,26 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
             }
         }
         final int detailedTop = palette.applyMaterialDetail(kind, biomeId, topArgb, wx, wz);
+        if (kind == SurfaceKind.FOLIAGE) {
+            final int baseGroundY = tile.baseSurfaceY[idx];
+            if (baseGroundY != BaselineGrid.NO_SURFACE && surfaceY - baseGroundY >= 2) {
+                final int groundBase = palette.groundColor(biomeId);
+                final int groundArgb = palette.applyMaterialDetail(
+                    SurfaceKind.LAND, biomeId, groundBase, wx, wz
+                );
+                return new CompositeColumnView.K1Column(
+                    true, false,
+                    (short) surfaceY,
+                    detailedTop,
+                    sideArgb,
+                    false,
+                    surfaceY - baseGroundY,
+                    baseGroundY,
+                    groundArgb,
+                    0
+                );
+            }
+        }
         return new CompositeColumnView.K1Column(
             true, false,
             (short) surfaceY,
@@ -296,22 +505,83 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         );
     }
 
-    private static final class LastTileSlot {
-        PredictedColumnProvider owner;
-        int lod;
-        int tx;
-        int tz;
-        CachedTile tile;
+    private static final class LastTileCache {
+        private static final int SLOTS = 4;
+
+        /** Weakly-held slot so replaced providers and their ~2MB tile grids stay GC-eligible. */
+        private static final class Slot {
+            WeakReference<PredictedColumnProvider> owner;
+            WeakReference<CachedTile> tile;
+            int lod;
+            int tx;
+            int tz;
+        }
+
+        private final Slot[] slots = new Slot[SLOTS];
+        private int nextSlot;
+
+        CachedTile find(final PredictedColumnProvider owner, final int lod, final int tx, final int tz) {
+            for (int i = 0; i < SLOTS; i++) {
+                final Slot slot = slots[i];
+                if (slot == null || slot.owner == null) {
+                    continue;
+                }
+                final PredictedColumnProvider cachedOwner = slot.owner.get();
+                if (cachedOwner == null) {
+                    slots[i] = null;
+                    continue;
+                }
+                if (cachedOwner == owner && slot.lod == lod && slot.tx == tx && slot.tz == tz) {
+                    final CachedTile tile = slot.tile != null ? slot.tile.get() : null;
+                    if (tile != null) {
+                        return tile;
+                    }
+                    slots[i] = null;
+                }
+            }
+            return null;
+        }
+
+        void store(final PredictedColumnProvider owner, final int lod, final int tx, final int tz, final CachedTile tile) {
+            for (int i = 0; i < SLOTS; i++) {
+                final Slot slot = slots[i];
+                if (slot == null || slot.owner == null) {
+                    continue;
+                }
+                final PredictedColumnProvider cachedOwner = slot.owner.get();
+                if (cachedOwner == null) {
+                    slots[i] = null;
+                    continue;
+                }
+                if (cachedOwner == owner && slot.lod == lod && slot.tx == tx && slot.tz == tz) {
+                    slot.tile = new WeakReference<>(tile);
+                    return;
+                }
+            }
+            final int index = nextSlot;
+            nextSlot = (index + 1) & (SLOTS - 1);
+            Slot slot = slots[index];
+            if (slot == null) {
+                slot = new Slot();
+                slots[index] = slot;
+            }
+            slot.owner = new WeakReference<>(owner);
+            slot.tile = new WeakReference<>(tile);
+            slot.lod = lod;
+            slot.tx = tx;
+            slot.tz = tz;
+        }
     }
 
-    /** Per-thread 1-slot fast cache eliminating global cacheLock contention and TileCacheCoord allocs. */
-    private static final ThreadLocal<LastTileSlot> THREAD_LAST_TILE =
-        ThreadLocal.withInitial(LastTileSlot::new);
+    /** Per-thread 4-slot fast cache eliminating global cacheLock contention and tile-border thrashing. */
+    private static final ThreadLocal<LastTileCache> THREAD_LAST_TILE =
+        ThreadLocal.withInitial(LastTileCache::new);
 
     private CachedTile getCachedTile(final int lod, final int tx, final int tz) {
-        final LastTileSlot slot = THREAD_LAST_TILE.get();
-        if (slot.owner == this && slot.lod == lod && slot.tx == tx && slot.tz == tz && slot.tile != null) {
-            return slot.tile;
+        final LastTileCache local = THREAD_LAST_TILE.get();
+        final CachedTile localHit = local.find(this, lod, tx, tz);
+        if (localHit != null) {
+            return localHit;
         }
         final TileCacheCoord key = new TileCacheCoord(lod, tx, tz);
         final CachedTile hit;
@@ -319,29 +589,22 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
             hit = tileCache.get(key);
         }
         if (hit != null) {
-            slot.owner = this;
-            slot.lod = lod;
-            slot.tx = tx;
-            slot.tz = tz;
-            slot.tile = hit;
+            local.store(this, lod, tx, tz, hit);
         }
         return hit;
     }
 
     private CachedTile getOrSampleTile(final int lod, final int tx, final int tz) {
-        final LastTileSlot slot = THREAD_LAST_TILE.get();
-        if (slot.owner == this && slot.lod == lod && slot.tx == tx && slot.tz == tz && slot.tile != null) {
-            return slot.tile;
+        final LastTileCache local = THREAD_LAST_TILE.get();
+        final CachedTile localHit = local.find(this, lod, tx, tz);
+        if (localHit != null) {
+            return localHit;
         }
         final TileCacheCoord key = new TileCacheCoord(lod, tx, tz);
         synchronized (cacheLock) {
             final CachedTile hit = tileCache.get(key);
             if (hit != null) {
-                slot.owner = this;
-                slot.lod = lod;
-                slot.tx = tx;
-                slot.tz = tz;
-                slot.tile = hit;
+                local.store(this, lod, tx, tz, hit);
                 return hit;
             }
         }
@@ -350,11 +613,7 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
         if (existing != null) {
             final CachedTile joined = existing.join();
             if (joined != null) {
-                slot.owner = this;
-                slot.lod = lod;
-                slot.tx = tx;
-                slot.tz = tz;
-                slot.tile = joined;
+                local.store(this, lod, tx, tz, joined);
             }
             return joined;
         }
@@ -373,11 +632,7 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
             synchronized (cacheLock) {
                 tileCache.put(key, created);
             }
-            slot.owner = this;
-            slot.lod = lod;
-            slot.tx = tx;
-            slot.tz = tz;
-            slot.tile = created;
+            local.store(this, lod, tx, tz, created);
             mine.complete(created);
             return created;
         } finally {
@@ -399,6 +654,19 @@ public final class PredictedColumnProvider implements CompositeColumnView.Predic
             final int wx, final int wz, final int sampleLod
         ) {
             return sampleColumnInternal(wx, wz, sampleLod, true);
+        }
+
+        @Override
+        public void sampleGridMissing(
+            final int startWx,
+            final int startWz,
+            final int step,
+            final int gridW,
+            final int gridH,
+            final int sampleLod,
+            final ObliqueColumnSource.K1GridBuffer out
+        ) {
+            sampleGridMissingInternal(startWx, startWz, step, gridW, gridH, sampleLod, true, out);
         }
 
         @Override

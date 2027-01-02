@@ -856,6 +856,10 @@ public final class ConfluxMapClient implements ClientModInitializer {
         return mapWorlds;
     }
 
+    public WorldMutationBus worldMutationBus() {
+        return mutations;
+    }
+
     public TileService tileService() {
         return tileService;
     }

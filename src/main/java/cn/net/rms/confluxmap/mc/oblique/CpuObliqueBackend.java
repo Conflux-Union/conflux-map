@@ -36,20 +36,9 @@ import net.minecraft.client.world.ClientWorld;
  * decoupled {@code 128x128 RGBA8} {@code LINEAR + CLAMP_TO_EDGE} shadow/AO/warm-glow overlay pass
  * with smooth {@code 0.25s} fade-in and whole-screen synchronized shadow-angle switching.
  */
-public final class CpuObliqueBackend {
+public final class CpuObliqueBackend implements ObliqueRenderBackend {
     /** Switch base tile filtering to LINEAR when minified below native 256px to prevent moire stripes. */
     private static final float BASE_LINEAR_THRESHOLD_PX = 255.5f;
-
-    /** Read-only telemetry for the current 2.5D frame, consumed by the formal UI chrome. */
-    public record FrameStats(
-        DaylightAtmosphere.HourPreset activePreset,
-        int displayShadowSlot,
-        boolean tickAccelLocked,
-        int lod,
-        int visibleSlots,
-        int readyShadowTiles
-    ) {
-    }
 
     private FramePlanner<ObliqueTileKey> mainPlanner = new FramePlanner<>();
     private FramePlanner<ObliqueTileKey> backdropPlanner = new FramePlanner<>();
@@ -57,13 +46,45 @@ public final class CpuObliqueBackend {
         DaylightAtmosphere.presetForHour(14), DaylightAtmosphere.LOCKED_SHADOW_SLOT, false, 0, 0, 0
     );
 
+    @Override
+    public String id() {
+        return "cpu";
+    }
+
+    @Override
+    public boolean isOperational() {
+        return true;
+    }
+
+    @Override
     public FrameStats lastStats() {
         return lastStats;
     }
 
+    @Override
     public void resetPlanners() {
         mainPlanner = new FramePlanner<>();
         backdropPlanner = new FramePlanner<>();
+    }
+
+    @Override
+    public void render(final ObliqueRenderRequest request) {
+        render(
+            request.matrices(),
+            request.projection(),
+            request.session(),
+            request.baseLayer(),
+            request.config(),
+            request.obliqueService(),
+            request.textures(),
+            request.shadowPool(),
+            request.updateViewport()
+        );
+    }
+
+    @Override
+    public void close() {
+        resetPlanners();
     }
 
     /** Selects the oblique LOD {@code 0..6} for the current blocks-per-pixel {@code scale} and quality tier. */

@@ -4,6 +4,7 @@ import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.compat.MinecraftAccess;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.compat.Widgets;
+import cn.net.rms.confluxmap.core.annotation.AnnotationProjection;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.loadstate.ChunkLoadDetailMode;
 import cn.net.rms.confluxmap.core.loadstate.ChunkLoadDisplay;
@@ -17,6 +18,7 @@ import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.mc.net.ChunkLoadStateClient;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
+import cn.net.rms.confluxmap.mc.ui.AnnotationRenderer;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import java.util.ArrayList;
 import java.util.List;
@@ -165,29 +167,42 @@ final class MapLoadStateOverlay {
         final float y = (float) center.y();
         final List<GuiShapes.ColoredRect> segments = new ArrayList<>();
         final MapProjection proj = frame.projection();
-        if (proj.isOblique()) {
+        if (FullscreenMapScreen.isDrapedProjection(proj)) {
             final int pcx = pos.getX() >> 4;
             final int pcz = pos.getZ() >> 4;
             final double refY = proj.centerY();
+            final boolean freeOrbit = proj.isFreeOrbit3d();
             for (int start = -r; start <= r;) {
                 final int extent = outline.extent(start);
                 int end = start + 1;
                 while (end <= r && outline.extent(end) == extent) end++;
-                addObliqueBorderSegment(segments, proj,
-                    (pcx + start) * 16.0, (pcz - extent) * 16.0,
-                    (pcx + end) * 16.0, (pcz - extent) * 16.0, refY, color);
-                addObliqueBorderSegment(segments, proj,
-                    (pcx + start) * 16.0, (pcz + extent + 1) * 16.0,
-                    (pcx + end) * 16.0, (pcz + extent + 1) * 16.0, refY, color);
-                addObliqueBorderSegment(segments, proj,
-                    (pcx - extent) * 16.0, (pcz + start) * 16.0,
-                    (pcx - extent) * 16.0, (pcz + end) * 16.0, refY, color);
-                addObliqueBorderSegment(segments, proj,
-                    (pcx + extent + 1) * 16.0, (pcz + start) * 16.0,
-                    (pcx + extent + 1) * 16.0, (pcz + end) * 16.0, refY, color);
+                final double[][] edges = {
+                    {(pcx + start) * 16.0, (pcz - extent) * 16.0,
+                        (pcx + end) * 16.0, (pcz - extent) * 16.0},
+                    {(pcx + start) * 16.0, (pcz + extent + 1) * 16.0,
+                        (pcx + end) * 16.0, (pcz + extent + 1) * 16.0},
+                    {(pcx - extent) * 16.0, (pcz + start) * 16.0,
+                        (pcx - extent) * 16.0, (pcz + end) * 16.0},
+                    {(pcx + extent + 1) * 16.0, (pcz + start) * 16.0,
+                        (pcx + extent + 1) * 16.0, (pcz + end) * 16.0}
+                };
+                for (final double[] edge : edges) {
+                    if (freeOrbit) {
+                        strokeProjectedBorderSegment(
+                            draw.matrices(), frame, proj,
+                            edge[0], edge[1], edge[2], edge[3], refY, color
+                        );
+                    } else {
+                        addObliqueBorderSegment(
+                            segments, proj, edge[0], edge[1], edge[2], edge[3], refY, color
+                        );
+                    }
+                }
                 start = end;
             }
-            GuiShapes.fillRects(draw.matrices(), segments);
+            if (!freeOrbit) {
+                GuiShapes.fillRects(draw.matrices(), segments);
+            }
             return;
         }
         // Merge consecutive straight segments, including all four sides on 1.17.
@@ -203,6 +218,34 @@ final class MapLoadStateOverlay {
             start = end;
         }
         GuiShapes.fillRects(draw.matrices(), segments);
+    }
+
+    private static void strokeProjectedBorderSegment(
+        final MatrixStack matrices,
+        final MapFrameContext frame,
+        final MapProjection proj,
+        final double x0,
+        final double z0,
+        final double x1,
+        final double z1,
+        final double refY,
+        final int color
+    ) {
+        final MapProjection.ScreenPoint a = proj.project(x0, refY, z0);
+        final MapProjection.ScreenPoint b = proj.project(x1, refY, z1);
+        final double[] clipped = MapNavigationOverlay.clipSegment(
+            a.x(), a.y(), b.x(), b.y(),
+            0.0, 0.0, frame.viewportWidth(), frame.viewportHeight()
+        );
+        if (clipped == null) {
+            return;
+        }
+        AnnotationRenderer.stroke(
+            matrices,
+            new AnnotationProjection.ScreenPoint(clipped[0], clipped[1]),
+            new AnnotationProjection.ScreenPoint(clipped[2], clipped[3]),
+            2f, color
+        );
     }
 
     private static void addObliqueBorderSegment(
@@ -252,6 +295,7 @@ final class MapLoadStateOverlay {
         record LevelLabel(String text, float x, float y) {
         }
         final List<LevelLabel> labels = style.drawLevelLabel() ? new ArrayList<>() : null;
+        final boolean freeOrbit = proj.isFreeOrbit3d();
         for (final LoadStateDeltaS2C.Entry entry : chunkLoadStates.snapshot().entries()) {
             if (entry.chunkX() < minChunkX || entry.chunkX() > maxChunkX
                 || entry.chunkZ() < minChunkZ || entry.chunkZ() > maxChunkZ) {
@@ -261,34 +305,58 @@ final class MapLoadStateOverlay {
             final float screenY;
             final float cellW;
             final float cellH;
-            if (proj.isOblique()) {
-                final float[] r = proj.projectWorldRectAtY(
-                    entry.chunkX() * 16.0, entry.chunkZ() * 16.0,
-                    (entry.chunkX() + 1) * 16.0, (entry.chunkZ() + 1) * 16.0,
-                    refY
+            if (freeOrbit) {
+                final double wx0 = entry.chunkX() * 16.0;
+                final double wz0 = entry.chunkZ() * 16.0;
+                final double wx1 = wx0 + 16.0;
+                final double wz1 = wz0 + 16.0;
+                final float[] r = FullscreenMapScreen.projectWorldRectBoundsAtY(
+                    proj, wx0, wz0, wx1, wz1, refY
+                );
+                if (r[2] <= 0f || r[3] <= 0f || r[0] >= frame.viewportWidth() || r[1] >= frame.viewportHeight()) {
+                    continue;
+                }
+                FullscreenMapScreen.drawProjectedWorldQuad(
+                    matrices, proj, wx0, wz0, wx1, wz1, refY,
+                    loadStateColor(entry.band()),
+                    style.drawOutline() ? LOAD_STATE_OUTLINE_COLOR : 0,
+                    1f
                 );
                 screenX = r[0];
                 screenY = r[1];
                 cellW = r[2] - r[0];
                 cellH = r[3] - r[1];
             } else {
-                final ChunkScreenRect rect = ChunkScreenRect.forChunk(
-                    entry.chunkX(), entry.chunkZ(), frame.centerX(), frame.centerZ(),
-                    frame.viewportWidth(), frame.viewportHeight(), frame.scale()
-                );
-                screenX = (float) rect.x();
-                screenY = (float) rect.y();
-                cellW = chunkSize;
-                cellH = chunkSize;
-            }
-            batchedRects.add(new GuiShapes.ColoredRect(
-                screenX, screenY, cellW, cellH, loadStateColor(entry.band())
-            ));
-            if (style.drawOutline()) {
-                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
-                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY + cellH - 1f, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
-                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
-                batchedRects.add(new GuiShapes.ColoredRect(screenX + cellW - 1f, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
+                if (FullscreenMapScreen.isDrapedProjection(proj)) {
+                    final float[] r = FullscreenMapScreen.projectWorldRectBoundsAtY(
+                        proj,
+                        entry.chunkX() * 16.0, entry.chunkZ() * 16.0,
+                        (entry.chunkX() + 1) * 16.0, (entry.chunkZ() + 1) * 16.0,
+                        refY
+                    );
+                    screenX = r[0];
+                    screenY = r[1];
+                    cellW = r[2] - r[0];
+                    cellH = r[3] - r[1];
+                } else {
+                    final ChunkScreenRect rect = ChunkScreenRect.forChunk(
+                        entry.chunkX(), entry.chunkZ(), frame.centerX(), frame.centerZ(),
+                        frame.viewportWidth(), frame.viewportHeight(), frame.scale()
+                    );
+                    screenX = (float) rect.x();
+                    screenY = (float) rect.y();
+                    cellW = chunkSize;
+                    cellH = chunkSize;
+                }
+                batchedRects.add(new GuiShapes.ColoredRect(
+                    screenX, screenY, cellW, cellH, loadStateColor(entry.band())
+                ));
+                if (style.drawOutline()) {
+                    batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
+                    batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY + cellH - 1f, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
+                    batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
+                    batchedRects.add(new GuiShapes.ColoredRect(screenX + cellW - 1f, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
+                }
             }
             if (labels != null) {
                 final String level = "L" + entry.level();

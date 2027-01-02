@@ -8,7 +8,11 @@ package cn.net.rms.confluxmap.mc.render;
 //$$ import com.mojang.renderpearl.api.textures.GpuTexture;
 //$$ import com.mojang.renderpearl.api.textures.GpuTextureView;
 //#else
-//#if MC<12105
+//#if MC>=260300
+//$$ import com.mojang.renderpearl.api.textures.GpuTextureView;
+//#elseif MC>=260200
+//$$ import com.mojang.blaze3d.textures.GpuTextureView;
+//#elseif MC<12105
 import com.mojang.blaze3d.platform.GlStateManager;
 //#endif
 import net.minecraft.client.texture.NativeImage;
@@ -59,11 +63,28 @@ public final class MutableTexture implements AutoCloseable {
     //$$     return closed ? null : image;
     //$$ }
     //$$
+    //$$ public GpuTextureView gpuTextureView() {
+    //$$     return closed ? null : textureView;
+    //$$ }
+    //$$
     //$$ public void upload() {
     //$$     if (closed) {
     //$$         return;
     //$$     }
     //$$     image.writeToGpuTexture(RenderSystem.getDevice().createCommandEncoder(), gpuTexture);
+    //$$ }
+    //$$
+    //$$ public void writeArgbPixelsAndUpload(final int[] argb, final int width, final int height) {
+    //$$     if (closed || argb == null) {
+    //$$         return;
+    //$$     }
+    //$$     for (int y = 0; y < height; y++) {
+    //$$         final int row = y * width;
+    //$$         for (int x = 0; x < width; x++) {
+    //$$             cn.net.rms.confluxmap.compat.NativeImages.setArgb(image, x, y, argb[row + x]);
+    //$$         }
+    //$$     }
+    //$$     upload();
     //$$ }
     //$$
     //$$ public void configureNearestClamp() {
@@ -113,9 +134,29 @@ public final class MutableTexture implements AutoCloseable {
         return backing.getImage();
     }
 
+    //#if MC>=260200
+    //$$ public GpuTextureView gpuTextureView() {
+    //$$     return backing.getTextureView();
+    //$$ }
+    //#endif
+
     public void upload() {
         backing.upload();
         filterConfigured = false;
+    }
+
+    public void writeArgbPixelsAndUpload(final int[] argb, final int width, final int height) {
+        final NativeImage img = image();
+        if (img == null || argb == null) {
+            return;
+        }
+        for (int y = 0; y < height; y++) {
+            final int row = y * width;
+            for (int x = 0; x < width; x++) {
+                cn.net.rms.confluxmap.compat.NativeImages.setArgb(img, x, y, argb[row + x]);
+            }
+        }
+        upload();
     }
 
     /** Keep tile edges independent: repeat/linear state can leak from another texture or shader. */

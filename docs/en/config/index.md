@@ -37,6 +37,9 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | --- | --- | --- |
 | 2.5D Daylight Follows World | `confluxmap.config.map.25d_auto_daylight` | Light the 2.5D map by the world's time of day. Off uses the fixed 2.5D Daylight Hour. |
 | 2.5D Daylight Hour | `confluxmap.config.map.25d_daylight_hour` | Time of day the 2.5D map keeps while 2.5D Daylight Follows World is off. |
+| Full 3D Far-View Auto-2D | `confluxmap.config.map.25d_full3d_auto_2d` | Continuously level and align North as you zoom out in Full 3D mode, cross-fading seamlessly into 2D tiles at the configured threshold. Turn off to keep Full 3D active at all zoom levels. |
+| Full 3D Auto-2D Threshold | `confluxmap.config.map.25d_full3d_auto_2d_threshold` | Zoom scale (blocks/px) where Full 3D finishes leveling into 2D tiles. Continuous auto-leveling begins at 25% of this threshold; raise it to view larger areas in 3D. |
+| Remember Manual 3D Orbit | `confluxmap.config.map.25d_full3d_remember_orbit` | When on, manual yaw and pitch rotations are preserved across Auto-2D zoom cycles and map reopens. When off, zooming out to 2D and back into 3D always resets to the default 3D viewing angle. |
 | Unexplored 2.5D Terrain | `confluxmap.config.map.25d_prediction` | — |
 | 2.5D Terrain Detail | `confluxmap.config.map.25d_quality` | Surface layers kept per chunk for the 2.5D view. Deeper tiers keep more stacked surfaces such as cave floors and the ground under trees, and read further below the surface. Changing the tier re-reads the loaded chunks. |
 | 2.5D Shadows | `confluxmap.config.map.25d_shadows` | Soft shadows, ambient occlusion, warm night glow and light glinting off water on the 2.5D map. |

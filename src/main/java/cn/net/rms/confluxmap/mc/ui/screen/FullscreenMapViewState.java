@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
 import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
+import cn.net.rms.confluxmap.core.oblique.FreeOrbitCamera;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import java.util.HashMap;
 import java.util.Map;
@@ -28,6 +29,9 @@ public final class FullscreenMapViewState {
     private WorldIdentity currentWorld;
     private boolean obliqueMode;
     private CardinalYaw obliqueYaw = CardinalYaw.NORTH;
+    private boolean hasSavedOrbit;
+    private double orbitYawDeg;
+    private double orbitPitchDeg = FreeOrbitCamera.DEFAULT_PITCH_DEG;
 
     public boolean obliqueMode() {
         return obliqueMode;
@@ -43,6 +47,30 @@ public final class FullscreenMapViewState {
 
     public void rememberObliqueYaw(final CardinalYaw obliqueYaw) {
         this.obliqueYaw = obliqueYaw == null ? CardinalYaw.NORTH : obliqueYaw;
+    }
+
+    public boolean hasSavedOrbit() {
+        return hasSavedOrbit;
+    }
+
+    public double orbitYawDeg() {
+        return orbitYawDeg;
+    }
+
+    public double orbitPitchDeg() {
+        return orbitPitchDeg;
+    }
+
+    public void rememberOrbit(final double yawDeg, final double pitchDeg) {
+        this.orbitYawDeg = FreeOrbitCamera.normalizeYawDeg(yawDeg);
+        this.orbitPitchDeg = FreeOrbitCamera.clampPitchDeg(pitchDeg);
+        this.hasSavedOrbit = true;
+    }
+
+    public void clearSavedOrbit() {
+        this.hasSavedOrbit = false;
+        this.orbitYawDeg = 0.0;
+        this.orbitPitchDeg = FreeOrbitCamera.DEFAULT_PITCH_DEG;
     }
 
     public View viewForOpening(
@@ -69,6 +97,7 @@ public final class FullscreenMapViewState {
             currentWorld = null;
             obliqueMode = false;
             obliqueYaw = CardinalYaw.NORTH;
+            clearSavedOrbit();
             return;
         }
         if (!Objects.equals(currentWorld, session.world())) {
@@ -76,6 +105,7 @@ public final class FullscreenMapViewState {
             currentWorld = session.world();
             obliqueMode = false;
             obliqueYaw = CardinalYaw.NORTH;
+            clearSavedOrbit();
         }
     }
 }

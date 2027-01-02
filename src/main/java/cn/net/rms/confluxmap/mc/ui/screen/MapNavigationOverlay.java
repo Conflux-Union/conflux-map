@@ -83,10 +83,10 @@ final class MapNavigationOverlay {
             if (!viewed.equals(leg.dimension())) {
                 continue;
             }
-            final double fromY = projection.isOblique()
+            final double fromY = FullscreenMapScreen.isDrapedProjection(projection)
                 ? frame.groundYOrRef(leg.fromX(), leg.fromZ())
                 : projection.centerY();
-            final double toY = projection.isOblique()
+            final double toY = FullscreenMapScreen.isDrapedProjection(projection)
                 ? frame.groundYOrRef(leg.toX(), leg.toZ())
                 : projection.centerY();
             final MapProjection.ScreenPoint p0 = projection.project(leg.fromX(), fromY, leg.fromZ());

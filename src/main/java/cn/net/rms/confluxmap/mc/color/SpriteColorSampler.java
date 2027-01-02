@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.mc.color;
 import cn.net.rms.confluxmap.compat.Ids;
 import cn.net.rms.confluxmap.compat.NativeImages;
 import cn.net.rms.confluxmap.core.color.MaterialDetailProfile;
+import cn.net.rms.confluxmap.core.model.BlockTextureRegistry;
 import cn.net.rms.confluxmap.core.util.Argb;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -87,6 +88,7 @@ public final class SpriteColorSampler {
         xaeroCache = new int[4096];
         xaeroCached = new boolean[4096];
         resourcePackGeneration.incrementAndGet();
+        BlockTextureRegistry.notifyResourcePackReload();
     }
 
     /**
@@ -521,10 +523,14 @@ public final class SpriteColorSampler {
         long sumB = 0;
         final long[] cellLuminance = new long[MaterialDetailProfile.CELLS];
         int count = 0;
+        boolean anyCutout = false;
         for (final Sprite sprite : sprites) {
             final RawMaterial sample = sampleOneSprite(sprite);
             if (sample == null) {
                 continue;
+            }
+            if (sample.cutoutAlpha()) {
+                anyCutout = true;
             }
             final int c = sample.argb();
             sumA += Argb.alpha(c);
@@ -545,7 +551,8 @@ public final class SpriteColorSampler {
         }
         return new RawMaterial(
             Argb.pack((int) (sumA / count), (int) (sumR / count), (int) (sumG / count), (int) (sumB / count)),
-            cells
+            cells,
+            anyCutout
         );
     }
 
@@ -585,12 +592,18 @@ public final class SpriteColorSampler {
         final long[] cellWeightedLuminance = new long[MaterialDetailProfile.CELLS];
         final long[] cellAlpha = new long[MaterialDetailProfile.CELLS];
         int count = 0;
+        int transparentPixels = 0;
+        int opaquePixels = 0;
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {
                 final int argb = NativeImages.getArgb(image, x, y);
                 final int a = Argb.alpha(argb);
                 if (a < ALPHA_FLOOR) {
+                    transparentPixels++;
                     continue;
+                }
+                if (a >= 250) {
+                    opaquePixels++;
                 }
                 sumA += a;
                 sumR += (long) Argb.red(argb) * a;
@@ -617,7 +630,7 @@ public final class SpriteColorSampler {
                 ? fallbackLuminance
                 : (int) (cellWeightedLuminance[i] / cellAlpha[i]);
         }
-        return new RawMaterial(argb, cells);
+        return new RawMaterial(argb, cells, transparentPixels > 0 && opaquePixels > 0);
     }
 
     private static int luminance(final int argb) {
@@ -737,10 +750,52 @@ public final class SpriteColorSampler {
         final RawMaterial sideUntintedMat = averageSprites(sideUntinted);
         final RawMaterial sideTintedMat = averageSprites(sideTinted);
 
+        final String topSpriteStr = firstValidSpriteId(topSprites);
+        final String sideUntintedStr = firstValidSpriteId(sideUntinted);
+        final String sideTintedStr = firstValidSpriteId(sideTinted);
+        final String resolvedTopStr = topSpriteStr != null
+            ? topSpriteStr
+            : (sideUntintedStr != null ? sideUntintedStr : sideTintedStr);
+        final int topTexId = BlockTextureRegistry.register(resolvedTopStr);
+        final int topTexSlot = BlockTextureRegistry.packTexSlot(topTexId, 0);
+
         final boolean hasU = sideUntintedMat != null;
         final boolean hasT = sideTintedMat != null;
+        final int sideTexSlot;
+        if (hasU && hasT && sideUntintedStr != null && sideTintedStr != null && !sideUntintedStr.equals(sideTintedStr)) {
+            final int baseId = BlockTextureRegistry.register(sideUntintedStr);
+            final int overId = BlockTextureRegistry.register(sideTintedStr);
+            if (baseId != BlockTextureRegistry.UNTEXTURED && overId != BlockTextureRegistry.UNTEXTURED) {
+                sideTexSlot = BlockTextureRegistry.packTexSlot(baseId, overId);
+            } else {
+                // Fall back to untextured blended sideArgb if either half could not be registered,
+                // avoiding applying green biome tint directly onto an untinted base dirt texture.
+                sideTexSlot = BlockTextureRegistry.UNTEXTURED;
+            }
+        } else if (hasT && sideTintedStr != null) {
+            sideTexSlot = BlockTextureRegistry.packTexSlot(
+                BlockTextureRegistry.register(sideTintedStr), 0
+            );
+        } else if (hasU && sideUntintedStr != null) {
+            sideTexSlot = BlockTextureRegistry.packTexSlot(
+                BlockTextureRegistry.register(sideUntintedStr), 0
+            );
+        } else {
+            sideTexSlot = topTexSlot;
+        }
+
+        // Only treat the block as cutout when its primary top or base side sprite has binary alpha
+        // (ignoring overlay-only sideTinted sprites like grass_block_side_overlay when hasU is true).
+        final boolean topCutout = topMat != null && topMat.cutoutAlpha();
+        final boolean sideCutout = (hasU && sideUntintedMat.cutoutAlpha())
+            || (!hasU && hasT && sideTintedMat.cutoutAlpha());
+        final boolean cutoutAlpha = topCutout || sideCutout;
+
         if (!hasU && !hasT) {
-            return new TopSideSample(topArgb, topTinted, topArgb, topTinted, topArgb, !topTinted);
+            return new TopSideSample(
+                topArgb, topTinted, topArgb, topTinted, topArgb, !topTinted,
+                topTexSlot, sideTexSlot, cutoutAlpha
+            );
         }
         return new TopSideSample(
             topArgb,
@@ -748,8 +803,25 @@ public final class SpriteColorSampler {
             hasT ? clampAlphaFloor(sideTintedMat.argb()) : topArgb,
             hasT,
             hasU ? clampAlphaFloor(sideUntintedMat.argb()) : topArgb,
-            hasU
+            hasU,
+            topTexSlot,
+            sideTexSlot,
+            cutoutAlpha
         );
+    }
+
+    private static String firstValidSpriteId(final List<Sprite> sprites) {
+        for (int i = 0; i < sprites.size(); i++) {
+            final Sprite s = sprites.get(i);
+            if (s != null && !isMissing(s)) {
+                //#if MC>=11900
+                //$$ return s.getContents().getId().toString();
+                //#else
+                return s.getId().toString();
+                //#endif
+            }
+        }
+        return null;
     }
 
     public record TopSideSample(
@@ -758,22 +830,49 @@ public final class SpriteColorSampler {
         int sideTintedArgb,
         boolean hasSideTinted,
         int sideUntintedArgb,
-        boolean hasSideUntinted
+        boolean hasSideUntinted,
+        int topTexSlot,
+        int sideTexSlot,
+        boolean cutoutAlpha
     ) {
+        public TopSideSample(
+            final int topArgb,
+            final boolean topTinted,
+            final int sideTintedArgb,
+            final boolean hasSideTinted,
+            final int sideUntintedArgb,
+            final boolean hasSideUntinted
+        ) {
+            this(topArgb, topTinted, sideTintedArgb, hasSideTinted, sideUntintedArgb, hasSideUntinted, 0, 0, false);
+        }
+
+        public TopSideSample(
+            final int topArgb,
+            final boolean topTinted,
+            final int sideTintedArgb,
+            final boolean hasSideTinted,
+            final int sideUntintedArgb,
+            final boolean hasSideUntinted,
+            final int topTexSlot,
+            final int sideTexSlot
+        ) {
+            this(topArgb, topTinted, sideTintedArgb, hasSideTinted, sideUntintedArgb, hasSideUntinted,
+                topTexSlot, sideTexSlot, false);
+        }
     }
 
     private record SampledMaterial(int argb, MaterialDetailProfile detail, int patternSalt) {
     }
 
-    private record RawMaterial(int argb, int[] cellLuminance) {
+    private record RawMaterial(int argb, int[] cellLuminance, boolean cutoutAlpha) {
         static RawMaterial flat(final int argb) {
             final int[] cells = new int[MaterialDetailProfile.CELLS];
             Arrays.fill(cells, luminance(argb));
-            return new RawMaterial(argb, cells);
+            return new RawMaterial(argb, cells, false);
         }
 
         RawMaterial withArgb(final int replacement) {
-            return new RawMaterial(replacement, cellLuminance);
+            return new RawMaterial(replacement, cellLuminance, cutoutAlpha);
         }
     }
 }

@@ -2,6 +2,7 @@ package cn.net.rms.confluxmap.mc.ui.screen;
 
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.model.MapLayer;
+import cn.net.rms.confluxmap.core.oblique.FreeOrbitProjection;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.oblique.ObliqueProjection;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
@@ -35,8 +36,36 @@ record MapFrameContext(
     MapProjection.GroundHeightSampler groundSampler,
     ObliquePicker obliquePicker,
     MapTargetAccess targetAccess,
-    SplitMapLayout splitLayout
+    SplitMapLayout splitLayout,
+    FreeOrbitProjection freeOrbit
 ) {
+    /** Lite 2.5D / 2D frame without a Full 3D free-orbit projection. */
+    MapFrameContext(
+        final MapProjection projection,
+        final int viewportWidth,
+        final int viewportHeight,
+        final double centerX,
+        final double centerZ,
+        final double scale,
+        final int lod,
+        final boolean embeddedSplitPass,
+        final boolean readOnlyBrowse,
+        final boolean timelineActive,
+        final SessionGuard.Session viewSession,
+        final MapLayer viewLayer,
+        final FullscreenDisplayMode displayMode,
+        final MapProjection.GroundHeightSampler groundSampler,
+        final ObliquePicker obliquePicker,
+        final MapTargetAccess targetAccess,
+        final SplitMapLayout splitLayout
+    ) {
+        this(
+            projection, viewportWidth, viewportHeight, centerX, centerZ, scale, lod,
+            embeddedSplitPass, readOnlyBrowse, timelineActive, viewSession, viewLayer,
+            displayMode, groundSampler, obliquePicker, targetAccess, splitLayout, null
+        );
+    }
+
     /** Exact 2.5D surface pick at the frame's screen cursor, or null when nothing is hit. */
     @FunctionalInterface
     interface ObliquePicker {
@@ -76,11 +105,13 @@ record MapFrameContext(
     }
 
     /**
-     * Terrain surface Y for overlay draping in 2.5D, or the projection's reference height in
-     * 2D where the projection ignores Y.
+     * Terrain surface Y for overlay draping in 2.5D / Full 3D, or the projection's reference
+     * height in 2D where the projection ignores Y.
      */
     double groundYOrRef(final double worldX, final double worldZ) {
-        return projection.isOblique() ? groundSampler.sampleY(worldX, worldZ) : projection.centerY();
+        return projection.isOblique() || projection.isFreeOrbit3d()
+            ? groundSampler.sampleY(worldX, worldZ)
+            : projection.centerY();
     }
 
     /** Projects a world column at its terrain surface (2.5D) or reference plane (2D). */
@@ -88,9 +119,9 @@ record MapFrameContext(
         return projection.project(worldX, groundYOrRef(worldX, worldZ), worldZ);
     }
 
-    /** World point under a screen cursor in this frame, or the picked 2.5D surface point. */
+    /** World point under a screen cursor in this frame, or the picked 2.5D/3D surface point. */
     MapProjection.WorldPoint cursorWorld(final double mouseX, final double mouseY) {
-        if (projection.isOblique()) {
+        if (projection.isOblique() || projection.isFreeOrbit3d()) {
             final ObliqueProjection.PickHit hit = obliquePicker.pick(
                 (int) Math.floor(mouseX), (int) Math.floor(mouseY)
             );

@@ -29,6 +29,27 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
     private static final int DIFF_RAISED_ARGB = 0xFF28E090;
     private static final int DIFF_LOWERED_ARGB = 0xFFE85A4F;
     private static final int DIFF_UNCHANGED_DESAT_WEIGHT = 45;
+    private static final int RAW_GRID_MAX = 18 * 18;
+
+    private static final class RawGridScratch {
+        final byte[] state = new byte[RAW_GRID_MAX];
+        final byte[] kind = new byte[RAW_GRID_MAX];
+        final short[] surfaceY = new short[RAW_GRID_MAX];
+        final int[] baseArgb = new int[RAW_GRID_MAX];
+        final int[] tintArgb = new int[RAW_GRID_MAX];
+        final int[] overlayArgb = new int[RAW_GRID_MAX];
+        final byte[] fluidDepth = new byte[RAW_GRID_MAX];
+        final byte[] light = new byte[RAW_GRID_MAX];
+        final ChunkShell[] shells = new ChunkShell[RAW_GRID_MAX];
+
+        void reset(final int count) {
+            java.util.Arrays.fill(state, 0, count, (byte) 0);
+            java.util.Arrays.fill(shells, 0, count, null);
+        }
+    }
+
+    private static final ThreadLocal<RawGridScratch> THREAD_RAW_SCRATCH =
+        ThreadLocal.withInitial(RawGridScratch::new);
 
     private final ColumnStore store;
     private final MapLayer.Type layerType;
@@ -52,10 +73,18 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
         if (store == null) {
             return null;
         }
-        if (rx == cachedRx && rz == cachedRz) {
+        if (cachedRegion != null && rx == cachedRx && rz == cachedRz) {
             return cachedRegion;
         }
         final RegionColumns reg = store.region(rx, rz);
+        if (reg == null) {
+            // Never cache absent-region lookups: a long-lived reader would otherwise keep
+            // observing stale null after disk hydration populates the region.
+            cachedRx = Integer.MIN_VALUE;
+            cachedRz = Integer.MIN_VALUE;
+            cachedRegion = null;
+            return null;
+        }
         cachedRx = rx;
         cachedRz = rz;
         cachedRegion = reg;
@@ -101,6 +130,14 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
         this.predictedSampleLod = Math.max(0, Math.min(4, predictedSampleLod));
         this.defaultMinY = defaultMinY;
         this.defaultMaxY = defaultMaxY;
+    }
+
+    @Override
+    public ObliqueColumnSource freshReader() {
+        return new WorldCompositeColumnView(
+            store, layerType, regionLoads, colorStyle, predictedSource,
+            terrainDiffMode, predictedSampleLod, defaultMinY, defaultMaxY
+        );
     }
 
     @Override
@@ -196,6 +233,13 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
 
     @Override
     public CompositeColumnView.K1Column sampleK1(final int wx, final int wz) {
+        return sampleK1(wx, wz, predictedSampleLod);
+    }
+
+    @Override
+    public CompositeColumnView.K1Column sampleK1(
+        final int wx, final int wz, final int sampleLod
+    ) {
         if (store != null) {
             final RegionColumns reg = regionAt(wx >> 8, wz >> 8);
             if (reg != null) {
@@ -220,9 +264,211 @@ public final class WorldCompositeColumnView implements ObliqueColumnSource {
             }
         }
         if (predictedSource != null) {
-            return predictedSource.sampleColumn(wx, wz, predictedSampleLod);
+            final int effLod = Math.max(0, Math.min(4, Math.max(predictedSampleLod, sampleLod)));
+            return predictedSource.sampleColumn(wx, wz, effLod);
         }
         return CompositeColumnView.K1Column.UNKNOWN;
+    }
+
+    @Override
+    public void sampleK1Grid(
+        final int startWx,
+        final int startWz,
+        final int step,
+        final int gridW,
+        final int gridH,
+        final int sampleLod,
+        final K1GridBuffer out
+    ) {
+        final int total = gridW * gridH;
+        if (total <= 0) {
+            return;
+        }
+        if (total > RAW_GRID_MAX) {
+            ObliqueColumnSource.super.sampleK1Grid(startWx, startWz, step, gridW, gridH, sampleLod, out);
+            return;
+        }
+        out.clear(total);
+        int filled = 0;
+        if (store != null) {
+            final RawGridScratch raw = THREAD_RAW_SCRATCH.get();
+            raw.reset(total);
+            final boolean useXaero = colorStyle == MapColorStyle.XAERO;
+            final int endWx = startWx + (gridW - 1) * step;
+            final int endWz = startWz + (gridH - 1) * step;
+            final int minRx = startWx >> 8;
+            final int maxRx = endWx >> 8;
+            final int minRz = startWz >> 8;
+            final int maxRz = endWz >> 8;
+
+            for (int rz = minRz; rz <= maxRz; rz++) {
+                final int regMinZ = rz << 8;
+                final int regMaxZ = regMinZ + 255;
+                final int gzStart = regMinZ <= startWz ? 0 : (regMinZ - startWz + step - 1) / step;
+                final int gzEnd = Math.min(gridH, (regMaxZ - startWz) / step + 1);
+                if (gzStart >= gzEnd) {
+                    continue;
+                }
+                for (int rx = minRx; rx <= maxRx; rx++) {
+                    final int regMinX = rx << 8;
+                    final int regMaxX = regMinX + 255;
+                    final int gxStart = regMinX <= startWx ? 0 : (regMinX - startWx + step - 1) / step;
+                    final int gxEnd = Math.min(gridW, (regMaxX - startWx) / step + 1);
+                    if (gxStart >= gxEnd) {
+                        continue;
+                    }
+                    final RegionColumns reg = regionAt(rx, rz);
+                    if (reg == null) {
+                        continue;
+                    }
+                    reg.sampleRawGridSlice(
+                        startWx, startWz, step, gridW,
+                        gxStart, gxEnd, gzStart, gzEnd, useXaero,
+                        raw.state, raw.kind, raw.surfaceY,
+                        raw.baseArgb, raw.tintArgb, raw.overlayArgb,
+                        raw.fluidDepth, raw.light, raw.shells
+                    );
+                }
+            }
+
+            try {
+                int slot = 0;
+                for (int gz = 0; gz < gridH; gz++) {
+                    final int wz = startWz + gz * step;
+                    final int lz = wz & 255;
+                    for (int gx = 0; gx < gridW; gx++, slot++) {
+                        final byte st = raw.state[slot];
+                        if (st == 0) {
+                            continue;
+                        }
+                        final int wx = startWx + gx * step;
+                        if (st == 1) {
+                            final SurfaceKind k = SurfaceKind.byOrdinal(raw.kind[slot]);
+                            final short sy = raw.surfaceY[slot];
+                            if (k == SurfaceKind.VOID || sy == ChunkSnapshot.NO_SURFACE) {
+                                out.writeVoid(slot);
+                                filled++;
+                                continue;
+                            }
+                            final int rawBase = raw.baseArgb[slot];
+                            final int tint = raw.tintArgb[slot];
+                            final int rawOverlay = raw.overlayArgb[slot];
+                            final int bl = raw.light[slot] & 0xF;
+                            if (k == SurfaceKind.WATER) {
+                                final int waterRgb = Argb.multiply(rawBase, tint);
+                                final int depth = Math.max(1, raw.fluidDepth[slot] & 0xFF);
+                                final int floorY = sy - depth;
+                                int waterArgb = (0xA8 << 24) | (waterRgb & 0x00FFFFFF);
+                                int waterSide = waterArgb;
+                                final int floorArgb = Argb.alpha(rawOverlay) > 0
+                                    ? (0xFF000000 | (rawOverlay & 0x00FFFFFF))
+                                    : 0xFFC2A876;
+                                if (terrainDiffMode) {
+                                    waterArgb = applyDiffColor(wx, wz, sy, waterArgb);
+                                    waterSide = waterArgb;
+                                }
+                                out.writeWater(slot, sy, floorY, waterArgb, waterSide, floorArgb, bl);
+                                filled++;
+                                continue;
+                            }
+                            int topArgb = Argb.multiply(rawBase, tint);
+                            if (k == SurfaceKind.ICE) {
+                                if (Argb.alpha(rawOverlay) > 0) {
+                                    topArgb = Argb.blendOver(
+                                        0xFF000000 | (rawOverlay & 0x00FFFFFF),
+                                        (0xC8 << 24) | (topArgb & 0x00FFFFFF)
+                                    );
+                                }
+                            } else if (Argb.alpha(rawOverlay) > 0) {
+                                topArgb = Argb.blendOver(topArgb, rawOverlay);
+                            }
+                            int sideArgb;
+                            if (k == SurfaceKind.FOLIAGE) {
+                                sideArgb = (((wx & 255) ^ lz) & 3) == 0 ? 0xFF6B5133 : Argb.scale(topArgb, 0.80f);
+                            } else if (k == SurfaceKind.LAND && (tint & 0x00FFFFFF) != 0x00FFFFFF) {
+                                sideArgb = 0xFF866043;
+                            } else {
+                                sideArgb = CompositeColumnView.darkenSide(topArgb);
+                            }
+                            topArgb = 0xFF000000 | (topArgb & 0x00FFFFFF);
+                            if (terrainDiffMode) {
+                                topArgb = applyDiffColor(wx, wz, sy, topArgb);
+                                sideArgb = applyDiffColor(wx, wz, sy, sideArgb);
+                            }
+                            out.writeSolid(slot, sy, topArgb, sideArgb, bl);
+                            filled++;
+                        } else {
+                            final ChunkShell shell = raw.shells[slot];
+                            if (shell != null) {
+                                writeShellTopToGrid(shell, wx, wz, slot, out);
+                                filled++;
+                            }
+                        }
+                    }
+                }
+            } finally {
+                java.util.Arrays.fill(raw.shells, 0, total, null);
+            }
+        }
+        if (filled < total && predictedSource != null) {
+            final int effLod = Math.max(0, Math.min(4, Math.max(predictedSampleLod, sampleLod)));
+            predictedSource.sampleGridMissing(startWx, startWz, step, gridW, gridH, effLod, out);
+        }
+    }
+
+    private int applyDiffColor(final int wx, final int wz, final int surfaceY, final int argb) {
+        final int baseY = diffBaselineProvider.sampleRawBaselineSurfaceY(wx, wz);
+        if (baseY == Integer.MIN_VALUE) {
+            return argb;
+        }
+        final int delta = surfaceY - baseY;
+        if (Math.abs(delta) <= 1) {
+            return desaturate(argb, DIFF_UNCHANGED_DESAT_WEIGHT);
+        }
+        final int strength = Math.min(210, 85 + Math.abs(delta) * 14);
+        final int accent = delta > 0 ? DIFF_RAISED_ARGB : DIFF_LOWERED_ARGB;
+        final int overlay = (strength << 24) | (accent & 0x00FFFFFF);
+        return Argb.blendOver(argb, overlay);
+    }
+
+    private void writeShellTopToGrid(
+        final ChunkShell shell,
+        final int wx,
+        final int wz,
+        final int slot,
+        final K1GridBuffer out
+    ) {
+        final int colIdx = ((wz & 15) << 4) | (wx & 15);
+        final int start = shell.columnStart(colIdx);
+        final int end = shell.columnEnd(colIdx);
+        if (start == end) {
+            out.writeVoid(slot);
+            return;
+        }
+        final int topIdx = start;
+        final short sy = shell.nodeYTop(topIdx);
+        int topArgb = shell.nodeTopArgb(topIdx);
+        int sideArgb = shell.nodeSideArgb(topIdx);
+        final int bl = shell.nodeBlockLight(topIdx);
+        if (terrainDiffMode) {
+            topArgb = applyDiffColor(wx, wz, sy, topArgb);
+            sideArgb = applyDiffColor(wx, wz, sy, sideArgb);
+        }
+        if (shell.nodeShape(topIdx) == ShellShape.FLUID_SURFACE) {
+            final int floorY;
+            final int floorArgb;
+            if (topIdx + 1 < end) {
+                floorY = shell.nodeYTop(topIdx + 1);
+                floorArgb = shell.nodeTopArgb(topIdx + 1);
+            } else {
+                final int depth = Math.max(1, ShellShape.fluidDepthBucket(shell.nodeMeta(topIdx)) * 2);
+                floorY = sy - depth;
+                floorArgb = shell.nodeTopArgb(topIdx);
+            }
+            out.writeWater(slot, sy, floorY, topArgb, sideArgb, floorArgb, bl);
+        } else {
+            out.writeSolid(slot, sy, topArgb, sideArgb, bl);
+        }
     }
 
     @Override

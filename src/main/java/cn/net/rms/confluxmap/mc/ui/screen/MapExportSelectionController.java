@@ -112,7 +112,12 @@ final class MapExportSelectionController {
         exportSelection.reset();
         host.clearMapPointerPress();
         host.cancelAnnotationPointer();
-        MinecraftAccess.setScreen(MinecraftClient.getInstance(), host.screen());
+        final MinecraftClient client = MinecraftClient.getInstance();
+        if (MinecraftAccess.screen(client) == host.screen()) {
+            rebuildExportSelectionControls();
+        } else {
+            MinecraftAccess.setScreen(client, host.screen());
+        }
     }
 
     MapExportRequest createExportRequest(
@@ -163,7 +168,7 @@ final class MapExportSelectionController {
 
     void selectExportCorner(final double mouseX, final double mouseY) {
         final MapProjection.WorldPoint cursor =
-            host.currentFrameContext().projection().screenToWorldAtReferenceY(mouseX, mouseY);
+            host.currentFrameContext().cursorWorld(mouseX, mouseY);
         final int blockX = (int) Math.floor(cursor.x());
         final int blockZ = (int) Math.floor(cursor.z());
         final Optional<MapExportBounds> completed = exportSelection.select(blockX, blockZ);
@@ -215,8 +220,7 @@ final class MapExportSelectionController {
         if (first.isEmpty()) {
             return;
         }
-        final MapProjection.WorldPoint cursor =
-            frame.projection().screenToWorldAtReferenceY(mouseX, mouseY);
+        final MapProjection.WorldPoint cursor = frame.cursorWorld(mouseX, mouseY);
         final int cursorX = (int) Math.floor(cursor.x());
         final int cursorZ = (int) Math.floor(cursor.z());
         final MapExportBounds preview = exportSelection.bounds().orElseGet(() -> MapExportBounds.between(
@@ -227,14 +231,22 @@ final class MapExportSelectionController {
         final int maxX = preview.maxX();
         final int maxZ = preview.maxZ();
         final MapProjection projection = frame.projection();
-        final float[] rect = projection.projectWorldRectAtY(
-            minX, minZ, (long) maxX + 1L, (long) maxZ + 1L, projection.centerY()
+        final MatrixStack matrices = draw.matrices();
+        if (projection.isFreeOrbit3d()) {
+            FullscreenMapScreen.drawProjectedWorldQuad(
+                matrices, projection,
+                minX, minZ, (long) maxX + 1L, (long) maxZ + 1L, projection.centerY(),
+                0x303399FF, 0xFF66CCFF, 1.5f
+            );
+            return;
+        }
+        final float[] rect = FullscreenMapScreen.projectWorldRectBoundsAtY(
+            projection, minX, minZ, (long) maxX + 1L, (long) maxZ + 1L, projection.centerY()
         );
         final float left = rect[0];
         final float top = rect[1];
         final float right = rect[2];
         final float bottom = rect[3];
-        final MatrixStack matrices = draw.matrices();
         GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, 0x303399FF);
         GuiShapes.fillRect(matrices, left, top, right - left, 1f, 0xFF66CCFF);
         GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, 0xFF66CCFF);

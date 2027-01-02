@@ -4,7 +4,6 @@ import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.loadstate.FullscreenDisplayMode;
 import cn.net.rms.confluxmap.core.loadstate.ChunkScreenRect;
 import cn.net.rms.confluxmap.core.net.TimingSnapshotS2C;
-import cn.net.rms.confluxmap.core.oblique.CardinalYaw;
 import cn.net.rms.confluxmap.core.oblique.MapProjection;
 import cn.net.rms.confluxmap.core.util.TileMath;
 import cn.net.rms.confluxmap.mc.net.ChunkTimingClient;
@@ -20,11 +19,19 @@ final class MapTimingOverlay {
     private boolean enabled;
     private TimingSnapshotS2C displayed;
     private final List<GuiShapes.ColoredRect> cells = new ArrayList<>();
+    private final List<QuadCell> quadCells = new ArrayList<>();
     private final List<Label> labels = new ArrayList<>();
     private double centerX, centerZ, scale, refY;
     private int width, height;
     private boolean oblique;
-    private CardinalYaw obliqueYaw;
+    private boolean freeOrbit;
+    private double obliqueYawDeg;
+    private double obliquePitchDeg;
+
+    private record QuadCell(
+        float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, int color
+    ) {
+    }
 
     private record Label(String text, float x, float y) {
     }
@@ -52,6 +59,7 @@ final class MapTimingOverlay {
         enabled = false;
         displayed = null;
         cells.clear();
+        quadCells.clear();
         labels.clear();
     }
 
@@ -72,11 +80,23 @@ final class MapTimingOverlay {
             if (displayed != snapshot || centerX != frame.centerX() || centerZ != frame.centerZ()
                 || scale != frame.scale() || width != frame.viewportWidth()
                 || height != frame.viewportHeight()
-                || oblique != proj.isOblique()
-                || (proj.isOblique() && (obliqueYaw != proj.yaw() || refY != proj.centerY()))) {
+                || oblique != FullscreenMapScreen.isDrapedProjection(proj)
+                || freeOrbit != proj.isFreeOrbit3d()
+                || (FullscreenMapScreen.isDrapedProjection(proj)
+                    && (obliqueYawDeg != proj.yawOffsetDegrees()
+                        || obliquePitchDeg != proj.pitchDeg()
+                        || refY != proj.centerY()))) {
                 layout(snapshot, frame);
             }
-            GuiShapes.fillRects(draw.matrices(), cells);
+            if (!quadCells.isEmpty()) {
+                for (final QuadCell q : quadCells) {
+                    GuiShapes.fillTriangle(draw.matrices(), q.x0(), q.y0(), q.x1(), q.y1(), q.x2(), q.y2(), q.color());
+                    GuiShapes.fillTriangle(draw.matrices(), q.x0(), q.y0(), q.x2(), q.y2(), q.x3(), q.y3(), q.color());
+                }
+            }
+            if (!cells.isEmpty()) {
+                GuiShapes.fillRects(draw.matrices(), cells);
+            }
             for (final Label label : labels) {
                 draw.drawTextWithShadow(screen.font(), label.text(), label.x(), label.y(), FullscreenMapScreen.TEXT_COLOR);
             }
@@ -105,18 +125,44 @@ final class MapTimingOverlay {
         width = frame.viewportWidth();
         height = frame.viewportHeight();
         final MapProjection proj = frame.projection();
-        oblique = proj.isOblique();
-        obliqueYaw = proj.yaw();
+        oblique = FullscreenMapScreen.isDrapedProjection(proj);
+        freeOrbit = proj.isFreeOrbit3d();
+        obliqueYawDeg = proj.yawOffsetDegrees();
+        obliquePitchDeg = proj.pitchDeg();
         refY = proj.centerY();
         cells.clear();
+        quadCells.clear();
         labels.clear();
         for (final var entry : snapshot.entries()) {
             final float x;
             final float y;
             final float w;
             final float h;
-            if (oblique) {
-                final float[] r = proj.projectWorldRectAtY(
+            final int col = color(entry.nanosPerTick());
+            if (freeOrbit) {
+                final double wx0 = entry.chunkX() * 16.0;
+                final double wz0 = entry.chunkZ() * 16.0;
+                final double wx1 = wx0 + 16.0;
+                final double wz1 = wz0 + 16.0;
+                final MapProjection.ScreenPoint p00 = proj.project(wx0, refY, wz0);
+                final MapProjection.ScreenPoint p10 = proj.project(wx1, refY, wz0);
+                final MapProjection.ScreenPoint p11 = proj.project(wx1, refY, wz1);
+                final MapProjection.ScreenPoint p01 = proj.project(wx0, refY, wz1);
+                final float minX = Math.min(Math.min(p00.x(), p10.x()), Math.min(p11.x(), p01.x()));
+                final float minY = Math.min(Math.min(p00.y(), p10.y()), Math.min(p11.y(), p01.y()));
+                final float maxX = Math.max(Math.max(p00.x(), p10.x()), Math.max(p11.x(), p01.x()));
+                final float maxY = Math.max(Math.max(p00.y(), p10.y()), Math.max(p11.y(), p01.y()));
+                if (maxX <= 0 || maxY <= 0 || minX >= width || minY >= height) continue;
+                quadCells.add(new QuadCell(
+                    p00.x(), p00.y(), p10.x(), p10.y(), p11.x(), p11.y(), p01.x(), p01.y(), col
+                ));
+                x = minX;
+                y = minY;
+                w = maxX - minX;
+                h = maxY - minY;
+            } else if (oblique) {
+                final float[] r = FullscreenMapScreen.projectWorldRectBoundsAtY(
+                    proj,
                     entry.chunkX() * 16.0, entry.chunkZ() * 16.0,
                     (entry.chunkX() + 1) * 16.0, (entry.chunkZ() + 1) * 16.0,
                     refY
@@ -126,6 +172,7 @@ final class MapTimingOverlay {
                 y = r[1];
                 w = r[2] - r[0];
                 h = r[3] - r[1];
+                cells.add(new GuiShapes.ColoredRect(x, y, w, h, col));
             } else {
                 final ChunkScreenRect rect = ChunkScreenRect.forChunk(entry.chunkX(), entry.chunkZ(),
                     centerX, centerZ, width, height, scale);
@@ -134,8 +181,8 @@ final class MapTimingOverlay {
                 y = (float) rect.y();
                 w = (float) rect.size();
                 h = w;
+                cells.add(new GuiShapes.ColoredRect(x, y, w, h, col));
             }
-            cells.add(new GuiShapes.ColoredRect(x, y, w, h, color(entry.nanosPerTick())));
             if (w < 24 || h < 12) continue;
             final String text = milliseconds(entry.nanosPerTick());
             final int textWidth = screen.font().getWidth(text);
