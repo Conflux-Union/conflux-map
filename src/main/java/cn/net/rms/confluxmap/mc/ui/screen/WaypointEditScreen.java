@@ -5,6 +5,9 @@ import cn.net.rms.confluxmap.compat.MouseButtons;
 import cn.net.rms.confluxmap.ConfluxMapClient;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.WorldIdentity;
+import cn.net.rms.confluxmap.core.navigation.TravelNetwork;
+import cn.net.rms.confluxmap.core.navigation.TravelNode;
+import cn.net.rms.confluxmap.core.navigation.TravelStore;
 import cn.net.rms.confluxmap.core.waypoint.library.WaypointMetadata;
 import cn.net.rms.confluxmap.core.net.shared.SharedWaypointAvailability;
 import cn.net.rms.confluxmap.core.shared.SharedWaypoint;
@@ -64,6 +67,22 @@ import net.minecraft.text.Text;
 public final class WaypointEditScreen extends ConfluxScreen {
     private enum CreateTarget { LOCAL, PUBLIC }
 
+    /** Unified location creation modal tab; the Waypoint tab is always the default. */
+    private enum CreateTab {
+        WAYPOINT("confluxmap.marker_create.tab.waypoint"),
+        TRAVEL_NODE("confluxmap.marker_create.tab.travel_node");
+
+        private final String labelKey;
+
+        CreateTab(final String labelKey) {
+            this.labelKey = labelKey;
+        }
+
+        String labelKey() {
+            return labelKey;
+        }
+    }
+
     private static final Pattern NUMERIC = Pattern.compile("[+-]?\\d*(?:\\.\\d*)?(?:[eE][+-]?\\d*)?");
     private static final int[] PRESET_COLORS = {
         0xFFE74C3C, 0xFFE67E22, 0xFFF1C40F, 0xFF2ECC71,
@@ -107,6 +126,28 @@ public final class WaypointEditScreen extends ConfluxScreen {
     private final boolean openedFromHotkey;
     /** Unified-template row of the waypoint being edited; the model routes updates by id. */
     private final WaypointRow editingRow;
+    /** Travel-node seed from the right-click location menu; non-null enables the unified modal tabs. */
+    private final TravelNode travelSeed;
+    private final WorldIdentity travelOwner;
+    private final TravelNetwork travelSnapshot;
+    private String initialWaypointX;
+    private String initialWaypointY;
+    private String initialWaypointZ;
+    private String initialTravelX;
+    private String initialTravelY;
+    private String initialTravelZ;
+    private CreateTab createTab = CreateTab.WAYPOINT;
+    private TravelNode.Kind travelKind;
+    private DimensionId travelDimension;
+    private UUID travelPartnerId;
+    private String travelDraftName;
+    private String travelDraftX;
+    private String travelDraftY;
+    private String travelDraftZ;
+    /** Current auto-filled travel default label ("Nether portal"/"Bedrock hole"). */
+    private String travelAutoName;
+    private String travelErrorKey;
+    private boolean travelWriteFailed;
 
     private TextFieldWidget nameField;
     private TextFieldWidget markerLabelField;
@@ -123,6 +164,14 @@ public final class WaypointEditScreen extends ConfluxScreen {
     private ButtonWidget doneButton;
     private ButtonWidget detailsButton;
     private ButtonWidget imagePreviewButton;
+    private TextFieldWidget travelNameField;
+    private TextFieldWidget travelXField;
+    private TextFieldWidget travelYField;
+    private TextFieldWidget travelZField;
+    private ButtonWidget travelTypeButton;
+    private ButtonWidget travelDimensionButton;
+    private ButtonWidget travelPairButton;
+    private WaypointEditLayout.TravelRows travelRowLayout;
     private final WaypointPhotoPreview imagePreview = new WaypointPhotoPreview();
     private List<String> setNames = List.of(WaypointSet.DEFAULT_NAME);
     private List<GroupRef> sharedGroups = List.of();
@@ -170,7 +219,8 @@ public final class WaypointEditScreen extends ConfluxScreen {
         final CreateTarget createTarget,
         final Supplier<WaypointStore> localStoreSupplier,
         final boolean openedFromHotkey,
-        final WaypointRow editingRow
+        final WaypointRow editingRow,
+        final TravelNode travelSeed
     ) {
         super(Texts.translatable(titleKey(editingId, createTarget)));
         this.parent = parent;
@@ -186,6 +236,10 @@ public final class WaypointEditScreen extends ConfluxScreen {
         this.temporary = type == Waypoint.Type.TEMPORARY;
         this.openedFromHotkey = openedFromHotkey;
         this.editingRow = editingRow;
+        this.travelSeed = travelSeed;
+        this.initialWaypointX = formatCoord(x);
+        this.initialWaypointY = formatCoord(y);
+        this.initialWaypointZ = formatCoord(z);
         final ConfluxMapClient app = ConfluxMapClient.get();
         this.metadataWorld = app.waypointLibraryService().world();
         this.sharedWaypoints = app.sharedWaypoints();
@@ -201,11 +255,31 @@ public final class WaypointEditScreen extends ConfluxScreen {
         if (!explicitLocalStore && metadataWorld != null) {
             metadataDraft = app.waypointLibraryService().library().get(metadataId, createTarget == CreateTarget.PUBLIC);
         }
+        if (travelSeed != null) {
+            this.travelOwner = app.gameBridge().session().world();
+            this.travelSnapshot = app.navigation().store().network();
+            this.travelKind = travelSeed.kind();
+            this.travelDimension = travelSeed.dimension();
+            this.travelDraftName = travelSeed.name();
+            this.travelAutoName = travelSeed.name();
+            this.initialTravelX = Integer.toString(travelSeed.x());
+            this.initialTravelY = Integer.toString(travelSeed.y());
+            this.initialTravelZ = Integer.toString(travelSeed.z());
+            this.travelDraftX = this.initialTravelX;
+            this.travelDraftY = this.initialTravelY;
+            this.travelDraftZ = this.initialTravelZ;
+        } else {
+            this.travelOwner = null;
+            this.travelSnapshot = null;
+            this.initialTravelX = "";
+            this.initialTravelY = "";
+            this.initialTravelZ = "";
+        }
         this.colorSelection = new WaypointColorSelection(color);
         this.draftName = name;
-        this.draftX = formatCoord(x);
-        this.draftY = formatCoord(y);
-        this.draftZ = formatCoord(z);
+        this.draftX = this.initialWaypointX;
+        this.draftY = this.initialWaypointY;
+        this.draftZ = this.initialWaypointZ;
         this.draftGroup = this.initialGroup;
     }
 
@@ -228,23 +302,29 @@ public final class WaypointEditScreen extends ConfluxScreen {
         return new WaypointEditScreen(
             parent, null, dimensionId, Waypoint.Type.NORMAL, System.currentTimeMillis(),
             "", x, y, z, PRESET_COLORS[5], initialSetName, true, false,
-            CreateTarget.LOCAL, null, false, null
+            CreateTarget.LOCAL, null, false, null, null
         );
     }
 
-    /** Local create form bound to an explicitly selected archived world's store. */
+    /**
+     * Local create form bound to an explicitly selected archived world's store. A non-null
+     * {@code travelSeed} turns the dialog into the unified location creation modal: its
+     * [Waypoint] / [Travel Node] tab switch starts on Waypoint and offers a new travel node
+     * prefilled with the seed's location.
+     */
     static WaypointEditScreen forCreate(
         final Screen parent,
         final DimensionId dimensionId,
         final double x,
         final double y,
         final double z,
-        final Supplier<WaypointStore> localStoreSupplier
+        final Supplier<WaypointStore> localStoreSupplier,
+        final TravelNode travelSeed
     ) {
         return new WaypointEditScreen(
             parent, null, dimensionId, Waypoint.Type.NORMAL, System.currentTimeMillis(),
             "", x, y, z, PRESET_COLORS[5], WaypointSet.DEFAULT_NAME, true, false,
-            CreateTarget.LOCAL, localStoreSupplier, false, null
+            CreateTarget.LOCAL, localStoreSupplier, false, null, travelSeed
         );
     }
 
@@ -258,7 +338,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
         return new WaypointEditScreen(
             null, null, dimensionId, Waypoint.Type.NORMAL, System.currentTimeMillis(),
             "", x, y, z, PRESET_COLORS[5], WaypointSet.DEFAULT_NAME, true, false,
-            CreateTarget.LOCAL, null, true, null
+            CreateTarget.LOCAL, null, true, null, null
         );
     }
 
@@ -274,7 +354,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
         return new WaypointEditScreen(
             parent, null, dimensionId, Waypoint.Type.NORMAL, System.currentTimeMillis(),
             name, x, y, z, PRESET_COLORS[5], "", true, false,
-            CreateTarget.LOCAL, null, false, null
+            CreateTarget.LOCAL, null, false, null, null
         );
     }
 
@@ -283,7 +363,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
     ) {
         return new WaypointEditScreen(
             parent, null, dimensionId, Waypoint.Type.NORMAL, System.currentTimeMillis(),
-            "", x, y, z, PRESET_COLORS[5], "", true, false, CreateTarget.PUBLIC, null, false, null
+            "", x, y, z, PRESET_COLORS[5], "", true, false, CreateTarget.PUBLIC, null, false, null, null
         );
     }
 
@@ -292,7 +372,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
             parent, waypoint.id, waypoint.dimensionId, waypoint.type, waypoint.createdAtEpochMs,
             waypoint.name, waypoint.x, waypoint.y, waypoint.z, waypoint.colorArgb, waypoint.group,
             waypoint.visible, waypoint.crossDimensionVisible,
-            CreateTarget.LOCAL, null, false, wrapLocal(waypoint)
+            CreateTarget.LOCAL, null, false, wrapLocal(waypoint), null
         );
         return withCrossDimensionY(withMarkerStyle(screen, waypoint.iconItemId, waypoint.markerLabel),
             waypoint.crossDimensionY
@@ -308,7 +388,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
             parent, waypoint.id, waypoint.dimensionId, waypoint.type, waypoint.createdAtEpochMs,
             waypoint.name, waypoint.x, waypoint.y, waypoint.z, waypoint.colorArgb, waypoint.group,
             waypoint.visible, waypoint.crossDimensionVisible,
-            CreateTarget.LOCAL, localStoreSupplier, false, wrapLocal(waypoint)
+            CreateTarget.LOCAL, localStoreSupplier, false, wrapLocal(waypoint), null
         );
         return withCrossDimensionY(withMarkerStyle(screen, waypoint.iconItemId, waypoint.markerLabel),
             waypoint.crossDimensionY
@@ -320,7 +400,7 @@ public final class WaypointEditScreen extends ConfluxScreen {
             parent, row.id(), row.dimensionId(), row.type(), System.currentTimeMillis(),
             row.name(), row.x(), row.y(), row.z(), row.colorArgb(), row.groupKey(),
             true, row.crossDimensionVisible(),
-            CreateTarget.PUBLIC, null, false, row
+            CreateTarget.PUBLIC, null, false, row, null
         );
         return withCrossDimensionY(withMarkerStyle(screen, row.iconItemId(), row.markerLabel()),
             ConfluxMapClient.get().config().sharedWaypointCrossDimensionY(row.id())
@@ -389,11 +469,25 @@ public final class WaypointEditScreen extends ConfluxScreen {
 
     @Override
     protected void init() {
+        if (isTravelTabActive()) {
+            initTravelNodeForm();
+            return;
+        }
+        initWaypointForm();
+    }
+
+    /** Builds the waypoint edit/create form, including the unified modal's tabs when offered. */
+    private void initWaypointForm() {
+        clearTravelWidgets();
         final int centerX = width / 2;
+        addCreateTabs();
         final boolean showImages = ConfluxMapClient.get().waypointListMemory().options().images && supportsPrivateAttachments();
-        detailsLayout = detailsSupported() ? WaypointEditLayout.detailsRows(height, showImages) : null;
+        detailsLayout = detailsSupported()
+            ? WaypointEditLayout.detailsRows(height, showImages, hasTravelTab()) : null;
         formScroll = detailsLayout == null ? 0 : Math.min(formScroll, detailsLayout.maxScroll());
-        rowLayout = detailsLayout == null ? WaypointEditLayout.rows(height, showImages) : detailsLayout.form(formScroll);
+        rowLayout = detailsLayout == null
+            ? WaypointEditLayout.rows(height, showImages, hasTravelTab())
+            : detailsLayout.form(formScroll);
         final WaypointEditLayout.Rows rows = rowLayout;
         productSlots.clear();
         hoveredProduct = null;
@@ -667,6 +761,327 @@ public final class WaypointEditScreen extends ConfluxScreen {
             Texts.translatable("confluxmap.screen.waypoint.cancel"), b -> onCancel()
         ));
         setEnterAction(() -> doneButton != null && doneButton.active, this::onDone);
+    }
+
+    /** True when this dialog is the unified location creation modal with the Travel Node tab. */
+    private boolean hasTravelTab() {
+        return travelSeed != null && editingId == null;
+    }
+
+    private boolean isTravelTabActive() {
+        return hasTravelTab() && createTab == CreateTab.TRAVEL_NODE;
+    }
+
+    private void clearTravelWidgets() {
+        travelNameField = null;
+        travelXField = null;
+        travelYField = null;
+        travelZField = null;
+        travelTypeButton = null;
+        travelDimensionButton = null;
+        travelPairButton = null;
+        travelRowLayout = null;
+    }
+
+    /**
+     * Sharp rectangular tab buttons in the same style as the config/waypoint list tabs:
+     * the active tab is bracketed. They replace the title band so the form rows keep their
+     * existing clearance at the 240px GUI floor.
+     */
+    private void addCreateTabs() {
+        if (!hasTravelTab()) {
+            return;
+        }
+        final int left = width / 2 - WaypointEditLayout.FORM_WIDTH / 2;
+        for (final CreateTab tab : CreateTab.values()) {
+            final Text label = Texts.translatable(tab.labelKey());
+            final Text shown = tab == createTab
+                ? Texts.literal(MarkerCreateDraft.tabLabel(label.getString(), true))
+                : label;
+            addDrawableChild(Widgets.button(
+                left + tab.ordinal() * (WaypointEditLayout.CREATE_TAB_WIDTH + WaypointEditLayout.CREATE_TAB_GAP),
+                WaypointEditLayout.CREATE_TAB_Y,
+                WaypointEditLayout.CREATE_TAB_WIDTH,
+                WaypointEditLayout.CREATE_TAB_HEIGHT,
+                shown,
+                ignored -> selectCreateTab(tab)
+            ));
+        }
+    }
+
+    private void selectCreateTab(final CreateTab next) {
+        if (next == createTab || !hasTravelTab()) {
+            return;
+        }
+        captureActiveDraft();
+        if (createTab == CreateTab.WAYPOINT && next == CreateTab.TRAVEL_NODE) {
+            travelDraftName = MarkerCreateDraft.nameToTravel(draftName, travelDraftName, travelAutoName);
+            travelDraftX = MarkerCreateDraft.coordinateToTravel(draftX, initialWaypointX, travelDraftX);
+            travelDraftY = MarkerCreateDraft.coordinateToTravel(draftY, initialWaypointY, travelDraftY);
+            travelDraftZ = MarkerCreateDraft.coordinateToTravel(draftZ, initialWaypointZ, travelDraftZ);
+            initialWaypointX = draftX == null ? "" : draftX.strip();
+            initialWaypointY = draftY == null ? "" : draftY.strip();
+            initialWaypointZ = draftZ == null ? "" : draftZ.strip();
+            initialTravelX = travelDraftX;
+            initialTravelY = travelDraftY;
+            initialTravelZ = travelDraftZ;
+        } else if (createTab == CreateTab.TRAVEL_NODE && next == CreateTab.WAYPOINT) {
+            draftName = MarkerCreateDraft.nameToWaypoint(travelDraftName, draftName, travelAutoName);
+            draftX = MarkerCreateDraft.coordinateToWaypoint(travelDraftX, initialTravelX, draftX);
+            draftY = MarkerCreateDraft.coordinateToWaypoint(travelDraftY, initialTravelY, draftY);
+            draftZ = MarkerCreateDraft.coordinateToWaypoint(travelDraftZ, initialTravelZ, draftZ);
+            initialTravelX = travelDraftX == null ? "" : travelDraftX.strip();
+            initialTravelY = travelDraftY == null ? "" : travelDraftY.strip();
+            initialTravelZ = travelDraftZ == null ? "" : travelDraftZ.strip();
+            initialWaypointX = draftX;
+            initialWaypointY = draftY;
+            initialWaypointZ = draftZ;
+        }
+        createTab = next;
+        errorKey = null;
+        travelErrorKey = null;
+        setFocused(null);
+        clearChildren();
+        init();
+    }
+
+    /** Builds the Travel Node creation form at the same pre-filled location as the Waypoint tab. */
+    private void initTravelNodeForm() {
+        nameField = null;
+        markerLabelField = null;
+        xField = null;
+        yField = null;
+        zField = null;
+        crossDimensionYField = null;
+        setButton = null;
+        groupButton = null;
+        markerModeButton = null;
+        iconButton = null;
+        clearIconButton = null;
+        deleteButton = null;
+        doneButton = null;
+        detailsButton = null;
+        imagePreviewButton = null;
+        rowLayout = null;
+        detailsLayout = null;
+        productSlots.clear();
+        hoveredProduct = null;
+        productPanel = null;
+        productPage = 0;
+
+        addCreateTabs();
+        travelRowLayout = WaypointEditLayout.travelRows(height);
+        final int centerX = width / 2;
+        final int left = centerX - WaypointEditLayout.FORM_WIDTH / 2;
+        final int stride = WaypointEditLayout.COORD_WIDTH + WaypointEditLayout.COORD_GAP;
+        travelNameField = travelField(left, travelRowLayout.nameY(), WaypointEditLayout.FORM_WIDTH,
+            Texts.translatable("confluxmap.screen.waypoint.name"), travelDraftName);
+        travelXField = travelField(left, travelRowLayout.coordsY(), WaypointEditLayout.COORD_WIDTH,
+            Texts.literal("X"), travelDraftX);
+        travelYField = travelField(left + stride, travelRowLayout.coordsY(), WaypointEditLayout.COORD_WIDTH,
+            Texts.literal("Y"), travelDraftY);
+        travelZField = travelField(left + 2 * stride, travelRowLayout.coordsY(), WaypointEditLayout.COORD_WIDTH,
+            Texts.literal("Z"), travelDraftZ);
+        travelTypeButton = addDrawableChild(Widgets.button(left, travelRowLayout.typeY(),
+            WaypointEditLayout.FORM_WIDTH, FIELD_HEIGHT, travelTypeLabel(), button -> toggleTravelKind()));
+        travelDimensionButton = addDrawableChild(Widgets.button(left, travelRowLayout.dimensionY(),
+            WaypointEditLayout.FORM_WIDTH, FIELD_HEIGHT, travelDimensionLabel(), button -> toggleTravelDimension()));
+        travelPairButton = addDrawableChild(Widgets.button(left, travelRowLayout.pairingY(),
+            WaypointEditLayout.FORM_WIDTH, FIELD_HEIGHT, travelPairLabel(), button -> cycleTravelPartner()));
+        final int footerY = WaypointEditLayout.footerY(height);
+        doneButton = addDrawableChild(Widgets.button(left, footerY,
+            WaypointEditLayout.FOOTER_CREATE_WIDTH, FIELD_HEIGHT,
+            Texts.translatable("confluxmap.screen.waypoint.done"), b -> onDone()));
+        addDrawableChild(Widgets.button(left + WaypointEditLayout.FOOTER_CREATE_WIDTH
+                + WaypointEditLayout.FOOTER_CREATE_GAP,
+            footerY, WaypointEditLayout.FOOTER_CREATE_WIDTH, FIELD_HEIGHT,
+            Texts.translatable("confluxmap.screen.waypoint.cancel"), b -> onCancel()));
+        setEnterAction(() -> doneButton != null && doneButton.active, this::onDone);
+        if (openedFromHotkey) {
+            deferInitialFocusUntilNextTick(travelNameField);
+        } else {
+            setInitialFocus(travelNameField);
+        }
+        refreshTravelControls();
+    }
+
+    private TextFieldWidget travelField(
+        final int x,
+        final int y,
+        final int width,
+        final Text label,
+        final String initial
+    ) {
+        final TextFieldWidget field = addDrawableChild(
+            new TextFieldWidget(this.textRenderer, x, y, width, FIELD_HEIGHT, label)
+        );
+        field.setMaxLength(64);
+        Widgets.setText(field, initial == null ? "" : initial);
+        Widgets.setChangedListener(field, ignored -> validateTravelForm());
+        return field;
+    }
+
+    private void toggleTravelKind() {
+        final String previousAuto = travelAutoName;
+        travelKind = travelKind == TravelNode.Kind.PORTAL
+            ? TravelNode.Kind.HOLE : TravelNode.Kind.PORTAL;
+        if (travelKind == TravelNode.Kind.HOLE) {
+            travelDimension = DimensionId.NETHER;
+        }
+        final String nextAuto = travelTypeLabel().getString();
+        if (travelNameField != null && Widgets.text(travelNameField).equals(previousAuto)) {
+            Widgets.setText(travelNameField, nextAuto);
+            travelDraftName = nextAuto;
+        }
+        travelAutoName = nextAuto;
+        travelPartnerId = null;
+        refreshTravelControls();
+    }
+
+    private void toggleTravelDimension() {
+        if (travelKind != TravelNode.Kind.PORTAL) {
+            return;
+        }
+        travelDimension = DimensionId.NETHER.equals(travelDimension)
+            ? DimensionId.OVERWORLD : DimensionId.NETHER;
+        travelPartnerId = null;
+        refreshTravelControls();
+    }
+
+    private void cycleTravelPartner() {
+        if (travelKind != TravelNode.Kind.PORTAL || travelSnapshot == null) {
+            return;
+        }
+        final List<TravelNode> candidates = travelSnapshot.nodes().values().stream()
+            .filter(node -> node.kind() == TravelNode.Kind.PORTAL
+                && !node.id().equals(travelSeed.id())
+                && !node.dimension().equals(travelDimension))
+            .filter(node -> travelSnapshot.partner(node.id()) == null)
+            .toList();
+        int current = -1;
+        if (travelPartnerId != null) {
+            for (int index = 0; index < candidates.size(); index++) {
+                if (candidates.get(index).id().equals(travelPartnerId)) {
+                    current = index;
+                    break;
+                }
+            }
+        }
+        final int next = current + 1;
+        travelPartnerId = next < candidates.size() ? candidates.get(next).id() : null;
+        refreshTravelControls();
+    }
+
+    private Text travelTypeLabel() {
+        return Texts.translatable(travelKind == TravelNode.Kind.PORTAL
+            ? "confluxmap.travel.portal" : "confluxmap.travel.hole");
+    }
+
+    private Text travelDimensionLabel() {
+        return Texts.translatable(DimensionId.NETHER.equals(travelDimension)
+            ? "confluxmap.dimension.the_nether" : "confluxmap.dimension.overworld");
+    }
+
+    private Text travelPairLabel() {
+        if (travelKind == TravelNode.Kind.HOLE) {
+            return Texts.translatable("confluxmap.travel.layers");
+        }
+        final TravelNode partner = travelPartnerId == null || travelSnapshot == null
+            ? null : travelSnapshot.nodes().get(travelPartnerId);
+        if (partner == null) {
+            return Texts.translatable("confluxmap.travel.unpaired");
+        }
+        return Texts.literal(trimWithEllipsis(
+            "↔ " + TravelNodeEditScreen.coordinates(partner) + " · " + partner.name(),
+            WaypointEditLayout.FORM_WIDTH - 12
+        ));
+    }
+
+    private void refreshTravelControls() {
+        if (travelTypeButton != null) {
+            travelTypeButton.setMessage(travelTypeLabel());
+        }
+        if (travelDimensionButton != null) {
+            travelDimensionButton.setMessage(travelDimensionLabel());
+            travelDimensionButton.active = travelKind == TravelNode.Kind.PORTAL;
+        }
+        if (travelPairButton != null) {
+            travelPairButton.setMessage(travelPairLabel());
+            travelPairButton.active = travelKind == TravelNode.Kind.PORTAL;
+        }
+        validateTravelForm();
+    }
+
+    private boolean validateTravelForm() {
+        if (travelNameField == null || travelXField == null || travelYField == null
+            || travelZField == null) {
+            return false;
+        }
+        final TravelStore store = ConfluxMapClient.get().navigation().store();
+        if (!store.writable()) {
+            travelErrorKey = "confluxmap.travel.read_only";
+        } else if (travelSnapshot != store.network()) {
+            travelErrorKey = "confluxmap.travel.changed";
+        } else if (Widgets.text(travelNameField).isBlank()) {
+            travelErrorKey = "confluxmap.screen.waypoint.error.name_required";
+        } else if (MarkerCreateDraft.parseCoordinate(Widgets.text(travelXField)) == null
+            || MarkerCreateDraft.parseCoordinate(Widgets.text(travelYField)) == null
+            || MarkerCreateDraft.parseCoordinate(Widgets.text(travelZField)) == null) {
+            travelErrorKey = "confluxmap.screen.waypoint.error.invalid_coordinates";
+        } else {
+            travelErrorKey = null;
+        }
+        if (doneButton != null) {
+            doneButton.active = travelErrorKey == null;
+        }
+        return travelErrorKey == null;
+    }
+
+    private void commitTravelNode() {
+        if (!validateTravelForm() || isClosing()) {
+            return;
+        }
+        final ConfluxMapClient app = ConfluxMapClient.get();
+        final TravelStore store = app.navigation().store();
+        if (!app.companionSession().waypointsAllowed() || !store.writable()
+            || !TravelNode.supported(travelDimension)
+            || (travelKind == TravelNode.Kind.HOLE && !DimensionId.NETHER.equals(travelDimension))) {
+            validateTravelForm();
+            return;
+        }
+        final Integer parsedX = MarkerCreateDraft.parseCoordinate(Widgets.text(travelXField));
+        final Integer parsedY = MarkerCreateDraft.parseCoordinate(Widgets.text(travelYField));
+        final Integer parsedZ = MarkerCreateDraft.parseCoordinate(Widgets.text(travelZField));
+        if (parsedX == null || parsedY == null || parsedZ == null) {
+            validateTravelForm();
+            return;
+        }
+        final TravelNode node = new TravelNode(
+            travelSeed.id(), Widgets.text(travelNameField), travelKind, travelDimension,
+            parsedX, parsedY, parsedZ
+        );
+        if (store.update(travelOwner, travelSnapshot, travelSnapshot.save(node, travelPartnerId))) {
+            requestClose(parent);
+        } else {
+            validateTravelForm();
+        }
+    }
+
+    private void tickTravelTab() {
+        final ConfluxMapClient app = ConfluxMapClient.get();
+        if (travelOwner == null || !travelOwner.equals(app.gameBridge().session().world())
+            || !app.companionSession().waypointsAllowed()) {
+            requestClose(parent);
+            return;
+        }
+        if (app.navigation().store().consumeWriteFailure()) {
+            travelWriteFailed = true;
+        }
+        Widgets.tick(travelNameField);
+        Widgets.tick(travelXField);
+        Widgets.tick(travelYField);
+        Widgets.tick(travelZField);
+        validateTravelForm();
     }
 
     private void addProductRow(int left, int y) {
@@ -1006,6 +1421,9 @@ public final class WaypointEditScreen extends ConfluxScreen {
     }
 
     private void captureDraft() {
+        if (nameField == null) {
+            return;
+        }
         draftName = nameField.getText();
         draftX = xField.getText();
         draftY = yField.getText();
@@ -1014,6 +1432,24 @@ public final class WaypointEditScreen extends ConfluxScreen {
         draftMarkerLabel = markerLabelField.getText();
         if (crossDimensionYField != null) {
             draftCrossDimensionY = crossDimensionYField.getText();
+        }
+    }
+
+    private void captureTravelDraft() {
+        if (travelNameField == null) {
+            return;
+        }
+        travelDraftName = Widgets.text(travelNameField);
+        travelDraftX = Widgets.text(travelXField);
+        travelDraftY = Widgets.text(travelYField);
+        travelDraftZ = Widgets.text(travelZField);
+    }
+
+    private void captureActiveDraft() {
+        if (isTravelTabActive()) {
+            captureTravelDraft();
+        } else {
+            captureDraft();
         }
     }
 
@@ -1115,7 +1551,11 @@ public final class WaypointEditScreen extends ConfluxScreen {
     //#else
     public void resize(final MinecraftClient client, final int width, final int height) {
     //#endif
-        if (nameField != null) {
+        if (isTravelTabActive()) {
+            if (travelNameField != null) {
+                captureTravelDraft();
+            }
+        } else if (nameField != null) {
             captureDraft();
         }
         //#if MC>=12111
@@ -1189,6 +1629,10 @@ public final class WaypointEditScreen extends ConfluxScreen {
     }
 
     private void onDone() {
+        if (isTravelTabActive()) {
+            commitTravelNode();
+            return;
+        }
         if (metadataDirty && !metadataAvailable()) {
             errorKey = "confluxmap.screen.waypoints.star_read_only";
             return;
@@ -1297,6 +1741,11 @@ public final class WaypointEditScreen extends ConfluxScreen {
         requestClose(parent);
     }
 
+    @Override
+    public void onClose() {
+        requestClose(parent);
+    }
+
     private Text deleteButtonMessage() {
         return Texts.translatable(
             deleteConfirmationPending
@@ -1341,6 +1790,10 @@ public final class WaypointEditScreen extends ConfluxScreen {
         if (createTarget == CreateTarget.LOCAL
             && boundLocalStore != localStoreSupplier.get()) {
             requestClose(parent);
+            return;
+        }
+        if (isTravelTabActive()) {
+            tickTravelTab();
             return;
         }
         if (createTarget == CreateTarget.PUBLIC) {
@@ -1405,8 +1858,12 @@ public final class WaypointEditScreen extends ConfluxScreen {
 
     @Override
     protected void renderContents(final GuiDraw draw, final int mouseX, final int mouseY, final float tickDelta) {
+        if (isTravelTabActive()) {
+            renderTravelContents(draw, mouseX, mouseY, tickDelta);
+            return;
+        }
         draw.renderBackground(this, mouseX, mouseY, tickDelta);
-        if (errorKey == null || rowLayout.titleY() != rowLayout.statusY()) {
+        if (!hasTravelTab() && (errorKey == null || rowLayout.titleY() != rowLayout.statusY())) {
             drawCenteredLabel(draw, getTitle().getString(), rowLayout.titleY());
         }
         if (imagePreviewButton != null) {
@@ -1449,6 +1906,40 @@ public final class WaypointEditScreen extends ConfluxScreen {
         );
     }
 
+    private void renderTravelContents(
+        final GuiDraw draw,
+        final int mouseX,
+        final int mouseY,
+        final float tickDelta
+    ) {
+        draw.renderBackground(this, mouseX, mouseY, tickDelta);
+        drawCenteredLabel(
+            draw,
+            Texts.translatable("confluxmap.screen.waypoint.name").getString(),
+            WaypointEditLayout.labelY(travelRowLayout.nameY())
+        );
+        drawCenteredLabel(
+            draw,
+            Texts.translatable("confluxmap.screen.waypoint.coords").getString(),
+            WaypointEditLayout.labelY(travelRowLayout.coordsY())
+        );
+        drawCenteredLabel(
+            draw,
+            Texts.translatable("confluxmap.travel.type").getString(),
+            WaypointEditLayout.labelY(travelRowLayout.typeY())
+        );
+        drawCenteredLabel(
+            draw,
+            Texts.translatable("confluxmap.travel.dimension").getString(),
+            WaypointEditLayout.labelY(travelRowLayout.dimensionY())
+        );
+        drawCenteredLabel(
+            draw,
+            Texts.translatable("confluxmap.travel.link").getString(),
+            WaypointEditLayout.labelY(travelRowLayout.pairingY())
+        );
+    }
+
     @Override
     protected void renderAfterWidgets(
         final GuiDraw draw,
@@ -1456,6 +1947,17 @@ public final class WaypointEditScreen extends ConfluxScreen {
         final int mouseY,
         final float tickDelta
     ) {
+        if (isTravelTabActive()) {
+            final String statusKey = travelErrorKey != null ? travelErrorKey
+                : (travelWriteFailed ? "confluxmap.travel.write_failed" : null);
+            if (statusKey != null) {
+                drawCenteredLabel(
+                    draw, Texts.translatable(statusKey).getString(),
+                    travelRowLayout.statusY(), 0xFFFF6666
+                );
+            }
+            return;
+        }
         // Drawn after the widgets so the error is always readable: at the 240px
         // GUI floor the form leaves no room for the reserved slot and the line
         // crowds the footer edge instead of hiding behind the last row, which
@@ -1629,8 +2131,12 @@ public final class WaypointEditScreen extends ConfluxScreen {
     }
 
     private void drawCenteredLabel(final GuiDraw draw, final String text, final int y) {
+        drawCenteredLabel(draw, text, y, 0xFFFFFFFF);
+    }
+
+    private void drawCenteredLabel(final GuiDraw draw, final String text, final int y, final int color) {
         final int textWidth = this.textRenderer.getWidth(text);
-        draw.drawTextWithShadow(this.textRenderer, text, width / 2f - textWidth / 2f, y, 0xFFFFFFFF);
+        draw.drawTextWithShadow(this.textRenderer, text, width / 2f - textWidth / 2f, y, color);
     }
 
     private Text crossDimensionLabel() {

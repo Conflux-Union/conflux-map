@@ -939,6 +939,11 @@ final class ConfigRows {
                     () -> config.uiTransitionSpeed, v -> config.uiTransitionSpeed = v,
                     ConfigValueLabels::uiTransitionSpeedKey
                 );
+                y = addToggleRow(
+                    y, "confluxmap.config.interface.tool_group_hover_expand",
+                    () -> config.toolGroupHoverExpand, v -> config.toolGroupHoverExpand = v,
+                    true, null, "confluxmap.config.interface.tool_group_hover_expand.tooltip"
+                );
                 y = addEnumRow(
                     y, "confluxmap.config.interface.control_style",
                     ConfluxConfig.ControlStyle.values(),

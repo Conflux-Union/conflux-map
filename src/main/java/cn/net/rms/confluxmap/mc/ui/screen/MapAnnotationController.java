@@ -168,6 +168,11 @@ final class MapAnnotationController {
         return measureMode;
     }
 
+    /** True while a non-select drawing tool or the measure tool is active. */
+    boolean isDrawingToolActive() {
+        return measureMode || annotationTool != AnnotationTool.SELECT;
+    }
+
     boolean isPointerDown() {
         return annotationPointerPress;
     }

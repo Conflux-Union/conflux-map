@@ -56,6 +56,7 @@ import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.trail.PlayerTrail;
 import cn.net.rms.confluxmap.core.trail.PlayerTrailProjection;
 import cn.net.rms.confluxmap.core.update.UpdateCheckService;
+import cn.net.rms.confluxmap.core.ui.ToolGroupHoverModel;
 import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.core.util.Easing;
 import cn.net.rms.confluxmap.core.util.Stagger;
@@ -119,6 +120,11 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.font.TextRenderer;
+//#if MC>=260100
+//$$ import net.minecraft.client.gui.components.EditBox;
+//#else
+import net.minecraft.client.gui.widget.TextFieldWidget;
+//#endif
 import net.minecraft.client.gui.widget.ClickableWidget;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.render.GameRenderer;
@@ -341,6 +347,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private int regionSelectAnchorZ;
     private MapExportBounds regionSelection;
     final FullscreenMapToolPanel toolPanel = new FullscreenMapToolPanel();
+    /** Pure hover-region and close-grace state machine for the tool-group expansions. */
+    private final ToolGroupHoverModel toolGroupHover = new ToolGroupHoverModel();
     private final MapTargetSelectors selectors;
     final MapAnnotationController annotations;
     final MapLocationMenuController locationMenu;
@@ -856,15 +864,144 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     }
 
     private void toggleToolGroup(final FullscreenMapToolPanel.Group group) {
-        final boolean leavingDrawing = toolPanel.isOpen(FullscreenMapToolPanel.Group.DRAWING);
+        if (toolPanel.isOpen(group)) {
+            // Clicking an open group closes it; keep hover from immediately reopening the
+            // button under the cursor until the pointer leaves it.
+            toolGroupHover.suppressUntilPointerLeaves(group.ordinal());
+            applyToolGroupChange(null, true);
+            return;
+        }
+        applyToolGroupChange(group, true);
+    }
+
+    /**
+     * Opens, switches, or closes the exclusive tool group. The current group's expanded
+     * buttons are handed to a fly-back first so hover switches and clicks share the same
+     * collapse animation. Only an explicit change (click or Escape) exits an active
+     * drawing or measure tool; a hover-driven collapse or switch leaves the chosen tool
+     * active so the map stays usable after the button strip folds away.
+     */
+    private void applyToolGroupChange(
+        final FullscreenMapToolPanel.Group target,
+        final boolean explicitChange
+    ) {
+        final FullscreenMapToolPanel.Group current = toolPanel.openGroup();
+        if (current == target) {
+            return;
+        }
+        final boolean leavingDrawing = current == FullscreenMapToolPanel.Group.DRAWING;
         retireExpandedGroupButtons();
-        toolPanel.toggle(group);
+        toolPanel.setOpen(target);
         annotations.closeColorMenu();
-        if (leavingDrawing && !toolPanel.isOpen(FullscreenMapToolPanel.Group.DRAWING)) {
+        if (ToolGroupHoverModel.exitsDrawingTool(leavingDrawing, explicitChange)) {
             annotations.selectAnnotationTool(AnnotationTool.SELECT);
             return;
         }
         rebuildWaypointControls();
+    }
+
+    /**
+     * Feeds this frame's cursor position to {@link #toolGroupHover}. The model decides
+     * whether to open, switch, or (after its close grace) collapse a group; with the config
+     * option off it is reset so the panel keeps its exact click-to-toggle behavior.
+     */
+    private void updateToolGroupHover(
+        final int mouseX,
+        final int mouseY,
+        final boolean embeddedSplitPass
+    ) {
+        if (!config.toolGroupHoverExpand || embeddedSplitPass || mouseX < 0 || mouseY < 0
+            || isClosing() || timeline != null || exportControls.selecting()) {
+            toolGroupHover.reset();
+            return;
+        }
+        if (isPointerInteracting() || locationMenu.isOpen() || selectors.dropdownOpen()) {
+            // Freeze hover state while a drag, stroke, or open menu owns the pointer so
+            // the panel cannot open, switch, or collapse underneath it.
+            return;
+        }
+        final FullscreenMapToolPanel.Group openGroup = toolPanel.openGroup();
+        final int openGroupId = openGroup == null ? -1 : openGroup.ordinal();
+        final ToolGroupHoverModel.Decision decision = toolGroupHover.update(
+            System.nanoTime() / 1_000_000L,
+            true,
+            mouseX,
+            mouseY,
+            toolGroupHoverRects(),
+            openGroupId,
+            toolGroupHoverExpandedRects(),
+            hasFocusedInlineInput() || annotations.isColorMenuOpen()
+        );
+        if (decision.action() == ToolGroupHoverModel.Action.OPEN) {
+            final FullscreenMapToolPanel.Group target = toolGroupAt(decision.groupId());
+            if (target != null) {
+                applyToolGroupChange(target, false);
+            }
+        } else if (decision.action() == ToolGroupHoverModel.Action.CLOSE) {
+            if (openGroup != null && openGroup.ordinal() == decision.groupId()) {
+                applyToolGroupChange(null, false);
+            }
+        }
+    }
+
+    /** Primary group-button slots indexed by group id; unavailable buttons are null. */
+    private List<ToolGroupHoverModel.Rect> toolGroupHoverRects() {
+        final List<ToolGroupHoverModel.Rect> rects = new ArrayList<>();
+        for (final FullscreenMapToolPanel.Group group : FullscreenMapToolPanel.Group.values()) {
+            rects.add(toolGroupHoverRect(group));
+        }
+        return rects;
+    }
+
+    private ToolGroupHoverModel.Rect toolGroupHoverRect(final FullscreenMapToolPanel.Group group) {
+        final MapIconButton button = toolGroupButton(group);
+        if (button == null || !button.active || !Widgets.isVisible(button)) {
+            return null;
+        }
+        return new ToolGroupHoverModel.Rect(
+            Widgets.x(button), Widgets.y(button), button.getWidth(), button.getHeight()
+        );
+    }
+
+    /** Settled slots of the open group's expanded buttons, plus an open owned sub-popup. */
+    private List<ToolGroupHoverModel.Rect> toolGroupHoverExpandedRects() {
+        if (toolPanel.openGroup() == null) {
+            return List.of();
+        }
+        final List<ToolGroupHoverModel.Rect> rects = new ArrayList<>(expansionButtons.size() + 1);
+        for (final FullscreenMapToolPanel.FlyingButton flying : expansionButtons) {
+            rects.add(new ToolGroupHoverModel.Rect(
+                flying.settleX(), flying.settleY(),
+                flying.button().getWidth(), flying.button().getHeight()
+            ));
+        }
+        if (toolPanel.isOpen(FullscreenMapToolPanel.Group.DRAWING)
+            && annotations.isColorMenuOpen()
+            && annotationColorMenuBounds != null) {
+            rects.add(new ToolGroupHoverModel.Rect(
+                annotationColorMenuBounds.x(), annotationColorMenuBounds.y(),
+                annotationColorMenuBounds.width(), annotationColorMenuBounds.height()
+            ));
+        }
+        return rects;
+    }
+
+    private static FullscreenMapToolPanel.Group toolGroupAt(final int ordinal) {
+        final FullscreenMapToolPanel.Group[] groups = FullscreenMapToolPanel.Group.values();
+        return ordinal >= 0 && ordinal < groups.length ? groups[ordinal] : null;
+    }
+
+    /** True while an inline text field owned by this screen holds keyboard focus. */
+    private boolean hasFocusedInlineInput() {
+        final Object focused = getFocused();
+        if (focused == null) {
+            return false;
+        }
+        //#if MC>=260100
+        //$$ return focused instanceof EditBox;
+        //#else
+        return focused instanceof TextFieldWidget;
+        //#endif
     }
 
     /**
@@ -897,6 +1034,10 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      */
     private MapIconButton expandedGroupButton() {
         final FullscreenMapToolPanel.Group group = toolPanel.openGroup();
+        return group == null ? null : toolGroupButton(group);
+    }
+
+    private MapIconButton toolGroupButton(final FullscreenMapToolPanel.Group group) {
         if (group == FullscreenMapToolPanel.Group.VIEW) {
             return viewGroupButton;
         }
@@ -1560,6 +1701,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     @Override
     public void removed() {
         keyboard.reset();
+        toolGroupHover.reset();
         final boolean childTransition = openingChildScreen;
         openingChildScreen = false;
         final boolean confirmingDelete = timeline != null && timeline.isConfirmingDelete();
@@ -1719,15 +1861,23 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             locationMenu.dismissLocationMenu();
             return true;
         }
-        if (keyCode == Keys.ESCAPE && toolPanel.openGroup() != null) {
-            final boolean closingDrawing = toolPanel.isOpen(FullscreenMapToolPanel.Group.DRAWING);
-            retireExpandedGroupButtons();
-            toolPanel.close();
-            if (closingDrawing) {
-                annotations.selectAnnotationTool(AnnotationTool.SELECT);
+        if (keyCode == Keys.ESCAPE && annotations.isDrawingToolActive()) {
+            // Escape always exits an active drawing or measure tool, even after hover
+            // collapsed the DRAWING strip out from under it.
+            if (toolPanel.isOpen(FullscreenMapToolPanel.Group.DRAWING)) {
+                toolGroupHover.suppressUntilPointerLeaves(
+                    FullscreenMapToolPanel.Group.DRAWING.ordinal()
+                );
+                applyToolGroupChange(null, true);
             } else {
-                rebuildWaypointControls();
+                annotations.selectAnnotationTool(AnnotationTool.SELECT);
             }
+            return true;
+        }
+        if (keyCode == Keys.ESCAPE && toolPanel.openGroup() != null) {
+            final FullscreenMapToolPanel.Group closing = toolPanel.openGroup();
+            toolGroupHover.suppressUntilPointerLeaves(closing.ordinal());
+            applyToolGroupChange(null, true);
             return true;
         }
         //#if MC>=12109
@@ -2320,6 +2470,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             return;
         }
         final MatrixStack matrices = draw.matrices();
+        updateToolGroupHover(mouseX, mouseY, frame.embeddedSplitPass());
         applyToolGroupFlight();
         final TileService visibleTiles = viewTiles();
         if (mapBrowser.browsing()) {

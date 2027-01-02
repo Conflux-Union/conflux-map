@@ -22,6 +22,7 @@ title: 配置参考
 | 动画速度 | `confluxmap.config.interface.animation_speed` | — |
 | 界面过渡动画 | `confluxmap.config.interface.animations` | — |
 | 控件风格 | `confluxmap.config.interface.control_style` | — |
+| 悬停展开工具组 | `confluxmap.config.interface.tool_group_hover_expand` | 将鼠标悬停在右侧工具组按钮上会自动展开其子按钮列表，移开后自动收起；点击仍可切换工具组。 |
 
 ## layers
 

@@ -503,6 +503,11 @@ public final class ConfluxConfig {
     public boolean uiTransitionsEnabled = true;
     /** Reveal duration tier for {@link #uiTransitionsEnabled}. */
     public UiTransitionSpeed uiTransitionSpeed = UiTransitionSpeed.STANDARD;
+    /**
+     * Hovering a right-side tool group button expands its sub-button list and leaving
+     * collapses it. Off keeps the click-to-toggle behavior only.
+     */
+    public boolean toolGroupHoverExpand = false;
     /** Visual skin for screen buttons and toolbar controls. */
     public ControlStyle controlStyle = ControlStyle.CONFLUX;
 
@@ -663,6 +668,7 @@ public final class ConfluxConfig {
         c.updateCheckEnabled = updateCheckEnabled;
         c.uiTransitionsEnabled = uiTransitionsEnabled;
         c.uiTransitionSpeed = uiTransitionSpeed;
+        c.toolGroupHoverExpand = toolGroupHoverExpand;
         c.controlStyle = controlStyle;
         c.unsupportedPlatformWarningDismissed = unsupportedPlatformWarningDismissed;
         c.surveyReminderGameOpenMillis = surveyReminderGameOpenMillis;
