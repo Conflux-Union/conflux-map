@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cn.net.rms.confluxmap.core.model.BlockTextureRegistry;
 import cn.net.rms.confluxmap.core.model.ChunkShell;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.ShellShape;
@@ -57,6 +58,18 @@ class ChunkShellMesherTest {
             this.translucentRange = translucentRange;
         }
 
+        float minX() {
+            float m = Float.POSITIVE_INFINITY;
+            for (final float x : vx) m = Math.min(m, x);
+            return m;
+        }
+
+        float maxX() {
+            float m = Float.NEGATIVE_INFINITY;
+            for (final float x : vx) m = Math.max(m, x);
+            return m;
+        }
+
         float minY() {
             float m = Float.POSITIVE_INFINITY;
             for (final float y : vy) m = Math.min(m, y);
@@ -67,6 +80,32 @@ class ChunkShellMesherTest {
             float m = Float.NEGATIVE_INFINITY;
             for (final float y : vy) m = Math.max(m, y);
             return m;
+        }
+
+        float minZ() {
+            float m = Float.POSITIVE_INFINITY;
+            for (final float z : vz) m = Math.min(m, z);
+            return m;
+        }
+
+        float maxZ() {
+            float m = Float.NEGATIVE_INFINITY;
+            for (final float z : vz) m = Math.max(m, z);
+            return m;
+        }
+
+        float area() {
+            final float e1x = vx[1] - vx[0], e1y = vy[1] - vy[0], e1z = vz[1] - vz[0];
+            final float e2x = vx[2] - vx[0], e2y = vy[2] - vy[0], e2z = vz[2] - vz[0];
+            final float e3x = vx[3] - vx[0], e3y = vy[3] - vy[0], e3z = vz[3] - vz[0];
+            final float c1x = e1y * e2z - e1z * e2y;
+            final float c1y = e1z * e2x - e1x * e2z;
+            final float c1z = e1x * e2y - e1y * e2x;
+            final float c2x = e2y * e3z - e2z * e3y;
+            final float c2y = e2z * e3x - e2x * e3z;
+            final float c2z = e2x * e3y - e2y * e3x;
+            return 0.5f * (float) (Math.sqrt(c1x * c1x + c1y * c1y + c1z * c1z)
+                + Math.sqrt(c2x * c2x + c2y * c2y + c2z * c2z));
         }
     }
 
@@ -189,17 +228,29 @@ class ChunkShellMesherTest {
 
         final List<QuadInfo> quads = decodeQuads(mesh);
         int top = 0, bottom = 0, sides = 0;
+        float topArea = 0f, bottomArea = 0f, sideArea = 0f;
         for (final QuadInfo q : quads) {
-            if (q.faceDir == MeshVertexFormat.FACE_POS_Y) top++;
-            else if (q.faceDir == MeshVertexFormat.FACE_NEG_Y) bottom++;
-            else sides++;
+            if (q.faceDir == MeshVertexFormat.FACE_POS_Y) {
+                top++;
+                topArea += q.area();
+            } else if (q.faceDir == MeshVertexFormat.FACE_NEG_Y) {
+                bottom++;
+                bottomArea += q.area();
+            } else {
+                sides++;
+                sideArea += q.area();
+            }
         }
-        assertEquals(256, top, "One top face per column");
-        assertEquals(256, bottom, "Exposed underside per column");
+        assertEquals(256.0f, topArea, 1e-3f, "Flat 16x16 top surface area must be preserved");
+        assertEquals(256.0f, bottomArea, 1e-3f, "Flat 16x16 underside area must be preserved");
         // Only the four chunk-boundary rings survive; all 2 * 16 * 15 internal vertical faces are culled.
-        assertEquals(4 * 16, sides, "Interior side faces between adjacent solid columns must be culled");
-        assertEquals(576 * 4, mesh.vertexCount());
-        assertEquals(576 * 6, mesh.indexCount());
+        assertEquals(4 * 16.0f, sideArea, 1e-3f, "Interior side faces between adjacent solid columns must be culled");
+        // 2D greedy meshing collapses the uniform flat slab into 1 top + 1 bottom + 4 perimeter side quads.
+        assertEquals(1, top, "Uniform flat 16x16 top must coalesce into 1 quad");
+        assertEquals(1, bottom, "Uniform flat 16x16 underside must coalesce into 1 quad");
+        assertEquals(4, sides, "Uniform perimeter walls must coalesce into 4 quads");
+        assertEquals(6 * 4, mesh.vertexCount());
+        assertEquals(6 * 6, mesh.indexCount());
         assertEquals(mesh.indexCount(), mesh.opaqueIndexCount());
         assertEquals(0, mesh.translucentIndexCount());
         assertEquals(0, mesh.minY());
@@ -229,23 +280,33 @@ class ChunkShellMesherTest {
 
         final List<QuadInfo> quads = decodeQuads(mesh);
         int top = 0, bottom = 0, underside = 0, bridgeSides = 0;
+        float topArea = 0f, bottomArea = 0f, undersideArea = 0f, bridgeSideArea = 0f;
         for (final QuadInfo q : quads) {
-            if (q.faceDir == MeshVertexFormat.FACE_POS_Y) top++;
-            else if (q.faceDir == MeshVertexFormat.FACE_NEG_Y) {
+            if (q.faceDir == MeshVertexFormat.FACE_POS_Y) {
+                top++;
+                topArea += q.area();
+            } else if (q.faceDir == MeshVertexFormat.FACE_NEG_Y) {
                 bottom++;
+                bottomArea += q.area();
                 if (Math.abs(q.maxY() - 5.0f) < 1e-4f && Math.abs(q.minY() - 5.0f) < 1e-4f) {
                     // Bridge underside at y=5 (air gap below keeps it exposed).
                     underside++;
+                    undersideArea += q.area();
                 }
             } else if (q.minY() >= 5.0f - 1e-4f) {
                 bridgeSides++;
+                bridgeSideArea += q.area();
             }
         }
-        assertEquals(256 + 8 * 8, top, "Ground + bridge top faces");
-        assertEquals(256 + 8 * 8, bottom, "Ground underside + preserved bridge underside");
-        assertEquals(8 * 8, underside, "Every bridge column keeps its underside face");
-        // Interior 8x8 bridge: all four edges exposed above air => 4 * 8 side quads.
-        assertEquals(4 * 8, bridgeSides, "Exposed overhang side faces must be preserved");
+        assertEquals(256.0f + 8 * 8, topArea, 1e-3f, "Ground + bridge top area");
+        assertEquals(256.0f + 8 * 8, bottomArea, 1e-3f, "Ground underside + preserved bridge underside area");
+        assertEquals(8 * 8.0f, undersideArea, 1e-3f, "Bridge underside area must be preserved");
+        // Interior 8x8 bridge: all four edges exposed above air => 4 * 8 side area, merged into 4 quads.
+        assertEquals(4 * 8.0f, bridgeSideArea, 1e-3f, "Exposed overhang side area must be preserved");
+        assertEquals(2, top, "Flat ground top + flat bridge top coalesce to 2 quads");
+        assertEquals(2, bottom, "Flat ground underside + flat bridge underside coalesce to 2 quads");
+        assertEquals(1, underside, "Uniform 8x8 bridge underside coalesces to 1 quad");
+        assertEquals(4, bridgeSides, "Four uniform 8x1 bridge sides coalesce to 4 quads");
         assertEquals(0, mesh.minY());
         assertEquals(6, mesh.maxY());
     }
@@ -433,7 +494,10 @@ class ChunkShellMesherTest {
         assertEquals(-3 * 16, predictedDetail.originZ());
         assertEquals(0, predictedDetail.translucentIndexCount());
 
-        // Coarse LOD 1..4 must strictly reduce vertex count and never touch Frame 2 shells.
+        // Constant-height predicted terrain already coalesces to 1 top quad (4 vertices) at LOD 0;
+        // coarse LOD 1..4 stay <= detail and never touch Frame 2 shells.
+        assertEquals(4, predictedDetail.vertexCount(),
+            "Flat constant-height predicted chunk should greedily coalesce to 1 top quad (4 verts)");
         final ObliqueColumnSource spy = new ShellForbiddenView(predictedView);
         int previousVerts = predictedDetail.vertexCount();
         for (int lod = 1; lod <= 4; lod++) {
@@ -441,21 +505,21 @@ class ChunkShellMesherTest {
             assertValidMesh(coarse);
             assertFalse(coarse.isEmpty(), "Coarse LOD " + lod + " should still render terrain");
             assertEquals(lod, coarse.lod());
-            assertTrue(coarse.vertexCount() < previousVerts,
+            assertTrue(coarse.vertexCount() <= previousVerts,
                 "LOD " + lod + " vertices " + coarse.vertexCount()
-                    + " must be fewer than previous " + previousVerts);
+                    + " must not exceed previous " + previousVerts);
             previousVerts = coarse.vertexCount();
 
-            // Also check the K=1 view produces monotonically decreasing coarse meshes.
+            // Also check the K=1 view produces valid coarse meshes.
             final ChunkMeshData coarseK1 = ChunkShellMesher.meshChunk(k1View, 0, 0, lod);
             assertValidMesh(coarseK1);
         }
-        // Detail vertex count on constant-height predicted terrain is larger than all coarse LODs.
+        // Varied K=1 terrain strictly reduces vertices across coarse LOD 1..4.
         final int k1DetailVerts = ChunkShellMesher.meshChunk(k1View, 0, 0, 0).vertexCount();
         int k1Prev = k1DetailVerts;
         for (int lod = 1; lod <= 4; lod++) {
             final int v = ChunkShellMesher.meshChunk(k1View, 0, 0, lod).vertexCount();
-            assertTrue(v < k1Prev, "K=1 LOD " + lod + " must reduce vertices");
+            assertTrue(v < k1Prev, "K=1 LOD " + lod + " must reduce vertices (" + v + " vs " + k1Prev + ")");
             k1Prev = v;
         }
     }
@@ -518,9 +582,11 @@ class ChunkShellMesherTest {
         assertTrue(oceanMesh.translucentIndexCount() > 0);
 
         int waterTop = 0;
+        float waterTopArea = 0f;
         int waterBottom = 0;
         int waterPosXOnSharedBorder = 0;
         int waterOtherOuterBorder = 0;
+        float waterOtherOuterArea = 0f;
         float minSideY = Float.POSITIVE_INFINITY;
         for (final QuadInfo q : decodeQuads(oceanMesh)) {
             if (!q.translucentRange) {
@@ -528,26 +594,31 @@ class ChunkShellMesherTest {
             }
             if (q.faceDir == MeshVertexFormat.FACE_POS_Y) {
                 waterTop++;
+                waterTopArea += q.area();
             } else if (q.faceDir == MeshVertexFormat.FACE_NEG_Y) {
                 waterBottom++;
             } else if (q.faceDir == MeshVertexFormat.FACE_POS_X) {
                 waterPosXOnSharedBorder++;
             } else {
                 waterOtherOuterBorder++;
+                waterOtherOuterArea += q.area();
                 minSideY = Math.min(minSideY, q.minY());
             }
         }
-        assertEquals(256, waterTop, "Every ocean column keeps its translucent water surface");
+        assertEquals(256.0f, waterTopArea, 1e-3f, "Ocean top area must cover all 16x16 columns");
+        assertEquals(1, waterTop, "Flat ocean surface must coalesce into 1 quad");
         assertEquals(0, waterBottom,
             "Seafloor-coplanar water -Y faces must be culled to prevent Z-fighting");
         assertEquals(0, waterPosXOnSharedBorder,
             "Internal and cross-chunk +X water curtains must be culled against neighbor ocean");
-        assertEquals(3 * 16, waterOtherOuterBorder,
-            "Only the three unbordered chunk edges (-X, +Z, -Z) emit water perimeter walls");
+        assertEquals(3, waterOtherOuterBorder,
+            "Only the three unbordered chunk edges (-X, +Z, -Z) emit coalesced water perimeter walls");
+        assertEquals(3 * 16 * (62.875f - 55.0f), waterOtherOuterArea, 1e-2f,
+            "Water perimeter wall area must match 3 edges x 16 blocks x fluid height");
         assertEquals(55.0f, minSideY, 1e-4f,
             "Thickness=1 FLUID_SURFACE must extend down to seafloor top (54 + 1 = 55)");
 
-        // Adjacent semi-transparent glass (alpha < 250) culls shared interior faces.
+        // Adjacent semi-transparent glass (alpha < 250) culls shared interior faces and coalesces to 6 box faces.
         final ChunkShell.Builder glassBuilder = newBuilder();
         glassBuilder.addSegment(4, 4, 10, 1, ShellShape.FULL_CUBE, (short) 0,
             ChunkShell.FLAG_TRANSLUCENT, 0x8090C0FF, 0x8090C0FF, 15, 0, 0);
@@ -558,9 +629,14 @@ class ChunkShellMesherTest {
         );
         assertValidMesh(glassMesh);
         assertEquals(0, glassMesh.opaqueIndexCount());
-        // Two adjacent glass cubes share 1 interior face pair -> 12 - 2 = 10 translucent quads.
-        assertEquals(10 * 6, glassMesh.translucentIndexCount(),
-            "Adjacent semi-transparent glass blocks must cull their shared interior faces");
+        // Two adjacent glass cubes form a 2x1x1 prism (total surface area 10) -> 6 merged translucent quads.
+        assertEquals(6 * 6, glassMesh.translucentIndexCount(),
+            "Adjacent semi-transparent glass blocks must cull interior faces and coalesce to 6 prism faces");
+        float glassArea = 0f;
+        for (final QuadInfo q : decodeQuads(glassMesh)) {
+            glassArea += q.area();
+        }
+        assertEquals(10.0f, glassArea, 1e-3f);
 
         // Adjacent opaque-alpha leaves (FLAG_TRANSLUCENT with alpha=255) stay in opaque pass and cull interior faces.
         final ChunkShell.Builder leafBuilder = newBuilder();
@@ -574,8 +650,13 @@ class ChunkShellMesherTest {
         assertValidMesh(leafMesh);
         assertEquals(0, leafMesh.translucentIndexCount(),
             "Opaque-alpha leaves must not enter the translucent depth-off pass");
-        assertEquals(10 * 6, leafMesh.opaqueIndexCount(),
-            "Adjacent leaves must cull their shared interior faces");
+        assertEquals(6 * 6, leafMesh.opaqueIndexCount(),
+            "Adjacent leaves must cull interior faces and coalesce to 6 prism faces");
+        float leafArea = 0f;
+        for (final QuadInfo q : decodeQuads(leafMesh)) {
+            leafArea += q.area();
+        }
+        assertEquals(10.0f, leafArea, 1e-3f);
 
         // Waterlogged FULL_CUBE (e.g. mangrove roots) must not emit coplanar water side/bottom faces.
         final ChunkShell.Builder rootBuilder = newBuilder();
@@ -628,13 +709,17 @@ class ChunkShellMesherTest {
         final ChunkMeshData slabMesh = ChunkShellMesher.meshChunk(singleChunkView(slabTerrace.build()), 0, 0, 0);
         assertValidMesh(slabMesh);
         int slabSides = 0;
+        float slabSideArea = 0f;
         for (final QuadInfo q : decodeQuads(slabMesh)) {
             if (q.faceDir != MeshVertexFormat.FACE_POS_Y && q.faceDir != MeshVertexFormat.FACE_NEG_Y) {
                 slabSides++;
+                slabSideArea += q.area();
             }
         }
-        assertEquals(4 * 16, slabSides,
-            "Adjacent matching horizontal slabs must cull all shared interior vertical edges");
+        assertEquals(4, slabSides,
+            "Adjacent matching horizontal slabs must cull interior edges and coalesce 4 outer walls");
+        assertEquals(4 * 16 * 0.5f, slabSideArea, 1e-3f,
+            "Total outer slab side area must equal 4 edges x 16 blocks x 0.5 height");
 
         final ChunkShell.Builder plantBuilder = newBuilder();
         plantBuilder.addSegment(5, 5, 64, 1, ShellShape.CROSS_PLANT,
@@ -792,10 +877,17 @@ class ChunkShellMesherTest {
             final int attrs = mesh.vertexAttributes(v0);
             final int dir = MeshVertexFormat.faceDir(attrs);
             final int matClass = MeshVertexFormat.matClass(attrs);
-            final float x0 = mesh.vertexX(v0);
-            final float z0 = mesh.vertexZ(v0);
+            float qMinX = Float.POSITIVE_INFINITY, qMaxX = Float.NEGATIVE_INFINITY;
+            float qMinZ = Float.POSITIVE_INFINITY, qMaxZ = Float.NEGATIVE_INFINITY;
+            for (final int k : new int[] { 0, 1, 2, 5 }) {
+                final int vk = mesh.index(i + k);
+                qMinX = Math.min(qMinX, mesh.vertexX(vk));
+                qMaxX = Math.max(qMaxX, mesh.vertexX(vk));
+                qMinZ = Math.min(qMinZ, mesh.vertexZ(vk));
+                qMaxZ = Math.max(qMaxZ, mesh.vertexZ(vk));
+            }
             if (dir == MeshVertexFormat.FACE_POS_Y && matClass == MeshVertexFormat.MAT_SNOW_ICE
-                && x0 >= 2.0f && x0 <= 6.0f && z0 >= 2.0f && z0 <= 6.0f) {
+                && qMinX <= 3.0f && qMaxX >= 4.0f && qMinZ <= 3.0f && qMaxZ >= 4.0f) {
                 sawInteriorSnowTop = true;
                 for (int k : new int[] { 0, 1, 2, 5 }) {
                     assertEquals(3, MeshVertexFormat.ao(mesh.vertexAttributes(mesh.index(i + k))),
@@ -803,7 +895,7 @@ class ChunkShellMesherTest {
                 }
             }
             if (dir == MeshVertexFormat.FACE_POS_Y && Math.abs(mesh.vertexY(v0) - 65.5f) < 1e-3f
-                && x0 >= 10.0f && x0 <= 14.0f && z0 >= 2.0f && z0 <= 6.0f) {
+                && qMinX <= 11.0f && qMaxX >= 12.0f && qMinZ <= 3.0f && qMaxZ >= 4.0f) {
                 sawInteriorSlabTop = true;
                 for (int k : new int[] { 0, 1, 2, 5 }) {
                     assertEquals(3, MeshVertexFormat.ao(mesh.vertexAttributes(mesh.index(i + k))),
@@ -938,6 +1030,159 @@ class ChunkShellMesherTest {
             "Swamp water beside submerged waterlogged seagrass and stepped seafloor must emit zero vertical side faces");
         assertTrue(sawGenuineWaterfallSide,
             "Genuine waterfall falling beside open air must still emit its full vertical side face");
+    }
+
+    @Test
+    void greedyMeshingRespectsMaterialTextureLightAndOneDimensionalAoGradients() {
+        final int texA = BlockTextureRegistry.register("test:block/greedy_stone_a");
+        final int texB = BlockTextureRegistry.register("test:block/greedy_stone_b");
+
+        // 1. Material / texture / blockLight isolation on a flat 16x16 floor:
+        //    - (lx < 8, lz < 8): texA, light=0, GROUND_TOP
+        //    - (lx >= 8, lz < 8): texB, light=0, GROUND_TOP (different texSlot -> must NOT merge!)
+        //    - (lx < 8, lz >= 8): texA, light=10, GROUND_TOP (different blockLight -> must NOT merge!)
+        //    - (lx >= 8, lz >= 8): texA, light=0, BRIDGE_TOP (different color/tint -> must NOT merge!)
+        final ChunkShell.Builder matBuilder = newBuilder();
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                final int topTex;
+                final int light;
+                final int tint;
+                if (lx < 8 && lz < 8) {
+                    topTex = texA;
+                    light = 0;
+                    tint = 0xFFFFFFFF;
+                } else if (lx >= 8 && lz < 8) {
+                    topTex = texB;
+                    light = 0;
+                    tint = 0xFFFFFFFF;
+                } else if (lx < 8) {
+                    topTex = texA;
+                    light = 10;
+                    tint = 0xFFFFFFFF;
+                } else {
+                    topTex = texA;
+                    light = 0;
+                    tint = 0xFF88CC66;
+                }
+                matBuilder.addSegment(
+                    lx, lz, 64, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                    GROUND_TOP, GROUND_SIDE, 15, light, 16,
+                    topTex, topTex, tint, tint
+                );
+            }
+        }
+        final ChunkMeshData matMesh = ChunkShellMesher.meshChunk(singleChunkView(matBuilder.build()), 0, 0, 0);
+        assertValidMesh(matMesh);
+        int matTopQuads = 0;
+        float matTopArea = 0f;
+        for (final QuadInfo q : decodeQuads(matMesh)) {
+            if (q.faceDir == MeshVertexFormat.FACE_POS_Y) {
+                matTopQuads++;
+                matTopArea += q.area();
+                assertEquals(64.0f, q.area(), 1e-3f, "Each 8x8 quadrant must stay separate and fully coalesced");
+            }
+        }
+        assertEquals(4, matTopQuads, "Four 8x8 quadrants differing in texSlot/light/color must yield exactly 4 top quads");
+        assertEquals(256.0f, matTopArea, 1e-3f);
+
+        // 2. 1D AO gradient preservation & Pass-2 V-merging on a straight wall + floor strip:
+        //    Wall along x=0 (y=1..4) sitting on full 16x16 ground (y=0) in an isolated chunk.
+        //    - Floor row x=1 has AO=2 at open chunk ends (z=0, z=16) and AO=1 in interior (z=1..15)
+        //      along x=1, and AO=3 along x=2:
+        //        * z=0..1 and z=15..16 vary in BOTH U and V -> stay unmerged (exact end-cap AO!).
+        //        * z=1..15 is V-constant (AO=1 on x=1, AO=3 on x=2) -> Pass 2 merges all 14 cells into
+        //          1 strip [1..2]x[1..15]!
+        //    - Open floor x=2..15, z=0..15 has uniform AO=3 -> merges into 1 rectangle [2..16]x[0..16]!
+        //    - Wall +X face at x=1, y=1..5: z=0..1 and z=15..16 have end-cap bottom AO=2, while
+        //      interior z=1..15 has uniform bottom AO=1 and top AO=3 -> Pass 1 merges all 14 interior
+        //      columns into 1 wide wall quad [1..15]x[1..5] while keeping end caps exact!
+        final ChunkShell.Builder wallBuilder = newBuilder();
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                if (lx == 0) {
+                    wallBuilder.addSegment(lx, lz, 4, 4, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                        WALL_TOP, WALL_SIDE, 15, 0, 16);
+                }
+                wallBuilder.addSegment(lx, lz, 0, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                    GROUND_TOP, GROUND_SIDE, 15, 0, 0);
+            }
+        }
+        final ChunkMeshData wallMesh = ChunkShellMesher.meshChunk(singleChunkView(wallBuilder.build()), 0, 0, 0);
+        assertValidMesh(wallMesh);
+        int floorTopQuads = 0;
+        float floorTopArea = 0f;
+        int wallPosXQuads = 0;
+        boolean sawGradientWallStrip = false;
+        boolean sawGradientFloorStrip = false;
+        for (int i = 0; i < wallMesh.opaqueIndexCount(); i += 6) {
+            final int[] vs = {
+                wallMesh.index(i), wallMesh.index(i + 1), wallMesh.index(i + 2), wallMesh.index(i + 5)
+            };
+            final int dir = MeshVertexFormat.faceDir(wallMesh.vertexAttributes(vs[0]));
+            float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
+            float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+            float minZ = Float.POSITIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+            int minAo = 3, maxAo = 0;
+            for (final int v : vs) {
+                minX = Math.min(minX, wallMesh.vertexX(v));
+                maxX = Math.max(maxX, wallMesh.vertexX(v));
+                minY = Math.min(minY, wallMesh.vertexY(v));
+                maxY = Math.max(maxY, wallMesh.vertexY(v));
+                minZ = Math.min(minZ, wallMesh.vertexZ(v));
+                maxZ = Math.max(maxZ, wallMesh.vertexZ(v));
+                final int ao = MeshVertexFormat.ao(wallMesh.vertexAttributes(v));
+                minAo = Math.min(minAo, ao);
+                maxAo = Math.max(maxAo, ao);
+            }
+            if (dir == MeshVertexFormat.FACE_POS_Y && Math.abs(maxY - 1.0f) < 1e-4f) {
+                floorTopQuads++;
+                floorTopArea += (maxX - minX) * (maxZ - minZ);
+                if (Math.abs(minX - 1.0f) < 1e-4f && Math.abs(maxX - 2.0f) < 1e-4f
+                    && Math.abs(minZ - 1.0f) < 1e-4f && Math.abs(maxZ - 15.0f) < 1e-4f
+                    && minAo == 1 && maxAo == 3) {
+                    sawGradientFloorStrip = true;
+                }
+            }
+            if (dir == MeshVertexFormat.FACE_POS_X && Math.abs(minX - 1.0f) < 1e-4f
+                && minY >= 1.0f - 1e-4f && maxY <= 5.0f + 1e-4f) {
+                wallPosXQuads++;
+                if (Math.abs(minZ - 1.0f) < 1e-4f && Math.abs(maxZ - 15.0f) < 1e-4f
+                    && Math.abs(minY - 1.0f) < 1e-4f && Math.abs(maxY - 5.0f) < 1e-4f
+                    && minAo == 1 && maxAo == 3) {
+                    sawGradientWallStrip = true;
+                }
+            }
+        }
+        assertEquals(15 * 16.0f, floorTopArea, 1e-3f);
+        assertEquals(4, floorTopQuads,
+            "Floor beside straight wall should coalesce into 4 quads (2 end caps + 14-block AO strip + 1 open rect)");
+        assertEquals(3, wallPosXQuads,
+            "Wall +X face should coalesce into 3 quads (2 end caps + 14-block interior AO-gradient strip)");
+        assertTrue(sawGradientFloorStrip, "Pass 2 must merge V-constant AO gradient floor strip along Z");
+        assertTrue(sawGradientWallStrip, "Pass 1 must merge U-constant AO gradient wall strip along Z");
+
+        // 3. Multi-layer vertical Pass-2 merge: two stacked identical stone layers in separate shell nodes
+        //    (y=10..11 and y=11..12) across lx=0..15 must merge horizontally in Pass 1 and vertically in Pass 2!
+        final ChunkShell.Builder stackBuilder = newBuilder();
+        for (int lx = 0; lx < 16; lx++) {
+            stackBuilder.addSegment(lx, 4, 11, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                WALL_TOP, WALL_SIDE, 15, 0, 16);
+            stackBuilder.addSegment(lx, 4, 10, 1, ShellShape.FULL_CUBE, (short) 0, (byte) 0,
+                WALL_TOP, WALL_SIDE, 15, 0, 0);
+        }
+        final ChunkMeshData stackMesh = ChunkShellMesher.meshChunk(singleChunkView(stackBuilder.build()), 0, 0, 0);
+        assertValidMesh(stackMesh);
+        int posZQuads = 0;
+        float posZArea = 0f;
+        for (final QuadInfo q : decodeQuads(stackMesh)) {
+            if (q.faceDir == MeshVertexFormat.FACE_POS_Z) {
+                posZQuads++;
+                posZArea += q.area();
+            }
+        }
+        assertEquals(1, posZQuads, "Stacked identical wall layers must merge into 1 vertical+horizontal quad");
+        assertEquals(32.0f, posZArea, 1e-3f);
     }
 
     private static void assertEmpty(final ChunkMeshData mesh, final int originX, final int originZ) {

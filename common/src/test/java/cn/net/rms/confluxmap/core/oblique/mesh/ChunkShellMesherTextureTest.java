@@ -103,18 +103,34 @@ class ChunkShellMesherTextureTest {
         // Stone block must emit all 6 faces (cutout glass at x=5 does NOT occlude stone's -X face).
         assertEquals(6 * 6, mesh.solidOpaqueIndexCount(), "Opaque stone behind cutout glass must keep all 6 faces");
         // Two adjacent identical glass blocks share 1 internal face (culled) and glass at x=5 touches
-        // opaque stone at x=6 (its +X face is culled by opaque neighbor): 5 + 4 = 9 cutout faces.
-        assertEquals(9 * 6, mesh.cutoutIndexCount(), "Adjacent identical cutout cubes cull internal and opaque-backed faces");
+        // opaque stone at x=6 (its +X face is culled by opaque neighbor): total cutout area = 5 + 4 = 9,
+        // coalesced into 5 cutout quads (+Y, -Y, +Z, -Z merged 2x1 plus -X 1x1).
+        assertEquals(5 * 6, mesh.cutoutIndexCount(),
+            "Adjacent identical cutout cubes cull internal/opaque-backed faces and coalesce coplanar faces");
         assertEquals(0, mesh.translucentIndexCount(), "FLAG_CUTOUT glass must not go to translucent pass");
 
+        float cutoutArea = 0f;
         for (int i = mesh.solidOpaqueIndexCount(); i < mesh.opaqueIndexCount(); i += 6) {
             final int v0 = mesh.index(i);
+            final int v1 = mesh.index(i + 1);
+            final int v2 = mesh.index(i + 2);
             final int attrs = mesh.vertexAttributes(v0);
             assertTrue(MeshVertexFormat.isCutout(attrs), "Cutout bucket vertices must set ATTR_CUTOUT");
             assertEquals(MeshVertexFormat.MAT_DEFAULT, MeshVertexFormat.matClass(attrs),
                 "Clear cutout glass must use MAT_DEFAULT (not MAT_FOLIAGE)");
             assertEquals(glassTex, mesh.vertexTexSlot(v0));
+            final float e1x = mesh.vertexX(v1) - mesh.vertexX(v0);
+            final float e1y = mesh.vertexY(v1) - mesh.vertexY(v0);
+            final float e1z = mesh.vertexZ(v1) - mesh.vertexZ(v0);
+            final float e2x = mesh.vertexX(v2) - mesh.vertexX(v0);
+            final float e2y = mesh.vertexY(v2) - mesh.vertexY(v0);
+            final float e2z = mesh.vertexZ(v2) - mesh.vertexZ(v0);
+            final float cx = e1y * e2z - e1z * e2y;
+            final float cy = e1z * e2x - e1x * e2z;
+            final float cz = e1x * e2y - e1y * e2x;
+            cutoutArea += (float) Math.sqrt(cx * cx + cy * cy + cz * cz);
         }
+        assertEquals(9.0f, cutoutArea, 1e-3f, "Total cutout surface area must equal 9 block faces");
     }
 
     @Test

@@ -341,6 +341,116 @@ class ChunkShellWatertightnessTest {
         assertTrue(nonFluidTranslucentTriangles > 0, "Expected ice triangles");
     }
 
+    @Test
+    void multiLayerTranslucentLayersAlwaysSortBottomToTopRegardlessOfGreedyMergeCorners() {
+        final int redGlass = 0x80E04040;
+        final int blueGlass = 0x804060E0;
+
+        // Case A: Upper glass sheet covers (0..15, 0..15) at y=70 (earlier merge corner) while lower
+        //         sheet covers (4..11, 4..11) at y=65.
+        // Case B: Reversed footprints — lower sheet covers (0..15, 0..15) at y=65 while upper covers (4..11, 4..11) at y=70.
+        // In BOTH cases, lower glass (y=65..66) must precede upper glass (y=70..71) so depth-writing
+        // translucent passes blend both layers deterministically instead of depth-culling the lower sheet.
+        for (final boolean upperCoversWholeChunk : new boolean[] { true, false }) {
+            final ChunkShell.Builder b = new ChunkShell.Builder(
+                ChunkShell.QualityTier.STANDARD, SampleSource.REAL_LIVE, 1L
+            );
+            for (int lz = 0; lz < 16; lz++) {
+                for (int lx = 0; lx < 16; lx++) {
+                    final boolean inInner = lx >= 4 && lx <= 11 && lz >= 4 && lz <= 11;
+                    if (upperCoversWholeChunk || inInner) {
+                        b.addSegment(lx, lz, 70, 1, ShellShape.FULL_CUBE, (short) 0,
+                            ChunkShell.FLAG_TRANSLUCENT, redGlass, redGlass, 15, 0, 16);
+                    }
+                    if (!upperCoversWholeChunk || inInner) {
+                        b.addSegment(lx, lz, 65, 1, ShellShape.FULL_CUBE, (short) 0,
+                            ChunkShell.FLAG_TRANSLUCENT, blueGlass, blueGlass, 15, 0, 4);
+                    }
+                }
+            }
+            final CompositeColumnView view = new CompositeColumnView();
+            view.putChunkShell(0, 0, b.build());
+            final ChunkMeshData mesh = ChunkShellMesher.meshChunk(view, 0, 0, 0);
+            assertTrue(mesh.translucentIndexCount() > 0);
+
+            boolean sawUpperLayer = false;
+            int lowerQuads = 0;
+            int upperQuads = 0;
+            for (int i = mesh.opaqueIndexCount(); i < mesh.indexCount(); i += 6) {
+                float minY = Float.POSITIVE_INFINITY;
+                for (final int k : new int[] { 0, 1, 2, 5 }) {
+                    minY = Math.min(minY, mesh.originY() + mesh.vertexY(mesh.index(i + k)));
+                }
+                if (minY >= 69.5f) {
+                    sawUpperLayer = true;
+                    upperQuads++;
+                } else {
+                    assertFalse(
+                        sawUpperLayer,
+                        "Lower glass layer (y=65) must precede upper glass layer (y=70), upperCoversWholeChunk="
+                            + upperCoversWholeChunk
+                    );
+                    lowerQuads++;
+                }
+            }
+            assertTrue(lowerQuads > 0 && upperQuads > 0);
+        }
+
+        // Case C: Multi-layer fluids (river at y=62 + aqueduct at y=75) + >32 staggered glass tiles
+        //         (exercises the heapsort branch) -> river before aqueduct, and all fluids before glass,
+        //         with non-decreasing quad minY within each bucket.
+        final ChunkShell.Builder c = new ChunkShell.Builder(
+            ChunkShell.QualityTier.STANDARD, SampleSource.REAL_LIVE, 1L
+        );
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
+                if (lx < 4 && lz < 4) {
+                    c.addSegment(lx, lz, 75, 1, ShellShape.FLUID_SURFACE,
+                        ShellShape.fluidSurfaceMeta(14, false, 1),
+                        (byte) (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT),
+                        WATER_ARGB, WATER_ARGB, 15, 0, 16);
+                }
+                if (lx < 8 && lz < 8) {
+                    c.addSegment(lx, lz, 62, 1, ShellShape.FLUID_SURFACE,
+                        ShellShape.fluidSurfaceMeta(14, false, 3),
+                        (byte) (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT),
+                        WATER_ARGB, WATER_ARGB, 14, 0, 8);
+                }
+                if ((lx & 1) == 0 && (lz & 1) == 0) {
+                    final int glassY = 80 + ((lx + lz) & 7);
+                    c.addSegment(lx, lz, glassY, 1, ShellShape.FULL_CUBE, (short) 0,
+                        ChunkShell.FLAG_TRANSLUCENT, ICE_ARGB, ICE_ARGB, 15, 0, 16);
+                }
+            }
+        }
+        final CompositeColumnView viewC = new CompositeColumnView();
+        viewC.putChunkShell(0, 0, c.build());
+        final ChunkMeshData meshC = ChunkShellMesher.meshChunk(viewC, 0, 0, 0);
+        assertTrue(meshC.translucentIndexCount() > 32 * 6, "Must exercise >32 translucent quad heapsort");
+
+        boolean inNonFluid = false;
+        float prevMinY = Float.NEGATIVE_INFINITY;
+        for (int i = meshC.opaqueIndexCount(); i < meshC.indexCount(); i += 6) {
+            final int attrs = meshC.vertexAttributes(meshC.index(i));
+            final boolean isFluid = MeshVertexFormat.isFluid(attrs);
+            if (!isFluid && !inNonFluid) {
+                inNonFluid = true;
+                prevMinY = Float.NEGATIVE_INFINITY;
+            } else if (isFluid) {
+                assertFalse(inNonFluid, "All fluid quads must precede non-fluid translucent quads");
+            }
+            float minY = Float.POSITIVE_INFINITY;
+            for (final int k : new int[] { 0, 1, 2, 5 }) {
+                minY = Math.min(minY, meshC.originY() + meshC.vertexY(meshC.index(i + k)));
+            }
+            assertTrue(
+                minY >= prevMinY - 1e-4f,
+                "Translucent quads within each bucket must be sorted bottom-to-top: " + minY + " < " + prevMinY
+            );
+            prevMinY = minY;
+        }
+    }
+
     // ---- Helpers ------------------------------------------------------------------------
 
     private static int forestHillHeight(final int wx, final int wz) {

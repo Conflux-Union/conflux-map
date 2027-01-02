@@ -1192,9 +1192,11 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                 }
 //$$                 final GpuMesh parentMesh = meshes.get(parentKey);
 //$$                 if (parentMesh != null && !parentMesh.closed) {
-//$$                     parentMesh.lastFrame = serial;
 //$$                     heldCoarseKeysScratch.add(parentKey);
-//$$                     activeMeshesScratch.add(parentMesh);
+//$$                     if (parentMesh.lastFrame != serial) {
+//$$                         parentMesh.lastFrame = serial;
+//$$                         activeMeshesScratch.add(parentMesh);
+//$$                     }
 //$$                     break;
 //$$                 }
 //$$             }

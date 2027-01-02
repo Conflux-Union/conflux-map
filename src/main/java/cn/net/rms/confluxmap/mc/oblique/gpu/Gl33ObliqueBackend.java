@@ -477,6 +477,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         } finally {
             drawableEntriesScratch.clear();
             drawListScratch.clear();
+            deferredUploadKeysScratch.clear();
+            heldCoarseKeysScratch.clear();
             if (touchedVanillaState) {
                 restoreVanillaManagedState(glState);
             } else {
@@ -2063,9 +2065,11 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                 }
                 final GpuMesh parentMesh = meshes.get(parentKey);
                 if (parentMesh != null) {
-                    parentMesh.lastFrame = frameIndex;
                     heldCoarseKeysScratch.add(parentKey);
-                    drawListScratch.add(parentMesh);
+                    if (parentMesh.lastFrame != frameIndex) {
+                        parentMesh.lastFrame = frameIndex;
+                        drawListScratch.add(parentMesh);
+                    }
                     break;
                 }
             }

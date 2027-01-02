@@ -502,6 +502,32 @@ public final class ChunkShellMesher {
         final float[] fCoverA = new float[ChunkShell.MAX_LAYERS_PER_COL_WIRE * 2 + 4];
         final float[] fCoverB = new float[ChunkShell.MAX_LAYERS_PER_COL_WIRE * 2 + 4];
 
+        // ---- 2D Greedy Meshing scratch (zero-allocation SoA + stamped open-addressed table) ----
+        private static final int INITIAL_QUAD_CAP = 512;
+        private static final int INITIAL_HT_CAP = 1024;
+
+        private float[] qPlane = new float[INITIAL_QUAD_CAP];
+        private float[] qU0 = new float[INITIAL_QUAD_CAP];
+        private float[] qU1 = new float[INITIAL_QUAD_CAP];
+        private float[] qV0 = new float[INITIAL_QUAD_CAP];
+        private float[] qV1 = new float[INITIAL_QUAD_CAP];
+        private int[] qBaseAttrs = new int[INITIAL_QUAD_CAP];
+        private int[] qColor = new int[INITIAL_QUAD_CAP];
+        private int[] qTexSlot = new int[INITIAL_QUAD_CAP];
+        /** Bucket ID (0..3), or {@code -1} once absorbed by Pass 2 coalescing. */
+        private byte[] qBucket = new byte[INITIAL_QUAD_CAP];
+        /** Row-major 4-corner AO: {@code ao00 | (ao10 << 2) | (ao01 << 4) | (ao11 << 6)}. */
+        private byte[] qAo = new byte[INITIAL_QUAD_CAP];
+        private int qCount;
+
+        private int[] htStamp = new int[INITIAL_HT_CAP];
+        private int[] htQuadIdx = new int[INITIAL_HT_CAP];
+        private int htMask = INITIAL_HT_CAP - 1;
+        private int htCurStamp = 1;
+        private int htUsed;
+        /** Reusable scratch order indices for deterministic bottom-to-top translucent emission. */
+        private int[] translucentOrderScratch = new int[128];
+
         private int resolvedQuadArgb;
         private int resolvedQuadTexSlot;
 
@@ -534,6 +560,8 @@ public final class ChunkShellMesher {
             this.cutoutIndexCount = 0;
             this.translucentIndexCount = 0;
             this.translucentOverlayIndexCount = 0;
+            this.qCount = 0;
+            resetHashTable();
             this.minRelY = Float.POSITIVE_INFINITY;
             this.maxRelY = Float.NEGATIVE_INFINITY;
             this.centerShell = null;
@@ -654,6 +682,7 @@ public final class ChunkShellMesher {
         }
 
         ChunkMeshData finish(final int lod, final int spanBlocks) {
+            flushAxisQuads();
             if (translucentOverlayIndexCount > 0) {
                 final int combinedTranslucent = translucentIndexCount + translucentOverlayIndexCount;
                 if (combinedTranslucent > translucentIndices.length) {
@@ -717,13 +746,449 @@ public final class ChunkShellMesher {
             resolvedQuadArgb = MeshVertexFormat.shadeArgbForFace(baseArgb, faceDir);
         }
 
-        /** Appends a 4-vertex quad with pre-resolved color and texture slot in one bulk bounds check. */
-        private void appendQuad4(
+        private static int packAo(
+            final int ao00,
+            final int ao10,
+            final int ao01,
+            final int ao11
+        ) {
+            return (ao00 & 3) | ((ao10 & 3) << 2) | ((ao01 & 3) << 4) | ((ao11 & 3) << 6);
+        }
+
+        private static int floatKeyBits(final float f) {
+            return f == 0.0f ? 0 : Float.floatToRawIntBits(f);
+        }
+
+        private static int hashQuadKey(
             final int bucket,
-            final float x0, final float y0, final float z0, final int a0,
-            final float x1, final float y1, final float z1, final int a1,
-            final float x2, final float y2, final float z2, final int a2,
-            final float x3, final float y3, final float z3, final int a3,
+            final int baseAttrs,
+            final int color,
+            final int texSlot,
+            final int aoPacked,
+            final float plane,
+            final float k0,
+            final float k1
+        ) {
+            int h = baseAttrs * 31 + color;
+            h = h * 31 + texSlot;
+            h = h * 31 + (floatKeyBits(plane) ^ (bucket << 29) ^ (aoPacked << 21));
+            h = h * 31 + floatKeyBits(k0);
+            h = h * 31 + floatKeyBits(k1);
+            h ^= (h >>> 16);
+            h *= 0x85EBCA6B;
+            h ^= (h >>> 13);
+            h *= 0xC2B2AE35;
+            return h ^ (h >>> 16);
+        }
+
+        private void resetHashTable() {
+            htCurStamp++;
+            if (htCurStamp == Integer.MAX_VALUE) {
+                Arrays.fill(htStamp, 0);
+                htCurStamp = 1;
+            }
+            htUsed = 0;
+        }
+
+        private void ensureQuadCapacity(final int needed) {
+            if (needed <= qPlane.length) {
+                return;
+            }
+            final int newCap = Math.max(qPlane.length << 1, needed);
+            qPlane = Arrays.copyOf(qPlane, newCap);
+            qU0 = Arrays.copyOf(qU0, newCap);
+            qU1 = Arrays.copyOf(qU1, newCap);
+            qV0 = Arrays.copyOf(qV0, newCap);
+            qV1 = Arrays.copyOf(qV1, newCap);
+            qBaseAttrs = Arrays.copyOf(qBaseAttrs, newCap);
+            qColor = Arrays.copyOf(qColor, newCap);
+            qTexSlot = Arrays.copyOf(qTexSlot, newCap);
+            qBucket = Arrays.copyOf(qBucket, newCap);
+            qAo = Arrays.copyOf(qAo, newCap);
+        }
+
+        private void growHashTable(final boolean pass1) {
+            final int[] oldStamp = htStamp;
+            final int[] oldIdx = htQuadIdx;
+            final int curStamp = htCurStamp;
+            final int newCap = oldStamp.length << 1;
+            final int newMask = newCap - 1;
+            final int[] newStamp = new int[newCap];
+            final int[] newIdx = new int[newCap];
+            for (int i = 0; i < oldStamp.length; i++) {
+                if (oldStamp[i] != curStamp) {
+                    continue;
+                }
+                final int qi = oldIdx[i];
+                final int hash = pass1
+                    ? hashQuadKey(qBucket[qi] & 0xFF, qBaseAttrs[qi], qColor[qi], qTexSlot[qi], qAo[qi] & 0xFF,
+                        qPlane[qi], qV0[qi], qV1[qi])
+                    : hashQuadKey(qBucket[qi] & 0xFF, qBaseAttrs[qi], qColor[qi], qTexSlot[qi], qAo[qi] & 0xFF,
+                        qPlane[qi], qU0[qi], qU1[qi]);
+                int slot = hash & newMask;
+                while (newStamp[slot] == curStamp) {
+                    slot = (slot + 1) & newMask;
+                }
+                newStamp[slot] = curStamp;
+                newIdx[slot] = qi;
+            }
+            htStamp = newStamp;
+            htQuadIdx = newIdx;
+            htMask = newMask;
+        }
+
+        private int appendBufferedQuad(
+            final int bucket,
+            final float plane,
+            final float u0,
+            final float u1,
+            final float v0,
+            final float v1,
+            final int aoPacked,
+            final int baseAttrs,
+            final int outArgb,
+            final int texSlot
+        ) {
+            final int qi = qCount++;
+            ensureQuadCapacity(qi + 1);
+            qPlane[qi] = plane;
+            qU0[qi] = u0;
+            qU1[qi] = u1;
+            qV0[qi] = v0;
+            qV1[qi] = v1;
+            qBaseAttrs[qi] = baseAttrs;
+            qColor[qi] = outArgb;
+            qTexSlot[qi] = texSlot;
+            qBucket[qi] = (byte) bucket;
+            qAo[qi] = (byte) aoPacked;
+            return qi;
+        }
+
+        /**
+         * Buffers an axis-aligned quad in chunk-relative 2D plane coordinates and immediately
+         * coalesces adjacent U-constant-AO strips in O(1) amortized time (Pass 1).
+         */
+        private void bufferAxisQuad(
+            final int bucket,
+            final float relPlane,
+            final float relU0,
+            final float relU1,
+            final float relV0,
+            final float relV1,
+            final int aoPacked,
+            final int baseAttrs,
+            final int outArgb,
+            final int texSlot
+        ) {
+            final float plane = relPlane == 0.0f ? 0.0f : relPlane;
+            final float u0 = relU0 == 0.0f ? 0.0f : relU0;
+            final float u1 = relU1 == 0.0f ? 0.0f : relU1;
+            final float v0 = relV0 == 0.0f ? 0.0f : relV0;
+            final float v1 = relV1 == 0.0f ? 0.0f : relV1;
+
+            // U-constant AO iff ao00 == ao10 && ao01 == ao11 (row-major bits).
+            if (((aoPacked ^ (aoPacked >>> 2)) & 0x33) == 0) {
+                if (((htUsed + 1) << 1) >= htStamp.length) {
+                    growHashTable(true);
+                }
+                final int curStamp = htCurStamp;
+                final int mask = htMask;
+                int slot = hashQuadKey(bucket, baseAttrs, outArgb, texSlot, aoPacked, plane, v0, v1) & mask;
+                while (htStamp[slot] == curStamp) {
+                    final int qi = htQuadIdx[slot];
+                    if (qBucket[qi] == bucket
+                        && qBaseAttrs[qi] == baseAttrs
+                        && qColor[qi] == outArgb
+                        && qTexSlot[qi] == texSlot
+                        && (qAo[qi] & 0xFF) == aoPacked
+                        && qPlane[qi] == plane
+                        && qV0[qi] == v0
+                        && qV1[qi] == v1) {
+                        if (qU1[qi] == u0) {
+                            qU1[qi] = u1;
+                            return;
+                        }
+                        if (qU0[qi] == u1) {
+                            qU0[qi] = u0;
+                            return;
+                        }
+                        final int ni = appendBufferedQuad(
+                            bucket, plane, u0, u1, v0, v1, aoPacked, baseAttrs, outArgb, texSlot
+                        );
+                        if (u1 >= qU1[qi]) {
+                            htQuadIdx[slot] = ni;
+                        }
+                        return;
+                    }
+                    slot = (slot + 1) & mask;
+                }
+                final int ni = appendBufferedQuad(
+                    bucket, plane, u0, u1, v0, v1, aoPacked, baseAttrs, outArgb, texSlot
+                );
+                htStamp[slot] = curStamp;
+                htQuadIdx[slot] = ni;
+                htUsed++;
+                return;
+            }
+            appendBufferedQuad(bucket, plane, u0, u1, v0, v1, aoPacked, baseAttrs, outArgb, texSlot);
+        }
+
+        /**
+         * Pass 2: merges surviving U-strips along V when AO is V-constant and material/plane/U-span
+         * match, then emits all merged quads into the vertex and bucket index arrays.
+         */
+        private void flushAxisQuads() {
+            final int n = qCount;
+            if (n == 0) {
+                return;
+            }
+            resetHashTable();
+            for (int i = 0; i < n; i++) {
+                final int bucket = qBucket[i];
+                if (bucket < 0) {
+                    continue;
+                }
+                final int aoPacked = qAo[i] & 0xFF;
+                // V-constant AO iff ao00 == ao01 && ao10 == ao11 (row-major bits).
+                if (((aoPacked ^ (aoPacked >>> 4)) & 0x0F) != 0) {
+                    continue;
+                }
+                if (((htUsed + 1) << 1) >= htStamp.length) {
+                    growHashTable(false);
+                }
+                final int curStamp = htCurStamp;
+                final int mask = htMask;
+                final int baseAttrs = qBaseAttrs[i];
+                final int color = qColor[i];
+                final int texSlot = qTexSlot[i];
+                final float plane = qPlane[i];
+                final float u0 = qU0[i];
+                final float u1 = qU1[i];
+                final float v0 = qV0[i];
+                final float v1 = qV1[i];
+
+                int slot = hashQuadKey(bucket, baseAttrs, color, texSlot, aoPacked, plane, u0, u1) & mask;
+                while (htStamp[slot] == curStamp) {
+                    final int qi = htQuadIdx[slot];
+                    if (qBucket[qi] == bucket
+                        && qBaseAttrs[qi] == baseAttrs
+                        && qColor[qi] == color
+                        && qTexSlot[qi] == texSlot
+                        && (qAo[qi] & 0xFF) == aoPacked
+                        && qPlane[qi] == plane
+                        && qU0[qi] == u0
+                        && qU1[qi] == u1) {
+                        if (qV1[qi] == v0) {
+                            qV1[qi] = v1;
+                            qBucket[i] = -1;
+                        } else if (qV0[qi] == v1) {
+                            qV0[qi] = v0;
+                            qBucket[i] = -1;
+                        } else {
+                            htQuadIdx[slot] = i;
+                        }
+                        slot = -1;
+                        break;
+                    }
+                    slot = (slot + 1) & mask;
+                }
+                if (slot >= 0) {
+                    htStamp[slot] = curStamp;
+                    htQuadIdx[slot] = i;
+                    htUsed++;
+                }
+            }
+
+            int tCount = 0;
+            for (int i = 0; i < n; i++) {
+                final int bucket = qBucket[i];
+                if (bucket < 0) {
+                    continue;
+                }
+                if (bucket == BUCKET_TRANSLUCENT || bucket == BUCKET_TRANSLUCENT_OVERLAY) {
+                    if (tCount == translucentOrderScratch.length) {
+                        translucentOrderScratch = Arrays.copyOf(
+                            translucentOrderScratch, translucentOrderScratch.length << 1
+                        );
+                    }
+                    translucentOrderScratch[tCount++] = i;
+                    continue;
+                }
+                emitBufferedAxisQuad(i, bucket);
+            }
+            if (tCount > 0) {
+                if (tCount > 1) {
+                    sortTranslucentQuadOrder(translucentOrderScratch, tCount);
+                }
+                for (int k = 0; k < tCount; k++) {
+                    final int qi = translucentOrderScratch[k];
+                    emitBufferedAxisQuad(qi, qBucket[qi]);
+                }
+            }
+            qCount = 0;
+        }
+
+        private float quadMinY(final int qi) {
+            final int faceDir = qBaseAttrs[qi] & MeshVertexFormat.FACE_DIR_MASK;
+            return (faceDir == MeshVertexFormat.FACE_POS_Y || faceDir == MeshVertexFormat.FACE_NEG_Y)
+                ? qPlane[qi]
+                : qV0[qi];
+        }
+
+        private float quadMaxY(final int qi) {
+            final int faceDir = qBaseAttrs[qi] & MeshVertexFormat.FACE_DIR_MASK;
+            return (faceDir == MeshVertexFormat.FACE_POS_Y || faceDir == MeshVertexFormat.FACE_NEG_Y)
+                ? qPlane[qi]
+                : qV1[qi];
+        }
+
+        /**
+         * Deterministic back-to-front translucent ordering for downward oblique cameras:
+         * fluids ({@link #BUCKET_TRANSLUCENT}) always precede non-fluid overlays
+         * ({@link #BUCKET_TRANSLUCENT_OVERLAY}), and within each bucket lower-Y layers always
+         * precede higher-Y layers (independent of greedy-merge corner order) so depth-writing
+         * translucent passes blend stacked layers instead of depth-culling lower sheets.
+         */
+        private int compareTranslucentQuads(final int a, final int b) {
+            final int bucketCmp = Integer.compare(qBucket[a], qBucket[b]);
+            if (bucketCmp != 0) {
+                return bucketCmp;
+            }
+            final int minYCmp = Float.compare(quadMinY(a), quadMinY(b));
+            if (minYCmp != 0) {
+                return minYCmp;
+            }
+            final int maxYCmp = Float.compare(quadMaxY(a), quadMaxY(b));
+            if (maxYCmp != 0) {
+                return maxYCmp;
+            }
+            return Integer.compare(a, b);
+        }
+
+        private void sortTranslucentQuadOrder(final int[] order, final int count) {
+            if (count <= 32) {
+                for (int i = 1; i < count; i++) {
+                    final int key = order[i];
+                    int j = i - 1;
+                    while (j >= 0 && compareTranslucentQuads(order[j], key) > 0) {
+                        order[j + 1] = order[j];
+                        j--;
+                    }
+                    order[j + 1] = key;
+                }
+                return;
+            }
+            // Zero-allocation in-place heapsort for larger translucent counts (O(k log k) worst case).
+            for (int start = (count >>> 1) - 1; start >= 0; start--) {
+                siftDownTranslucent(order, start, count);
+            }
+            for (int end = count - 1; end > 0; end--) {
+                final int tmp = order[0];
+                order[0] = order[end];
+                order[end] = tmp;
+                siftDownTranslucent(order, 0, end);
+            }
+        }
+
+        private void siftDownTranslucent(final int[] order, int root, final int end) {
+            while (true) {
+                final int left = (root << 1) + 1;
+                if (left >= end) {
+                    return;
+                }
+                int largest = root;
+                if (compareTranslucentQuads(order[left], order[largest]) > 0) {
+                    largest = left;
+                }
+                final int right = left + 1;
+                if (right < end && compareTranslucentQuads(order[right], order[largest]) > 0) {
+                    largest = right;
+                }
+                if (largest == root) {
+                    return;
+                }
+                final int tmp = order[root];
+                order[root] = order[largest];
+                order[largest] = tmp;
+                root = largest;
+            }
+        }
+
+        private void emitBufferedAxisQuad(final int i, final int bucket) {
+            final int baseAttrs = qBaseAttrs[i];
+            final int faceDir = baseAttrs & MeshVertexFormat.FACE_DIR_MASK;
+            final int aoPacked = qAo[i] & 0xFF;
+            final int a00 = baseAttrs | ((aoPacked & 3) << MeshVertexFormat.AO_SHIFT);
+            final int a10 = baseAttrs | (((aoPacked >>> 2) & 3) << MeshVertexFormat.AO_SHIFT);
+            final int a01 = baseAttrs | (((aoPacked >>> 4) & 3) << MeshVertexFormat.AO_SHIFT);
+            final int a11 = baseAttrs | (((aoPacked >>> 6) & 3) << MeshVertexFormat.AO_SHIFT);
+            final float p = qPlane[i];
+            final float u0 = qU0[i];
+            final float u1 = qU1[i];
+            final float v0 = qV0[i];
+            final float v1 = qV1[i];
+            final int color = qColor[i];
+            final int texSlot = qTexSlot[i];
+
+            switch (faceDir) {
+                case MeshVertexFormat.FACE_POS_X:
+                    appendQuad4Rel(bucket,
+                        p, v0, u1, a10,
+                        p, v0, u0, a00,
+                        p, v1, u0, a01,
+                        p, v1, u1, a11,
+                        color, texSlot);
+                    break;
+                case MeshVertexFormat.FACE_NEG_X:
+                    appendQuad4Rel(bucket,
+                        p, v0, u0, a00,
+                        p, v0, u1, a10,
+                        p, v1, u1, a11,
+                        p, v1, u0, a01,
+                        color, texSlot);
+                    break;
+                case MeshVertexFormat.FACE_POS_Y:
+                    appendQuad4Rel(bucket,
+                        u0, p, v0, a00,
+                        u0, p, v1, a01,
+                        u1, p, v1, a11,
+                        u1, p, v0, a10,
+                        color, texSlot);
+                    break;
+                case MeshVertexFormat.FACE_NEG_Y:
+                    appendQuad4Rel(bucket,
+                        u0, p, v0, a00,
+                        u1, p, v0, a10,
+                        u1, p, v1, a11,
+                        u0, p, v1, a01,
+                        color, texSlot);
+                    break;
+                case MeshVertexFormat.FACE_POS_Z:
+                    appendQuad4Rel(bucket,
+                        u0, v0, p, a00,
+                        u1, v0, p, a10,
+                        u1, v1, p, a11,
+                        u0, v1, p, a01,
+                        color, texSlot);
+                    break;
+                default:
+                    appendQuad4Rel(bucket,
+                        u1, v0, p, a10,
+                        u0, v0, p, a00,
+                        u0, v1, p, a01,
+                        u1, v1, p, a11,
+                        color, texSlot);
+                    break;
+            }
+        }
+
+        /** Appends a 4-vertex quad with chunk-relative coordinates, pre-resolved color, and texture slot. */
+        private void appendQuad4Rel(
+            final int bucket,
+            final float rx0, final float ry0, final float rz0, final int a0,
+            final float rx1, final float ry1, final float rz1, final int a1,
+            final float rx2, final float ry2, final float rz2, final int a2,
+            final float rx3, final float ry3, final float rz3, final int a3,
             final int outArgb,
             final int texSlot
         ) {
@@ -734,43 +1199,36 @@ public final class ChunkShellMesher {
             if (needed > vertexInts.length) {
                 vertexInts = Arrays.copyOf(vertexInts, Math.max(vertexInts.length << 1, needed));
             }
-            final int ox = originX;
-            final int oy = originY;
-            final int oz = originZ;
-            final float ry0 = y0 - oy;
-            final float ry1 = y1 - oy;
-            final float ry2 = y2 - oy;
-            final float ry3 = y3 - oy;
             final float loY = Math.min(Math.min(ry0, ry1), Math.min(ry2, ry3));
             final float hiY = Math.max(Math.max(ry0, ry1), Math.max(ry2, ry3));
             if (loY < minRelY) minRelY = loY;
             if (hiY > maxRelY) maxRelY = hiY;
 
             final int[] vi = vertexInts;
-            vi[base]      = Float.floatToRawIntBits(x0 - ox);
+            vi[base]      = Float.floatToRawIntBits(rx0);
             vi[base + 1]  = Float.floatToRawIntBits(ry0);
-            vi[base + 2]  = Float.floatToRawIntBits(z0 - oz);
+            vi[base + 2]  = Float.floatToRawIntBits(rz0);
             vi[base + 3]  = a0;
             vi[base + 4]  = outArgb;
             vi[base + 5]  = texSlot;
 
-            vi[base + 6]  = Float.floatToRawIntBits(x1 - ox);
+            vi[base + 6]  = Float.floatToRawIntBits(rx1);
             vi[base + 7]  = Float.floatToRawIntBits(ry1);
-            vi[base + 8]  = Float.floatToRawIntBits(z1 - oz);
+            vi[base + 8]  = Float.floatToRawIntBits(rz1);
             vi[base + 9]  = a1;
             vi[base + 10] = outArgb;
             vi[base + 11] = texSlot;
 
-            vi[base + 12] = Float.floatToRawIntBits(x2 - ox);
+            vi[base + 12] = Float.floatToRawIntBits(rx2);
             vi[base + 13] = Float.floatToRawIntBits(ry2);
-            vi[base + 14] = Float.floatToRawIntBits(z2 - oz);
+            vi[base + 14] = Float.floatToRawIntBits(rz2);
             vi[base + 15] = a2;
             vi[base + 16] = outArgb;
             vi[base + 17] = texSlot;
 
-            vi[base + 18] = Float.floatToRawIntBits(x3 - ox);
+            vi[base + 18] = Float.floatToRawIntBits(rx3);
             vi[base + 19] = Float.floatToRawIntBits(ry3);
-            vi[base + 20] = Float.floatToRawIntBits(z3 - oz);
+            vi[base + 20] = Float.floatToRawIntBits(rz3);
             vi[base + 21] = a3;
             vi[base + 22] = outArgb;
             vi[base + 23] = texSlot;
@@ -945,55 +1403,80 @@ public final class ChunkShellMesher {
             final int matClass
         ) {
             final int baseColor = faceDir == MeshVertexFormat.FACE_POS_Y ? topArgb : sideArgb;
-            final int shaded = MeshVertexFormat.shadeArgbForFace(baseColor, faceDir);
+            resolveQuadColorAndTex(faceDir, baseColor, attrFlags);
+            final int outArgb = resolvedQuadArgb;
+            final int texSlot = resolvedQuadTexSlot;
             final int light = Math.max(0, Math.min(15, blockLight));
             final int bucket = bucketForAttrFlags(attrFlags);
+            final int baseAttrs = MeshVertexFormat.packAttributes(
+                faceDir, 0, light, attrFlags, waterDepth, matClass
+            );
+            final float rx0 = x0 - originX;
+            final float rx1 = x1 - originX;
+            final float ry0 = y0 - originY;
+            final float ry1 = y1 - originY;
+            final float rz0 = z0 - originZ;
+            final float rz1 = z1 - originZ;
 
-            final int v0;
-            final int v1;
-            final int v2;
-            final int v3;
+            final int aoPacked;
             switch (faceDir) {
                 case MeshVertexFormat.FACE_POS_X:
-                    v0 = addFaceVertex(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v1 = addFaceVertex(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v2 = addFaceVertex(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v3 = addFaceVertex(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    aoPacked = packAo(
+                        computeAo(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1)
+                    );
+                    bufferAxisQuad(bucket, rx1, rz0, rz1, ry0, ry1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_NEG_X:
-                    v0 = addFaceVertex(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v1 = addFaceVertex(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v2 = addFaceVertex(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v3 = addFaceVertex(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    aoPacked = packAo(
+                        computeAo(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1)
+                    );
+                    bufferAxisQuad(bucket, rx0, rz0, rz1, ry0, ry1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_POS_Y:
-                    v0 = addFaceVertex(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v1 = addFaceVertex(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v2 = addFaceVertex(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v3 = addFaceVertex(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    aoPacked = packAo(
+                        computeAo(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1)
+                    );
+                    bufferAxisQuad(bucket, ry1, rx0, rx1, rz0, rz1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_NEG_Y:
-                    v0 = addFaceVertex(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v1 = addFaceVertex(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v2 = addFaceVertex(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v3 = addFaceVertex(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    aoPacked = packAo(
+                        computeAo(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1)
+                    );
+                    bufferAxisQuad(bucket, ry0, rx0, rx1, rz0, rz1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_POS_Z:
-                    v0 = addFaceVertex(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v1 = addFaceVertex(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v2 = addFaceVertex(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v3 = addFaceVertex(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    aoPacked = packAo(
+                        computeAo(faceDir, x0, y0, z1, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x1, y0, z1, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x0, y1, z1, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x1, y1, z1, x0, y0, z0, x1, y1, z1)
+                    );
+                    bufferAxisQuad(bucket, rz1, rx0, rx1, ry0, ry1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_NEG_Z:
-                    v0 = addFaceVertex(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v1 = addFaceVertex(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v2 = addFaceVertex(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
-                    v3 = addFaceVertex(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1, shaded, light, attrFlags, waterDepth, matClass);
+                    aoPacked = packAo(
+                        computeAo(faceDir, x0, y0, z0, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x1, y0, z0, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x0, y1, z0, x0, y0, z0, x1, y1, z1),
+                        computeAo(faceDir, x1, y1, z0, x0, y0, z0, x1, y1, z1)
+                    );
+                    bufferAxisQuad(bucket, rz0, rx0, rx1, ry0, ry1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 default:
                     throw new IllegalArgumentException("Invalid box faceDir: " + faceDir);
             }
-            appendQuadIndices(bucket, v0, v1, v2, v3);
         }
 
         /** Integer-grid fast path for axis-aligned full-cube / K1 solid faces (avoids Math.rint). */
@@ -1014,53 +1497,68 @@ public final class ChunkShellMesher {
             final int light = Math.max(0, Math.min(15, blockLight));
             final int bucket = bucketForAttrFlags(attrFlags);
             final int baseAttrs = MeshVertexFormat.packAttributes(faceDir, 0, light, attrFlags, 0, matClass);
+            final float rx0 = x0 - originX;
+            final float rx1 = x1 - originX;
+            final float ry0 = y0 - originY;
+            final float ry1 = y1 - originY;
+            final float rz0 = z0 - originZ;
+            final float rz1 = z1 - originZ;
 
-            final int a0;
-            final int a1;
-            final int a2;
-            final int a3;
+            final int aoPacked;
             switch (faceDir) {
                 case MeshVertexFormat.FACE_POS_X:
-                    a0 = baseAttrs | (intAoX(x1, y0, -1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    a1 = baseAttrs | (intAoX(x1, y0, -1, z0, -1) << MeshVertexFormat.AO_SHIFT);
-                    a2 = baseAttrs | (intAoX(x1, y1 - 1, 1, z0, -1) << MeshVertexFormat.AO_SHIFT);
-                    a3 = baseAttrs | (intAoX(x1, y1 - 1, 1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    appendQuad4(bucket, x1, y0, z1, a0, x1, y0, z0, a1, x1, y1, z0, a2, x1, y1, z1, a3, outArgb, texSlot);
+                    aoPacked = packAo(
+                        intAoX(x1, y0, -1, z0, -1),
+                        intAoX(x1, y0, -1, z1 - 1, 1),
+                        intAoX(x1, y1 - 1, 1, z0, -1),
+                        intAoX(x1, y1 - 1, 1, z1 - 1, 1)
+                    );
+                    bufferAxisQuad(bucket, rx1, rz0, rz1, ry0, ry1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_NEG_X:
-                    a0 = baseAttrs | (intAoX(x0 - 1, y0, -1, z0, -1) << MeshVertexFormat.AO_SHIFT);
-                    a1 = baseAttrs | (intAoX(x0 - 1, y0, -1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    a2 = baseAttrs | (intAoX(x0 - 1, y1 - 1, 1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    a3 = baseAttrs | (intAoX(x0 - 1, y1 - 1, 1, z0, -1) << MeshVertexFormat.AO_SHIFT);
-                    appendQuad4(bucket, x0, y0, z0, a0, x0, y0, z1, a1, x0, y1, z1, a2, x0, y1, z0, a3, outArgb, texSlot);
+                    aoPacked = packAo(
+                        intAoX(x0 - 1, y0, -1, z0, -1),
+                        intAoX(x0 - 1, y0, -1, z1 - 1, 1),
+                        intAoX(x0 - 1, y1 - 1, 1, z0, -1),
+                        intAoX(x0 - 1, y1 - 1, 1, z1 - 1, 1)
+                    );
+                    bufferAxisQuad(bucket, rx0, rz0, rz1, ry0, ry1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_POS_Y:
-                    a0 = baseAttrs | (intAoY(y1, x0, -1, z0, -1) << MeshVertexFormat.AO_SHIFT);
-                    a1 = baseAttrs | (intAoY(y1, x0, -1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    a2 = baseAttrs | (intAoY(y1, x1 - 1, 1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    a3 = baseAttrs | (intAoY(y1, x1 - 1, 1, z0, -1) << MeshVertexFormat.AO_SHIFT);
-                    appendQuad4(bucket, x0, y1, z0, a0, x0, y1, z1, a1, x1, y1, z1, a2, x1, y1, z0, a3, outArgb, texSlot);
+                    aoPacked = packAo(
+                        intAoY(y1, x0, -1, z0, -1),
+                        intAoY(y1, x1 - 1, 1, z0, -1),
+                        intAoY(y1, x0, -1, z1 - 1, 1),
+                        intAoY(y1, x1 - 1, 1, z1 - 1, 1)
+                    );
+                    bufferAxisQuad(bucket, ry1, rx0, rx1, rz0, rz1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_NEG_Y:
-                    a0 = baseAttrs | (intAoY(y0 - 1, x0, -1, z0, -1) << MeshVertexFormat.AO_SHIFT);
-                    a1 = baseAttrs | (intAoY(y0 - 1, x1 - 1, 1, z0, -1) << MeshVertexFormat.AO_SHIFT);
-                    a2 = baseAttrs | (intAoY(y0 - 1, x1 - 1, 1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    a3 = baseAttrs | (intAoY(y0 - 1, x0, -1, z1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    appendQuad4(bucket, x0, y0, z0, a0, x1, y0, z0, a1, x1, y0, z1, a2, x0, y0, z1, a3, outArgb, texSlot);
+                    aoPacked = packAo(
+                        intAoY(y0 - 1, x0, -1, z0, -1),
+                        intAoY(y0 - 1, x1 - 1, 1, z0, -1),
+                        intAoY(y0 - 1, x0, -1, z1 - 1, 1),
+                        intAoY(y0 - 1, x1 - 1, 1, z1 - 1, 1)
+                    );
+                    bufferAxisQuad(bucket, ry0, rx0, rx1, rz0, rz1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_POS_Z:
-                    a0 = baseAttrs | (intAoZ(z1, x0, -1, y0, -1) << MeshVertexFormat.AO_SHIFT);
-                    a1 = baseAttrs | (intAoZ(z1, x1 - 1, 1, y0, -1) << MeshVertexFormat.AO_SHIFT);
-                    a2 = baseAttrs | (intAoZ(z1, x1 - 1, 1, y1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    a3 = baseAttrs | (intAoZ(z1, x0, -1, y1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    appendQuad4(bucket, x0, y0, z1, a0, x1, y0, z1, a1, x1, y1, z1, a2, x0, y1, z1, a3, outArgb, texSlot);
+                    aoPacked = packAo(
+                        intAoZ(z1, x0, -1, y0, -1),
+                        intAoZ(z1, x1 - 1, 1, y0, -1),
+                        intAoZ(z1, x0, -1, y1 - 1, 1),
+                        intAoZ(z1, x1 - 1, 1, y1 - 1, 1)
+                    );
+                    bufferAxisQuad(bucket, rz1, rx0, rx1, ry0, ry1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 case MeshVertexFormat.FACE_NEG_Z:
-                    a0 = baseAttrs | (intAoZ(z0 - 1, x1 - 1, 1, y0, -1) << MeshVertexFormat.AO_SHIFT);
-                    a1 = baseAttrs | (intAoZ(z0 - 1, x0, -1, y0, -1) << MeshVertexFormat.AO_SHIFT);
-                    a2 = baseAttrs | (intAoZ(z0 - 1, x0, -1, y1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    a3 = baseAttrs | (intAoZ(z0 - 1, x1 - 1, 1, y1 - 1, 1) << MeshVertexFormat.AO_SHIFT);
-                    appendQuad4(bucket, x1, y0, z0, a0, x0, y0, z0, a1, x0, y1, z0, a2, x1, y1, z0, a3, outArgb, texSlot);
+                    aoPacked = packAo(
+                        intAoZ(z0 - 1, x0, -1, y0, -1),
+                        intAoZ(z0 - 1, x1 - 1, 1, y0, -1),
+                        intAoZ(z0 - 1, x0, -1, y1 - 1, 1),
+                        intAoZ(z0 - 1, x1 - 1, 1, y1 - 1, 1)
+                    );
+                    bufferAxisQuad(bucket, rz0, rx0, rx1, ry0, ry1, aoPacked, baseAttrs, outArgb, texSlot);
                     break;
                 default:
                     throw new IllegalArgumentException("Invalid box faceDir: " + faceDir);
@@ -1089,24 +1587,6 @@ public final class ChunkShellMesher {
             if (s1 && s2) return 0;
             final boolean corner = isSolid(bx + ox, by + oy, outZ);
             return 3 - ((s1 ? 1 : 0) + (s2 ? 1 : 0) + (corner ? 1 : 0));
-        }
-
-        private int addFaceVertex(
-            final int faceDir,
-            final float vx, final float vy, final float vz,
-            final float boxX0, final float boxY0, final float boxZ0,
-            final float boxX1, final float boxY1, final float boxZ1,
-            final int shaded,
-            final int light,
-            final int attrFlags,
-            final int waterDepth,
-            final int matClass
-        ) {
-            final int ao = computeAo(faceDir, vx, vy, vz, boxX0, boxY0, boxZ0, boxX1, boxY1, boxZ1);
-            final int attrs = MeshVertexFormat.packAttributes(
-                faceDir, ao, light, attrFlags, waterDepth, matClass
-            );
-            return appendVertex(vx, vy, vz, attrs, shaded);
         }
 
         private int computeAo(
@@ -2713,13 +3193,13 @@ public final class ChunkShellMesher {
             final int topAttrs = MeshVertexFormat.packAttributes(
                 MeshVertexFormat.FACE_POS_Y, 0, light, attrFlags, waterDepth, MeshVertexFormat.MAT_WATER
             );
-            appendQuad4(
+            bufferAxisQuad(
                 BUCKET_TRANSLUCENT,
-                x0, waterTop, z0, topAttrs | (ao0 << MeshVertexFormat.AO_SHIFT),
-                x0, waterTop, z1, topAttrs | (ao1 << MeshVertexFormat.AO_SHIFT),
-                x1, waterTop, z1, topAttrs | (ao2 << MeshVertexFormat.AO_SHIFT),
-                x1, waterTop, z0, topAttrs | (ao3 << MeshVertexFormat.AO_SHIFT),
-                topArgb, 0
+                waterTop - originY,
+                x0 - originX, x1 - originX,
+                z0 - originZ, z1 - originZ,
+                packAo(ao0, ao3, ao1, ao2),
+                topAttrs, topArgb, 0
             );
 
             final byte[] flags = k1Buf.flags;
@@ -2793,13 +3273,13 @@ public final class ChunkShellMesher {
             final int baseAttrs = MeshVertexFormat.packAttributes(
                 MeshVertexFormat.FACE_POS_Y, 0, light, attrFlags, waterDepth, matClass
             );
-            appendQuad4(
+            bufferAxisQuad(
                 bucket,
-                x0, yTop, z0, baseAttrs | (ao0 << MeshVertexFormat.AO_SHIFT),
-                x0, yTop, z1, baseAttrs | (ao1 << MeshVertexFormat.AO_SHIFT),
-                x1, yTop, z1, baseAttrs | (ao2 << MeshVertexFormat.AO_SHIFT),
-                x1, yTop, z0, baseAttrs | (ao3 << MeshVertexFormat.AO_SHIFT),
-                topArgb, 0
+                yTop - originY,
+                x0 - originX, x1 - originX,
+                z0 - originZ, z1 - originZ,
+                packAo(ao0, ao3, ao1, ao2),
+                baseAttrs, topArgb, 0
             );
         }
 
@@ -2832,38 +3312,25 @@ public final class ChunkShellMesher {
             final int baseAttrs = MeshVertexFormat.packAttributes(
                 faceDir, 0, light, attrFlags, waterDepth, matClass
             );
+            final int aoPacked = packAo(aoLoNeg, aoLoPos, aoHiNeg, aoHiPos);
+            final float rx0 = x0 - originX;
+            final float rx1 = x1 - originX;
+            final float ry0 = y0 - originY;
+            final float ry1 = y1 - originY;
+            final float rz0 = z0 - originZ;
+            final float rz1 = z1 - originZ;
             switch (faceDir) {
                 case MeshVertexFormat.FACE_POS_X:
-                    appendQuad4(bucket,
-                        x1, y0, z1, baseAttrs | (aoLoPos << MeshVertexFormat.AO_SHIFT),
-                        x1, y0, z0, baseAttrs | (aoLoNeg << MeshVertexFormat.AO_SHIFT),
-                        x1, y1, z0, baseAttrs | (aoHiNeg << MeshVertexFormat.AO_SHIFT),
-                        x1, y1, z1, baseAttrs | (aoHiPos << MeshVertexFormat.AO_SHIFT),
-                        shaded, 0);
+                    bufferAxisQuad(bucket, rx1, rz0, rz1, ry0, ry1, aoPacked, baseAttrs, shaded, 0);
                     break;
                 case MeshVertexFormat.FACE_NEG_X:
-                    appendQuad4(bucket,
-                        x0, y0, z0, baseAttrs | (aoLoNeg << MeshVertexFormat.AO_SHIFT),
-                        x0, y0, z1, baseAttrs | (aoLoPos << MeshVertexFormat.AO_SHIFT),
-                        x0, y1, z1, baseAttrs | (aoHiPos << MeshVertexFormat.AO_SHIFT),
-                        x0, y1, z0, baseAttrs | (aoHiNeg << MeshVertexFormat.AO_SHIFT),
-                        shaded, 0);
+                    bufferAxisQuad(bucket, rx0, rz0, rz1, ry0, ry1, aoPacked, baseAttrs, shaded, 0);
                     break;
                 case MeshVertexFormat.FACE_POS_Z:
-                    appendQuad4(bucket,
-                        x0, y0, z1, baseAttrs | (aoLoNeg << MeshVertexFormat.AO_SHIFT),
-                        x1, y0, z1, baseAttrs | (aoLoPos << MeshVertexFormat.AO_SHIFT),
-                        x1, y1, z1, baseAttrs | (aoHiPos << MeshVertexFormat.AO_SHIFT),
-                        x0, y1, z1, baseAttrs | (aoHiNeg << MeshVertexFormat.AO_SHIFT),
-                        shaded, 0);
+                    bufferAxisQuad(bucket, rz1, rx0, rx1, ry0, ry1, aoPacked, baseAttrs, shaded, 0);
                     break;
                 default:
-                    appendQuad4(bucket,
-                        x1, y0, z0, baseAttrs | (aoLoPos << MeshVertexFormat.AO_SHIFT),
-                        x0, y0, z0, baseAttrs | (aoLoNeg << MeshVertexFormat.AO_SHIFT),
-                        x0, y1, z0, baseAttrs | (aoHiNeg << MeshVertexFormat.AO_SHIFT),
-                        x1, y1, z0, baseAttrs | (aoHiPos << MeshVertexFormat.AO_SHIFT),
-                        shaded, 0);
+                    bufferAxisQuad(bucket, rz0, rx0, rx1, ry0, ry1, aoPacked, baseAttrs, shaded, 0);
                     break;
             }
         }
