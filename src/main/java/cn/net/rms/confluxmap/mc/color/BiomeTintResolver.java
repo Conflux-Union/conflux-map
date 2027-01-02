@@ -10,7 +10,6 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.color.world.BiomeColors;
 import net.minecraft.client.color.world.FoliageColors;
 import net.minecraft.client.world.ClientWorld;
-import net.minecraft.tag.FluidTags;
 import net.minecraft.util.math.BlockPos;
 import cn.net.rms.confluxmap.core.predict.SyncedMaterialPalette;
 
@@ -50,13 +49,13 @@ public final class BiomeTintResolver {
         if (block == Blocks.BIRCH_LEAVES) {
             return BIRCH_LEAVES_ARGB;
         }
-        if (isWater(state)) {
+        if (BiomeTintClassification.isWater(state)) {
             return 0xFF000000 | BiomeColors.getWaterColor(world, pos);
         }
-        if (isFoliageTinted(block)) {
+        if (BiomeTintClassification.isFoliageTinted(block)) {
             return 0xFF000000 | BiomeColors.getFoliageColor(world, pos);
         }
-        if (isGrassTinted(block)) {
+        if (BiomeTintClassification.isGrassTinted(block)) {
             return 0xFF000000 | BiomeColors.getGrassColor(world, pos);
         }
         // §3/§6: anything outside the fixed set (including modded blocks) still gets probed
@@ -76,20 +75,7 @@ public final class BiomeTintResolver {
 
     /** Tint category retained when a synchronized material is sampled away from its source chunk. */
     public SyncedMaterialPalette.Tint syncedTint(final BlockState state) {
-        final Block block = state.getBlock();
-        if (block == Blocks.SPRUCE_LEAVES || block == Blocks.BIRCH_LEAVES) {
-            return SyncedMaterialPalette.Tint.FIXED;
-        }
-        if (isWater(state)) {
-            return SyncedMaterialPalette.Tint.WATER;
-        }
-        if (isFoliageTinted(block)) {
-            return SyncedMaterialPalette.Tint.FOLIAGE;
-        }
-        if (isGrassTinted(block)) {
-            return SyncedMaterialPalette.Tint.GRASS;
-        }
-        return SyncedMaterialPalette.Tint.NONE;
+        return BiomeTintClassification.syncedTint(state);
     }
 
     public int fixedSyncedTint(final BlockState state) {
@@ -100,27 +86,5 @@ public final class BiomeTintResolver {
             return BIRCH_LEAVES_ARGB;
         }
         return NO_TINT;
-    }
-
-    private static boolean isWater(final BlockState state) {
-        //#if MC>=260100
-        //$$ return !state.getFluidState().isEmpty() && state.getFluidState().is(FluidTags.WATER);
-        //#else
-        return !state.getFluidState().isEmpty() && state.getFluidState().isIn(FluidTags.WATER);
-        //#endif
-    }
-
-    /** §3: oak/jungle/acacia/dark oak leaves plus vines use the generic foliage function. */
-    private static boolean isFoliageTinted(final Block block) {
-        return block == Blocks.OAK_LEAVES || block == Blocks.JUNGLE_LEAVES
-            || block == Blocks.ACACIA_LEAVES || block == Blocks.DARK_OAK_LEAVES
-            || block == Blocks.VINE;
-    }
-
-    /** §3: the grass-top block, short/tall grass and fern, reeds and lily pads use the grass function. */
-    private static boolean isGrassTinted(final Block block) {
-        return block == Blocks.GRASS_BLOCK || block == Blocks.GRASS || block == Blocks.FERN
-            || block == Blocks.TALL_GRASS || block == Blocks.LARGE_FERN
-            || block == Blocks.SUGAR_CANE || block == Blocks.LILY_PAD;
     }
 }
