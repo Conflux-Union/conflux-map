@@ -79,7 +79,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private static final int SHADOW_SIZE = 2048;
     private static final int FALLBACK_SHADOW_SIZE = 1024;
     private static final int MIN_TEXTURE_SIZE = 1024;
-    private static final long DEFAULT_GPU_MESH_BUDGET_BYTES = 192L * 1024L * 1024L;
+    private static final long DEFAULT_GPU_MESH_BUDGET_BYTES = 320L * 1024L * 1024L;
     private static final int MAX_GPU_UPLOADS_PER_FRAME = 512;
     private static final int MIN_GPU_UPLOADS_PER_FRAME = 32;
     private static final long MAX_GPU_UPLOAD_NANOS = 4_000_000L;

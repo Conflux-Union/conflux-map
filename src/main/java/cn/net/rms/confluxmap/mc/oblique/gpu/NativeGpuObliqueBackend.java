@@ -105,7 +105,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$     private static final float FOG_DENSITY = 0.38f;
 //$$     private static final int MIN_WORLD_Y = -64;
 //$$     private static final int MAX_WORLD_Y = 320;
-//$$     private static final long MESH_CACHE_CAP_BYTES = 192L * 1024L * 1024L;
+//$$     private static final long MESH_CACHE_CAP_BYTES = 320L * 1024L * 1024L;
 //$$     private static final int MAX_UPLOADS_PER_FRAME = 512;
 //$$     private static final int MIN_UPLOADS_PER_FRAME = 32;
 //$$     private static final long MAX_UPLOAD_NANOS = 4_000_000L;
