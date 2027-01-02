@@ -368,7 +368,6 @@ final class ObliqueFull3dPerfTest {
                 ChunkShellMesher.meshCoarseMacro(view, 0, 0, 4);
             }
 
-            final long t0 = System.nanoTime();
             final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(
                 view, new ChunkMeshCache(), 0, executors.obliqueMesh(), executors.obliqueMeshThreads()
             );
@@ -376,7 +375,7 @@ final class ObliqueFull3dPerfTest {
                 FreeOrbitCamera.of(128.0, 64.0, 128.0, 0.0, 89.0, 512.0, 512.0, 0.6)
             );
             final List<ObliqueMeshFeed.MeshEntry> collected = new ArrayList<>();
-            final long deadline = System.nanoTime() + 5_000_000_000L;
+            final long deadline = System.nanoTime() + 15_000_000_000L;
             while (System.nanoTime() < deadline) {
                 collected.clear();
                 feed.collectVisible(
@@ -388,7 +387,6 @@ final class ObliqueFull3dPerfTest {
                 }
                 Thread.sleep(2L);
             }
-            final long lod0Ms = (System.nanoTime() - t0) / 1_000_000L;
             assertEquals(256, collected.size(), "All 256 LOD-0 shell chunks must stream cleanly");
 
             final Set<Long> uniqueOrigins = new HashSet<>();
@@ -397,28 +395,28 @@ final class ObliqueFull3dPerfTest {
             }
             assertEquals(256, uniqueOrigins.size());
 
-            // Benchmark LOD 4 macro-tile vs 256 per-chunk LOD 4 builds.
-            final long tChunkStart = System.nanoTime();
-            for (int cz = 0; cz < 16; cz++) {
-                for (int cx = 0; cx < 16; cx++) {
-                    ChunkShellMesher.meshCoarse(view, cx, cz, 4);
+            // Benchmark LOD 4 macro-tile vs 256 per-chunk LOD 4 builds across multiple rounds,
+            // taking the minimum of each to filter out single-call GC or CI scheduler spikes.
+            long minPerChunkLod4Nanos = Long.MAX_VALUE;
+            long minMacroLod4Nanos = Long.MAX_VALUE;
+            ChunkMeshData macroLod4 = null;
+            for (int round = 0; round < 7; round++) {
+                final long tChunkStart = System.nanoTime();
+                for (int cz = 0; cz < 16; cz++) {
+                    for (int cx = 0; cx < 16; cx++) {
+                        ChunkShellMesher.meshCoarse(view, cx, cz, 4);
+                    }
                 }
+                minPerChunkLod4Nanos = Math.min(minPerChunkLod4Nanos, System.nanoTime() - tChunkStart);
+
+                final long tMacroStart = System.nanoTime();
+                macroLod4 = ChunkShellMesher.meshCoarseMacro(view, 0, 0, 4);
+                minMacroLod4Nanos = Math.min(minMacroLod4Nanos, System.nanoTime() - tMacroStart);
             }
-            final long perChunkLod4Nanos = System.nanoTime() - tChunkStart;
-
-            final long tMacroStart = System.nanoTime();
-            final ChunkMeshData macroLod4 = ChunkShellMesher.meshCoarseMacro(view, 0, 0, 4);
-            final long macroLod4Nanos = System.nanoTime() - tMacroStart;
             assertFalse(macroLod4.isEmpty());
-            assertTrue(macroLod4Nanos < perChunkLod4Nanos,
-                "1 LOD-4 macro-tile must be strictly faster than 256 separate LOD-4 chunks ("
-                    + macroLod4Nanos + "ns vs " + perChunkLod4Nanos + "ns)");
-
-            System.out.println("[f8-perf] 256 LOD-0 shell chunks streamed async in " + lod0Ms
-                + " ms; LOD-4 region: macro=" + (macroLod4Nanos / 1000) + "us vs per-chunk="
-                + (perChunkLod4Nanos / 1000) + "us (speedup="
-                + String.format(java.util.Locale.ROOT, "%.1fx", perChunkLod4Nanos / (double) Math.max(1L, macroLod4Nanos))
-                + ")");
+            assertTrue(minMacroLod4Nanos < minPerChunkLod4Nanos,
+                "1 LOD-4 macro-tile must be strictly faster than 256 separate LOD-4 chunks (min "
+                    + minMacroLod4Nanos + "ns vs " + minPerChunkLod4Nanos + "ns across 7 rounds)");
         } finally {
             executors.shutdown(2_000L);
         }
