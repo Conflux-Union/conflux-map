@@ -1252,6 +1252,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                     dimension, layerType, coarser, ptx, ptz, contentEpoch
                 );
                 if (cache.get(parentKey) != null) {
+                    emittedThisFrame.add(parentKey);
                     selectedCoarseFallbacks.add(parentTag);
                     selectedCoarseKeysScratch.add(parentKey);
                     return;
@@ -1293,16 +1294,29 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         final long contentEpoch,
         final Consumer<MeshEntry> sink
     ) {
-        for (int i = 0; i < selectedCoarseKeysScratch.size(); i++) {
-            final ChunkMeshKey parentKey = selectedCoarseKeysScratch.get(i);
-            final int pLod = parentKey.lod();
-            final int ptx = parentKey.chunkX();
-            final int ptz = parentKey.chunkZ();
-            if (isCoveredByCoarseSet(selectedCoarseFallbacks, pLod, ptx, ptz)) {
-                continue;
-            }
-            if (tryEmitCachedLod(dimension, layerType, pLod, ptx, ptz, contentEpoch, sink)) {
-                emittedCoarseFallbacks.add(packLodCoords(pLod, ptx, ptz));
+        for (int lod = ChunkShellMesher.MAX_LOD; lod > targetLod; lod--) {
+            for (int i = 0; i < selectedCoarseKeysScratch.size(); i++) {
+                final ChunkMeshKey parentKey = selectedCoarseKeysScratch.get(i);
+                if (parentKey.lod() != lod) {
+                    continue;
+                }
+                final int ptx = parentKey.chunkX();
+                final int ptz = parentKey.chunkZ();
+                if (isCoveredByCoarseSet(emittedCoarseFallbacks, lod, ptx, ptz)) {
+                    continue;
+                }
+                final ChunkMeshData fallback = cache.get(parentKey);
+                if (fallback == null) {
+                    continue;
+                }
+                if (!fallback.isEmpty()) {
+                    sink.accept(new MeshEntry(
+                        parentKey, fallback,
+                        fallback.originX(), fallback.originY(), fallback.originZ(),
+                        revisionFor(parentKey)
+                    ));
+                }
+                emittedCoarseFallbacks.add(packLodCoords(lod, ptx, ptz));
             }
         }
         final boolean hasEmittedCoarse = !emittedCoarseFallbacks.isEmpty();

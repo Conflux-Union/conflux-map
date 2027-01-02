@@ -293,6 +293,42 @@ class PortalServiceTest {
         assertTrue(Files.exists(tempDir.resolve("fractional.json.bad")));
     }
 
+    @Test
+    void crossChunkPortalPersistsAndDeduplicatesAcrossSessionReload() throws Exception {
+        final WorldIdentity world = new WorldIdentity("local", "CrossChunk");
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final PortalService service = new PortalService(tempDir, executors, LOGGER);
+            service.onSessionChanged(session(1L, world, DimensionId.OVERWORLD));
+            service.applyChunkScan(DimensionId.OVERWORLD, 0, 0, List.of(
+                new PortalMarker(
+                    DimensionId.OVERWORLD, 0, 0, PortalKind.NETHER_PORTAL, 14, 5,
+                    14, 15, 64, 66, 5, 5, PortalAxis.X
+                )
+            ));
+            service.applyChunkScan(DimensionId.OVERWORLD, 1, 0, List.of(
+                new PortalMarker(
+                    DimensionId.OVERWORLD, 1, 0, PortalKind.NETHER_PORTAL, 16, 5,
+                    16, 17, 64, 66, 5, 5, PortalAxis.X
+                )
+            ));
+            assertEquals(2, service.list(DimensionId.OVERWORLD).size());
+            assertEquals(1, service.icons(DimensionId.OVERWORLD).size());
+            assertEquals(16.0, service.icons(DimensionId.OVERWORLD).get(0).centerX());
+
+            service.onSessionChanged(SessionGuard.Session.NONE);
+
+            final PortalService reloaded = new PortalService(tempDir, executors, LOGGER);
+            reloaded.onSessionChanged(session(2L, world, DimensionId.OVERWORLD));
+            assertEquals(2, reloaded.list(DimensionId.OVERWORLD).size());
+            assertEquals(1, reloaded.icons(DimensionId.OVERWORLD).size());
+            assertEquals(16.0, reloaded.icons(DimensionId.OVERWORLD).get(0).centerX());
+            assertEquals(5.5, reloaded.icons(DimensionId.OVERWORLD).get(0).centerZ());
+        } finally {
+            executors.shutdown(2000L);
+        }
+    }
+
     /** The Overworld markers currently in the portal file. */
     private static Set<PortalMarker> markersOnDisk(final Path file) {
         final Map<DimensionId, List<PortalMarker>> byDimension = PortalIo.load(file, LOGGER);
