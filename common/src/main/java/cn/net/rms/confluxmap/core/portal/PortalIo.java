@@ -45,6 +45,13 @@ public final class PortalIo {
         int chunkZ;
         int x;
         int z;
+        Integer minX;
+        Integer maxX;
+        Integer minY;
+        Integer maxY;
+        Integer minZ;
+        Integer maxZ;
+        String axis;
     }
 
     /** Result of loading a portal file, preserving whether disk writes are allowed. */
@@ -154,6 +161,21 @@ public final class PortalIo {
                 shape.chunkZ = marker.chunkZ();
                 shape.x = marker.anchorX();
                 shape.z = marker.anchorZ();
+                if (marker.minX() != marker.anchorX() || marker.maxX() != marker.anchorX()) {
+                    shape.minX = marker.minX();
+                    shape.maxX = marker.maxX();
+                }
+                if (marker.hasVerticalBounds()) {
+                    shape.minY = marker.minY();
+                    shape.maxY = marker.maxY();
+                }
+                if (marker.minZ() != marker.anchorZ() || marker.maxZ() != marker.anchorZ()) {
+                    shape.minZ = marker.minZ();
+                    shape.maxZ = marker.maxZ();
+                }
+                if (marker.axis() != PortalAxis.ANY) {
+                    shape.axis = marker.axis().id();
+                }
                 entries.add(shape);
             }
             dimensions.add(entry.getKey().toString(), GSON.toJsonTree(entries, MARKER_LIST_TYPE));
@@ -167,7 +189,38 @@ public final class PortalIo {
         if (kind == null) {
             return null;
         }
-        return new PortalMarker(dimension, entry.chunkX, entry.chunkZ, kind, entry.x, entry.z);
+        final int minX;
+        final int maxX;
+        if (entry.minX != null && entry.maxX != null && entry.minX <= entry.maxX) {
+            minX = entry.minX;
+            maxX = entry.maxX;
+        } else {
+            minX = entry.x;
+            maxX = entry.x;
+        }
+        final int minY;
+        final int maxY;
+        if (entry.minY != null && entry.maxY != null && entry.minY <= entry.maxY) {
+            minY = entry.minY;
+            maxY = entry.maxY;
+        } else {
+            minY = PortalMarker.UNKNOWN_MIN_Y;
+            maxY = PortalMarker.UNKNOWN_MAX_Y;
+        }
+        final int minZ;
+        final int maxZ;
+        if (entry.minZ != null && entry.maxZ != null && entry.minZ <= entry.maxZ) {
+            minZ = entry.minZ;
+            maxZ = entry.maxZ;
+        } else {
+            minZ = entry.z;
+            maxZ = entry.z;
+        }
+        final PortalAxis axis = PortalAxis.parse(entry.axis);
+        return new PortalMarker(
+            dimension, entry.chunkX, entry.chunkZ, kind, entry.x, entry.z,
+            minX, maxX, minY, maxY, minZ, maxZ, axis
+        );
     }
 
     private static boolean futureSchema(final JsonObject root) {

@@ -30,6 +30,7 @@ import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.TileKey;
 import cn.net.rms.confluxmap.core.multiworld.ClientWorldProfile;
 import cn.net.rms.confluxmap.core.net.shared.SharedWaypointAvailability;
+import cn.net.rms.confluxmap.core.portal.PortalIcon;
 import cn.net.rms.confluxmap.core.portal.PortalMarker;
 import cn.net.rms.confluxmap.core.portal.PortalService;
 import cn.net.rms.confluxmap.core.pyramid.FramePlanner;
@@ -3721,19 +3722,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         if (!viewingLiveWorld() || !config.portalMarkersEnabled) {
             return;
         }
-        final List<PortalMarker> markers = portals.list(viewSession().dimension());
+        final DimensionId dimension = viewSession().dimension();
+        final List<PortalMarker> markers = portals.list(dimension);
         if (markers.isEmpty()) {
             return;
         }
         final MapProjection proj = frame.projection();
         final boolean oblique = proj.isOblique();
-        final double[] markerWy = new double[markers.size()];
-        for (int i = 0; i < markers.size(); i++) {
-            final PortalMarker m = markers.get(i);
-            markerWy[i] = oblique
-                ? frame.groundYOrRef(m.anchorX() + 0.5, m.anchorZ() + 0.5)
-                : proj.centerY();
-        }
         if (config.portalChunkHighlightEnabled) {
             final java.util.HashSet<Long> filledChunks = new java.util.HashSet<>();
             final List<GuiShapes.ColoredRect> portalRects = new ArrayList<>();
@@ -3743,10 +3738,13 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 if (!filledChunks.add(((long) marker.chunkX() << 32) ^ marker.chunkZ() & 0xFFFFFFFFL)) {
                     continue;
                 }
+                final double chunkWy = oblique
+                    ? frame.groundYOrRef(marker.anchorX() + 0.5, marker.anchorZ() + 0.5)
+                    : proj.centerY();
                 final float[] r = proj.projectWorldRectAtY(
                     marker.chunkX() * 16.0, marker.chunkZ() * 16.0,
                     (marker.chunkX() + 1) * 16.0, (marker.chunkZ() + 1) * 16.0,
-                    markerWy[i]
+                    chunkWy
                 );
                 final float w = r[2] - r[0];
                 final float h = r[3] - r[1];
@@ -3764,16 +3762,20 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             || FullscreenZoomLabel.isAtOrBelow(frame.scale(), config.portalIconHideZoom)) {
             return;
         }
-        final float[] portalScreenX = new float[markers.size()];
-        final float[] portalScreenY = new float[markers.size()];
-        final boolean[] portalVisible = new boolean[markers.size()];
-        PortalMarker hovered = null;
+        final List<PortalIcon> icons = portals.icons(dimension);
+        final float[] portalScreenX = new float[icons.size()];
+        final float[] portalScreenY = new float[icons.size()];
+        final boolean[] portalVisible = new boolean[icons.size()];
+        int hoveredIndex = -1;
         double bestHoverDistance = 8.0;
-        for (int i = 0; i < markers.size(); i++) {
-            final PortalMarker marker = markers.get(i);
-            if (!config.fullscreenPortalIconVisible(marker.kind())) continue;
+        for (int i = 0; i < icons.size(); i++) {
+            final PortalIcon icon = icons.get(i);
+            if (!config.fullscreenPortalIconVisible(icon.kind())) continue;
+            final double iconWy = oblique
+                ? frame.groundYOrRef(icon.centerX(), icon.centerZ())
+                : proj.centerY();
             final MapProjection.ScreenPoint sp = proj.project(
-                marker.anchorX() + 0.5, markerWy[i], marker.anchorZ() + 0.5
+                icon.centerX(), iconWy, icon.centerZ()
             );
             final float screenX = sp.x();
             final float screenY = sp.y();
@@ -3787,15 +3789,15 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             final double hoverDistance = Math.hypot(mouseX - screenX, mouseY - screenY);
             if (hoverDistance <= bestHoverDistance) {
                 bestHoverDistance = hoverDistance;
-                hovered = marker;
+                hoveredIndex = i;
             }
         }
-        for (int i = 0; i < markers.size(); i++) {
+        for (int i = 0; i < icons.size(); i++) {
             if (!portalVisible[i]) continue;
-            final PortalMarker marker = markers.get(i);
+            final PortalIcon icon = icons.get(i);
             final float screenX = portalScreenX[i];
             final float screenY = portalScreenY[i];
-            final boolean isHovered = marker.equals(hovered);
+            final boolean isHovered = i == hoveredIndex;
             final MapOverlayBounds bounds = MapOverlayBounds.portalIcon(
                 screenX, screenY, config.portalIconSize
             );
@@ -3803,12 +3805,12 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 continue;
             }
             PortalMarkerRenderer.draw(
-                draw, marker.kind(), config.portalIconTexture(marker.kind()),
+                draw, icon.kind(), config.portalIconTexture(icon.kind()),
                 screenX, screenY,
                 config.portalIconSize, config.portalIconOpacity, isHovered
             );
             if (isHovered) {
-                final var label = Texts.translatable("confluxmap.portal." + marker.kind().blockId());
+                final var label = Texts.translatable("confluxmap.portal." + icon.kind().blockId());
                 final float labelX = screenX + 10f;
                 final float labelY = screenY - 4f;
                 final MapOverlayBounds labelBounds = MapOverlayBounds.text(
