@@ -1143,16 +1143,30 @@ final class ObliqueTileServiceTest {
 
             // Stale session token (79 != 80) must be ignored by all mutation handlers.
             oblique.setShadowsEnabled(false);
+            assertTrue(awaitTrue(oblique::isIdleForTest, 5000));
+            final var stateBefore = oblique.shadowState(tileA);
+            final long revBefore = stateBefore.revision();
             oblique.onChunksChanged(79L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(ChunkDelta.fullColumn(0, 0)));
             oblique.onShellsChanged(79L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(ChunkDelta.fullColumn(0, 0)));
             oblique.onRegionsLoaded(79L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(new RegionCoord(0, 0)));
             assertTrue(oblique.isTileCurrent(tileA), "Stale session mutations must not invalidate active tiles");
+            assertEquals(revBefore, oblique.shadowState(tileA).revision(),
+                "Stale session mutations must not advance shadow revision");
             assertTrue(oblique.shadowState(tileA).computedMask() != 0);
+            assertTrue(uploadBus.drainUploads(16).isEmpty(),
+                "Stale session mutations must not schedule a base tile recompose");
 
-            // Matching session token (80) must invalidate.
+            // Matching session token (80) must invalidate and trigger a fresh base tile upload.
+            // Do not assert transient !isTileCurrent(tileA): onChunksChanged dispatches an async
+            // recompose immediately, which can finish before the assertion under scheduler jitter.
             oblique.onChunksChanged(80L, DimensionId.OVERWORLD, MapLayer.SURFACE, List.of(ChunkDelta.fullColumn(0, 0)));
-            assertFalse(oblique.isTileCurrent(tileA));
-            assertEquals(0, oblique.shadowState(tileA).computedMask());
+            final var stateAfter = oblique.shadowState(tileA);
+            assertTrue(stateAfter != stateBefore || stateAfter.revision() > revBefore,
+                "Matching session chunk delta must invalidate shadow state");
+            assertEquals(0, stateAfter.computedMask());
+            assertTrue(awaitUpload(uploadBus, tileA, new HashSet<>()),
+                "Matching session chunk delta must trigger a fresh base tile upload");
+            assertTrue(awaitTrue(oblique::isIdleForTest, 5000));
 
             // Session change clears cached predicted provider (verified when native library is present).
             if (NativeLib.available()) {
