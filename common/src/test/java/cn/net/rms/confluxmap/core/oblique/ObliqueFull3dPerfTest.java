@@ -307,14 +307,24 @@ final class ObliqueFull3dPerfTest {
         assertEquals(1, fallback.size(), "Coarser macro-tile fallback must be deduplicated");
         assertEquals(2, fallback.get(0).key().lod());
 
-        // Build 1 LOD-0 chunk -> overlapping LOD-2 macro-tile must now be suppressed to prevent Z-overlap.
+        // Build 1 of 16 LOD-0 chunks -> overlapping LOD-2 macro-tile is held atomically until all
+        // 16 visible children finish (zero Z-overlap and zero 15-chunk blank pop-out).
         feed.setMaxBuildsPerFrame(1);
         final List<ObliqueMeshFeed.MeshEntry> partial = new ArrayList<>();
         feed.collectVisible(
             DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, -64, 320, EPOCH, partial::add
         );
         assertEquals(1, partial.size());
-        assertEquals(0, partial.get(0).key().lod());
+        assertEquals(2, partial.get(0).key().lod());
+
+        // Once the remaining 15 LOD-0 chunks build, the macro-tile swaps atomically to all 16 LOD-0 chunks.
+        feed.setMaxBuildsPerFrame(32);
+        final List<ObliqueMeshFeed.MeshEntry> complete = new ArrayList<>();
+        feed.collectVisible(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 0, -64, 320, EPOCH, complete::add
+        );
+        assertEquals(16, complete.size());
+        assertEquals(0, complete.get(0).key().lod());
 
         // Chunk invalidation must also invalidate the containing LOD-2 macro-tile.
         feed.setMaxBuildsPerFrame(32);

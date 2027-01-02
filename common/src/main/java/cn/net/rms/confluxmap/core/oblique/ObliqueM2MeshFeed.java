@@ -94,6 +94,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     private final int[] lodResidentCountsScratch = new int[ChunkShellMesher.MAX_LOD + 1];
     private final LongSet visitedRegions = new LongSet();
     private final LongSet coveredCoarseFallbacks = new LongSet();
+    private final LongSet selectedCoarseFallbacks = new LongSet();
     private final LongSet emittedCoarseFallbacks = new LongSet();
     private final FrustumPlanes frustum = new FrustumPlanes();
     private long[] candidateChunks = new long[1024];
@@ -103,6 +104,8 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     private long[] orderedChunks = new long[1024];
     private final List<MeshEntry> hitEntriesScratch = new ArrayList<>(512);
     private final List<ChunkMeshKey> missKeysScratch = new ArrayList<>(256);
+    private final List<ChunkMeshKey> selectedCoarseKeysScratch = new ArrayList<>(128);
+    private final List<ChunkMeshKey> uncoveredFinerMissesScratch = new ArrayList<>(128);
     private final List<ChunkMeshKey> upgradeKeysScratch = new ArrayList<>(64);
 
     /** Async background mesh build coordination (guarded by {@code this} except lock-free completion queue). */
@@ -418,18 +421,24 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         missKeysScratch.clear();
         upgradeKeysScratch.clear();
 
-        // Cancel obsolete-LOD/target async work immediately on zoom or layer transitions so
-        // workers do not clog the pool or pollute the cache with stale LOD meshes.
-        if (asyncExecutor != null && lastTargetLod >= 0
-            && (lastTargetLod != effectiveLod
-                || !dimension.equals(lastTargetDimension)
+        // On zoom/LOD changes, immediately clear the pending queue so workers pivot to the new
+        // LOD on their very next poll (WORKER_POLL_BATCH == 1), while still letting already
+        // in-flight valid meshes of the same dimension/layer/epoch commit into the cache for
+        // instant hits on rapid back-and-forth zooming. Only cancel in-flight builds when the
+        // session target (dimension, layer, or content epoch) actually changes.
+        if (asyncExecutor != null && lastTargetLod >= 0) {
+            final boolean sessionTargetChanged = !dimension.equals(lastTargetDimension)
                 || lastTargetLayer != layerType
-                || lastTargetEpoch != contentEpoch)) {
-            asyncQueue.clear();
-            asyncQueuedSet.clear();
-            for (final ChunkMeshKey inFlight : inFlightKeys) {
-                if (!matchesActiveTarget(inFlight, dimension, layerType, effectiveLod, contentEpoch)) {
-                    cancelledInFlightKeys.add(inFlight);
+                || lastTargetEpoch != contentEpoch;
+            if (sessionTargetChanged || lastTargetLod != effectiveLod) {
+                asyncQueue.clear();
+                asyncQueuedSet.clear();
+                if (sessionTargetChanged) {
+                    for (final ChunkMeshKey inFlight : inFlightKeys) {
+                        if (!matchesSessionTarget(inFlight, dimension, layerType, contentEpoch)) {
+                            cancelledInFlightKeys.add(inFlight);
+                        }
+                    }
                 }
             }
         }
@@ -500,18 +509,22 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         final boolean detailLod = effectiveLod == 0;
         final int tilesPerRegionShift = 4 - effectiveLod;
         cache.copyResidentCountsByLod(lodResidentCountsScratch);
-        boolean anyOtherLodResident = false;
         boolean anyCoarserLodResident = false;
+        boolean anyFinerLodResident = false;
         for (int l = ChunkShellMesher.MIN_LOD; l <= ChunkShellMesher.MAX_LOD; l++) {
-            if (l != effectiveLod && lodResidentCountsScratch[l] > 0) {
-                anyOtherLodResident = true;
+            if (lodResidentCountsScratch[l] > 0) {
                 if (l > effectiveLod) {
                     anyCoarserLodResident = true;
+                } else if (l < effectiveLod) {
+                    anyFinerLodResident = true;
                 }
             }
         }
         coveredCoarseFallbacks.clear();
+        selectedCoarseFallbacks.clear();
         emittedCoarseFallbacks.clear();
+        selectedCoarseKeysScratch.clear();
+        uncoveredFinerMissesScratch.clear();
 
         // Phase 1: visit all visible chunks/macro-tiles, fire deduplicated region hydration hooks,
         // and immediately pin every cache hit in emittedThisFrame so Phase 2 builds can NEVER
@@ -577,11 +590,6 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             }
         }
 
-        for (int i = 0; i < hitEntriesScratch.size(); i++) {
-            sink.accept(hitEntriesScratch.get(i));
-        }
-        hitEntriesScratch.clear();
-
         int minMissingRing = maxChunkRadius > 0 ? (maxChunkRadius + 1) : 0;
         final int macroChunks = 1 << effectiveLod;
         final int focusTx = focusChunkX >> effectiveLod;
@@ -596,17 +604,14 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             }
             for (int i = 0; i < missKeysScratch.size(); i++) {
                 final ChunkMeshKey missKey = missKeysScratch.get(i);
-                if (anyOtherLodResident) {
-                    emitCachedFallbackLod(
-                        dimension, layerType, effectiveLod,
-                        missKey.chunkX(), missKey.chunkZ(), contentEpoch, sink
-                    );
-                }
-                if (hasDataForCell(frameView, effectiveLod, missKey.chunkX(), missKey.chunkZ())) {
+                final int tx = missKey.chunkX();
+                final int tz = missKey.chunkZ();
+                final boolean hasData = hasDataForCell(frameView, effectiveLod, tx, tz);
+                if (hasData) {
                     if (maxChunkRadius > 0) {
                         final int ring = Math.max(
-                            Math.abs(missKey.chunkX() - focusTx),
-                            Math.abs(missKey.chunkZ() - focusTz)
+                            Math.abs(tx - focusTx),
+                            Math.abs(tz - focusTz)
                         ) * macroChunks;
                         if (ring < minMissingRing) {
                             minMissingRing = ring;
@@ -616,10 +621,22 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                         enqueueAsyncKey(missKey);
                     }
                 }
+                if (anyCoarserLodResident || anyFinerLodResident) {
+                    selectFallbackForMiss(
+                        dimension, layerType, effectiveLod, tx, tz, contentEpoch,
+                        hasData, anyCoarserLodResident, anyFinerLodResident
+                    );
+                }
             }
+            emitAtomicCoarseFallbacksAndHits(
+                dimension, layerType, effectiveLod, contentEpoch, sink
+            );
             lastNearReadyChunkRadius = maxChunkRadius > 0 ? Math.max(-1, minMissingRing - 1) : -1;
+            hitEntriesScratch.clear();
             upgradeKeysScratch.clear();
             missKeysScratch.clear();
+            selectedCoarseKeysScratch.clear();
+            uncoveredFinerMissesScratch.clear();
             cache.trimRetaining(emittedThisFrame, evictionListener);
             scheduleAsyncWorkersLocked();
             return;
@@ -649,7 +666,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                     populatedKeys.add(key);
                     meshRevisions.put(key, revision);
                     cache.putRetaining(key, upgraded, emittedThisFrame, evictionListener);
-                    sink.accept(new MeshEntry(
+                    hitEntriesScratch.add(new MeshEntry(
                         key, upgraded,
                         upgraded.originX(), upgraded.originY(), upgraded.originZ(),
                         revision
@@ -668,7 +685,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                 totalCacheHits++;
                 emittedThisFrame.add(key);
                 if (!cached.isEmpty()) {
-                    sink.accept(new MeshEntry(
+                    hitEntriesScratch.add(new MeshEntry(
                         key, cached,
                         cached.originX(), cached.originY(), cached.originZ(),
                         revisionFor(key)
@@ -686,13 +703,9 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             final ChunkMeshKey key = missKeysScratch.get(i);
             final int tx = key.chunkX();
             final int tz = key.chunkZ();
+            final boolean hasData = hasDataForCell(frameView, effectiveLod, tx, tz);
             if (buildsThisFrame >= maxBuildsPerFrame) {
-                if (anyOtherLodResident) {
-                    emitCachedFallbackLod(
-                        dimension, layerType, effectiveLod, tx, tz, contentEpoch, sink
-                    );
-                }
-                if (hasDataForCell(frameView, effectiveLod, tx, tz)) {
+                if (hasData) {
                     if (maxChunkRadius > 0) {
                         final int ring = Math.max(
                             Math.abs(tx - focusTx), Math.abs(tz - focusTz)
@@ -705,9 +718,21 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                         enqueueAsyncKey(key);
                     }
                 }
+                if (anyCoarserLodResident || anyFinerLodResident) {
+                    selectFallbackForMiss(
+                        dimension, layerType, effectiveLod, tx, tz, contentEpoch,
+                        hasData, anyCoarserLodResident, anyFinerLodResident
+                    );
+                }
                 continue;
             }
-            if (!hasDataForCell(frameView, effectiveLod, tx, tz)) {
+            if (!hasData) {
+                if (anyCoarserLodResident || anyFinerLodResident) {
+                    selectFallbackForMiss(
+                        dimension, layerType, effectiveLod, tx, tz, contentEpoch,
+                        false, anyCoarserLodResident, anyFinerLodResident
+                    );
+                }
                 continue;
             }
             buildsThisFrame++;
@@ -733,14 +758,20 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
             populatedKeys.add(key);
             meshRevisions.put(key, revision);
             cache.putRetaining(key, built, emittedThisFrame, evictionListener);
-            sink.accept(new MeshEntry(
+            hitEntriesScratch.add(new MeshEntry(
                 key, built,
                 built.originX(), built.originY(), built.originZ(),
                 revision
             ));
         }
+        emitAtomicCoarseFallbacksAndHits(
+            dimension, layerType, effectiveLod, contentEpoch, sink
+        );
         lastNearReadyChunkRadius = maxChunkRadius > 0 ? Math.max(-1, minMissingRing - 1) : -1;
+        hitEntriesScratch.clear();
         missKeysScratch.clear();
+        selectedCoarseKeysScratch.clear();
+        uncoveredFinerMissesScratch.clear();
         cache.trimRetaining(emittedThisFrame, evictionListener);
         if (asyncExecutor != null) {
             scheduleAsyncWorkersLocked();
@@ -1104,15 +1135,13 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         return null;
     }
 
-    private static boolean matchesActiveTarget(
+    private static boolean matchesSessionTarget(
         final ChunkMeshKey key,
         final DimensionId dimension,
         final MapLayer.Type layerType,
-        final int effectiveLod,
         final long contentEpoch
     ) {
-        return key.lod() == effectiveLod
-            && key.contentEpoch() == contentEpoch
+        return key.contentEpoch() == contentEpoch
             && key.layerType() == layerType
             && key.dimension().equals(dimension);
     }
@@ -1187,53 +1216,124 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
     }
 
     /**
-     * When the target LOD is not yet cached and this frame's build budget is full (or building
-     * asynchronously), emits the nearest already-cached LOD covering the same footprint so zooming
-     * across LOD thresholds never blanks out the map while the target LOD streams in. Coarser
-     * macro-tile fallbacks are deduplicated and skipped whenever a finer child is already resident.
+     * Records the finest resident coarser ancestor covering a missing cell so coarse-to-fine LOD
+     * transitions hold the entire coarse macro-tile atomically until every buildable visible child
+     * finishes (eliminating both Z-fighting and outer-tile pop-out when zooming in from LOD 3/4).
      */
-    private void emitCachedFallbackLod(
+    private void selectFallbackForMiss(
         final DimensionId dimension,
         final MapLayer.Type layerType,
         final int targetLod,
         final int tileX,
         final int tileZ,
         final long contentEpoch,
-        final Consumer<MeshEntry> sink
+        final boolean hasData,
+        final boolean anyCoarserLodResident,
+        final boolean anyFinerLodResident
     ) {
-        final int maxDelta = ChunkShellMesher.MAX_LOD - ChunkShellMesher.MIN_LOD;
-        // If any coarser ancestor was already emitted as a fallback in this frame, it already
-        // covers this cell: never fall through to finer children (avoids double-draw/Z-fighting).
-        for (int delta = 1; delta <= maxDelta; delta++) {
-            final int coarser = targetLod + delta;
-            if (coarser <= ChunkShellMesher.MAX_LOD
-                && emittedCoarseFallbacks.contains(
-                    packLodCoords(coarser, tileX >> delta, tileZ >> delta)
-                )) {
-                return;
-            }
-        }
-        for (int delta = 1; delta <= maxDelta; delta++) {
-            final int coarser = targetLod + delta;
-            if (coarser <= ChunkShellMesher.MAX_LOD && lodResidentCountsScratch[coarser] > 0) {
+        if (anyCoarserLodResident) {
+            for (int coarser = targetLod + 1; coarser <= ChunkShellMesher.MAX_LOD; coarser++) {
+                if (lodResidentCountsScratch[coarser] <= 0) {
+                    continue;
+                }
+                final int delta = coarser - targetLod;
                 final int ptx = tileX >> delta;
                 final int ptz = tileZ >> delta;
                 final long parentTag = packLodCoords(coarser, ptx, ptz);
-                if (!coveredCoarseFallbacks.contains(parentTag)) {
-                    if (tryEmitCachedLod(dimension, layerType, coarser, ptx, ptz, contentEpoch, sink)) {
-                        coveredCoarseFallbacks.add(parentTag);
-                        emittedCoarseFallbacks.add(parentTag);
-                        return;
-                    }
+                if (!hasData && coveredCoarseFallbacks.contains(parentTag)) {
+                    // Unexplored void sibling next to resident fine children must not hold back
+                    // the fine children forever because this miss will never be built.
+                    continue;
+                }
+                if (selectedCoarseFallbacks.contains(parentTag)) {
+                    return;
+                }
+                final ChunkMeshKey parentKey = new ChunkMeshKey(
+                    dimension, layerType, coarser, ptx, ptz, contentEpoch
+                );
+                if (cache.get(parentKey) != null) {
+                    selectedCoarseFallbacks.add(parentTag);
+                    selectedCoarseKeysScratch.add(parentKey);
+                    return;
                 }
             }
-            final int finer = targetLod - delta;
-            if (finer >= ChunkShellMesher.MIN_LOD
-                && delta <= 2
-                && lodResidentCountsScratch[finer] > 0) {
+        }
+        if (anyFinerLodResident) {
+            uncoveredFinerMissesScratch.add(new ChunkMeshKey(
+                dimension, layerType, targetLod, tileX, tileZ, contentEpoch
+            ));
+        }
+    }
+
+    private boolean isCoveredByCoarseSet(
+        final LongSet coarseSet,
+        final int lod,
+        final int tileX,
+        final int tileZ
+    ) {
+        for (int coarser = lod + 1; coarser <= ChunkShellMesher.MAX_LOD; coarser++) {
+            final int delta = coarser - lod;
+            if (coarseSet.contains(packLodCoords(coarser, tileX >> delta, tileZ >> delta))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Emits pairwise-disjoint coarse fallbacks (subsuming nested finer fallbacks), then emits all
+     * target-LOD hits not temporarily covered by a held coarse parent (while keeping those hits
+     * pinned in {@link #emittedThisFrame}), and finally emits finer-LOD fallbacks for any
+     * remaining uncovered misses (when zooming out).
+     */
+    private void emitAtomicCoarseFallbacksAndHits(
+        final DimensionId dimension,
+        final MapLayer.Type layerType,
+        final int targetLod,
+        final long contentEpoch,
+        final Consumer<MeshEntry> sink
+    ) {
+        for (int i = 0; i < selectedCoarseKeysScratch.size(); i++) {
+            final ChunkMeshKey parentKey = selectedCoarseKeysScratch.get(i);
+            final int pLod = parentKey.lod();
+            final int ptx = parentKey.chunkX();
+            final int ptz = parentKey.chunkZ();
+            if (isCoveredByCoarseSet(selectedCoarseFallbacks, pLod, ptx, ptz)) {
+                continue;
+            }
+            if (tryEmitCachedLod(dimension, layerType, pLod, ptx, ptz, contentEpoch, sink)) {
+                emittedCoarseFallbacks.add(packLodCoords(pLod, ptx, ptz));
+            }
+        }
+        final boolean hasEmittedCoarse = !emittedCoarseFallbacks.isEmpty();
+        for (int i = 0; i < hitEntriesScratch.size(); i++) {
+            final MeshEntry entry = hitEntriesScratch.get(i);
+            if (hasEmittedCoarse
+                && isCoveredByCoarseSet(
+                    emittedCoarseFallbacks, targetLod, entry.key().chunkX(), entry.key().chunkZ()
+                )) {
+                // Keep fine child pinned in emittedThisFrame until its remaining visible siblings
+                // finish, then swap the entire macro-tile atomically without Z-fighting.
+                continue;
+            }
+            sink.accept(entry);
+        }
+        for (int i = 0; i < uncoveredFinerMissesScratch.size(); i++) {
+            final ChunkMeshKey missKey = uncoveredFinerMissesScratch.get(i);
+            final int tx = missKey.chunkX();
+            final int tz = missKey.chunkZ();
+            if (hasEmittedCoarse
+                && isCoveredByCoarseSet(emittedCoarseFallbacks, targetLod, tx, tz)) {
+                continue;
+            }
+            for (int delta = 1; delta <= 2; delta++) {
+                final int finer = targetLod - delta;
+                if (finer < ChunkShellMesher.MIN_LOD || lodResidentCountsScratch[finer] <= 0) {
+                    continue;
+                }
                 final int span = 1 << delta;
-                final int baseX = tileX << delta;
-                final int baseZ = tileZ << delta;
+                final int baseX = tx << delta;
+                final int baseZ = tz << delta;
                 boolean emittedAny = false;
                 for (int dz = 0; dz < span; dz++) {
                     for (int dx = 0; dx < span; dx++) {
@@ -1245,7 +1345,7 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
                     }
                 }
                 if (emittedAny) {
-                    return;
+                    break;
                 }
             }
         }
@@ -1657,6 +1757,10 @@ public final class ObliqueM2MeshFeed implements ObliqueMeshFeed {
         private boolean[] used = new boolean[64];
         private int size;
         private int threshold = 48;
+
+        boolean isEmpty() {
+            return size == 0;
+        }
 
         void clear() {
             if (size > 0) {

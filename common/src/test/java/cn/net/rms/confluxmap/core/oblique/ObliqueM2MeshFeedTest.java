@@ -1049,8 +1049,9 @@ class ObliqueM2MeshFeedTest {
             assertTrue(enteredLod0Build.await(5L, TimeUnit.SECONDS),
                 "Worker should enter first LOD-0 chunk build");
 
-            // Switch target to LOD 2 while LOD 0 is in flight -> cancels in-flight LOD 0 and
-            // replaces the queue with the LOD-2 macro-tile.
+            // Switch target to LOD 2 while LOD 0 is in flight -> immediately clears queued LOD-0
+            // chunks so the worker pivots straight to LOD 2 after finishing its single active build,
+            // while retaining that already-computed valid LOD-0 mesh in cache for instant zoom-back.
             collect(feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 2, EPOCH);
             releaseLod0Build.countDown();
 
@@ -1069,13 +1070,102 @@ class ObliqueM2MeshFeedTest {
             assertEquals(2, lod2Entries.get(0).key().lod());
             final int[] countsByLod = new int[ChunkShellMesher.MAX_LOD + 1];
             cache.copyResidentCountsByLod(countsByLod);
-            assertEquals(0, countsByLod[0],
-                "Cancelled in-flight LOD-0 build must be discarded and never pollute the cache");
-            assertEquals(1, countsByLod[2], "Only the active LOD-2 macro-tile should be cached");
+            assertEquals(1, countsByLod[0],
+                "Only the 1 already-in-flight valid LOD-0 chunk should be kept for zoom-back; queued LOD-0 chunks must be skipped");
+            assertEquals(1, countsByLod[2], "Active LOD-2 macro-tile must be cached");
         } finally {
             releaseLod0Build.countDown();
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void zoomingFromCoarseLod4ToFinerLodHoldsParentAtomicallyWithoutDroppingOuterSiblings() {
+        final CompositeColumnView view = new CompositeColumnView();
+        for (int cz = 0; cz < 16; cz++) {
+            for (int cx = 0; cx < 16; cx++) {
+                view.putChunkShell(cx, cz, fullPatchShell(64));
+            }
+        }
+        final ChunkMeshCache cache = new ChunkMeshCache();
+        final ChunkMeshKey lod4Parent = key(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 4, 0, 0, EPOCH
+        );
+        final ChunkMeshData parentMesh = ChunkShellMesher.meshCoarseMacro(view, 0, 0, 4);
+        assertFalse(parentMesh.isEmpty());
+        cache.put(lod4Parent, parentMesh);
+
+        // Pre-populate only 1 of the 16 LOD-2 children inside the LOD-4 macro-tile.
+        final ChunkMeshKey child00 = key(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 2, 0, 0, EPOCH
+        );
+        cache.put(child00, ChunkShellMesher.meshCoarseMacro(view, 0, 0, 2));
+
+        // Budget 0: the other 15 LOD-2 siblings are still missing. The feed must hold the LOD-4
+        // parent atomically (so outer siblings never vanish into blank sky) without drawing child00
+        // alongside it (no Z-fighting), while still keeping child00 pinned in cache.
+        final ObliqueM2MeshFeed feed = new ObliqueM2MeshFeed(view, cache, 0);
+        final FreeOrbitProjection proj = new FreeOrbitProjection(
+            FreeOrbitCamera.of(128.0, 64.0, 128.0, 0.0, 89.0, 512.0, 512.0, 0.5)
+        );
+        final List<ObliqueMeshFeed.MeshEntry> partial = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 2, EPOCH
+        );
+        assertEquals(1, partial.size(),
+            "Partially covered LOD-4 parent must remain emitted atomically until all visible LOD-2 children are ready");
+        assertEquals(lod4Parent, partial.get(0).key());
+        assertNotNull(cache.get(child00), "Deferred fine child must remain pinned in cache");
+
+        // Once all 16 LOD-2 children finish, the macro-tile flips atomically to the 16 LOD-2 tiles.
+        for (int tz = 0; tz < 4; tz++) {
+            for (int tx = 0; tx < 4; tx++) {
+                final ChunkMeshKey child = key(
+                    DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 2, tx, tz, EPOCH
+                );
+                if (cache.get(child) == null) {
+                    cache.put(child, ChunkShellMesher.meshCoarseMacro(view, tx, tz, 2));
+                }
+            }
+        }
+        final List<ObliqueMeshFeed.MeshEntry> ready = collect(
+            feed, DimensionId.OVERWORLD, MapLayer.Type.SURFACE, proj, 2, EPOCH
+        );
+        assertEquals(16, ready.size(),
+            "Once all visible LOD-2 children are resident, feed must swap atomically to all 16 fine tiles");
+        for (final ObliqueMeshFeed.MeshEntry entry : ready) {
+            assertEquals(2, entry.key().lod());
+        }
+    }
+
+    @Test
+    void cacheWarmReservePreservesCoarseLodAcrossFineLodChurnForRapidZoomBack() {
+        final CompositeColumnView view = new CompositeColumnView();
+        for (int cz = 0; cz < 16; cz++) {
+            for (int cx = 0; cx < 16; cx++) {
+                view.putChunkShell(cx, cz, fullPatchShell(64));
+            }
+        }
+        final ChunkMeshData lod4Mesh = ChunkShellMesher.meshCoarseMacro(view, 0, 0, 4);
+        final ChunkMeshData lod0Sample = ChunkShellMesher.meshChunk(view, 0, 0, 0);
+        final long budget = Math.max(lod4Mesh.estimatedHeapBytes() * 10, lod0Sample.estimatedHeapBytes() * 10);
+        final ChunkMeshCache cache = new ChunkMeshCache(budget);
+        final ChunkMeshKey lod4Key = key(
+            DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 4, 0, 0, EPOCH
+        );
+        cache.put(lod4Key, lod4Mesh);
+
+        // Insert many unpinned LOD-0 meshes exceeding total budget: Pass 1 must evict excess LOD-0
+        // entries while preserving the compact LOD-4 mesh inside its warm reserve.
+        for (int cz = 0; cz < 4; cz++) {
+            for (int cx = 0; cx < 4; cx++) {
+                cache.put(
+                    key(DimensionId.OVERWORLD, MapLayer.Type.SURFACE, 0, cx, cz, EPOCH),
+                    ChunkShellMesher.meshChunk(view, cx, cz, 0)
+                );
+            }
+        }
+        assertNotNull(cache.get(lod4Key),
+            "Compact coarse LOD-4 tile within warm reserve must survive fine LOD-0 eviction churn");
     }
 
     private static ChunkMeshData meshOf(

@@ -380,7 +380,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     private final ObliqueTileService obliqueTiles;
     private final ObliqueShadowTexturePool obliqueShadowPool;
     private final ObliqueBackends obliqueBackend = new ObliqueBackends(new CpuObliqueBackend());
-    private final ChunkMeshCache obliqueMeshCache = new ChunkMeshCache(192L * 1024L * 1024L);
+    private final ChunkMeshCache obliqueMeshCache = new ChunkMeshCache(384L * 1024L * 1024L);
     private volatile ObliqueM2MeshFeed obliqueMeshFeed;
     private volatile long obliqueMeshSessionToken = Long.MIN_VALUE;
     private WorldIdentity obliqueMeshWorld;

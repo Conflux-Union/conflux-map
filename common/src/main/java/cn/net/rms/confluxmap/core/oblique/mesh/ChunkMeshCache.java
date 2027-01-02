@@ -20,6 +20,9 @@ public final class ChunkMeshCache {
     private final long maxBytes;
     private final LinkedHashMap<ChunkMeshKey, ChunkMeshData> entries;
     private final int[] countsByLod = new int[ChunkShellMesher.MAX_LOD + 1];
+    private final long[] bytesByLod = new long[ChunkShellMesher.MAX_LOD + 1];
+    /** Soft per-LOD warm reserve fraction kept during pass-1 eviction so coarse/adjacent LODs survive zoom churn. */
+    private static final double LOD_WARM_RESERVE_FRACTION = 0.12;
 
     private long residentBytes;
     private long evictions;
@@ -94,14 +97,15 @@ public final class ChunkMeshCache {
         Objects.requireNonNull(mesh, "mesh");
         final ChunkMeshData previous = entries.remove(key);
         if (previous != null) {
-            residentBytes -= previous.estimatedHeapBytes();
-            adjustLodCount(key.lod(), -1);
+            final long prevBytes = previous.estimatedHeapBytes();
+            residentBytes -= prevBytes;
+            adjustLodStats(key.lod(), -1, -prevBytes);
         }
         final long meshBytes = mesh.estimatedHeapBytes();
         if (meshBytes <= maxBytes) {
             entries.put(key, mesh);
             residentBytes += meshBytes;
-            adjustLodCount(key.lod(), 1);
+            adjustLodStats(key.lod(), 1, meshBytes);
         } else {
             if (previous != null) {
                 evictions++;
@@ -149,6 +153,39 @@ public final class ChunkMeshCache {
         final Set<ChunkMeshKey> pinned,
         final java.util.function.Consumer<ChunkMeshKey> onEvicted
     ) {
+        final long lodReserveBytes = (long) (maxBytes * LOD_WARM_RESERVE_FRACTION);
+        // Pass 1: evict unpinned LRU entries only from LODs currently above their soft warm
+        // reserve so zooming into a dense fine LOD does not wipe out compact coarse LODs (3/4)
+        // or recently visited adjacent LODs needed for rapid back-and-forth zooming.
+        if (lodReserveBytes > 0L) {
+            final Iterator<Map.Entry<ChunkMeshKey, ChunkMeshData>> it =
+                entries.entrySet().iterator();
+            while (residentBytes > maxBytes && it.hasNext()) {
+                final Map.Entry<ChunkMeshKey, ChunkMeshData> candidate = it.next();
+                final ChunkMeshKey candidateKey = candidate.getKey();
+                if ((justInserted != null && candidateKey.equals(justInserted))
+                    || (pinned != null && pinned.contains(candidateKey))) {
+                    continue;
+                }
+                final int lod = candidateKey.lod();
+                if (lod >= 0 && lod < bytesByLod.length && bytesByLod[lod] <= lodReserveBytes) {
+                    continue;
+                }
+                final long evictedBytes = candidate.getValue().estimatedHeapBytes();
+                it.remove();
+                residentBytes -= evictedBytes;
+                adjustLodStats(lod, -1, -evictedBytes);
+                evictions++;
+                if (onEvicted != null) {
+                    onEvicted.accept(candidateKey);
+                }
+            }
+        }
+        if (residentBytes <= maxBytes) {
+            return;
+        }
+        // Pass 2: fallback global unpinned LRU eviction if active pinned working set + reserves
+        // still exceed maxBytes.
         final Iterator<Map.Entry<ChunkMeshKey, ChunkMeshData>> it =
             entries.entrySet().iterator();
         while (residentBytes > maxBytes && it.hasNext()) {
@@ -158,9 +195,10 @@ public final class ChunkMeshCache {
                 || (pinned != null && pinned.contains(candidateKey))) {
                 continue;
             }
+            final long evictedBytes = candidate.getValue().estimatedHeapBytes();
             it.remove();
-            residentBytes -= candidate.getValue().estimatedHeapBytes();
-            adjustLodCount(candidateKey.lod(), -1);
+            residentBytes -= evictedBytes;
+            adjustLodStats(candidateKey.lod(), -1, -evictedBytes);
             evictions++;
             if (onEvicted != null) {
                 onEvicted.accept(candidateKey);
@@ -173,8 +211,9 @@ public final class ChunkMeshCache {
         Objects.requireNonNull(key, "key");
         final ChunkMeshData removed = entries.remove(key);
         if (removed != null) {
-            residentBytes -= removed.estimatedHeapBytes();
-            adjustLodCount(key.lod(), -1);
+            final long removedBytes = removed.estimatedHeapBytes();
+            residentBytes -= removedBytes;
+            adjustLodStats(key.lod(), -1, -removedBytes);
         }
         return removed;
     }
@@ -247,6 +286,7 @@ public final class ChunkMeshCache {
     public synchronized void clear() {
         entries.clear();
         java.util.Arrays.fill(countsByLod, 0);
+        java.util.Arrays.fill(bytesByLod, 0L);
         residentBytes = 0L;
         evictions = 0L;
         hits = 0L;
@@ -259,9 +299,10 @@ public final class ChunkMeshCache {
         System.arraycopy(countsByLod, 0, out, 0, len);
     }
 
-    private void adjustLodCount(final int lod, final int delta) {
+    private void adjustLodStats(final int lod, final int countDelta, final long byteDelta) {
         if (lod >= 0 && lod < countsByLod.length) {
-            countsByLod[lod] = Math.max(0, countsByLod[lod] + delta);
+            countsByLod[lod] = Math.max(0, countsByLod[lod] + countDelta);
+            bytesByLod[lod] = Math.max(0L, bytesByLod[lod] + byteDelta);
         }
     }
 
@@ -272,9 +313,10 @@ public final class ChunkMeshCache {
         while (it.hasNext()) {
             final Map.Entry<ChunkMeshKey, ChunkMeshData> entry = it.next();
             if (predicate.test(entry.getKey())) {
+                final long removedBytes = entry.getValue().estimatedHeapBytes();
                 it.remove();
-                residentBytes -= entry.getValue().estimatedHeapBytes();
-                adjustLodCount(entry.getKey().lod(), -1);
+                residentBytes -= removedBytes;
+                adjustLodStats(entry.getKey().lod(), -1, -removedBytes);
                 removed++;
             }
         }
