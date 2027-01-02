@@ -647,26 +647,6 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
             }
             rebuild();
         }
-        if (clearDimensionFuture != null && clearDimensionFuture.isDone()) {
-            final CompletableFuture<Boolean> completed = clearDimensionFuture;
-            final DimensionId targetDim = clearingDimension;
-            clearDimensionFuture = null;
-            clearingDimension = null;
-            boolean cleared = false;
-            try {
-                cleared = Boolean.TRUE.equals(completed.join());
-            } catch (final CompletionException | IllegalStateException ignored) {
-                cleared = false;
-            }
-            migrationError = !cleared;
-            migrationMessage = Texts.translatable(
-                cleared
-                    ? "confluxmap.screen.client_world.clear_dimension_done"
-                    : "confluxmap.screen.client_world.clear_dimension_failed",
-                targetDim == null ? "" : targetDim.toString()
-            ).getString();
-            rebuild();
-        }
         if (waitingToOpenMap && ConfluxMapClient.get().sessionGuard().current().active()) {
             waitingToOpenMap = false;
             MinecraftAccess.setScreen(MinecraftClient.getInstance(), new FullscreenMapScreen(openMapKey));
@@ -1040,26 +1020,6 @@ public final class ClientWorldSelectScreen extends ConfluxScreen {
             requestClose(parent);
         } else if (openMapAfterSelection) {
             waitingToOpenMap = true;
-            rebuild();
-        }
-        if (clearDimensionFuture != null && clearDimensionFuture.isDone()) {
-            final CompletableFuture<Boolean> completed = clearDimensionFuture;
-            final DimensionId targetDim = clearingDimension;
-            clearDimensionFuture = null;
-            clearingDimension = null;
-            boolean cleared = false;
-            try {
-                cleared = Boolean.TRUE.equals(completed.join());
-            } catch (final CompletionException | IllegalStateException ignored) {
-                cleared = false;
-            }
-            migrationError = !cleared;
-            migrationMessage = Texts.translatable(
-                cleared
-                    ? "confluxmap.screen.client_world.clear_dimension_done"
-                    : "confluxmap.screen.client_world.clear_dimension_failed",
-                targetDim == null ? "" : targetDim.toString()
-            ).getString();
             rebuild();
         } else {
             requestClose(null);

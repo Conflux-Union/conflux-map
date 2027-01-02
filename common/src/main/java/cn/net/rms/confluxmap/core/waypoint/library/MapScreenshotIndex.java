@@ -144,9 +144,13 @@ public final class MapScreenshotIndex {
             return CompletableFuture.completedFuture(null);
         }
         final CompletableFuture<Void> done = new CompletableFuture<>();
-        io.execute(() -> {
-            try {
-                if (writable) {
+        try {
+            io.execute(() -> {
+                try {
+                    if (!writable) {
+                        done.completeExceptionally(new IOException("Screenshot index is read-only: " + index));
+                        return;
+                    }
                     final List<Shot> next = new ArrayList<>(all.size());
                     boolean moved = false;
                     for (final Shot shot : all) {
@@ -165,17 +169,17 @@ public final class MapScreenshotIndex {
                         }
                     }
                     if (moved) {
-                        try {
-                            write(next);
-                        } catch (final IOException error) {
-                            logger.warn("Could not merge screenshot locations from {} to {}", source, target, error);
-                        }
+                        write(next);
                     }
+                    done.complete(null);
+                } catch (final IOException | RuntimeException error) {
+                    logger.warn("Could not merge screenshot locations from {} to {}", source, target, error);
+                    done.completeExceptionally(error);
                 }
-            } finally {
-                done.complete(null);
-            }
-        });
+            });
+        } catch (final RuntimeException error) {
+            done.completeExceptionally(error);
+        }
         return done;
     }
 

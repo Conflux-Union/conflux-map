@@ -949,9 +949,21 @@ public final class ClientMultiworldService {
         }
         migrationInProgress = true;
         final ClientStoreRoots roots = storeRoots();
+        final ConfluxMapClient app = ConfluxMapClient.get();
+        final MapScreenshotIndex liveScreenshotIndex = app == null ? null : app.mapScreenshotIndex();
         final CompletableFuture<ProfileMergeResult> completion = new CompletableFuture<>();
         try {
-            CompletableFuture.supplyAsync(() -> mergeProfilesOnIo(roots, source, target), io)
+            CompletableFuture.supplyAsync(
+                    () -> mergePrimaryDataOnIo(roots, source, target, liveScreenshotIndex == null), io
+                )
+                .thenCompose(partial -> {
+                    if (partial.error() != null || liveScreenshotIndex == null) {
+                        return CompletableFuture.completedFuture(partial);
+                    }
+                    return liveScreenshotIndex.mergeWorldAsync(source, target)
+                        .handle((ignored, error) -> error == null ? partial : partial.withError(error.toString()));
+                })
+                .thenApplyAsync(partial -> finalizeProfileMergeOnIo(roots, source, target, partial), io)
                 .whenComplete((result, error) -> {
                     final ProfileMergeResult finalResult = error != null
                         ? profileMergeResult(ProfileMergeStatus.FAILED, error.toString())
@@ -993,24 +1005,32 @@ public final class ClientMultiworldService {
         return completion;
     }
 
-    private ProfileMergeResult mergeProfilesOnIo(
+    private record PartialProfileMerge(
+        MapCacheMigration.Result cache,
+        int migratedWaypoints,
+        int migratedAnnotations,
+        String error
+    ) {
+        PartialProfileMerge withError(final String nextError) {
+            return new PartialProfileMerge(cache, migratedWaypoints, migratedAnnotations, nextError);
+        }
+    }
+
+    private PartialProfileMerge mergePrimaryDataOnIo(
         final ClientStoreRoots roots,
         final WorldIdentity source,
-        final WorldIdentity target
+        final WorldIdentity target,
+        final boolean mergeScreenshotFile
     ) {
         final MapCacheMigration.Result cache = MapCacheMigration.merge(
             roots.cacheRoot(), source, target, ConfluxMapMod.LOGGER
         );
         if (cache.status() == MapCacheMigration.Status.FAILED) {
-            return new ProfileMergeResult(
-                ProfileMergeStatus.FAILED, cache.copiedRegions(), cache.mergedRegions(),
-                cache.migratedChunks(), 0, 0, "map cache merge failed"
-            );
+            return new PartialProfileMerge(cache, 0, 0, "map cache merge failed");
         }
         int migratedWaypoints = 0;
         int migratedAnnotations = 0;
         try {
-            WorldDataCleaner.mergeSnapshots(roots.snapshotsRoot(), source, target);
             migratedWaypoints = mergeWaypointFiles(
                 WorldStorageMigration.file(roots.waypointRoot(), source, ".json", ConfluxMapMod.LOGGER),
                 WorldStorageMigration.file(roots.waypointRoot(), target, ".json", ConfluxMapMod.LOGGER)
@@ -1023,7 +1043,11 @@ public final class ClientMultiworldService {
             WaypointMediaService.mergeWorlds(
                 roots.confluxRoot().resolve("waypoint-media"), source, target
             );
-            mergeScreenshotIndex(roots.confluxRoot().resolve("map-screenshots.json"), source, target);
+            if (mergeScreenshotFile) {
+                MapScreenshotIndex.mergeWorldFiles(
+                    roots.confluxRoot().resolve("map-screenshots.json"), source, target
+                );
+            }
             mergePortalFiles(
                 WorldStorageMigration.file(roots.portalRoot(), source, ".json", ConfluxMapMod.LOGGER),
                 WorldStorageMigration.file(roots.portalRoot(), target, ".json", ConfluxMapMod.LOGGER)
@@ -1037,19 +1061,47 @@ public final class ClientMultiworldService {
                 WorldStorageMigration.file(roots.annotationRoot(), source, ".json", ConfluxMapMod.LOGGER),
                 WorldStorageMigration.file(roots.annotationRoot(), target, ".json", ConfluxMapMod.LOGGER)
             );
+            return new PartialProfileMerge(cache, migratedWaypoints, migratedAnnotations, null);
         } catch (final IOException | RuntimeException error) {
             ConfluxMapMod.LOGGER.warn(
                 "Could not merge local profile data from {} to {}", source, target, error
             );
+            return new PartialProfileMerge(cache, migratedWaypoints, migratedAnnotations, error.toString());
+        }
+    }
+
+    private ProfileMergeResult finalizeProfileMergeOnIo(
+        final ClientStoreRoots roots,
+        final WorldIdentity source,
+        final WorldIdentity target,
+        final PartialProfileMerge partial
+    ) {
+        final MapCacheMigration.Result cache = partial.cache();
+        if (partial.error() != null) {
             return new ProfileMergeResult(
                 ProfileMergeStatus.FAILED, cache.copiedRegions(), cache.mergedRegions(),
-                cache.migratedChunks(), migratedWaypoints, migratedAnnotations, error.toString()
+                cache.migratedChunks(), partial.migratedWaypoints(), partial.migratedAnnotations(),
+                partial.error()
+            );
+        }
+        try {
+            // Move snapshots only after all fallible JSON/media/screenshot merges succeed so a
+            // failure leaves source snapshots intact.
+            WorldDataCleaner.mergeSnapshots(roots.snapshotsRoot(), source, target);
+        } catch (final IOException | RuntimeException error) {
+            ConfluxMapMod.LOGGER.warn(
+                "Could not merge local profile snapshots from {} to {}", source, target, error
+            );
+            return new ProfileMergeResult(
+                ProfileMergeStatus.FAILED, cache.copiedRegions(), cache.mergedRegions(),
+                cache.migratedChunks(), partial.migratedWaypoints(), partial.migratedAnnotations(),
+                error.toString()
             );
         }
         final boolean cleaned = WorldDataCleaner.deleteWorld(roots, source);
         return new ProfileMergeResult(
             ProfileMergeStatus.APPLIED, cache.copiedRegions(), cache.mergedRegions(),
-            cache.migratedChunks(), migratedWaypoints, migratedAnnotations,
+            cache.migratedChunks(), partial.migratedWaypoints(), partial.migratedAnnotations(),
             cleaned ? null : "source data cleanup incomplete"
         );
     }
@@ -1150,19 +1202,6 @@ public final class ClientMultiworldService {
         }
     }
 
-    private static void mergeScreenshotIndex(
-        final Path indexFile,
-        final WorldIdentity source,
-        final WorldIdentity target
-    ) throws IOException {
-        final ConfluxMapClient app = ConfluxMapClient.get();
-        if (app != null && app.mapScreenshotIndex() != null) {
-            app.mapScreenshotIndex().mergeWorldAsync(source, target).join();
-            return;
-        }
-        MapScreenshotIndex.mergeWorldFiles(indexFile, source, target);
-    }
-
     private ClientWorldProfile profileById(final String profileId) {
         if (serverId == null) {
             return null;
@@ -1254,6 +1293,13 @@ public final class ClientMultiworldService {
             return;
         }
         signalTicks = 0;
+        if (awaitingSpawnPos) {
+            // Vanilla dimension changes do not always send a new PlayerSpawnPositionS2CPacket;
+            // once the initial post-respawn window elapses, treat later updates as mid-session
+            // /setworldspawn changes rather than expected respawn packets.
+            awaitingSpawnPos = false;
+            pendingCrossDimensionSpawn = false;
+        }
         final Map<String, String> observed = collectSignals();
         observeSignals(observed);
     }
