@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.api;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -15,18 +16,29 @@ public interface WaypointApi {
     /** All waypoints of the current world, in insertion order. Empty between sessions. */
     List<ApiWaypoint> list();
 
-    Optional<ApiWaypoint> get(UUID id);
+    /** Returns the waypoint with {@code id}, or empty if {@code id} is {@code null} or absent. */
+    Optional<ApiWaypoint> get(@Nullable UUID id);
 
     /** Set (group) names; the default set is named {@code ""} (empty string). */
     List<String> sets();
 
-    /** Creates a waypoint. Missing position/dimension fields default to the player's current viewpoint. */
-    CompletableFuture<WaypointMutation> add(WaypointEdit waypoint);
+    /**
+     * Creates a waypoint. Missing position/dimension fields default to the player's current
+     * viewpoint; passing {@code null} completes with {@link WaypointMutation.Result#INVALID}.
+     */
+    CompletableFuture<WaypointMutation> add(@Nullable WaypointEdit waypoint);
 
-    /** Applies every non-null field of {@code changes}; null fields keep the stored value. */
-    CompletableFuture<WaypointMutation> update(UUID id, WaypointEdit changes);
+    /**
+     * Applies every non-null field of {@code changes}; null fields keep the stored value.
+     * Passing {@code null} for either argument completes with {@link WaypointMutation.Result#INVALID}.
+     */
+    CompletableFuture<WaypointMutation> update(@Nullable UUID id, @Nullable WaypointEdit changes);
 
-    CompletableFuture<WaypointMutation> remove(UUID id);
+    /**
+     * Removes the waypoint with {@code id}. Passing {@code null} completes with
+     * {@link WaypointMutation.Result#INVALID}.
+     */
+    CompletableFuture<WaypointMutation> remove(@Nullable UUID id);
 
     /** One saved location. Coordinates are raw local coordinates in {@code dimensionId}. */
     record ApiWaypoint(
@@ -45,20 +57,34 @@ public interface WaypointApi {
         String markerLabel,
         long createdAtEpochMs
     ) {
+        public ApiWaypoint {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(dimensionId, "dimensionId");
+            Objects.requireNonNull(setName, "setName");
+            Objects.requireNonNull(type, "type");
+            Objects.requireNonNull(iconItemId, "iconItemId");
+            Objects.requireNonNull(markerLabel, "markerLabel");
+        }
     }
 
     /** Marker style of a waypoint; death waypoints get the mod's death-point visuals. */
     enum WaypointType { NORMAL, DEATH }
 
     /**
-     * Outcome of one mutation. {@code waypoint} is present when the result is
-     * {@link Result#APPLIED} (the created/updated entry) or {@link Result#NO_CHANGE}.
+     * Outcome of one mutation. {@code waypoint} is non-null when the result is
+     * {@link Result#APPLIED} (the created/updated/removed entry) or {@link Result#NO_CHANGE},
+     * and {@code null} otherwise.
      */
-    record WaypointMutation(Result result, ApiWaypoint waypoint) {
+    record WaypointMutation(Result result, @Nullable ApiWaypoint waypoint) {
+        public WaypointMutation {
+            Objects.requireNonNull(result, "result");
+        }
+
         public enum Result {
             APPLIED,
             NO_CHANGE,
-            /** Missing name for {@code add}, or an unknown waypoint id for the others. */
+            /** Missing name for {@code add}, or a null/invalid argument. */
             INVALID,
             NOT_FOUND,
             /** No world session is active. */
@@ -75,18 +101,18 @@ public interface WaypointApi {
      * value. Build one with {@link #builder()}.
      */
     record WaypointEdit(
-        String name,
-        String dimensionId,
-        Double x,
-        Double y,
-        Double z,
-        Integer colorArgb,
-        String group,
-        Boolean visible,
-        Boolean crossDimensionVisible,
-        WaypointType type,
-        String iconItemId,
-        String markerLabel
+        @Nullable String name,
+        @Nullable String dimensionId,
+        @Nullable Double x,
+        @Nullable Double y,
+        @Nullable Double z,
+        @Nullable Integer colorArgb,
+        @Nullable String group,
+        @Nullable Boolean visible,
+        @Nullable Boolean crossDimensionVisible,
+        @Nullable WaypointType type,
+        @Nullable String iconItemId,
+        @Nullable String markerLabel
     ) {
         public static Builder builder() {
             return new Builder();
@@ -94,25 +120,25 @@ public interface WaypointApi {
 
         /** Fluent builder; every unset field stays {@code null}. */
         public static final class Builder {
-            private String name;
-            private String dimensionId;
-            private Double x;
-            private Double y;
-            private Double z;
-            private Integer colorArgb;
-            private String group;
-            private Boolean visible;
-            private Boolean crossDimensionVisible;
-            private WaypointType type;
-            private String iconItemId;
-            private String markerLabel;
+            private @Nullable String name;
+            private @Nullable String dimensionId;
+            private @Nullable Double x;
+            private @Nullable Double y;
+            private @Nullable Double z;
+            private @Nullable Integer colorArgb;
+            private @Nullable String group;
+            private @Nullable Boolean visible;
+            private @Nullable Boolean crossDimensionVisible;
+            private @Nullable WaypointType type;
+            private @Nullable String iconItemId;
+            private @Nullable String markerLabel;
 
-            public Builder name(final String name) {
+            public Builder name(@Nullable final String name) {
                 this.name = name;
                 return this;
             }
 
-            public Builder dimensionId(final String dimensionId) {
+            public Builder dimensionId(@Nullable final String dimensionId) {
                 this.dimensionId = dimensionId;
                 return this;
             }
@@ -129,7 +155,7 @@ public interface WaypointApi {
                 return this;
             }
 
-            public Builder group(final String group) {
+            public Builder group(@Nullable final String group) {
                 this.group = group;
                 return this;
             }
@@ -144,17 +170,17 @@ public interface WaypointApi {
                 return this;
             }
 
-            public Builder type(final WaypointType type) {
+            public Builder type(@Nullable final WaypointType type) {
                 this.type = type;
                 return this;
             }
 
-            public Builder iconItemId(final String iconItemId) {
+            public Builder iconItemId(@Nullable final String iconItemId) {
                 this.iconItemId = iconItemId;
                 return this;
             }
 
-            public Builder markerLabel(final String markerLabel) {
+            public Builder markerLabel(@Nullable final String markerLabel) {
                 this.markerLabel = markerLabel;
                 return this;
             }

@@ -26,17 +26,23 @@ import cn.net.rms.confluxmap.core.task.MapExecutors;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
+import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.core.waypoint.WaypointService;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Queue;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,7 +51,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Exercises the public API facade over the real core services with a scripted bridge. */
@@ -177,9 +185,24 @@ final class ConfluxMapApiImplTest {
     void instanceHolderTracksInstallAndShutdown() {
         assertTrue(ConfluxMapApi.instance().isPresent());
         assertEquals("test", ConfluxMapApi.instance().get().version());
+        assertEquals(ConfluxMapApi.API_VERSION, ConfluxMapApi.instance().get().apiVersion());
         api.shutdown();
         assertTrue(ConfluxMapApi.instance().isEmpty());
         api.install();
+    }
+
+    @Test
+    void secondApiInstanceCannotOverwriteOrUninstallActiveSingleton() {
+        final ConfluxMapApiImpl rival = new ConfluxMapApiImpl(
+            "rival", bridge, waypoints, guard, mapWorlds, tiles, prediction, new DaylightModel(),
+            markers, new NoopActions(), () -> sharedCatalog, () -> sharedAvailability
+        );
+        assertThrows(IllegalStateException.class, rival::install);
+        assertEquals("test", ConfluxMapApi.instance().orElseThrow().version());
+
+        // Shutting down an uninstalled rival must not disturb the active singleton.
+        rival.shutdown();
+        assertEquals("test", ConfluxMapApi.instance().orElseThrow().version());
     }
 
     @Test
@@ -292,6 +315,19 @@ final class ConfluxMapApiImplTest {
         );
         // A different dimension is a different session's data; nothing to read there.
         assertFalse(mapData.hasExploredChunk("minecraft:the_nether", MapDataApi.ApiLayer.SURFACE, 0, 0));
+        // A null layer defaults to SURFACE for the active dimension.
+        assertTrue(mapData.hasExploredChunk("minecraft:overworld", null, 0, 0));
+        assertEquals(64, mapData.surfaceYAt("minecraft:overworld", null, 5, 7).getAsInt());
+        assertEquals(Optional.of("minecraft:plains"), mapData.biomeAt("minecraft:overworld", null, 5, 7));
+    }
+
+    @Test
+    void markersFacadeDoesNotLeakInternalServiceMethods() {
+        final Set<String> publicMethods = Arrays.stream(api.markers().getClass().getMethods())
+            .filter(m -> m.getDeclaringClass() != Object.class)
+            .map(Method::getName)
+            .collect(Collectors.toSet());
+        assertEquals(Set.of("registerProvider", "markers"), publicMethods);
     }
 
     @Test
@@ -307,15 +343,15 @@ final class ConfluxMapApiImplTest {
         try (var ignored = api.markers().registerProvider(
             "example", () -> List.of(overworld, nether)
         )) {
-            api.markers().tick();
+            markers.tick();
             assertEquals(2, api.markers().markers().size());
-            assertEquals(1, api.markers().renderEntries(OVERWORLD, true).size());
-            assertEquals(1, api.markers().renderEntries(OVERWORLD, false).size());
+            assertEquals(1, markers.renderEntries(OVERWORLD, true).size());
+            assertEquals(1, markers.renderEntries(OVERWORLD, false).size());
             // The nether marker is fullscreen-only and a different dimension entirely.
-            assertEquals(0, api.markers().renderEntries(NETHER, true).size());
-            assertEquals(1, api.markers().renderEntries(NETHER, false).size());
+            assertEquals(0, markers.renderEntries(NETHER, true).size());
+            assertEquals(1, markers.renderEntries(NETHER, false).size());
         }
-        api.markers().tick();
+        markers.tick();
         assertTrue(api.markers().markers().isEmpty());
     }
 
@@ -324,9 +360,180 @@ final class ConfluxMapApiImplTest {
         try (var ignored = api.markers().registerProvider("broken", () -> {
             throw new IllegalStateException("boom");
         })) {
-            api.markers().tick();
+            markers.tick();
             assertTrue(api.markers().markers().isEmpty());
         }
+    }
+
+    @Test
+    void markerIdentityIncludesOwnerIdAndRejectsDuplicateActiveOwner() {
+        final MarkerApi.ApiMarker fromModA = new MarkerApi.ApiMarker(
+            "shared-id", "minecraft:overworld", 10, 64, 10, "A", 0xFF3498DB,
+            null, true, true, 0
+        );
+        final MarkerApi.ApiMarker fromModB = new MarkerApi.ApiMarker(
+            "shared-id", "minecraft:overworld", 20, 64, 20, "B", 0xFFE74C3C,
+            null, true, true, 1
+        );
+
+        try (var regA = api.markers().registerProvider("mod-a", () -> List.of(fromModA));
+             var regB = api.markers().registerProvider("mod-b", () -> List.of(fromModB))) {
+            assertThrows(
+                IllegalStateException.class,
+                () -> api.markers().registerProvider("mod-a", List::of)
+            );
+            markers.tick();
+
+            final List<WaypointRenderEntry> entries = markers.renderEntries(OVERWORLD, true);
+            assertEquals(2, entries.size());
+            assertNotEquals(entries.get(0).id(), entries.get(1).id());
+        }
+
+        // Closing releases ownerId so re-registration succeeds; closing the stale handle twice
+        // must not unregister the new provider.
+        final var first = api.markers().registerProvider("mod-a", () -> List.of(fromModA));
+        first.close();
+        try (var second = api.markers().registerProvider("mod-a", () -> List.of(fromModB))) {
+            first.close();
+            markers.tick();
+            assertEquals(1, api.markers().markers().size());
+            assertEquals("B", api.markers().markers().get(0).label());
+        }
+    }
+
+    @Test
+    void offThreadMarkerCloseStripsOwnMarkersWithoutPollingOtherProviders() throws Exception {
+        final Thread mainThread = Thread.currentThread();
+        final AtomicReference<Thread> modBPollThread = new AtomicReference<>();
+        final MarkerApi.ApiMarker fromModA = new MarkerApi.ApiMarker(
+            "a", "minecraft:overworld", 1, 64, 1, "A", 0xFF3498DB, null, true, true, 0
+        );
+        final MarkerApi.ApiMarker fromModB = new MarkerApi.ApiMarker(
+            "b", "minecraft:overworld", 2, 64, 2, "B", 0xFFE74C3C, null, true, true, 0
+        );
+
+        final var regA = api.markers().registerProvider("mod-a", () -> List.of(fromModA));
+        try (var regB = api.markers().registerProvider("mod-b", () -> {
+            modBPollThread.set(Thread.currentThread());
+            return List.of(fromModB);
+        })) {
+            markers.tick();
+            assertEquals(mainThread, modBPollThread.get());
+            assertEquals(2, api.markers().markers().size());
+
+            modBPollThread.set(null);
+            final Thread closer = new Thread(regA::close, "off-thread-closer");
+            closer.start();
+            closer.join();
+
+            // Closing Mod A off-thread must NEVER invoke Mod B on the closing thread, yet
+            // Mod A's markers disappear immediately from both markers() and renderEntries().
+            assertNull(modBPollThread.get());
+            assertEquals(1, api.markers().markers().size());
+            assertEquals("b", api.markers().markers().get(0).id());
+            assertEquals(1, markers.renderEntries(OVERWORLD, true).size());
+            assertEquals("B", markers.renderEntries(OVERWORLD, true).get(0).name());
+        }
+    }
+
+    @Test
+    void duplicateMarkerIdsWithinOneProviderDeduplicateLastWins() {
+        final MarkerApi.ApiMarker older = new MarkerApi.ApiMarker(
+            "dup", "minecraft:overworld", 1, 64, 1, "Old", 0xFF3498DB, null, true, true, 0
+        );
+        final MarkerApi.ApiMarker newer = new MarkerApi.ApiMarker(
+            "dup", "minecraft:overworld", 2, 64, 2, "New", 0xFFE74C3C, null, true, true, 0
+        );
+        try (var ignored = api.markers().registerProvider("mod-a", () -> List.of(older, newer))) {
+            markers.tick();
+            assertEquals(1, api.markers().markers().size());
+            assertEquals("New", api.markers().markers().get(0).label());
+            assertEquals(1, markers.renderEntries(OVERWORLD, true).size());
+        }
+    }
+
+    @Test
+    void markerNullAndBlankFieldContractsMatchImplementation() {
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> api.markers().registerProvider(null, List::of)
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> api.markers().registerProvider("   ", List::of)
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> api.markers().registerProvider("mod-a", null)
+        );
+
+        final MarkerApi.ApiMarker nullLabelAndIcon = new MarkerApi.ApiMarker(
+            "m1", "minecraft:overworld", 1, 64, 2, null, 0xFFFFFFFF, null, true, true, 0
+        );
+        final MarkerApi.ApiMarker blankId = new MarkerApi.ApiMarker(
+            "   ", "minecraft:overworld", 1, 64, 2, "SkipMe", 0xFFFFFFFF, "", true, true, 0
+        );
+        final MarkerApi.ApiMarker blankDimension = new MarkerApi.ApiMarker(
+            "m2", "   ", 1, 64, 2, "SkipMeToo", 0xFFFFFFFF, "", true, true, 0
+        );
+
+        try (var ignored = api.markers().registerProvider(
+            "null-test", () -> List.of(nullLabelAndIcon, blankId, blankDimension)
+        )) {
+            markers.tick();
+            assertEquals(1, api.markers().markers().size());
+            final List<WaypointRenderEntry> entries = markers.renderEntries(OVERWORLD, true);
+            assertEquals(1, entries.size());
+            assertEquals("?", entries.get(0).name());
+            assertEquals("", entries.get(0).iconItemId());
+        }
+    }
+
+    @Test
+    void nullInputsAndImmutableSnapshotsFollowApiContract() {
+        beginSession(WORLD, OVERWORLD);
+        assertTrue(api.waypoints().get(null).isEmpty());
+        assertEquals(
+            WaypointApi.WaypointMutation.Result.INVALID,
+            api.waypoints().add(null).join().result()
+        );
+        assertNull(api.waypoints().add(null).join().waypoint());
+        assertEquals(
+            WaypointApi.WaypointMutation.Result.INVALID,
+            api.waypoints().update(null, editNamedOnly("X")).join().result()
+        );
+        assertEquals(
+            WaypointApi.WaypointMutation.Result.INVALID,
+            api.waypoints().update(UUID.randomUUID(), null).join().result()
+        );
+        assertEquals(
+            WaypointApi.WaypointMutation.Result.INVALID,
+            api.waypoints().remove(null).join().result()
+        );
+        assertTrue(api.sharedWaypoints().get(null).isEmpty());
+
+        assertFalse(api.mapData().hasExploredChunk(null, MapDataApi.ApiLayer.SURFACE, 0, 0));
+        assertTrue(api.mapData().surfaceYAt(null, null, 0, 0).isEmpty());
+        assertTrue(api.mapData().biomeAt(null, null, 0, 0).isEmpty());
+        assertTrue(api.mapData().predictedBiomeIdAt(null, 0, 0, 0).isEmpty());
+        assertTrue(api.mapData().predictedSurfaceYAt(null, 0, 0, 0).isEmpty());
+
+        assertThrows(
+            NullPointerException.class,
+            () -> api.events().sessionStarted().register(null)
+        );
+        assertThrows(
+            UnsupportedOperationException.class,
+            () -> api.waypoints().list().add(null)
+        );
+        assertThrows(
+            UnsupportedOperationException.class,
+            () -> api.waypoints().sets().add("x")
+        );
+        assertThrows(
+            UnsupportedOperationException.class,
+            () -> api.sharedWaypoints().list().add(null)
+        );
     }
 
     @Test
@@ -437,6 +644,12 @@ final class ConfluxMapApiImplTest {
                     api.queryWaypointListOpening(false, true).requestedTab()
                 );
             }
+        }
+
+        try (var ignored = api.events().waypointListOpening().register(
+            opening -> assertThrows(NullPointerException.class, () -> opening.requestTab(null))
+        )) {
+            api.queryWaypointListOpening(false, false);
         }
     }
 

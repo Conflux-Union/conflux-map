@@ -241,12 +241,13 @@ final String minecraftDependency = oldestMinecraftVersion == newestMinecraftVers
 processResources {
     inputs.property 'modId', id
     inputs.property 'modVersion', project.version.toString()
+    inputs.property 'apiVersion', api_version.toString()
     inputs.property 'minecraftDependency', minecraftDependency
     inputs.property 'loaderVersion', loader_version
     inputs.property 'fabricApiId', fabricApiId
     inputs.property 'javaVersion', javaCompatibility.getMajorVersion()
     from "${id}.accesswidener"
-    filesMatching('fabric.mod.json') { expand id: id, version: version, minecraft_dependency: minecraftDependency, loader_version: loader_version, fabric_api_id: fabricApiId }
+    filesMatching('fabric.mod.json') { expand id: id, version: version, api_version: api_version, minecraft_dependency: minecraftDependency, loader_version: loader_version, fabric_api_id: fabricApiId }
     filesMatching("${id}.mixins.json") { expand java_version: javaCompatibility.getMajorVersion() }
     // Bundles the committed native/prebuilt/<target>/ binaries into the jar (and dev classpath)
     // as natives/<target>/<libname>, so NativeLib can find them without any extra toolchain.
@@ -258,12 +259,20 @@ tasks.register('checkModMetadata') {
     dependsOn tasks.named('processResources')
     inputs.file layout.buildDirectory.file('resources/main/fabric.mod.json')
     inputs.property 'expectedVersion', project.version.toString()
+    inputs.property 'expectedApiVersion', api_version.toString()
     inputs.property 'expectedMinecraftDependency', minecraftDependency
     doLast {
         final File metadataFile = layout.buildDirectory.file('resources/main/fabric.mod.json').get().asFile
         final Map<String, ?> metadata = new groovy.json.JsonSlurper().parse(metadataFile) as Map<String, ?>
         if (metadata.version != project.version.toString()) {
             throw new GradleException("Expanded fabric.mod.json version ${metadata.version} does not match project version ${project.version}")
+        }
+        final Map<String, ?> apiMetadata = metadata.custom?.get('confluxmap:api') as Map<String, ?>
+        if (apiMetadata?.version?.toString() != api_version.toString()) {
+            throw new GradleException("Expanded fabric.mod.json custom.confluxmap:api.version ${apiMetadata?.version} does not match api_version ${api_version}")
+        }
+        if (apiMetadata?.state != 'experimental') {
+            throw new GradleException("Expanded fabric.mod.json custom.confluxmap:api.state ${apiMetadata?.state} does not match experimental")
         }
         if (metadata.depends.minecraft != minecraftDependency) {
             throw new GradleException("Expanded fabric.mod.json Minecraft dependency ${metadata.depends.minecraft} does not match ${minecraftDependency}")

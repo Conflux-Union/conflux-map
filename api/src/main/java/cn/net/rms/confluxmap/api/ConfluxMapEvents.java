@@ -60,15 +60,24 @@ public interface ConfluxMapEvents {
 
     /** Where the player currently is. Ids mirror the mod's own storage identities. */
     record SessionEvent(String serverId, String worldId, String dimensionId) {
+        public SessionEvent {
+            Objects.requireNonNull(serverId, "serverId");
+            Objects.requireNonNull(worldId, "worldId");
+            Objects.requireNonNull(dimensionId, "dimensionId");
+        }
     }
 
     /** The dimension the fullscreen map was showing. */
     record MapScreenEvent(String dimensionId) {
+        public MapScreenEvent {
+            Objects.requireNonNull(dimensionId, "dimensionId");
+        }
     }
 
     /** The complete waypoint list after one mutation (the mod does not report the delta). */
     record WaypointChangeEvent(String worldId, List<WaypointApi.ApiWaypoint> waypoints) {
         public WaypointChangeEvent {
+            Objects.requireNonNull(worldId, "worldId");
             waypoints = List.copyOf(waypoints);
         }
     }
@@ -88,6 +97,10 @@ public interface ConfluxMapEvents {
         String dimensionId,
         boolean heightKnown
     ) {
+        public LocationActionEvent {
+            Objects.requireNonNull(action, "action");
+            Objects.requireNonNull(dimensionId, "dimensionId");
+        }
     }
 
     /** Location-menu actions the fullscreen map can run. */
@@ -109,8 +122,10 @@ public interface ConfluxMapEvents {
     enum WaypointListTab { LOCAL, PUBLIC }
 
     /**
-     * Mutable request payload of {@link #waypointListOpening()}. The request methods
-     * never throw; the screen applies whatever the last listener left behind.
+     * Mutable request payload of {@link #waypointListOpening()}. Invalid screen-state
+     * requests (such as {@link WaypointListTab#PUBLIC} while shared waypoints are
+     * disabled) never throw and are ignored; passing {@code null} to
+     * {@link #requestTab(WaypointListTab)} throws {@link NullPointerException}.
      */
     final class WaypointListOpening {
         private final boolean openedFromHotkey;
@@ -118,7 +133,7 @@ public interface ConfluxMapEvents {
         private WaypointListTab requestedTab;
         private boolean requestedAllDimensions;
 
-        public WaypointListOpening(final boolean openedFromHotkey, final boolean sharedWaypointsEnabled) {
+        WaypointListOpening(final boolean openedFromHotkey, final boolean sharedWaypointsEnabled) {
             this.openedFromHotkey = openedFromHotkey;
             this.sharedWaypointsEnabled = sharedWaypointsEnabled;
         }
@@ -134,6 +149,7 @@ public interface ConfluxMapEvents {
         }
 
         /** The tab requested so far, or {@code null} to keep the screen's default. */
+        @Nullable
         public WaypointListTab requestedTab() {
             return requestedTab;
         }
@@ -162,7 +178,7 @@ public interface ConfluxMapEvents {
         private final boolean voidColumn;
         private Integer landingY;
 
-        public TeleportLandingResolve(
+        TeleportLandingResolve(
             final int blockX,
             final int blockZ,
             final String dimensionId,

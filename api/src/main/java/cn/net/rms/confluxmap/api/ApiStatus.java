@@ -11,6 +11,7 @@ import java.lang.annotation.Target;
  * instead of a third-party annotations dependency so the published api artifact stays
  * dependency-free.
  */
+@ApiStatus.Experimental
 public final class ApiStatus {
     private ApiStatus() {
     }

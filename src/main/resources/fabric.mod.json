@@ -16,7 +16,7 @@
   "environment": "*",
   "custom": {
     "confluxmap:api": {
-      "version": "$version",
+      "version": "$api_version",
       "state": "experimental"
     }
   },

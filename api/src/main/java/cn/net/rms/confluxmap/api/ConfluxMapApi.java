@@ -16,6 +16,9 @@ import java.util.Optional;
  *   <li>Events fire on the client main thread.</li>
  * </ul>
  *
+ * <p>Nullability contract: every parameter, return value, and record component in this
+ * package is non-null unless annotated with {@link Nullable}.
+ *
  * <p>Obtain the instance either through the {@code "confluxmap"} entrypoint (declare
  * {@code "entrypoints": {"confluxmap": ["com.example.YourPlugin"]}} in your
  * {@code fabric.mod.json} and implement {@link ConfluxMapPlugin}) or lazily via
@@ -23,8 +26,25 @@ import java.util.Optional;
  */
 @ApiStatus.Experimental
 public interface ConfluxMapApi {
+    /**
+     * Independent API revision number, incremented whenever the public API surface adds
+     * capabilities or changes contract. Decoupled from the mod's release version
+     * ({@link #version()}) and mirrored in {@code fabric.mod.json} under
+     * {@code custom.confluxmap:api.version}.
+     */
+    int API_VERSION = 1;
+
     /** The mod version providing this API, identical to the mod's own version string. */
     String version();
+
+    /**
+     * The independent API revision implemented by the installed Conflux Map mod.
+     * Consumers can compare this against {@link #API_VERSION} or a required minimum
+     * revision instead of probing methods by reflection.
+     */
+    default int apiVersion() {
+        return API_VERSION;
+    }
 
     /** Lifecycle events; see {@link ConfluxMapEvents}. */
     ConfluxMapEvents events();
@@ -46,25 +66,6 @@ public interface ConfluxMapApi {
 
     /** The installed instance, or empty before client init and after client shutdown. */
     static Optional<ConfluxMapApi> instance() {
-        return Optional.ofNullable(Holder.INSTANCE);
-    }
-
-    /** @ApiStatus.Internal Called once by Conflux Map when its client services are ready. */
-    @ApiStatus.Internal
-    static void install(final ConfluxMapApi api) {
-        Holder.INSTANCE = api;
-    }
-
-    /** @ApiStatus.Internal Called by Conflux Map on client shutdown. */
-    @ApiStatus.Internal
-    static void uninstall() {
-        Holder.INSTANCE = null;
-    }
-
-    final class Holder {
-        private static volatile ConfluxMapApi INSTANCE;
-
-        private Holder() {
-        }
+        return ApiHolder.get();
     }
 }

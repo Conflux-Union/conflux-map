@@ -1,6 +1,7 @@
 package cn.net.rms.confluxmap.api;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -19,7 +20,8 @@ public interface SharedWaypointApi {
     /** All shared waypoints of the current world, in server order. Empty while unsynchronized. */
     List<ApiSharedWaypoint> list();
 
-    Optional<ApiSharedWaypoint> get(UUID id);
+    /** Returns the shared waypoint with {@code id}, or empty if {@code id} is {@code null} or absent. */
+    Optional<ApiSharedWaypoint> get(@Nullable UUID id);
 
     /** Whether the companion server publishes shared waypoints for this session. */
     SharedWaypointAccess availability();
@@ -39,6 +41,15 @@ public interface SharedWaypointApi {
         String markerLabel,
         long createdAtEpochMs
     ) {
+        public ApiSharedWaypoint {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(publisherName, "publisherName");
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(dimensionId, "dimensionId");
+            Objects.requireNonNull(type, "type");
+            Objects.requireNonNull(iconItemId, "iconItemId");
+            Objects.requireNonNull(markerLabel, "markerLabel");
+        }
     }
 
     /**

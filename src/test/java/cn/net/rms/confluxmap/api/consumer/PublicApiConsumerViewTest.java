@@ -1,5 +1,13 @@
-package cn.net.rms.confluxmap.api;
+package cn.net.rms.confluxmap.api.consumer;
 
+import cn.net.rms.confluxmap.api.ActionApi;
+import cn.net.rms.confluxmap.api.ConfluxMapApi;
+import cn.net.rms.confluxmap.api.ConfluxMapEvents;
+import cn.net.rms.confluxmap.api.ConfluxMapPlugin;
+import cn.net.rms.confluxmap.api.MapDataApi;
+import cn.net.rms.confluxmap.api.MarkerApi;
+import cn.net.rms.confluxmap.api.SharedWaypointApi;
+import cn.net.rms.confluxmap.api.WaypointApi;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -10,9 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Compiles and exercises the public API exactly the way a third-party mod would: this
- * class deliberately imports nothing outside {@code cn.net.rms.confluxmap.api}, which
- * the compiler itself proves is sufficient to integrate.
+ * Compiles and exercises the public API from outside {@code cn.net.rms.confluxmap.api},
+ * exactly the way a third-party mod would: this class deliberately imports nothing
+ * outside {@code cn.net.rms.confluxmap.api}, which the compiler itself proves is both
+ * sufficient to integrate and sealed against package-private internals.
  */
 class PublicApiConsumerViewTest {
     @Test
@@ -23,11 +32,14 @@ class PublicApiConsumerViewTest {
     @Test
     void pluginEntryInterfaceIsImplementable() {
         final UUID[] received = new UUID[1];
+        final int[] apiVersion = new int[1];
         final ConfluxMapPlugin plugin = api -> {
             received[0] = UUID.nameUUIDFromBytes(api.version().getBytes());
+            apiVersion[0] = api.apiVersion();
         };
         plugin.onConfluxMapInitialize(new StubApi());
         assertEquals(UUID.nameUUIDFromBytes("stub".getBytes()), received[0]);
+        assertEquals(ConfluxMapApi.API_VERSION, apiVersion[0]);
     }
 
     @Test
@@ -49,24 +61,9 @@ class PublicApiConsumerViewTest {
     }
 
     @Test
-    void requestPayloadsCarryIntegratorAnswers() {
-        final ConfluxMapEvents.WaypointListOpening opening =
-            new ConfluxMapEvents.WaypointListOpening(true, false);
-        assertTrue(opening.openedFromHotkey());
-        assertTrue(opening.requestedTab() == null);
-        opening.requestTab(ConfluxMapEvents.WaypointListTab.PUBLIC);
-        opening.requestAllDimensions();
-        assertEquals(ConfluxMapEvents.WaypointListTab.PUBLIC, opening.requestedTab());
-        assertTrue(opening.requestedAllDimensions());
-
-        final ConfluxMapEvents.TeleportLandingResolve resolve =
-            new ConfluxMapEvents.TeleportLandingResolve(1, 2, "minecraft:overworld", true);
-        assertTrue(resolve.landingY().isEmpty());
-        resolve.setLandingY(128);
-        assertEquals(128, resolve.landingY().getAsInt());
-        assertTrue(resolve.voidColumn());
-        resolve.clearLandingY();
-        assertTrue(resolve.landingY().isEmpty());
+    void requestPayloadsExposeNoPublicConstructors() {
+        assertEquals(0, ConfluxMapEvents.WaypointListOpening.class.getConstructors().length);
+        assertEquals(0, ConfluxMapEvents.TeleportLandingResolve.class.getConstructors().length);
     }
 
     @Test

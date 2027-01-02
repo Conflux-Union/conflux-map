@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -19,14 +20,15 @@ import org.apache.logging.log4j.Logger;
 
 /**
  * Owns the third-party marker providers and their latest sampled snapshot. Providers are
- * registered from any thread (the plugin bootstrap), sampled on the client main thread
- * by a periodic {@link #tick()}, and read from the render thread through the volatile
- * {@link #markers()} snapshot - the same copy-on-read shape as {@code EntityRadarScanner}.
+ * registered and unregistered from any thread, sampled strictly on the client main thread
+ * by a periodic {@link #tick()}, and read from any thread through a single immutable
+ * volatile {@link Snapshot} - the same copy-on-read shape as {@code EntityRadarScanner}.
  *
- * <p>For rendering, each {@code ApiMarker} converts into a synthetic
- * {@link WaypointRenderEntry} with a name-based UUID (prefix {@code custom:}), so both map
- * surfaces can reuse the waypoint marker pipeline wholesale without touching the real
- * waypoint catalog.
+ * <p>Only one active provider is allowed per {@code ownerId}. For rendering, each
+ * {@code ApiMarker} converts into a synthetic {@link WaypointRenderEntry} with a
+ * name-based UUID keyed by {@code (ownerId, dimensionId, id)}, so different providers
+ * never collide and both map surfaces can reuse the waypoint marker pipeline wholesale
+ * without touching the real waypoint catalog.
  */
 public final class CustomMarkerService implements MarkerApi {
     private static final int SAMPLE_INTERVAL_TICKS = 10;
@@ -35,10 +37,36 @@ public final class CustomMarkerService implements MarkerApi {
     private record Provider(String ownerId, CustomMarkerProvider provider) {
     }
 
+    private record MarkerKey(String ownerId, String dimensionId, String id) {
+    }
+
+    private record OwnedMarker(Provider provider, ApiMarker marker) {
+        String ownerId() {
+            return provider.ownerId();
+        }
+    }
+
+    private record Snapshot(List<OwnedMarker> owned, List<ApiMarker> markers) {
+        static final Snapshot EMPTY = new Snapshot(List.of(), List.of());
+
+        static Snapshot of(final List<OwnedMarker> owned) {
+            if (owned.isEmpty()) {
+                return EMPTY;
+            }
+            final List<ApiMarker> markers = new ArrayList<>(owned.size());
+            for (final OwnedMarker entry : owned) {
+                markers.add(entry.marker());
+            }
+            return new Snapshot(List.copyOf(owned), List.copyOf(markers));
+        }
+    }
+
     private final Logger logger;
+    private final Map<String, Provider> providersByOwner = new ConcurrentHashMap<>();
     private final List<Provider> providers = new CopyOnWriteArrayList<>();
-    private final Map<String, AtomicBoolean> pendingResample = new ConcurrentHashMap<>();
-    private volatile List<ApiMarker> snapshot = List.of();
+    private final Object snapshotLock = new Object();
+    private final AtomicBoolean resampleRequested = new AtomicBoolean(false);
+    private volatile Snapshot current = Snapshot.EMPTY;
     private int tickCounter;
 
     public CustomMarkerService(final Logger logger) {
@@ -51,59 +79,73 @@ public final class CustomMarkerService implements MarkerApi {
             throw new IllegalArgumentException("ownerId and provider are required");
         }
         final Provider entry = new Provider(ownerId, provider);
-        providers.add(entry);
-        pendingResample.put(ownerId, new AtomicBoolean(true));
-        final class Removal implements Runnable {
-            @Override
-            public void run() {
-                providers.remove(entry);
-                pendingResample.remove(ownerId);
-                // Leave the stale markers in place; the next tick drops them so removal
-                // takes effect even while the client is between ticks.
-                resampleNow();
-            }
+        if (providersByOwner.putIfAbsent(ownerId, entry) != null) {
+            throw new IllegalStateException("Marker provider already registered for ownerId: " + ownerId);
         }
-        return EventRegistration.of(new Removal());
+        providers.add(entry);
+        resampleRequested.set(true);
+        return new Registration(() -> unregister(entry));
+    }
+
+    private void unregister(final Provider entry) {
+        synchronized (snapshotLock) {
+            if (!providersByOwner.remove(entry.ownerId(), entry)) {
+                return;
+            }
+            providers.remove(entry);
+            final Snapshot existing = current;
+            if (!existing.owned().isEmpty()) {
+                final List<OwnedMarker> remaining = new ArrayList<>(existing.owned().size());
+                for (final OwnedMarker owned : existing.owned()) {
+                    if (owned.provider() != entry) {
+                        remaining.add(owned);
+                    }
+                }
+                current = Snapshot.of(remaining);
+            }
+            resampleRequested.set(true);
+        }
     }
 
     @Override
     public List<ApiMarker> markers() {
-        return snapshot;
+        return current.markers();
     }
 
-    /** Client main thread; samples every {@link #SAMPLE_INTERVAL_TICKS} ticks. */
+    /** Client main thread; samples every {@link #SAMPLE_INTERVAL_TICKS} ticks or on demand. */
     public void tick() {
         if (providers.isEmpty()) {
-            if (!snapshot.isEmpty()) {
-                snapshot = List.of();
+            resampleRequested.set(false);
+            if (!current.owned().isEmpty()) {
+                synchronized (snapshotLock) {
+                    if (providers.isEmpty()) {
+                        current = Snapshot.EMPTY;
+                    }
+                }
             }
             return;
         }
-        if (++tickCounter < SAMPLE_INTERVAL_TICKS && !pendingResample()) {
+        if (++tickCounter < SAMPLE_INTERVAL_TICKS && !resampleRequested.getAndSet(false)) {
             return;
         }
         tickCounter = 0;
         resampleNow();
     }
 
-    private boolean pendingResample() {
-        for (final AtomicBoolean flag : pendingResample.values()) {
-            if (flag.getAndSet(false)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private void resampleNow() {
-        final List<ApiMarker> merged = new ArrayList<>();
+        final Map<MarkerKey, OwnedMarker> mergedByKey = new LinkedHashMap<>();
         for (final Provider entry : providers) {
             try {
                 final Collection<ApiMarker> provided = entry.provider().markers();
                 if (provided != null) {
                     for (final ApiMarker marker : provided) {
-                        if (marker != null && marker.id() != null && !marker.id().isBlank()) {
-                            merged.add(marker);
+                        if (marker != null
+                            && !marker.id().isBlank()
+                            && !marker.dimensionId().isBlank()) {
+                            final MarkerKey key = new MarkerKey(
+                                entry.ownerId(), marker.dimensionId(), marker.id()
+                            );
+                            mergedByKey.put(key, new OwnedMarker(entry, marker));
                         }
                     }
                 }
@@ -111,8 +153,16 @@ public final class CustomMarkerService implements MarkerApi {
                 logger.error("Conflux Map marker provider {} threw while sampling", entry.ownerId(), t);
             }
         }
-        merged.sort(Comparator.comparingInt(ApiMarker::priority));
-        snapshot = List.copyOf(merged);
+        synchronized (snapshotLock) {
+            final List<OwnedMarker> active = new ArrayList<>(mergedByKey.size());
+            for (final OwnedMarker owned : mergedByKey.values()) {
+                if (providersByOwner.get(owned.ownerId()) == owned.provider()) {
+                    active.add(owned);
+                }
+            }
+            active.sort(Comparator.comparingInt(e -> e.marker().priority()));
+            current = Snapshot.of(active);
+        }
     }
 
     /**
@@ -120,8 +170,10 @@ public final class CustomMarkerService implements MarkerApi {
      * surface and dimension. Priority order is preserved (higher priority last, on top).
      */
     public List<WaypointRenderEntry> renderEntries(final DimensionId dimension, final boolean minimap) {
+        final Snapshot snapshot = current;
         final List<WaypointRenderEntry> out = new ArrayList<>();
-        for (final ApiMarker marker : snapshot) {
+        for (final OwnedMarker entry : snapshot.owned()) {
+            final ApiMarker marker = entry.marker();
             if (minimap ? !marker.showOnMinimap() : !marker.showOnFullscreen()) {
                 continue;
             }
@@ -129,14 +181,14 @@ public final class CustomMarkerService implements MarkerApi {
                 continue;
             }
             out.add(new WaypointRenderEntry(
-                stableId(marker),
+                stableId(entry.ownerId(), marker),
                 marker.label() == null || marker.label().isBlank() ? "?" : marker.label(),
                 dimension,
                 marker.x(),
                 marker.y(),
                 marker.z(),
                 marker.colorArgb(),
-                marker.iconItemId() == null ? "" : marker.iconItemId(),
+                marker.iconItemId() == null || marker.iconItemId().isBlank() ? "" : marker.iconItemId(),
                 "",
                 Waypoint.Type.NORMAL,
                 WaypointRenderEntry.Source.LOCAL,
@@ -146,9 +198,10 @@ public final class CustomMarkerService implements MarkerApi {
         return out;
     }
 
-    private static UUID stableId(final ApiMarker marker) {
+    private static UUID stableId(final String ownerId, final ApiMarker marker) {
         return UUID.nameUUIDFromBytes(
-            (ID_PREFIX + marker.dimensionId() + ":" + marker.id()).getBytes(StandardCharsets.UTF_8)
+            (ID_PREFIX + ownerId + "\0" + marker.dimensionId() + "\0" + marker.id())
+                .getBytes(StandardCharsets.UTF_8)
         );
     }
 }
