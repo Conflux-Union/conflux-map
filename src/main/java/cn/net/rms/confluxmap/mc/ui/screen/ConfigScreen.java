@@ -396,11 +396,11 @@ public final class ConfigScreen extends ConfluxScreen {
     //#if MC>=12109
     //$$ public boolean mouseClicked(final Click click, final boolean doubledClick) {
     //$$     cancelCaptureUnlessClickingRow(click.x(), click.y());
-    //$$     return super.mouseClicked(click, doubledClick);
+    //$$     return rows.clickSetting(click.x(), click.y(), click.button()) || super.mouseClicked(click, doubledClick);
     //#else
     public boolean mouseClicked(final double mouseX, final double mouseY, final int button) {
         cancelCaptureUnlessClickingRow(mouseX, mouseY);
-        return super.mouseClicked(mouseX, mouseY, button);
+        return rows.clickSetting(mouseX, mouseY, button) || super.mouseClicked(mouseX, mouseY, button);
     //#endif
     }
 
@@ -564,6 +564,7 @@ public final class ConfigScreen extends ConfluxScreen {
     /** Swaps the rows in place: the transitions-off path and the pre-transition behavior. */
     private void switchTo(final Category c) {
         category = c;
+        if (c == Category.SERVER) WebMapClient.refreshServerConfig();
         pane.scrollOffset(0);
         rebuild();
     }

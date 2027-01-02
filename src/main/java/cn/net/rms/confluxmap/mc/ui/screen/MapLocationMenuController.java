@@ -7,6 +7,7 @@ import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.api.ConfluxMapEvents;
 import cn.net.rms.confluxmap.core.api.ConfluxMapApiImpl;
 import cn.net.rms.confluxmap.core.annotation.AnnotationTool;
+import cn.net.rms.confluxmap.core.export.MapExportBounds;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.navigation.RoutePlanner;
 import cn.net.rms.confluxmap.core.navigation.TravelNode;
@@ -66,6 +67,7 @@ final class MapLocationMenuController {
         this.screen = screen;
     }
 
+    private MapExportBounds selectedBounds;
     private FullscreenMapLocationMenu.Bounds locationMenuBounds;
     private FullscreenMapLocationMenu.Target locationMenuTarget;
     private WaypointRenderEntry locationMenuWaypoint;
@@ -126,6 +128,7 @@ final class MapLocationMenuController {
     }
 
     void reset() {
+        selectedBounds = null;
         locationMenuBounds = null;
         locationMenuTarget = null;
         locationMenuWaypoint = null;
@@ -208,7 +211,7 @@ final class MapLocationMenuController {
                 case SHARE_LOCATION -> shareLocationButton = button;
                 case TELEPORT -> teleportLocationButton = button;
                 case EDIT_WAYPOINT, DELETE_WAYPOINT, SHARE_WAYPOINT, HIGHLIGHT, HIGHLIGHT_WAYPOINT,
-                     CLEAR_HIGHLIGHT, HIGHLIGHT_PLAYER, CLEAR_PLAYER_HIGHLIGHT, LOOT, ADD_NODE, NAVIGATE, CANCEL_NAVIGATION -> {
+                     CLEAR_HIGHLIGHT, HIGHLIGHT_PLAYER, CLEAR_PLAYER_HIGHLIGHT, LOOT, EXPORT_PNG, ADD_NODE, NAVIGATE, CANCEL_NAVIGATION -> {
                 }
             }
         }
@@ -331,6 +334,7 @@ final class MapLocationMenuController {
         if (app.navigation().isActive() && !actions.contains(FullscreenMapLocationMenu.Action.CANCEL_NAVIGATION)) {
             actions.add(FullscreenMapLocationMenu.Action.CANCEL_NAVIGATION);
         }
+        if (selectedBounds != null) actions.add(0, FullscreenMapLocationMenu.Action.EXPORT_PNG);
         return actions;
     }
 
@@ -380,6 +384,11 @@ final class MapLocationMenuController {
         );
     }
     void openLocationMenu(final double mouseX, final double mouseY) {
+        openLocationMenu(mouseX, mouseY, null);
+    }
+
+    void openLocationMenu(final double mouseX, final double mouseY, final MapExportBounds selection) {
+        selectedBounds = selection;
         screen.annotations.closeColorMenu();
         final boolean closingDrawing = screen.toolPanel.isOpen(FullscreenMapToolPanel.Group.DRAWING);
         screen.toolPanel.close();
@@ -490,7 +499,12 @@ final class MapLocationMenuController {
                 return;
             }
         }
+        final MapExportBounds selection = selectedBounds;
         dismissLocationMenu();
+        if (action == FullscreenMapLocationMenu.Action.EXPORT_PNG) {
+            if (selection != null) screen.exportRegion(selection);
+            return;
+        }
         runLocationAction(action, target, waypoint, playerId, structure, screen);
     }
     /**
@@ -669,7 +683,7 @@ final class MapLocationMenuController {
             case HIGHLIGHT_PLAYER -> ConfluxMapEvents.LocationAction.HIGHLIGHT_PLAYER;
             case CLEAR_PLAYER_HIGHLIGHT -> ConfluxMapEvents.LocationAction.CLEAR_PLAYER_HIGHLIGHT;
             // Client-only actions without a public LocationAction counterpart.
-            case LOOT, ADD_NODE, NAVIGATE, CANCEL_NAVIGATION -> null;
+            case LOOT, EXPORT_PNG, ADD_NODE, NAVIGATE, CANCEL_NAVIGATION -> null;
         };
         if (mapped == null) {
             return;
@@ -737,6 +751,7 @@ final class MapLocationMenuController {
 
     void dismissLocationMenu() {
         fadingMenuBounds = locationMenuBounds;
+        selectedBounds = null;
         locationMenuBounds = null;
         locationMenuTarget = null;
         locationMenuWaypoint = null;
@@ -852,6 +867,7 @@ final class MapLocationMenuController {
             case CLEAR_HIGHLIGHT -> "confluxmap.map.location_menu.clear_highlight.tooltip";
             case HIGHLIGHT_PLAYER -> "confluxmap.map.location_menu.highlight_player.tooltip";
             case CLEAR_PLAYER_HIGHLIGHT -> "confluxmap.map.location_menu.clear_player_highlight.tooltip";
+            case EXPORT_PNG -> "confluxmap.map.location_menu.export_png.tooltip";
             case LOOT -> "confluxmap.map.location_menu.loot.tooltip";
             case ADD_NODE -> "confluxmap.travel.add.tooltip";
             case NAVIGATE -> "confluxmap.travel.start.tooltip";

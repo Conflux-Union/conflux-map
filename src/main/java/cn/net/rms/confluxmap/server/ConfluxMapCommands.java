@@ -55,6 +55,7 @@ final class ConfluxMapCommands {
         CommandRegistrationCallback.EVENT.register((dispatcher, dedicated) -> dispatcher.register(
         //#endif
             literal("confluxmap")
+                .then(WebSurfaceCommands.node(companion))
                 .then(literal("waypoints")
                     .then(literal("list")
                         .executes(context -> list(companion, context.getSource(), 1))
@@ -163,7 +164,7 @@ final class ConfluxMapCommands {
      * {@code PermissionProviderCheck}; player-only commands enforce the player check at execution
      * time on 26.4+ instead of via an unserializable lambda.
      */
-    private static Predicate<ServerCommandSource> requireOperator() {
+    static Predicate<ServerCommandSource> requireOperator() {
         //#if MC>=260400
         //$$ return net.minecraft.commands.Commands.hasPermission(
         //$$     new net.minecraft.server.permissions.PermissionCheck.Require(

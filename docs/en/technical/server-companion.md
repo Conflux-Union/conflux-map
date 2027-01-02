@@ -83,7 +83,24 @@ The companion serves a standalone HTTP web map showing explored terrain, predict
 
 ### In-Game Server Configuration
 
-Operators can edit these options in game under **Settings → Server** — toggles, enums, and numbers showing the live value, alongside map-sync options such as `allowBiomeMap` and `shareChunkLoadState`. Changes that can apply online take effect immediately; the remainder state that they require a server restart, and a failed save restores the previous value.
+Operators can edit server and web-map options in game under **Settings → Server** — toggles, enums, numbers, and text fields showing the live value, grouped by function (map restrictions, sync/bandwidth limits, shared waypoints, and web-map controls).
+
+- **Access control**: On fresh dedicated server installations (both Fabric and Paper), `webMap.allowOperatorClientConfig` defaults to `true` so operators can configure the companion in game out of the box; existing `server.json` files keep their configured value (including `false`). Singleplayer world hosts always have access on their own integrated server. Network-binding and security-sensitive options (`bindAddress`, `port`, `allowInsecureRemote`, `sharedGateway`, `allowOperatorClientConfig`, `favicon`) remain file-only in `config/confluxmap/server.json`.
+- **Main controls (Fabric)**: On Fabric, the three high-impact master switches (`enabled`, `fullSyncEnabled`, `shareSeed`) can also be toggled in game behind an explicit confirmation prompt. On Paper they remain file-only.
+- **Live updates**: Supported settings take effect immediately without requiring players or web viewers to reconnect; any remaining restart-only options are labeled accordingly, and a failed save restores the previous value.
+
+### Web Map Surface Cache Commands (Fabric)
+
+Operators (and the dedicated server console) can pre-warm or export the Fabric companion's `.cfs` surface summary cache without loading chunks or generating terrain:
+
+- `/confluxmap surface generate <dimension|all> full` — scans all existing `.mca` files in the selected dimension(s).
+- `/confluxmap surface generate <dimension|all> radius <x> <z> <radius>` — scans generated chunks intersecting the circle around `(x, z)`.
+- `/confluxmap surface generate <dimension|all> rect <x1> <z1> <x2> <z2>` — scans generated chunks intersecting the inclusive block rectangle.
+- `/confluxmap surface export <dimension|all>` — packages up-to-date `.cfs` summaries and a `manifest.json` into a ZIP under `<world>/confluxmap/exports/`.
+- `/confluxmap surface status` — reports progress or the last task's summary.
+- `/confluxmap surface cancel` — cancels the active background surface task.
+
+Only one surface task runs at a time, throttled by `maxChunkSummariesPerSecond`. Paper does not maintain a `.cfs` disk cache and does not provide `/confluxmap surface`.
 
 ### Custom Title and Favicon
 
@@ -100,7 +117,7 @@ Set `"title"` and `"favicon"` inside `webMap` in `server.json`:
 
 - Place the icon beside `server.json` (usually `config/confluxmap/`) and specify only its filename. PNG and ICO files up to **1 MiB** are supported; paths and URLs are not.
 - A blank title uses `Conflux Map`; a blank icon keeps the default behavior; an unreadable icon logs a warning without blocking startup.
-- Restart the server after changes (browsers cache the icon for 5 minutes). This changes the browser tab title only, not the `Conflux Map` label inside the map.
+- Changing `title` (or `serverDisplayName`) in game updates the browser tab title and connected viewers immediately; changing `favicon` still requires a server restart (browsers cache the icon for 5 minutes). Setting a custom `title` changes the browser tab title while the in-map header shows `serverDisplayName` (or `Conflux Map` when unset).
 
 ---
 

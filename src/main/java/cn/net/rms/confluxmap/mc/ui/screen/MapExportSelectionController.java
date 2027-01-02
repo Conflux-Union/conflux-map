@@ -140,7 +140,7 @@ final class MapExportSelectionController {
             host.config().dynamicLighting,
             host.daylightModel().factor(),
             mode == FullscreenDisplayMode.CHUNK_LOAD_STATE
-                ? new MapExportLoadState(host.chunkLoadStates().snapshot().entries())
+                ? new MapExportLoadState(host.chunkLoadStates().snapshot().entries(), host.config().chunkLoadTransparency)
                 : MapExportLoadState.empty()
         ).withAnnotations(
             annotations == null ? List.of() : annotations.list(session.dimension())
@@ -235,10 +235,10 @@ final class MapExportSelectionController {
         final float right = rect[2];
         final float bottom = rect[3];
         final MatrixStack matrices = draw.matrices();
-        GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, 0x303399FF);
-        GuiShapes.fillRect(matrices, left, top, right - left, 1f, 0xFF66CCFF);
-        GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, 0xFF66CCFF);
-        GuiShapes.fillRect(matrices, left, top, 1f, bottom - top, 0xFF66CCFF);
-        GuiShapes.fillRect(matrices, right - 1f, top, 1f, bottom - top, 0xFF66CCFF);
+        GuiShapes.fillRect(matrices, left, top, right - left, bottom - top, host.config().regionFill());
+        GuiShapes.fillRect(matrices, left, top, right - left, 1f, host.config().regionBorder());
+        GuiShapes.fillRect(matrices, left, bottom - 1f, right - left, 1f, host.config().regionBorder());
+        GuiShapes.fillRect(matrices, left, top, 1f, bottom - top, host.config().regionBorder());
+        GuiShapes.fillRect(matrices, right - 1f, top, 1f, bottom - top, host.config().regionBorder());
     }
 }

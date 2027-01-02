@@ -453,6 +453,35 @@ class SharedWaypointServiceTest {
     }
 
     @Test
+    void liveQuotasKeepExistingWaypointsAndMutationHistory() {
+        final Fixture fixture = fixture(new SharedWaypointService.Limits(2, 1, 30));
+        final var request = createRequest(uuid(130), 0, "One");
+        assertTrue(fixture.service.create(PLAYER, request).applied());
+        fixture.service.applySettings(new SharedWaypointService.Limits(1, 1, 60),
+            SharedWaypointService.AccessPolicy.OWNER_MANAGED);
+        assertTrue(fixture.service.create(PLAYER, request).applied());
+        assertEquals(SharedWaypointService.MutationError.WORLD_QUOTA_EXCEEDED,
+            fixture.service.create(OTHER, createRequest(uuid(133), 1, "Other")).error());
+        fixture.service.applySettings(new SharedWaypointService.Limits(4, 3, 60),
+            SharedWaypointService.AccessPolicy.OWNER_MANAGED);
+        assertTrue(fixture.service.create(PLAYER, createRequest(uuid(132), 1, "Two")).applied());
+    }
+
+    @Test
+    void liveRateDoesNotResetTheBurstForExistingPlayers() {
+        final Fixture fixture = fixture(new SharedWaypointService.Limits(20, 10, 30));
+        for (int i = 0; i < SharedWaypointService.MUTATION_BURST; i++) {
+            fixture.service.delete(PLAYER, new SharedWaypointService.DeleteRequest(uuid(200 + i), 0, uuid(900 + i)));
+        }
+        fixture.service.applySettings(new SharedWaypointService.Limits(20, 10, 60),
+            SharedWaypointService.AccessPolicy.OWNER_MANAGED);
+        final var next = new SharedWaypointService.DeleteRequest(uuid(220), 0, uuid(920));
+        assertEquals(SharedWaypointService.MutationError.RATE_LIMITED, fixture.service.delete(PLAYER, next).error());
+        fixture.clock.advanceMillis(1_000);
+        assertEquals(SharedWaypointService.MutationError.NOT_FOUND, fixture.service.delete(PLAYER, next).error());
+    }
+
+    @Test
     void rateLimitAllowsBurstAndRefillsAtConfiguredRate() {
         final Fixture fixture = fixture(new SharedWaypointService.Limits(20, 10, 30));
         for (int i = 0; i < SharedWaypointService.MUTATION_BURST; i++) {

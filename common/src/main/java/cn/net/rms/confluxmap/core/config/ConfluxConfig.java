@@ -23,6 +23,11 @@ import java.util.UUID;
  * {@link #SCHEMA_VERSION} and adding a migration in {@link ConfigIo}.
  */
 public final class ConfluxConfig {
+    public int regionBorderColor = 0xFF66CCFF;
+    public int regionFillColor = 0xFF3399FF;
+    public int regionBorder() { return 0xFF000000 | regionBorderColor; }
+    public int regionFill() { return 0x30000000 | (regionFillColor & 0xFFFFFF); }
+
     public static final int SCHEMA_VERSION = 14;
     public static final String DEFAULT_TELEPORT_COMMAND = "execute in {dimension} run tp @s {x} {y} {z}";
     public static final int DEFAULT_MINIMAP_SIZE = 90;
@@ -291,6 +296,8 @@ public final class ConfluxConfig {
     /** Local presentation choice for server chunk levels. */
     public ChunkLoadDisplay chunkLoadDisplay = ChunkLoadDisplay.BOTH;
     public ChunkLoadDetailMode chunkLoadDetailMode = ChunkLoadDetailMode.BANDS;
+    public static final int DEFAULT_CHUNK_LOAD_TRANSPARENCY = 65;
+    public int chunkLoadTransparency = DEFAULT_CHUNK_LOAD_TRANSPARENCY;
 
     /** cave-nether-layers.md §1/§6: manual pin, or AUTO for the per-dimension automatic detection. */
     public LayerOverride layerOverride = LayerOverride.AUTO;
@@ -560,12 +567,15 @@ public final class ConfluxConfig {
         c.fullscreenDisplayMode = fullscreenDisplayMode;
         c.chunkLoadDisplay = chunkLoadDisplay;
         c.chunkLoadDetailMode = chunkLoadDetailMode;
+        c.chunkLoadTransparency = chunkLoadTransparency;
         c.layerOverride = layerOverride;
         c.showLayerIndicator = showLayerIndicator;
         c.caveSliceY = caveSliceY;
         c.netherSliceY = netherSliceY;
         c.dynamicLighting = dynamicLighting;
         c.showNetherCeilingBedrockThickness = showNetherCeilingBedrockThickness;
+        c.regionBorderColor = regionBorderColor;
+        c.regionFillColor = regionFillColor;
         c.mapColorStyle = mapColorStyle;
         c.voidColumnColor = voidColumnColor;
         c.mapQuality = mapQuality;
@@ -863,6 +873,7 @@ public final class ConfluxConfig {
         if (chunkLoadDisplay == null) {
             chunkLoadDisplay = ChunkLoadDisplay.BOTH;
         }
+        chunkLoadTransparency = clamp(chunkLoadTransparency, 0, 100);
         if (chunkLoadDetailMode == null) {
             chunkLoadDetailMode = ChunkLoadDetailMode.BANDS;
         }

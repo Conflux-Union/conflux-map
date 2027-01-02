@@ -85,7 +85,13 @@ class RegionCacheViewportLoadTest {
             queued.remove(0).run();
             assertTrue(loads.stream().allMatch(java.util.concurrent.CompletableFuture::isDone));
             drainOne(tiles, parent);
-            assertTrue(tiles.isIdleForTest());
+            // The upload lands inside commit before the worker releases its scheduler slot, so
+            // the drain can observe the tile while the composition is still finishing.
+            final long idleDeadline = System.nanoTime() + 5_000_000_000L;
+            while (!tiles.isIdleForTest() && System.nanoTime() < idleDeadline) {
+                Thread.sleep(10L);
+            }
+            assertTrue(tiles.isIdleForTest(), "compositions did not settle after the merged batch");
         } finally {
             executors.shutdown(1_000L);
         }

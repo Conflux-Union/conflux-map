@@ -151,6 +151,61 @@ class SummaryDiskCacheTest {
         }
     }
 
+    @Test
+    void saveIfCurrentRejectsStaleTimestampAndPreservesNewerLiveChunks(@TempDir final Path tempDir)
+        throws IOException {
+        final SummaryDiskCache cache = new SummaryDiskCache(tempDir);
+        // A live chunk update arrives with a higher revision while the background preload is scanning.
+        cache.saveLiveChunk("minecraft:overworld", 0, 0, 500L, chunk(200L, 90));
+
+        final SummaryCodec.Chunk[] scanned = new SummaryCodec.Chunk[SummaryCodec.CHUNKS];
+        Arrays.fill(scanned, SummaryCodec.Chunk.empty());
+        scanned[0] = chunk(50L, 64);
+        scanned[1] = chunk(50L, 70);
+
+        // Stale timestamp check prevents writing.
+        assertFalse(cache.saveIfCurrent(
+            "minecraft:overworld", 0, 0, 500L, true, scanned,
+            java.util.Map.of(0, scanned[0], 1, scanned[1]), () -> false
+        ));
+        assertEquals(-500L, cache.load("minecraft:overworld", 0, 0).sourceMcaMtimeMs());
+
+        // Partial save preserves strictly newer live chunks while still writing uncovered slots.
+        assertTrue(cache.saveIfCurrent(
+            "minecraft:overworld", 0, 0, 500L, false, scanned,
+            java.util.Map.of(0, scanned[0], 1, scanned[1]), () -> true
+        ));
+        final SummaryCodec.Region partial = cache.load("minecraft:overworld", 0, 0);
+        assertNotNull(partial);
+        assertEquals(-500L, partial.sourceMcaMtimeMs());
+        assertEquals(90, partial.chunks()[0].columns()[0].surfaceY());
+        assertEquals(200L, partial.chunks()[0].revision());
+        assertEquals(70, partial.chunks()[1].columns()[0].surfaceY());
+
+        // Current complete save promotes the region to complete (+500) without clobbering the newer live chunk.
+        assertTrue(cache.saveIfCurrent(
+            "minecraft:overworld", 0, 0, 500L, true, scanned,
+            java.util.Map.of(0, scanned[0], 1, scanned[1]), () -> true
+        ));
+        final SummaryCodec.Region saved = cache.load("minecraft:overworld", 0, 0);
+        assertNotNull(saved);
+        assertEquals(500L, saved.sourceMcaMtimeMs());
+        assertEquals(90, saved.chunks()[0].columns()[0].surfaceY());
+        assertEquals(200L, saved.chunks()[0].revision());
+        assertEquals(70, saved.chunks()[1].columns()[0].surfaceY());
+
+        // A later partial save for the same stamp never downgrades a complete region or clobbers newer revisions.
+        assertTrue(cache.saveIfCurrent(
+            "minecraft:overworld", 0, 0, 500L, false, scanned,
+            java.util.Map.of(0, chunk(10L, 12), 2, chunk(60L, 75)), () -> true
+        ));
+        final SummaryCodec.Region afterPartial = cache.load("minecraft:overworld", 0, 0);
+        assertNotNull(afterPartial);
+        assertEquals(500L, afterPartial.sourceMcaMtimeMs());
+        assertEquals(90, afterPartial.chunks()[0].columns()[0].surfaceY());
+        assertEquals(75, afterPartial.chunks()[2].columns()[0].surfaceY());
+    }
+
     private static SummaryCodec.Chunk chunk(final long revision, final int surfaceY) {
         final SummaryCodec.Column[] columns = new SummaryCodec.Column[SummaryCodec.COLUMNS];
         Arrays.fill(columns, new SummaryCodec.Column(1, surfaceY, 1, 1, 0));

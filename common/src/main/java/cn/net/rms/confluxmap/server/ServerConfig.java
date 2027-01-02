@@ -20,23 +20,23 @@ public final class ServerConfig {
     public int schemaVersion = SCHEMA_VERSION;
 
     /** Master toggle for the companion. When false, no handshake replies are sent. */
-    public boolean enabled = true;
+    public volatile boolean enabled = true;
     /**
      * Whether operators may push the full generated-region manifest so cooperating clients can
      * bulk-pull the entire explored map of a dimension. This discloses every generated area of
      * the world - far beyond the viewport-scoped data {@link #shareCorrections} leaks - so it is
      * a deliberate opt-in independent of that flag and defaults OFF.
      */
-    public boolean fullSyncEnabled = false;
+    public volatile boolean fullSyncEnabled = false;
     /** Dedicated-server startup GitHub release probe; a newer version is announced on the console. */
-    public boolean checkForUpdates = true;
+    public volatile boolean checkForUpdates = true;
     /**
      * Whether to include the world seed in {@link HelloPolicyS2C}'s per-dim entries. Default OFF -
      * sending the seed reveals the world's PRNG to every unauthenticated player, which is
      * unacceptable for PvP/rng-manipulation-sensitive servers. Operators turn this on
      * explicitly when the prediction underlay matters more than seed secrecy.
      */
-    public boolean shareSeed = false;
+    public volatile boolean shareSeed = false;
     /**
      * Whether cooperating clients may use the fullscreen biome-map mode while the seed is
      * shared. This is a UI policy, not a secrecy boundary: a client that knows the seed can

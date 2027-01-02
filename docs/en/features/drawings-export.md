@@ -20,8 +20,8 @@ The fullscreen world map includes built-in annotation tools, a measure tool, reg
 
 ## Region Selection & PNG Export
 
-- **Chunk-Aligned Selection**: Drag with the **right mouse button** on the fullscreen map to select a region snapped to chunk borders, with chunk and block counts labeled at the center.
-- **Background PNG Export**: Export any area at a chosen resolution by entering corner coordinates or using the current selection. Exports run in the background with size estimates, progress, cancellation, and buttons to **copy to clipboard** or **open the output directory**. If a map tile takes more than 30 seconds to load, the export stops and reports the tile. Wait for the map to load, then retry.
+- **Chunk-Aligned Selection**: Drag with the **right mouse button** on the fullscreen map (even while the context menu is open) to select a region snapped to chunk borders, with chunk and block counts labeled at the center. Releasing the drag opens the context menu with **Export selection (PNG)** as the first entry, pre-filling the export bounds. Selection border and fill colors can be customized under **Conflux Map Settings → Map**.
+- **Background PNG Export**: Export any area at a chosen resolution by entering corner coordinates or using the current selection. Exports run in the background with size estimates, progress, cancellation, and buttons to **copy to clipboard** or **open the output directory**, preserving the configured **Load Level Transparency** when exporting the load-level layer. If a map tile takes more than 30 seconds to load, the export stops and reports the tile. Wait for the map to load, then retry.
 
 ## One-Click Xaero Map Data Migration
 

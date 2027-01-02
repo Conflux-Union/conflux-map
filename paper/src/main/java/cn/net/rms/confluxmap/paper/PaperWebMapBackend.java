@@ -86,6 +86,7 @@ final class PaperWebMapBackend extends AbstractWebMapBackend {
                 companion.config().webMap.allowWaypointSearch
             )
         );
+        features.setPresentation(manifest);
     }
 
     @Override
@@ -100,9 +101,14 @@ final class PaperWebMapBackend extends AbstractWebMapBackend {
         final int requestBytes,
         final Consumer<byte[]> response
     ) {
-        Bukkit.getScheduler().runTask(plugin, () -> companion.corrections().requestTiles(
-            clientId, request, requestBytes, true, MessageSender.forwardingTo(response)
-        ));
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!companion.isEnabled() || companion.webFeatures() != features || companion.corrections() == null) {
+                return;
+            }
+            companion.corrections().requestTiles(
+                clientId, request, requestBytes, true, MessageSender.forwardingTo(response)
+            );
+        });
     }
 
     @Override
@@ -111,14 +117,23 @@ final class PaperWebMapBackend extends AbstractWebMapBackend {
         final MapRegionSyncSubscribeC2S request,
         final Consumer<byte[]> response
     ) {
-        Bukkit.getScheduler().runTask(plugin, () -> companion.corrections().subscribeRegions(
-            clientId, request, MessageSender.forwardingTo(response)
-        ));
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!companion.isEnabled() || companion.webFeatures() != features || companion.corrections() == null) {
+                return;
+            }
+            companion.corrections().subscribeRegions(
+                clientId, request, MessageSender.forwardingTo(response)
+            );
+        });
     }
 
     @Override
     public void removeClient(final UUID clientId) {
-        Bukkit.getScheduler().runTask(plugin, () -> companion.corrections().remove(clientId));
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (companion.corrections() != null) {
+                companion.corrections().remove(clientId);
+            }
+        });
     }
 
     void gameChat(Player player,String text){

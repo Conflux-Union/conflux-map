@@ -36,6 +36,7 @@ final class FullscreenMapLocationMenu {
     };
 
     enum Action {
+        EXPORT_PNG("confluxmap.map.location_menu.export_png"),
         ADD_NODE("confluxmap.travel.add"),
         NAVIGATE("confluxmap.travel.start"),
         CANCEL_NAVIGATION("confluxmap.travel.cancel"),

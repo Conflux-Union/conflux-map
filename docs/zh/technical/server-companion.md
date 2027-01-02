@@ -83,7 +83,24 @@ title: 服务端组件(Fabric)
 
 ### 游戏内服务端配置
 
-管理员可在游戏内「设置 → 服务端配置」分类中编辑这些选项——开关、枚举与数值输入均显示当前实际值，同屏还可调整 `allowBiomeMap`、`shareChunkLoadState` 等地图同步选项。可在线生效的修改立即应用；其余选项会注明需要重启服务端，保存失败时自动恢复原值。
+管理员可在游戏内「设置 → 服务端配置」分类中按分组编辑服务端与网页地图选项（包括地图功能限制、地形同步与流量限制、共享路径点与网页地图设置），开关、枚举、数值与文本项均显示当前实际值。
+
+- **权限控制**：新安装的专用服（Fabric 与 Paper 一致）首次生成配置文件时，`webMap.allowOperatorClientConfig` 默认开启（`true`），方便管理员开箱即用；已有 `server.json` 会保留原有配置（若已显式关闭不会被覆盖）。单人世界的房主在本地集成服务端上始终拥有编辑权限。监听地址、端口与安全相关项（`bindAddress`、`port`、`allowInsecureRemote`、`sharedGateway`、`allowOperatorClientConfig`、`favicon`）仍仅限在 `config/confluxmap/server.json` 文件中修改。
+- **重要主开关（Fabric）**：Fabric 端支持在游戏内通过二次确认弹窗切换 `enabled`、`fullSyncEnabled`、`shareSeed` 三个核心开关；Paper 端这三个开关仍仅限文件修改。
+- **实时生效**：支持在线切换的设置修改后立即应用，无需玩家或网页访客重连；其余需重启生效的选项会在分组标题注明，保存失败时自动恢复原值。
+
+### 网页地图地表缓存命令（Fabric）
+
+管理员（及专用服控制台）可预热或导出 Fabric 端的 `.cfs` 地表摘要缓存，过程只读取已有区域文件，不会加载区块或生成新地形：
+
+- `/confluxmap surface generate <维度|all> full`：扫描所选维度的全部已有 `.mca` 文件。
+- `/confluxmap surface generate <维度|all> radius <x> <z> <半径>`：扫描与以 `(x, z)` 为圆心的圆形区域相交的已生成区块。
+- `/confluxmap surface generate <维度|all> rect <x1> <z1> <x2> <z2>`：扫描与包含边界的矩形区域相交的已生成区块。
+- `/confluxmap surface export <维度|all>`：将与当前 `.mca` 一致的 `.cfs` 缓存及 `manifest.json` 打包为 ZIP 导出至 `<世界目录>/confluxmap/exports/`。
+- `/confluxmap surface status`：查看当前进度或最近一次任务结果。
+- `/confluxmap surface cancel`：取消正在进行的后台缓存任务。
+
+同一时间仅运行一个任务，速率受 `maxChunkSummariesPerSecond` 限制。Paper 端不使用 `.cfs` 磁盘缓存，不提供 `/confluxmap surface` 命令。
 
 ### 自定义网页标题与图标
 
@@ -99,7 +116,7 @@ title: 服务端组件(Fabric)
 ```
 
 - **图标位置与格式**：`favicon` 仅填写文件名，并将图片放在 `server.json` 同目录（通常为 `config/confluxmap/`）；支持 PNG 与 ICO 格式，最大 **1 MiB**（不支持子路径或网络 URL）。
-- **回退与生效**：`title` 留空则使用 `Conflux Map`；`favicon` 留空保持默认无自定义图标行为；图标读取失败会记录警告而不影响地图启动。修改后需重启服务端，图标的浏览器缓存为 5 分钟。该配置仅修改浏览器标签页标题，地图内的 `Conflux Map` 标识保持不变。
+- **回退与生效**：`title` 留空则使用 `Conflux Map`；`favicon` 留空保持默认无自定义图标行为；图标读取失败会记录警告而不影响地图启动。在游戏内修改 `title`（或 `serverDisplayName`）会立即更新浏览器标签页标题与已连接的网页端；修改 `favicon` 仍需重启服务端（浏览器缓存图标 5 分钟）。自定义 `title` 会覆盖浏览器标签页标题，地图控制栏标题则显示 `serverDisplayName`（留空时显示 `Conflux Map`）。
 
 ---
 

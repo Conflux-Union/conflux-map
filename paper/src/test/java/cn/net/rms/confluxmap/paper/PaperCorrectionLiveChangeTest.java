@@ -159,10 +159,115 @@ class PaperCorrectionLiveChangeTest {
         }
     }
 
+    @Test
+    void refreshLimitsUpdatesExistingChannelTileAndRegionQueues() throws Exception {
+        final PaperWorldDirectory worlds = directory(temporary);
+        final ServerConfig config = new ServerConfig();
+        config.minRequestIntervalMs = 0;
+        config.maxBytesPerSecondPerPlayer = 100_000_000;
+        config.maxPendingTilesPerPlayer = 1;
+        final UUID playerId = new UUID(4L, 4L);
+        final AtomicInteger errors = new AtomicInteger();
+        final AtomicInteger responses = new AtomicInteger();
+        final MessageSender sender = new MessageSender() {
+            @Override
+            public void send(final Message message) {
+                record(message);
+            }
+
+            @Override
+            public void sendEncoded(final Message message, final byte[] payload) {
+                record(message);
+            }
+
+            private void record(final Message message) {
+                if (message instanceof ErrorS2C) {
+                    errors.incrementAndGet();
+                } else if (message instanceof MapPatchS2C || message instanceof MapRegionPatchS2C) {
+                    responses.incrementAndGet();
+                }
+            }
+        };
+
+        try (PaperCorrectionService service = service(worlds, config)) {
+            service.requestTiles(
+                playerId,
+                new MapViewReqC2S(
+                    1, 0, 0,
+                    List.of(
+                        new MapViewReqC2S.TileReq(0, 0, Long.MIN_VALUE),
+                        new MapViewReqC2S.TileReq(1, 0, Long.MIN_VALUE)
+                    )
+                ),
+                64, true, sender
+            );
+            service.requestRegions(
+                playerId,
+                new MapRegionViewReqC2S(
+                    2, 0, 0,
+                    List.of(
+                        new MapRegionViewReqC2S.RegionReq(new ChunkRegionSlice(0, 0, 0, 0, 15, 15), Long.MIN_VALUE),
+                        new MapRegionViewReqC2S.RegionReq(new ChunkRegionSlice(1, 0, 0, 0, 15, 15), Long.MIN_VALUE)
+                    )
+                ),
+                64, true, sender
+            );
+            assertEquals(2, errors.get(), "both tile and region queues must enforce the initial cap of 1");
+            final long drainDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2L);
+            while (responses.get() < 2 && System.nanoTime() < drainDeadline) {
+                service.tick();
+                Thread.sleep(1L);
+            }
+            assertEquals(2, responses.get());
+
+            config.maxPendingTilesPerPlayer = 2;
+            service.refreshLimits();
+            errors.set(0);
+            responses.set(0);
+
+            service.requestTiles(
+                playerId,
+                new MapViewReqC2S(
+                    3, 0, 0,
+                    List.of(
+                        new MapViewReqC2S.TileReq(2, 0, Long.MIN_VALUE),
+                        new MapViewReqC2S.TileReq(3, 0, Long.MIN_VALUE)
+                    )
+                ),
+                64, true, sender
+            );
+            service.requestRegions(
+                playerId,
+                new MapRegionViewReqC2S(
+                    4, 0, 0,
+                    List.of(
+                        new MapRegionViewReqC2S.RegionReq(new ChunkRegionSlice(2, 0, 0, 0, 15, 15), Long.MIN_VALUE),
+                        new MapRegionViewReqC2S.RegionReq(new ChunkRegionSlice(3, 0, 0, 0, 15, 15), Long.MIN_VALUE)
+                    )
+                ),
+                64, true, sender
+            );
+            assertEquals(0, errors.get(), "refreshLimits must raise both tile and region pending caps on existing channels");
+            final long refreshedDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2L);
+            while (responses.get() < 4 && System.nanoTime() < refreshedDeadline) {
+                service.tick();
+                Thread.sleep(1L);
+            }
+            assertEquals(4, responses.get());
+        }
+    }
+
     private static PaperCorrectionService service(final PaperWorldDirectory worlds) {
         final ServerConfig config = new ServerConfig();
         config.minRequestIntervalMs = 0;
         config.maxBytesPerSecondPerPlayer = 100_000_000;
+        return service(worlds, config);
+    }
+
+    private static PaperCorrectionService service(
+        final PaperWorldDirectory worlds,
+        final ServerConfig config
+    ) {
         return new PaperCorrectionService(
             config,
             worlds,

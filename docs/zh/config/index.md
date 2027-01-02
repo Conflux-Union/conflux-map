@@ -13,6 +13,7 @@ title: 配置参考
 | --- | --- | --- |
 | 区块网格 | `confluxmap.config.fullmap.chunk_grid` | — |
 | 区块网格不透明度 | `confluxmap.config.fullmap.chunk_grid_opacity` | — |
+| 加载等级透明度 | `confluxmap.config.fullmap.chunk_load_transparency` | — |
 | 从已保存的区块加载地图 | `confluxmap.config.fullmap.mca_backfill` | — |
 
 ## interface
@@ -53,6 +54,8 @@ title: 配置参考
 | 地图图片 | `confluxmap.config.map.photos` | — |
 | 地图画质等级 | `confluxmap.config.map.quality` | — |
 | 地图对应位置显示截图 | `confluxmap.config.map.screenshots` | — |
+| 选框边线颜色 | `confluxmap.config.map.selection_border` | — |
+| 选框填充颜色 | `confluxmap.config.map.selection_fill` | — |
 | 预测及空白区域亮度 | `confluxmap.config.map.unloaded_brightness` | 100% 为原亮度，0% 为全暗。真实地形保持原亮度。 |
 | 虚空颜色 | `confluxmap.config.map.void_color` | — |
 | 对应路径点显示图片 | `confluxmap.config.map.waypoint_photos` | — |

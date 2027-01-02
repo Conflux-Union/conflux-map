@@ -36,11 +36,9 @@ import static cn.net.rms.confluxmap.mc.ui.screen.FullscreenMapScreen.TEXT_COLOR;
  * and the config/service parameters it needs instead of a {@link FullscreenMapScreen}.
  */
 final class MapLoadStateOverlay {
-    private static final int LOAD_STATE_ENTITY_COLOR = 0x7048B85E;
-    private static final int LOAD_STATE_BLOCK_COLOR = 0x70D8A83E;
-    private static final int LOAD_STATE_BORDER_COLOR = 0x704E78C4;
-    private static final int LOAD_STATE_UNLOADED_COLOR = 0x00000000;
-    private static final int LOAD_STATE_OUTLINE_COLOR = 0xA0101018;
+    private static final ChunkLoadOverlayStyle.Palette LEGEND = ChunkLoadOverlayStyle.Palette.forTransparency(0);
+    private static final int LEGEND_FRAME = 0xF008090E;
+    private static final int LEGEND_SWATCH_RIM = 0xB0B5BDCA;
     private static final int LOAD_STATE_LEGEND_BACKGROUND = 0xD0181822;
 
     private ButtonWidget loadStateDetailButton;
@@ -152,6 +150,8 @@ final class MapLoadStateOverlay {
         final ChunkScreenRect center = ChunkScreenRect.forChunk(pos.getX() >> 4, pos.getZ() >> 4,
             frame.centerX(), frame.centerZ(), frame.viewportWidth(), frame.viewportHeight(), frame.scale());
         final float size = (float) center.size();
+        final float stroke = ChunkLoadOverlayStyle.rangeWidth(size);
+        final float inset = stroke / 2f;
         final int color = 0xFF4DE8FF;
         final int r = Math.max(1, Math.min(256, radius));
         if (outline == null || outline.radius() != r) {
@@ -175,16 +175,16 @@ final class MapLoadStateOverlay {
                 while (end <= r && outline.extent(end) == extent) end++;
                 addObliqueBorderSegment(segments, proj,
                     (pcx + start) * 16.0, (pcz - extent) * 16.0,
-                    (pcx + end) * 16.0, (pcz - extent) * 16.0, refY, color);
+                    (pcx + end) * 16.0, (pcz - extent) * 16.0, refY, stroke, color);
                 addObliqueBorderSegment(segments, proj,
                     (pcx + start) * 16.0, (pcz + extent + 1) * 16.0,
-                    (pcx + end) * 16.0, (pcz + extent + 1) * 16.0, refY, color);
+                    (pcx + end) * 16.0, (pcz + extent + 1) * 16.0, refY, stroke, color);
                 addObliqueBorderSegment(segments, proj,
                     (pcx - extent) * 16.0, (pcz + start) * 16.0,
-                    (pcx - extent) * 16.0, (pcz + end) * 16.0, refY, color);
+                    (pcx - extent) * 16.0, (pcz + end) * 16.0, refY, stroke, color);
                 addObliqueBorderSegment(segments, proj,
                     (pcx + extent + 1) * 16.0, (pcz + start) * 16.0,
-                    (pcx + extent + 1) * 16.0, (pcz + end) * 16.0, refY, color);
+                    (pcx + extent + 1) * 16.0, (pcz + end) * 16.0, refY, stroke, color);
                 start = end;
             }
             GuiShapes.fillRects(draw.matrices(), segments);
@@ -196,10 +196,10 @@ final class MapLoadStateOverlay {
             int end = start + 1;
             while (end <= r && outline.extent(end) == extent) end++;
             final float length = (end - start) * size;
-            segments.add(new GuiShapes.ColoredRect(x + start * size - 1, y - extent * size - 1, length + 2, 2, color));
-            segments.add(new GuiShapes.ColoredRect(x + start * size - 1, y + (extent + 1) * size - 1, length + 2, 2, color));
-            segments.add(new GuiShapes.ColoredRect(x - extent * size - 1, y + start * size - 1, 2, length + 2, color));
-            segments.add(new GuiShapes.ColoredRect(x + (extent + 1) * size - 1, y + start * size - 1, 2, length + 2, color));
+            segments.add(new GuiShapes.ColoredRect(x + start * size - inset, y - extent * size - inset, length + stroke, stroke, color));
+            segments.add(new GuiShapes.ColoredRect(x + start * size - inset, y + (extent + 1) * size - inset, length + stroke, stroke, color));
+            segments.add(new GuiShapes.ColoredRect(x - extent * size - inset, y + start * size - inset, stroke, length + stroke, color));
+            segments.add(new GuiShapes.ColoredRect(x + (extent + 1) * size - inset, y + start * size - inset, stroke, length + stroke, color));
             start = end;
         }
         GuiShapes.fillRects(draw.matrices(), segments);
@@ -213,14 +213,15 @@ final class MapLoadStateOverlay {
         final double x1,
         final double z1,
         final double refY,
+        final float stroke,
         final int color
     ) {
         final MapProjection.ScreenPoint a = proj.project(x0, refY, z0);
         final MapProjection.ScreenPoint b = proj.project(x1, refY, z1);
-        final float minX = Math.min(a.x(), b.x()) - 1f;
-        final float minY = Math.min(a.y(), b.y()) - 1f;
-        final float w = Math.max(2f, Math.abs(b.x() - a.x()) + 2f);
-        final float h = Math.max(2f, Math.abs(b.y() - a.y()) + 2f);
+        final float minX = Math.min(a.x(), b.x()) - stroke / 2f;
+        final float minY = Math.min(a.y(), b.y()) - stroke / 2f;
+        final float w = Math.abs(b.x() - a.x()) + stroke;
+        final float h = Math.abs(b.y() - a.y()) + stroke;
         segments.add(new GuiShapes.ColoredRect(minX, minY, w, h, color));
     }
 
@@ -248,6 +249,10 @@ final class MapLoadStateOverlay {
             chunkSize, config.chunkLoadDetailMode
         );
         final double refY = proj.centerY();
+        final float edge = ChunkLoadOverlayStyle.rangeWidth(chunkSize) / 2f;
+        final ChunkLoadOverlayStyle.Palette palette =
+            ChunkLoadOverlayStyle.Palette.forTransparency(config.chunkLoadTransparency);
+        final int outlineColor = ChunkLoadOverlayStyle.gridColor(palette.outline(), chunkSize);
         final List<GuiShapes.ColoredRect> batchedRects = new ArrayList<>();
         record LevelLabel(String text, float x, float y) {
         }
@@ -282,13 +287,13 @@ final class MapLoadStateOverlay {
                 cellH = chunkSize;
             }
             batchedRects.add(new GuiShapes.ColoredRect(
-                screenX, screenY, cellW, cellH, loadStateColor(entry.band())
+                screenX, screenY, cellW, cellH, palette.fill(entry.band())
             ));
             if (style.drawOutline()) {
-                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
-                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY + cellH - 1f, cellW, 1f, LOAD_STATE_OUTLINE_COLOR));
-                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
-                batchedRects.add(new GuiShapes.ColoredRect(screenX + cellW - 1f, screenY, 1f, cellH, LOAD_STATE_OUTLINE_COLOR));
+                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY, cellW, edge, outlineColor));
+                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY + cellH - edge, cellW, edge, outlineColor));
+                batchedRects.add(new GuiShapes.ColoredRect(screenX, screenY + edge, edge, cellH - 2 * edge, outlineColor));
+                batchedRects.add(new GuiShapes.ColoredRect(screenX + cellW - edge, screenY + edge, edge, cellH - 2 * edge, outlineColor));
             }
             if (labels != null) {
                 final String level = "L" + entry.level();
@@ -310,15 +315,6 @@ final class MapLoadStateOverlay {
         }
     }
 
-    private static int loadStateColor(final ChunkLoadBand band) {
-        return switch (band) {
-            case ENTITY_TICKING -> LOAD_STATE_ENTITY_COLOR;
-            case BLOCK_TICKING -> LOAD_STATE_BLOCK_COLOR;
-            case BORDER -> LOAD_STATE_BORDER_COLOR;
-            case UNLOADED -> LOAD_STATE_UNLOADED_COLOR;
-        };
-    }
-
     void drawChunkLoadStateLegend(
         final GuiDraw draw,
         final MapFrameContext frame,
@@ -331,7 +327,13 @@ final class MapLoadStateOverlay {
         final int legendHeight = rowHeight * 5 + 8;
         final int x = MARGIN;
         final int y = frame.viewportHeight() - MARGIN - legendHeight;
-        draw.fill(x, y, x + legendWidth, y + legendHeight, LOAD_STATE_LEGEND_BACKGROUND);
+        final int right = x + legendWidth;
+        final int bottom = y + legendHeight;
+        draw.fill(x, y, right, bottom, LOAD_STATE_LEGEND_BACKGROUND);
+        draw.fill(x, y, right, y + 1, LEGEND_FRAME);
+        draw.fill(x, bottom - 1, right, bottom, LEGEND_FRAME);
+        draw.fill(x, y + 1, x + 1, bottom - 1, LEGEND_FRAME);
+        draw.fill(right - 1, y + 1, right, bottom - 1, LEGEND_FRAME);
         final String status = Texts.translatable(
             chunkLoadStates.snapshot().complete()
                 ? "confluxmap.map.load_state.ready"
@@ -351,8 +353,9 @@ final class MapLoadStateOverlay {
         final int y,
         final ChunkLoadBand band
     ) {
-        draw.fill(x + 5, y + 1, x + 13, y + 9, LOAD_STATE_OUTLINE_COLOR);
-        draw.fill(x + 6, y + 2, x + 12, y + 8, loadStateColor(band));
+        draw.fill(x + 4, y, x + 14, y + 10, LEGEND_SWATCH_RIM);
+        draw.fill(x + 5, y + 1, x + 13, y + 9, LEGEND.outline());
+        draw.fill(x + 6, y + 2, x + 12, y + 8, LEGEND.fill(band));
         draw.drawTextWithShadow(
             font,
             loadStateBandName(band),

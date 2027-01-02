@@ -60,6 +60,14 @@ final class WebMapServerTest {
                 HttpRequest.newBuilder(server.uri("/index.html")).GET().build(), HttpResponse.BodyHandlers.ofString()
             );
             assertEquals(response.body(), index.body());
+            config.title = "Updated <title>";
+            server.applySettings(config);
+            final HttpResponse<String> live = client().send(
+                HttpRequest.newBuilder(server.uri("/")).header("If-None-Match", customEtag).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, live.statusCode());
+            assertTrue(live.body().contains("<title>Updated &lt;title&gt;</title>"));
+            assertFalse(customEtag.equals(live.headers().firstValue("etag").orElseThrow()));
         }
         try (WebMapServer server = WebMapServer.start(WebMapConfig.loopbackEphemeral(), new FakeBackend())) {
             final HttpResponse<String> response = client().send(
@@ -68,6 +76,21 @@ final class WebMapServerTest {
             assertTrue(response.body().contains("<title>Conflux Map</title>"));
             assertFalse(customEtag.equals(response.headers().firstValue("etag").orElseThrow()));
         }
+    }
+
+    @Test
+    void resizingWhileConnectedDoesNotReclaimExistingSlots() {
+        var slots = new WebMapServer.ConnectionLimit(2);
+        assertTrue(slots.tryAcquire(2));
+        slots.resize(1);
+        assertFalse(slots.tryAcquire());
+        slots.release();
+        assertFalse(slots.tryAcquire());
+        slots.release();
+        assertTrue(slots.tryAcquire());
+        slots.resize(3);
+        assertTrue(slots.tryAcquire(2));
+        assertFalse(slots.tryAcquire());
     }
 
     @Test
@@ -350,6 +373,59 @@ final class WebMapServerTest {
     }
 
     @Test
+    void adminSettingsReachTheOpenWebSocketWithoutReconnect() throws Exception {
+        final var config = new cn.net.rms.confluxmap.server.ServerConfig();
+        config.webMap = WebMapConfig.loopbackEphemeral();
+        config.webMap.sharePlayers = true;
+        final var backend = new FakeBackend();
+        backend.features = new WebMapFeatures(config.webMap, configDirectory, id -> false,
+            () -> true, Runnable::run, message -> {});
+        backend.features.setPresentation(backend.manifest());
+        final var initial = new CompletableFuture<String>();
+        final var updated = new CompletableFuture<String>();
+        try (var server = WebMapServer.start(config.webMap, backend)) {
+            final URI ws = URI.create(server.uri("/api/v1/map").toString().replaceFirst("^http", "ws"));
+            final WebSocket socket = client().newWebSocketBuilder()
+                .header("Origin", "http://" + ws.getRawAuthority())
+                .buildAsync(ws, new WebSocket.Listener() {
+                    private final StringBuilder text = new StringBuilder();
+
+                    @Override
+                    public CompletionStage<?> onText(WebSocket socket, CharSequence part, boolean last) {
+                        text.append(part);
+                        if (last) {
+                            String frame = text.toString();
+                            text.setLength(0);
+                            if (frame.contains("\"type\":\"web-policy\"")) {
+                                initial.complete(frame);
+                                if (frame.contains("\"title\":\"New title\"") &&
+                                    frame.contains("\"allowPlayerSearch\":true")) updated.complete(frame);
+                            }
+                        }
+                        socket.request(1);
+                        return null;
+                    }
+                }).get(5, TimeUnit.SECONDS);
+            try {
+                assertTrue(initial.get(5, TimeUnit.SECONDS).contains("\"allowPlayerSearch\":false"));
+                for (String field : List.of("\"key\":\"title\",\"value\":\"New title\"",
+                        "\"key\":\"allowPlayerSearch\",\"value\":true")) {
+                    byte[] command = ("{\"type\":\"admin-set\"," + field + "}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    assertTrue(ServerConfigControl.handleLive(command, config, ServerConfigControl.Actor.OWNER,
+                        key -> true, key -> {
+                            server.applySettings(config.webMap);
+                            backend.features.settingsChanged();
+                        }, ignored -> {}));
+                }
+                assertFalse(updated.get(5, TimeUnit.SECONDS).contains("123456789"));
+                assertFalse(socket.isInputClosed());
+            } finally {
+                socket.abort();
+            }
+        }
+    }
+
+    @Test
     void sharedGatewayRoutesHttpAndRealWebSocketsToTheSelectedInstance() throws Exception {
         final WebMapConfig config = WebMapConfig.loopbackEphemeral();
         try (ServerSocket available = new ServerSocket(0)) {
@@ -385,6 +461,12 @@ final class WebMapServerTest {
             assertEquals(200, manifest.statusCode());
             assertTrue(manifest.body().contains(second.instanceId.toString()));
             assertFalse(manifest.body().contains(first.instanceId.toString()));
+
+            config.title = "Gateway <live>";
+            follower.applySettings(config);
+            var homepage = client.send(HttpRequest.newBuilder(gateway.uri("/" + query)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+            assertTrue(homepage.body().contains("<title>Gateway &lt;live&gt;</title>"));
 
             final URI ws = URI.create(gateway.uri("/api/v1/map" + query).toString().replaceFirst("^http", "ws"));
             final WebSocket socket = client.newWebSocketBuilder()
@@ -438,6 +520,12 @@ final class WebMapServerTest {
 
     private static final class FakeBackend implements WebMapBackend {
         private String gameMode;
+        private WebMapFeatures features;
+
+        @Override
+        public WebMapFeatures features() {
+            return features;
+        }
 
         @Override
         public String defaultGameMode() {

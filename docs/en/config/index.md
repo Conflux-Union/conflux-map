@@ -13,6 +13,7 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | --- | --- | --- |
 | Chunk Grid | `confluxmap.config.fullmap.chunk_grid` | — |
 | Chunk Grid Opacity | `confluxmap.config.fullmap.chunk_grid_opacity` | — |
+| Load Level Transparency | `confluxmap.config.fullmap.chunk_load_transparency` | — |
 | Load Map From Saved Chunks | `confluxmap.config.fullmap.mca_backfill` | — |
 
 ## interface
@@ -53,6 +54,8 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | Map photos | `confluxmap.config.map.photos` | — |
 | Map Quality | `confluxmap.config.map.quality` | — |
 | Show screenshots on map | `confluxmap.config.map.screenshots` | — |
+| Selection border color | `confluxmap.config.map.selection_border` | — |
+| Selection fill color | `confluxmap.config.map.selection_fill` | — |
 | Prediction and Blank Area Brightness | `confluxmap.config.map.unloaded_brightness` | 100% keeps the original brightness. 0% is fully dark. Real terrain stays at its original brightness. |
 | Void Color | `confluxmap.config.map.void_color` | — |
 | Show photos at waypoints | `confluxmap.config.map.waypoint_photos` | — |
