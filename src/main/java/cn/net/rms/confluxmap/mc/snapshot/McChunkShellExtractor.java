@@ -39,8 +39,8 @@ import net.minecraft.world.chunk.WorldChunk;
  */
 public final class McChunkShellExtractor {
     private static final int SURFACE_DARK_DEPTH_FALLBACK = 16;
-    /** Cap conservative unloaded-border exposure to top 4 blocks below surface to prevent deep cutaway edges. */
-    private static final int UNLOADED_BORDER_EXPOSURE_DEPTH = 4;
+    /** Cap conservative unloaded-border exposure below the first opaque terrain surface. */
+    private static final int UNLOADED_BORDER_EXPOSURE_DEPTH = 8;
 
     private final MinecraftClient client;
     private final SpriteColorSampler sampler;
@@ -222,6 +222,7 @@ public final class McChunkShellExtractor {
             final int wz = baseZ + lz;
             final int maxLightY = topY - 1;
             int topSurfaceY = Integer.MIN_VALUE;
+            int topOpaqueY = Integer.MIN_VALUE;
             int airAbove = 255;
 
             boolean inFluidRun = false;
@@ -274,7 +275,10 @@ public final class McChunkShellExtractor {
                 if (topSurfaceY == Integer.MIN_VALUE) {
                     topSurfaceY = y;
                 }
-                if (topSurfaceY - y > tier.maxScanDepth()) {
+                final boolean depthExceeded = topOpaqueY != Integer.MIN_VALUE
+                    ? (topOpaqueY - y) > tier.maxScanDepth()
+                    : (topSurfaceY - y) > tier.maxScanDepth() + 64;
+                if (depthExceeded) {
                     builder.markColumnDepthTruncated(lx, lz);
                     break;
                 }
@@ -309,16 +313,25 @@ public final class McChunkShellExtractor {
                     continue;
                 }
 
+                final boolean justExitedFluid = inFluidRun;
                 if (inFluidRun) {
                     emitFluid(lx, lz, fluidTopY, fluidHeight16, fluidFalling, fluidDepthCount,
                         fluidArgb, fluidSky, fluidBlockLight, fluidAirGap);
                     inFluidRun = false;
                 }
 
+                final boolean fullOpaque = isFullOpaqueBlock(state, world, pos.set(wx, y, wz));
+                if (fullOpaque && topOpaqueY == Integer.MIN_VALUE) {
+                    topOpaqueY = y;
+                }
+
                 // Check 6-neighbor exposure first, then sample max sky light across exposed faces
                 // so vertical cliffs and tall walls (>16 blocks high, where y+1 is solid) are
                 // neither culled nor rendered pitch dark while deep dark caves remain skipped.
-                final int exposedMask = exposedFaceMask(wx, y, wz, topSurfaceY);
+                // Measure dark-depth fallback from topOpaqueY (not tree-canopy topSurfaceY) and
+                // always retain the seafloor immediately beneath water so forests and deep oceans
+                // never punch transparent holes through to the sky background.
+                final int exposedMask = exposedFaceMask(wx, y, wz, topOpaqueY);
                 if (exposedMask != 0) {
                     final int aboveY = Math.min(y + 1, maxLightY);
                     int sky = (exposedMask & 1) != 0 ? skyLightAt(world, pos.set(wx, aboveY, wz)) : 0;
@@ -328,7 +341,9 @@ public final class McChunkShellExtractor {
                         if ((exposedMask & 16) != 0) sky = Math.max(sky, skyLightAt(world, pos.set(wx, y, wz + 1)));
                         if ((exposedMask & 32) != 0) sky = Math.max(sky, skyLightAt(world, pos.set(wx, y, wz - 1)));
                     }
-                    if (sky > 0 || (topSurfaceY - y) <= SURFACE_DARK_DEPTH_FALLBACK) {
+                    final boolean withinGroundFallback = topOpaqueY == Integer.MIN_VALUE
+                        || (topOpaqueY - y) <= SURFACE_DARK_DEPTH_FALLBACK;
+                    if (sky > 0 || justExitedFluid || withinGroundFallback) {
                         final int blAbove = blockLightAt(world, pos.set(wx, aboveY, wz));
                         final int blAt = blockLightAt(world, pos.set(wx, y, wz));
                         final int lum = blockLuminance(state);
@@ -345,7 +360,10 @@ public final class McChunkShellExtractor {
                         final boolean isUntexturedDecor = cs.shape == ShellShape.DECOR_SMALL
                             || (cs.shape == ShellShape.FENCE_POST
                                 && ((cs.meta >>> 4) & 0x7) == ShellShape.FENCE_CHAIN);
-                        if (sample.cutoutAlpha()
+                        // Invariant: an opaque occluder (whose neighbor faces were culled as buried)
+                        // must never be marked FLAG_CUTOUT and discarded in the fragment shader.
+                        if (!fullOpaque
+                            && sample.cutoutAlpha()
                             && !(state.getBlock() instanceof LeavesBlock)
                             && cs.shape != ShellShape.CROSS_PLANT
                             && !isUntexturedDecor) {
@@ -372,7 +390,7 @@ public final class McChunkShellExtractor {
                     }
                 }
 
-                if (isFullOpaqueBlock(state, world, pos.set(wx, y, wz))) {
+                if (fullOpaque) {
                     airAbove = 0;
                 } else {
                     airAbove = Math.max(airAbove, 1);
@@ -401,18 +419,18 @@ public final class McChunkShellExtractor {
             );
         }
 
-        private int exposedFaceMask(final int wx, final int y, final int wz, final int topSurfaceY) {
+        private int exposedFaceMask(final int wx, final int y, final int wz, final int topOpaqueY) {
             int mask = 0;
-            if (isNonOpaqueNeighbor(wx, y + 1, wz, topSurfaceY)) mask |= 1;
-            if (isNonOpaqueNeighbor(wx, y - 1, wz, topSurfaceY)) mask |= 2;
-            if (isNonOpaqueNeighbor(wx + 1, y, wz, topSurfaceY)) mask |= 4;
-            if (isNonOpaqueNeighbor(wx - 1, y, wz, topSurfaceY)) mask |= 8;
-            if (isNonOpaqueNeighbor(wx, y, wz + 1, topSurfaceY)) mask |= 16;
-            if (isNonOpaqueNeighbor(wx, y, wz - 1, topSurfaceY)) mask |= 32;
+            if (isNonOpaqueNeighbor(wx, y + 1, wz, topOpaqueY)) mask |= 1;
+            if (isNonOpaqueNeighbor(wx, y - 1, wz, topOpaqueY)) mask |= 2;
+            if (isNonOpaqueNeighbor(wx + 1, y, wz, topOpaqueY)) mask |= 4;
+            if (isNonOpaqueNeighbor(wx - 1, y, wz, topOpaqueY)) mask |= 8;
+            if (isNonOpaqueNeighbor(wx, y, wz + 1, topOpaqueY)) mask |= 16;
+            if (isNonOpaqueNeighbor(wx, y, wz - 1, topOpaqueY)) mask |= 32;
             return mask;
         }
 
-        private boolean isNonOpaqueNeighbor(final int wx, final int y, final int wz, final int topSurfaceY) {
+        private boolean isNonOpaqueNeighbor(final int wx, final int y, final int wz, final int topOpaqueY) {
             if (y < bottomY || y >= topY) {
                 return true;
             }
@@ -428,8 +446,10 @@ public final class McChunkShellExtractor {
                     nSections = ncx < chunkX ? westSections : eastSections;
                 }
                 if (nSections == null) {
-                    // Approved cap: only conservatively expose within top 4 blocks of surface at unloaded borders
-                    return (topSurfaceY - y) <= UNLOADED_BORDER_EXPOSURE_DEPTH;
+                    // Measure unloaded-border exposure below the first opaque terrain surface so
+                    // trees above border chunks never suppress forest-floor slope walls.
+                    return topOpaqueY == Integer.MIN_VALUE
+                        || (topOpaqueY - y) <= UNLOADED_BORDER_EXPOSURE_DEPTH;
                 }
             }
             final int secIdx = (y - bottomY) >> 4;

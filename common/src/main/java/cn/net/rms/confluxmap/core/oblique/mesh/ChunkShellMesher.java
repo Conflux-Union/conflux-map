@@ -36,6 +36,8 @@ public final class ChunkShellMesher {
     private static final int K1_BORDER = 1;
     private static final int K1_GRID = 16 + K1_BORDER * 2; // 18 (chunk plus +/-1 block border)
     private static final float K1_SKIRT_DEPTH = 16.0f;
+    /** Maximum vertical drop closed by a bottom-most opaque shell node against a lower solid neighbor. */
+    private static final int MAX_SHELL_BASE_CLOSURE_DEPTH = 48;
     private static final float INV16 = 1.0f / 16.0f;
     private static final int PREDICTED_TRUNK_TOP_ARGB = 0xFF7A5D3A;
     private static final int PREDICTED_TRUNK_SIDE_ARGB = 0xFF6B5132;
@@ -441,6 +443,8 @@ public final class ChunkShellMesher {
         static final int BUCKET_SOLID = 0;
         static final int BUCKET_CUTOUT = 1;
         static final int BUCKET_TRANSLUCENT = 2;
+        /** Non-fluid translucent (ice, stained glass): emitted after fluids so depth-writing translucent passes never cull water underneath. */
+        static final int BUCKET_TRANSLUCENT_OVERLAY = 3;
 
         private static final byte OCC_UNKNOWN = 0;
         private static final byte OCC_EMPTY = 1;
@@ -457,6 +461,8 @@ public final class ChunkShellMesher {
         int cutoutIndexCount;
         int[] translucentIndices = new int[512];
         int translucentIndexCount;
+        int[] translucentOverlayIndices = new int[128];
+        int translucentOverlayIndexCount;
         short[] shortIndexScratch = new short[2048];
         float minRelY = Float.POSITIVE_INFINITY;
         float maxRelY = Float.NEGATIVE_INFINITY;
@@ -527,6 +533,7 @@ public final class ChunkShellMesher {
             this.opaqueIndexCount = 0;
             this.cutoutIndexCount = 0;
             this.translucentIndexCount = 0;
+            this.translucentOverlayIndexCount = 0;
             this.minRelY = Float.POSITIVE_INFINITY;
             this.maxRelY = Float.NEGATIVE_INFINITY;
             this.centerShell = null;
@@ -647,6 +654,21 @@ public final class ChunkShellMesher {
         }
 
         ChunkMeshData finish(final int lod, final int spanBlocks) {
+            if (translucentOverlayIndexCount > 0) {
+                final int combinedTranslucent = translucentIndexCount + translucentOverlayIndexCount;
+                if (combinedTranslucent > translucentIndices.length) {
+                    translucentIndices = Arrays.copyOf(
+                        translucentIndices,
+                        Math.max(translucentIndices.length << 1, combinedTranslucent)
+                    );
+                }
+                System.arraycopy(
+                    translucentOverlayIndices, 0,
+                    translucentIndices, translucentIndexCount,
+                    translucentOverlayIndexCount
+                );
+                translucentIndexCount = combinedTranslucent;
+            }
             final int totalIndices = opaqueIndexCount + cutoutIndexCount + translucentIndexCount;
             if (vertexCount <= 65_535 && totalIndices > shortIndexScratch.length) {
                 int cap = shortIndexScratch.length;
@@ -819,7 +841,22 @@ public final class ChunkShellMesher {
             final int v2,
             final int v3
         ) {
-            if (bucket == BUCKET_TRANSLUCENT) {
+            if (bucket == BUCKET_TRANSLUCENT_OVERLAY) {
+                if (translucentOverlayIndexCount + 6 > translucentOverlayIndices.length) {
+                    translucentOverlayIndices = Arrays.copyOf(
+                        translucentOverlayIndices,
+                        Math.max(translucentOverlayIndices.length * 2, translucentOverlayIndexCount + 6)
+                    );
+                }
+                final int c = translucentOverlayIndexCount;
+                translucentOverlayIndices[c] = v0;
+                translucentOverlayIndices[c + 1] = v1;
+                translucentOverlayIndices[c + 2] = v2;
+                translucentOverlayIndices[c + 3] = v0;
+                translucentOverlayIndices[c + 4] = v2;
+                translucentOverlayIndices[c + 5] = v3;
+                translucentOverlayIndexCount = c + 6;
+            } else if (bucket == BUCKET_TRANSLUCENT) {
                 if (translucentIndexCount + 6 > translucentIndices.length) {
                     translucentIndices = Arrays.copyOf(
                         translucentIndices, Math.max(translucentIndices.length * 2, translucentIndexCount + 6)
@@ -866,7 +903,9 @@ public final class ChunkShellMesher {
 
         private static int bucketForAttrFlags(final int attrFlags) {
             if ((attrFlags & MeshVertexFormat.ATTR_TRANSLUCENT) != 0) {
-                return BUCKET_TRANSLUCENT;
+                return (attrFlags & MeshVertexFormat.ATTR_FLUID) != 0
+                    ? BUCKET_TRANSLUCENT
+                    : BUCKET_TRANSLUCENT_OVERLAY;
             }
             if ((attrFlags & MeshVertexFormat.ATTR_CUTOUT) != 0) {
                 return BUCKET_CUTOUT;
@@ -1502,6 +1541,24 @@ public final class ChunkShellMesher {
             return selfKind != FULL_CUBE_CUTOUT || nTopArgb == selfTopArgb;
         }
 
+        private static boolean isBottomMostOpaqueGroundNode(
+            final ChunkShell shell,
+            final int colEnd,
+            final int nodeIndex
+        ) {
+            for (int j = nodeIndex + 1; j < colEnd; j++) {
+                final byte f = shell.nodeFlags(j);
+                if ((f & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT | ChunkShell.FLAG_CUTOUT)) != 0) {
+                    continue;
+                }
+                final ShellShape s = shell.nodeShape(j);
+                if (s == ShellShape.FULL_CUBE || s == ShellShape.SLAB_BOTTOM || s == ShellShape.SNOW_LAYER) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         void emitShellFullCube(
             final ChunkShell shell,
             final int colStart,
@@ -1523,6 +1580,7 @@ public final class ChunkShellMesher {
             final int attrFlags = attrFlagsForShellFlags(nodeFlags, topArgb);
             final int selfKind = nonFluidFullCubeKind(nodeFlags, topArgb);
             final boolean opaque = (nodeFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT | ChunkShell.FLAG_CUTOUT)) == 0;
+            final boolean closeBase = opaque && isBottomMostOpaqueGroundNode(shell, colEnd, nodeIndex);
             // Only opaque-alpha FLAG_TRANSLUCENT full cubes (leaves) carry MAT_FOLIAGE;
             // cutout full cubes (clear glass, copper grates, spawners) keep MAT_DEFAULT.
             final int matClass = selfKind == FULL_CUBE_FOLIAGE
@@ -1576,14 +1634,19 @@ public final class ChunkShellMesher {
                     occKind = loadShellOccSlot(nSlot, nwx, nwz);
                 }
                 if (occKind == OCC_SINGLE_OPAQUE_CUBE) {
-                    final int na = Math.max(y0, shellOccBot[nSlot]);
-                    final int nb = Math.min(y1, shellOccTop[nSlot] + 1);
-                    if (na <= y0 && nb >= y1) {
+                    final int nBot = shellOccBot[nSlot];
+                    final int nTop = shellOccTop[nSlot] + 1;
+                    final int faceY0 = (closeBase && nTop < y0 && (y0 - nTop) <= MAX_SHELL_BASE_CLOSURE_DEPTH)
+                        ? nTop
+                        : y0;
+                    final int na = Math.max(faceY0, nBot);
+                    final int nb = Math.min(y1, nTop);
+                    if (na <= faceY0 && nb >= y1) {
                         continue;
                     }
                     if (nb > na) {
-                        if (na > y0) {
-                            emitIntFace(faceDir, x0, y0, z0, x1, na, z1,
+                        if (na > faceY0) {
+                            emitIntFace(faceDir, x0, faceY0, z0, x1, na, z1,
                                 topArgb, sideArgb, blockLight, attrFlags, matClass);
                         }
                         if (nb < y1) {
@@ -1592,24 +1655,66 @@ public final class ChunkShellMesher {
                         }
                         continue;
                     }
-                    emitIntFace(faceDir, x0, y0, z0, x1, y1, z1,
+                    emitIntFace(faceDir, x0, faceY0, z0, x1, y1, z1,
+                        topArgb, sideArgb, blockLight, attrFlags, matClass);
+                    continue;
+                }
+                if (occKind == OCC_SINGLE_OCCLUDER) {
+                    final int nBot = shellOccBot[nSlot];
+                    final int faceY0 = (closeBase && nBot < y0 && (y0 - nBot) <= MAX_SHELL_BASE_CLOSURE_DEPTH)
+                        ? nBot
+                        : y0;
+                    emitIntFace(faceDir, x0, faceY0, z0, x1, y1, z1,
                         topArgb, sideArgb, blockLight, attrFlags, matClass);
                     continue;
                 }
                 if (occKind == OCC_EMPTY
-                    || occKind == OCC_SINGLE_OCCLUDER
                     || (opaque && occKind == OCC_SINGLE_NON_OCCLUDER)) {
                     emitIntFace(faceDir, x0, y0, z0, x1, y1, z1,
                         topArgb, sideArgb, blockLight, attrFlags, matClass);
                     continue;
                 }
                 final ChunkShell nShell = shellFor(nwx >> 4, nwz >> 4);
+                int faceY0 = y0;
                 int coverCount = 0;
                 if (nShell != null) {
                     if (!nShell.isEmpty()) {
                         final int nCol = ((nwz & 15) << 4) | (nwx & 15);
                         final int ns = nShell.columnStart(nCol);
                         final int ne = nShell.columnEnd(nCol);
+                        if (closeBase) {
+                            boolean neighborTouchesY0 = false;
+                            int highestSupportBelowY0 = Integer.MIN_VALUE;
+                            for (int j = ns; j < ne; j++) {
+                                if (isOpaqueFullCubeNode(nShell, j)) {
+                                    final int nb = nShell.nodeYBottom(j);
+                                    final int nt = nShell.nodeYTop(j) + 1;
+                                    if (nb <= y0 && nt >= y0) {
+                                        neighborTouchesY0 = true;
+                                        break;
+                                    }
+                                    if (nt < y0 && nt > highestSupportBelowY0) {
+                                        highestSupportBelowY0 = nt;
+                                    }
+                                } else if (isOccluderNode(nShell, j)) {
+                                    final int nb = nShell.nodeYBottom(j);
+                                    final int nt = nShell.nodeYTop(j) + 1;
+                                    if (nb < y0 && nt >= y0) {
+                                        // Extend behind partial-height neighbor (slab/snow/stairs) down to its base.
+                                        if (nb > highestSupportBelowY0) {
+                                            highestSupportBelowY0 = nb;
+                                        }
+                                    } else if (nt <= y0 && nb > highestSupportBelowY0) {
+                                        highestSupportBelowY0 = nb;
+                                    }
+                                }
+                            }
+                            if (!neighborTouchesY0
+                                && highestSupportBelowY0 != Integer.MIN_VALUE
+                                && (y0 - highestSupportBelowY0) <= MAX_SHELL_BASE_CLOSURE_DEPTH) {
+                                faceY0 = highestSupportBelowY0;
+                            }
+                        }
                         for (int j = ns; j < ne && coverCount < coverA.length; j++) {
                             final boolean covers = isOpaqueFullCubeNode(nShell, j)
                                 || (!opaque && selfKind != FULL_CUBE_OPAQUE
@@ -1617,7 +1722,7 @@ public final class ChunkShellMesher {
                             if (!covers) {
                                 continue;
                             }
-                            final int a = Math.max(y0, nShell.nodeYBottom(j));
+                            final int a = Math.max(faceY0, nShell.nodeYBottom(j));
                             final int b = Math.min(y1, nShell.nodeYTop(j) + 1);
                             if (b > a) {
                                 coverA[coverCount] = a;
@@ -1628,20 +1733,24 @@ public final class ChunkShellMesher {
                     }
                 } else {
                     // Neighbor chunk has no shell (K=1 fallback or predicted terrain): cull hidden
-                    // subterranean side faces below the neighbor's solid ground top.
+                    // subterranean side faces below the neighbor's solid ground top, and close any
+                    // vertical drop down to a lower K=1 solid ground top so borders stay watertight.
                     final CompositeColumnView.K1Column nCol = sampleNeighborK1(nwx, nwz);
                     if (nCol != null && nCol.valid() && !nCol.voidColumn()) {
                         final int nSolidTop = Math.round(k1SolidTopY(nCol));
+                        if (closeBase && nSolidTop < y0 && (y0 - nSolidTop) <= MAX_SHELL_BASE_CLOSURE_DEPTH) {
+                            faceY0 = nSolidTop;
+                        }
                         final int b = Math.min(y1, nSolidTop);
-                        if (b > y0) {
-                            coverA[0] = y0;
+                        if (b > faceY0) {
+                            coverA[0] = faceY0;
                             coverB[0] = b;
                             coverCount = 1;
                         }
                     }
                 }
                 sortIntIntervals(coverA, coverB, coverCount);
-                int cursor = y0;
+                int cursor = faceY0;
                 for (int p = 0; p < coverCount; p++) {
                     final int a = coverA[p];
                     final int b = coverB[p];
@@ -1958,6 +2067,9 @@ public final class ChunkShellMesher {
             final float z1 = wz + 1.0f;
             final int attrFlags = attrFlagsForShellFlags(nodeFlags, topArgb);
             final boolean opaque = (nodeFlags & (ChunkShell.FLAG_FLUID | ChunkShell.FLAG_TRANSLUCENT | ChunkShell.FLAG_CUTOUT)) == 0;
+            final boolean closeBase = opaque
+                && shell.nodeShape(nodeIndex) != ShellShape.SLAB_TOP
+                && isBottomMostOpaqueGroundNode(shell, colEnd, nodeIndex);
 
             boolean cullTop = false;
             boolean cullBottom = false;
@@ -1994,12 +2106,65 @@ public final class ChunkShellMesher {
                     case 2: dx = 0; dz = 1; faceDir = MeshVertexFormat.FACE_POS_Z; break;
                     default: dx = 0; dz = -1; faceDir = MeshVertexFormat.FACE_NEG_Z; break;
                 }
-                final int count = collectOpaqueSlabSideCovers(wx + dx, wz + dz, y0, y1, opaque);
+                final float faceY0 = closeBase
+                    ? resolveOpaqueSlabBaseClosureY0(wx + dx, wz + dz, y0)
+                    : y0;
+                final int count = collectOpaqueSlabSideCovers(wx + dx, wz + dz, faceY0, y1, opaque);
                 emitUncoveredSideIntervals(
-                    faceDir, x0, z0, x1, z1, y0, y1, count,
+                    faceDir, x0, z0, x1, z1, faceY0, y1, count,
                     topArgb, sideArgb, blockLight, attrFlags, 0, matClass
                 );
             }
+        }
+
+        private float resolveOpaqueSlabBaseClosureY0(final int nwx, final int nwz, final float y0) {
+            final ChunkShell nShell = shellFor(Math.floorDiv(nwx, 16), Math.floorDiv(nwz, 16));
+            if (nShell != null) {
+                if (nShell.isEmpty()) {
+                    return y0;
+                }
+                final int nlx = Math.floorMod(nwx, 16);
+                final int nlz = Math.floorMod(nwz, 16);
+                final int nCol = (nlz << 4) | nlx;
+                final int ns = nShell.columnStart(nCol);
+                final int ne = nShell.columnEnd(nCol);
+                float highestBelow = Float.NEGATIVE_INFINITY;
+                for (int j = ns; j < ne; j++) {
+                    if (isOpaqueFullCubeNode(nShell, j)) {
+                        final float nb = nShell.nodeYBottom(j);
+                        final float nt = nShell.nodeYTop(j) + 1.0f;
+                        if (nb <= y0 + EPS && nt >= y0 - EPS) {
+                            return y0;
+                        }
+                        if (nt < y0 - EPS && nt > highestBelow) {
+                            highestBelow = nt;
+                        }
+                    } else if (isOccluderNode(nShell, j)) {
+                        final float nb = nShell.nodeYBottom(j);
+                        final float nt = nShell.nodeYTop(j) + 1.0f;
+                        if (nb < y0 - EPS && nt >= y0 - EPS) {
+                            if (nb > highestBelow) {
+                                highestBelow = nb;
+                            }
+                        } else if (nt <= y0 + EPS && nb > highestBelow) {
+                            highestBelow = nb;
+                        }
+                    }
+                }
+                if (highestBelow != Float.NEGATIVE_INFINITY
+                    && (y0 - highestBelow) <= MAX_SHELL_BASE_CLOSURE_DEPTH) {
+                    return highestBelow;
+                }
+                return y0;
+            }
+            final CompositeColumnView.K1Column nCol = sampleNeighborK1(nwx, nwz);
+            if (nCol != null && nCol.valid() && !nCol.voidColumn()) {
+                final float nSolidTop = k1SolidTopY(nCol);
+                if (nSolidTop < y0 - EPS && (y0 - nSolidTop) <= MAX_SHELL_BASE_CLOSURE_DEPTH) {
+                    return nSolidTop;
+                }
+            }
+            return y0;
         }
 
         private int collectOpaqueSlabSideCovers(

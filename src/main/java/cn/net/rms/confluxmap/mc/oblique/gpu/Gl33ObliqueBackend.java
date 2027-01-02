@@ -15,6 +15,7 @@ import cn.net.rms.confluxmap.core.oblique.ObliqueUniforms;
 import cn.net.rms.confluxmap.core.oblique.TickAccelerationLock;
 import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshData;
 import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshKey;
+import cn.net.rms.confluxmap.core.oblique.mesh.ChunkShellMesher;
 import cn.net.rms.confluxmap.core.oblique.mesh.MeshVertexFormat;
 import cn.net.rms.confluxmap.mc.oblique.ObliqueRenderBackend;
 import cn.net.rms.confluxmap.mc.oblique.ObliqueRenderRequest;
@@ -24,10 +25,12 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gl.SimpleFramebuffer;
 import net.minecraft.client.texture.SpriteAtlasTexture;
@@ -182,6 +185,8 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
     private final float[] shadowDepthSpanScratch = new float[1];
     private final List<ObliqueMeshFeed.MeshEntry> drawableEntriesScratch = new ArrayList<>(256);
     private final List<GpuMesh> drawListScratch = new ArrayList<>(256);
+    private final List<ChunkMeshKey> deferredUploadKeysScratch = new ArrayList<>(64);
+    private final Set<ChunkMeshKey> heldCoarseKeysScratch = new HashSet<>(32);
     private final List<GpuMesh> cutoutMeshesScratch = new ArrayList<>(128);
     private final List<GpuMesh> translucentMeshesScratch = new ArrayList<>(128);
 
@@ -437,14 +442,18 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             }
 
             drawListScratch.clear();
+            deferredUploadKeysScratch.clear();
             final int[] uploadsRemaining = { MAX_GPU_UPLOADS_PER_FRAME };
             final long uploadDeadlineNanos = System.nanoTime() + MAX_GPU_UPLOAD_NANOS;
             int uploadsDone = 0;
             for (int i = 0; i < drawableEntriesScratch.size(); i++) {
+                final ObliqueMeshFeed.MeshEntry entry = drawableEntriesScratch.get(i);
                 final int before = uploadsRemaining[0];
-                final GpuMesh mesh = obtainGpuMesh(drawableEntriesScratch.get(i), frameIndex, uploadsRemaining);
+                final GpuMesh mesh = obtainGpuMesh(entry, frameIndex, uploadsRemaining);
                 if (mesh != null) {
                     drawListScratch.add(mesh);
+                } else {
+                    deferredUploadKeysScratch.add(entry.key());
                 }
                 if (uploadsRemaining[0] != before) {
                     uploadsDone++;
@@ -454,6 +463,10 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
                         uploadsRemaining[0] = 0;
                     }
                 }
+            }
+            if (!deferredUploadKeysScratch.isEmpty()) {
+                substituteResidentCoarseParentsForDeferredUploads(frameIndex);
+                deferredUploadKeysScratch.clear();
             }
             evictGpuMeshes(frameIndex);
 
@@ -1987,7 +2000,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             final long gpuBytes = (long) vertexCount * MeshVertexFormat.VERTEX_BYTES
                 + (long) indexCount * indexBytesPerElement;
             return new GpuMesh(
-                vao, vbo, ibo, entry.revision(),
+                entry.key(), vao, vbo, ibo, entry.revision(),
                 vertexCount, indexCount, solidOpaqueCount, cutoutCount, opaqueCount,
                 translucentOffset, translucentCount, indexGlType, indexBytesPerElement,
                 entry.originX(), entry.originY(), entry.originZ(),
@@ -2024,6 +2037,72 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         uploadScratch.put(src);
         uploadScratch.flip();
         return uploadScratch;
+    }
+
+    /**
+     * Keeps already-resident GPU coarse parents visible atomically when fine children overflow the
+     * per-frame GPU upload budget, preventing 1-to-several-frame sky holes during rapid zoom-in.
+     */
+    private void substituteResidentCoarseParentsForDeferredUploads(final int frameIndex) {
+        heldCoarseKeysScratch.clear();
+        for (int i = 0; i < deferredUploadKeysScratch.size(); i++) {
+            final ChunkMeshKey deferred = deferredUploadKeysScratch.get(i);
+            final int baseLod = deferred.lod();
+            for (int coarser = baseLod + 1; coarser <= ChunkShellMesher.MAX_LOD; coarser++) {
+                final int delta = coarser - baseLod;
+                final ChunkMeshKey parentKey = new ChunkMeshKey(
+                    deferred.dimension(),
+                    deferred.layerType(),
+                    coarser,
+                    deferred.chunkX() >> delta,
+                    deferred.chunkZ() >> delta,
+                    deferred.contentEpoch()
+                );
+                if (heldCoarseKeysScratch.contains(parentKey)) {
+                    break;
+                }
+                final GpuMesh parentMesh = meshes.get(parentKey);
+                if (parentMesh != null) {
+                    parentMesh.lastFrame = frameIndex;
+                    heldCoarseKeysScratch.add(parentKey);
+                    drawListScratch.add(parentMesh);
+                    break;
+                }
+            }
+        }
+        if (heldCoarseKeysScratch.isEmpty()) {
+            return;
+        }
+        int write = 0;
+        for (int i = 0; i < drawListScratch.size(); i++) {
+            final GpuMesh candidate = drawListScratch.get(i);
+            if (!isCoveredByHeldCoarse(candidate.key)) {
+                drawListScratch.set(write++, candidate);
+            }
+        }
+        while (drawListScratch.size() > write) {
+            drawListScratch.remove(drawListScratch.size() - 1);
+        }
+        heldCoarseKeysScratch.clear();
+    }
+
+    private boolean isCoveredByHeldCoarse(final ChunkMeshKey key) {
+        final int baseLod = key.lod();
+        for (int coarser = baseLod + 1; coarser <= ChunkShellMesher.MAX_LOD; coarser++) {
+            final int delta = coarser - baseLod;
+            final ChunkMeshKey parentKey = new ChunkMeshKey(
+                key.dimension(),
+                key.layerType(),
+                coarser,
+                key.chunkX() >> delta,
+                key.chunkZ() >> delta,
+                key.contentEpoch()
+            );
+            if (heldCoarseKeysScratch.contains(parentKey)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void evictGpuMeshes(final int frameIndex) {
@@ -2227,6 +2306,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
 
     /** One cached GPU chunk mesh. */
     private static final class GpuMesh {
+        final ChunkMeshKey key;
         final int vao;
         final int vbo;
         final int ibo;
@@ -2252,6 +2332,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
         double forwardDepth;
 
         GpuMesh(
+            final ChunkMeshKey key,
             final int vao,
             final int vbo,
             final int ibo,
@@ -2274,6 +2355,7 @@ public final class Gl33ObliqueBackend implements ObliqueRenderBackend {
             final long gpuBytes,
             final int lastFrame
         ) {
+            this.key = key;
             this.vao = vao;
             this.vbo = vbo;
             this.ibo = ibo;

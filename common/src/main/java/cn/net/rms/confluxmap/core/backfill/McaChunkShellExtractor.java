@@ -17,10 +17,10 @@ import java.util.List;
  * {@link SampleSource#REAL_LIVE} shells always take precedence once visited.
  */
 public final class McaChunkShellExtractor {
-    /** Vertical scan window below column top surface: covers giant jungle trees, bridges, and cliffs. */
+    /** Vertical scan window below the first opaque terrain surface: covers cliffs and overhangs. */
     private static final int MAX_SURFACE_SCAN_DEPTH = 48;
-    /** Cap conservative unloaded-border exposure to top 4 blocks below surface (matches live extractor). */
-    private static final int UNLOADED_BORDER_EXPOSURE_DEPTH = 4;
+    /** Cap conservative unloaded-border exposure below the first opaque terrain surface (matches live extractor). */
+    private static final int UNLOADED_BORDER_EXPOSURE_DEPTH = 8;
 
     private McaChunkShellExtractor() {
     }
@@ -123,6 +123,7 @@ public final class McaChunkShellExtractor {
         int y = grid.highestNonEmptyY;
         final int minScanY = grid.minY;
         int topSurfaceY = Integer.MIN_VALUE;
+        int topOpaqueY = Integer.MIN_VALUE;
         int airAbove = 15;
         int skyAbove = 15;
         int opaqueLayersAbove = 0;
@@ -166,7 +167,10 @@ public final class McaChunkShellExtractor {
             if (topSurfaceY == Integer.MIN_VALUE) {
                 topSurfaceY = y;
             }
-            if (topSurfaceY - y > MAX_SURFACE_SCAN_DEPTH) {
+            final boolean depthExceeded = topOpaqueY != Integer.MIN_VALUE
+                ? (topOpaqueY - y) > MAX_SURFACE_SCAN_DEPTH
+                : (topSurfaceY - y) > MAX_SURFACE_SCAN_DEPTH * 2;
+            if (depthExceeded) {
                 builder.markColumnDepthTruncated(lx, lz);
                 break;
             }
@@ -216,7 +220,12 @@ public final class McaChunkShellExtractor {
                 inFluidRun = false;
             }
 
-            final boolean exposed = isBlockExposed(grid, north, south, west, east, lx, y, lz, topSurfaceY);
+            final boolean fullOpaque = sec.paletteOpaque[palIdx];
+            if (fullOpaque && topOpaqueY == Integer.MIN_VALUE) {
+                topOpaqueY = y;
+            }
+
+            final boolean exposed = isBlockExposed(grid, north, south, west, east, lx, y, lz, topOpaqueY);
             if (exposed) {
                 final int biomeId = grid.source.biomeIdAt(lx, y, lz);
                 final McaColumnBaker.ShellBlock sb = baker.bakeShellBlock(sec.names[palIdx], fluidKind, biomeId);
@@ -225,6 +234,9 @@ public final class McaChunkShellExtractor {
                     final int blAbove = grid.blockLightAt(lx, y + 1, lz);
                     final int effectiveBl = Math.max(Math.max(blAt, blAbove), sb.luminance());
                     byte flags = sb.flags();
+                    if (fullOpaque) {
+                        flags &= (byte) ~ChunkShell.FLAG_CUTOUT;
+                    }
                     if (sb.luminance() >= 8) {
                         flags |= ChunkShell.FLAG_EMISSIVE;
                     }
@@ -240,7 +252,7 @@ public final class McaChunkShellExtractor {
                 }
             }
 
-            if (sec.paletteOpaque[palIdx]) {
+            if (fullOpaque) {
                 airAbove = 0;
                 opaqueLayersAbove++;
                 skyAbove = Math.max(0, 12 - opaqueLayersAbove * 3);
@@ -289,14 +301,14 @@ public final class McaChunkShellExtractor {
         final int lx,
         final int y,
         final int lz,
-        final int topSurfaceY
+        final int topOpaqueY
     ) {
-        return isNonOpaqueNeighbor(grid, north, south, west, east, lx, y + 1, lz, topSurfaceY)
-            || isNonOpaqueNeighbor(grid, north, south, west, east, lx, y - 1, lz, topSurfaceY)
-            || isNonOpaqueNeighbor(grid, north, south, west, east, lx + 1, y, lz, topSurfaceY)
-            || isNonOpaqueNeighbor(grid, north, south, west, east, lx - 1, y, lz, topSurfaceY)
-            || isNonOpaqueNeighbor(grid, north, south, west, east, lx, y, lz + 1, topSurfaceY)
-            || isNonOpaqueNeighbor(grid, north, south, west, east, lx, y, lz - 1, topSurfaceY);
+        return isNonOpaqueNeighbor(grid, north, south, west, east, lx, y + 1, lz, topOpaqueY)
+            || isNonOpaqueNeighbor(grid, north, south, west, east, lx, y - 1, lz, topOpaqueY)
+            || isNonOpaqueNeighbor(grid, north, south, west, east, lx + 1, y, lz, topOpaqueY)
+            || isNonOpaqueNeighbor(grid, north, south, west, east, lx - 1, y, lz, topOpaqueY)
+            || isNonOpaqueNeighbor(grid, north, south, west, east, lx, y, lz + 1, topOpaqueY)
+            || isNonOpaqueNeighbor(grid, north, south, west, east, lx, y, lz - 1, topOpaqueY);
     }
 
     private static boolean isNonOpaqueNeighbor(
@@ -308,7 +320,7 @@ public final class McaChunkShellExtractor {
         final int lx,
         final int y,
         final int lz,
-        final int topSurfaceY
+        final int topOpaqueY
     ) {
         final ChunkGrid target;
         final int tx;
@@ -335,7 +347,8 @@ public final class McaChunkShellExtractor {
             tz = lz;
         }
         if (target == null) {
-            return (topSurfaceY - y) <= UNLOADED_BORDER_EXPOSURE_DEPTH;
+            return topOpaqueY == Integer.MIN_VALUE
+                || (topOpaqueY - y) <= UNLOADED_BORDER_EXPOSURE_DEPTH;
         }
         if (y < target.minY) {
             return false;

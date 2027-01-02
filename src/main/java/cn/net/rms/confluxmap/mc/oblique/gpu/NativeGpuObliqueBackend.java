@@ -16,6 +16,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$ import cn.net.rms.confluxmap.core.oblique.TickAccelerationLock;
 //$$ import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshData;
 //$$ import cn.net.rms.confluxmap.core.oblique.mesh.ChunkMeshKey;
+//$$ import cn.net.rms.confluxmap.core.oblique.mesh.ChunkShellMesher;
 //$$ import cn.net.rms.confluxmap.core.oblique.mesh.MeshVertexFormat;
 //$$ import cn.net.rms.confluxmap.mc.oblique.CpuObliqueBackend;
 //$$ import cn.net.rms.confluxmap.mc.oblique.ObliqueRenderBackend;
@@ -26,12 +27,14 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$ import java.nio.ByteOrder;
 //$$ import java.util.ArrayList;
 //$$ import java.util.Arrays;
+//$$ import java.util.HashSet;
 //$$ import java.util.Iterator;
 //$$ import java.util.LinkedHashMap;
 //$$ import java.util.List;
 //$$ import java.util.Map;
 //$$ import java.util.Optional;
 //$$ import java.util.OptionalDouble;
+//$$ import java.util.Set;
 //$$ import net.minecraft.client.Minecraft;
 //$$ import net.minecraft.client.multiplayer.ClientLevel;
 //$$ import org.joml.Vector4f;
@@ -123,6 +126,8 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$     private final float[] shadowDepthSpanScratch = new float[1];
 //$$     private final List<ObliqueMeshFeed.MeshEntry> entriesScratch = new ArrayList<>(256);
 //$$     private final List<GpuMesh> activeMeshesScratch = new ArrayList<>(256);
+//$$     private final List<ChunkMeshKey> deferredUploadKeysScratch = new ArrayList<>(64);
+//$$     private final Set<ChunkMeshKey> heldCoarseKeysScratch = new HashSet<>(32);
 //$$     private final List<GpuMesh> cutoutMeshesScratch = new ArrayList<>(128);
 //$$     private final List<GpuMesh> translucentMeshesScratch = new ArrayList<>(128);
 //$$
@@ -679,6 +684,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$
 //$$         final int serial = ++frameSerial;
 //$$         activeMeshesScratch.clear();
+//$$         deferredUploadKeysScratch.clear();
 //$$         int uploadsRemaining = MAX_UPLOADS_PER_FRAME;
 //$$         int uploadsDone = 0;
 //$$         final long uploadDeadlineNanos = System.nanoTime() + MAX_UPLOAD_NANOS;
@@ -723,7 +729,13 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                     && System.nanoTime() >= uploadDeadlineNanos) {
 //$$                     uploadsRemaining = 0;
 //$$                 }
+//$$             } else {
+//$$                 deferredUploadKeysScratch.add(key);
 //$$             }
+//$$         }
+//$$         if (!deferredUploadKeysScratch.isEmpty()) {
+//$$             substituteResidentCoarseParentsForDeferredUploads(serial);
+//$$             deferredUploadKeysScratch.clear();
 //$$         }
 //$$         evictMeshCache(serial);
 //$$
@@ -1100,6 +1112,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$                 stageOriginBytes(entry.originX(), entry.originY(), entry.originZ())
 //$$             );
 //$$             return new GpuMesh(
+//$$                 entry.key(),
 //$$                 entry.revision(),
 //$$                 data.vertexCount(),
 //$$                 data.indexCount(),
@@ -1157,6 +1170,68 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         originStagingBytes.position(0);
 //$$         originStagingBytes.limit(ObliqueUniforms.DRAW_UBO_BYTES);
 //$$         return originStagingBytes;
+//$$     }
+//$$
+//$$     private void substituteResidentCoarseParentsForDeferredUploads(final int serial) {
+//$$         heldCoarseKeysScratch.clear();
+//$$         for (int i = 0; i < deferredUploadKeysScratch.size(); i++) {
+//$$             final ChunkMeshKey deferred = deferredUploadKeysScratch.get(i);
+//$$             final int baseLod = deferred.lod();
+//$$             for (int coarser = baseLod + 1; coarser <= ChunkShellMesher.MAX_LOD; coarser++) {
+//$$                 final int delta = coarser - baseLod;
+//$$                 final ChunkMeshKey parentKey = new ChunkMeshKey(
+//$$                     deferred.dimension(),
+//$$                     deferred.layerType(),
+//$$                     coarser,
+//$$                     deferred.chunkX() >> delta,
+//$$                     deferred.chunkZ() >> delta,
+//$$                     deferred.contentEpoch()
+//$$                 );
+//$$                 if (heldCoarseKeysScratch.contains(parentKey)) {
+//$$                     break;
+//$$                 }
+//$$                 final GpuMesh parentMesh = meshes.get(parentKey);
+//$$                 if (parentMesh != null && !parentMesh.closed) {
+//$$                     parentMesh.lastFrame = serial;
+//$$                     heldCoarseKeysScratch.add(parentKey);
+//$$                     activeMeshesScratch.add(parentMesh);
+//$$                     break;
+//$$                 }
+//$$             }
+//$$         }
+//$$         if (heldCoarseKeysScratch.isEmpty()) {
+//$$             return;
+//$$         }
+//$$         int write = 0;
+//$$         for (int i = 0; i < activeMeshesScratch.size(); i++) {
+//$$             final GpuMesh candidate = activeMeshesScratch.get(i);
+//$$             if (!isCoveredByHeldCoarse(candidate.key)) {
+//$$                 activeMeshesScratch.set(write++, candidate);
+//$$             }
+//$$         }
+//$$         while (activeMeshesScratch.size() > write) {
+//$$             activeMeshesScratch.remove(activeMeshesScratch.size() - 1);
+//$$         }
+//$$         heldCoarseKeysScratch.clear();
+//$$     }
+//$$
+//$$     private boolean isCoveredByHeldCoarse(final ChunkMeshKey key) {
+//$$         final int baseLod = key.lod();
+//$$         for (int coarser = baseLod + 1; coarser <= ChunkShellMesher.MAX_LOD; coarser++) {
+//$$             final int delta = coarser - baseLod;
+//$$             final ChunkMeshKey parentKey = new ChunkMeshKey(
+//$$                 key.dimension(),
+//$$                 key.layerType(),
+//$$                 coarser,
+//$$                 key.chunkX() >> delta,
+//$$                 key.chunkZ() >> delta,
+//$$                 key.contentEpoch()
+//$$             );
+//$$             if (heldCoarseKeysScratch.contains(parentKey)) {
+//$$                 return true;
+//$$             }
+//$$         }
+//$$         return false;
 //$$     }
 //$$
 //$$     private void evictMeshCache(final int serial) {
@@ -1381,6 +1456,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //#endif
 //$$
 //$$     private static final class GpuMesh {
+//$$         final ChunkMeshKey key;
 //$$         final long revision;
 //$$         final int vertexCount;
 //$$         final int indexCount;
@@ -1404,6 +1480,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$         boolean closed;
 //$$
 //$$         GpuMesh(
+//$$             final ChunkMeshKey key,
 //$$             final long revision,
 //$$             final int vertexCount,
 //$$             final int indexCount,
@@ -1424,6 +1501,7 @@ package cn.net.rms.confluxmap.mc.oblique.gpu;
 //$$             final long byteSize,
 //$$             final int lastFrame
 //$$         ) {
+//$$             this.key = key;
 //$$             this.revision = revision;
 //$$             this.vertexCount = vertexCount;
 //$$             this.indexCount = indexCount;

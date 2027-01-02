@@ -522,16 +522,18 @@ public final class ChunkShell {
     /**
      * Deterministic column layer selector (Section 2.3):
      * <ol>
-     *   <li>Deduped {@code pinned} set by {@code yTop} (size {@code 0..3}):
-     *       highest visible node, highest {@code FLUID_SURFACE}, and immediate seafloor node
-     *       beneath that highest fluid.</li>
+     *   <li>Deduped {@code pinned} set by {@code yTop} (size {@code 0..4}):
+     *       highest visible node, highest {@code FLUID_SURFACE}, immediate seafloor node
+     *       beneath that highest fluid, and (when none of the above is already an opaque
+     *       solid full cube) the highest opaque solid ground node so dense forest canopies
+     *       never evict the forest floor under {@code maxLayers} pressure.</li>
      *   <li>Remaining {@code maxLayers - pinned.size()} chosen from unpinned nodes ordered
      *       strictly by {@code (airGapAbove DESC, yTop DESC)}.</li>
      *   <li>Merged and re-sorted by {@code yTop DESC}.</li>
      * </ol>
      * Caller guarantees {@code maxLayers >= 1}; for {@code maxLayers < 3}, pinned entries are
-     * prioritized in order (highest visible, highest fluid, immediate seafloor) so non-empty
-     * columns always retain at least {@code K >= 1}.
+     * prioritized in order (highest visible, highest fluid, immediate seafloor, primary opaque
+     * ground) so non-empty columns always retain at least {@code K >= 1}.
      */
     public static List<CandidateNode> selectDeterministicLayers(
         final List<CandidateNode> descendingCandidates,
@@ -543,7 +545,7 @@ public final class ChunkShell {
         if (descendingCandidates.size() <= maxLayers) {
             return descendingCandidates;
         }
-        final List<CandidateNode> pinned = new ArrayList<>(3);
+        final List<CandidateNode> pinned = new ArrayList<>(4);
         // 1. Highest visible non-air node
         final CandidateNode highest = descendingCandidates.get(0);
         pinned.add(highest);
@@ -583,6 +585,35 @@ public final class ChunkShell {
             }
         }
 
+        // 4. Primary opaque solid ground layer (guards forest floors beneath multi-layer canopies).
+        if (pinned.size() < maxLayers) {
+            boolean hasOpaqueSolidPinned = false;
+            for (final CandidateNode p : pinned) {
+                if (isOpaqueSolidGroundCandidate(p)) {
+                    hasOpaqueSolidPinned = true;
+                    break;
+                }
+            }
+            if (!hasOpaqueSolidPinned) {
+                for (int i = 0; i < descendingCandidates.size(); i++) {
+                    final CandidateNode candidate = descendingCandidates.get(i);
+                    if (isOpaqueSolidGroundCandidate(candidate)) {
+                        boolean dup = false;
+                        for (final CandidateNode p : pinned) {
+                            if (p.yTop() == candidate.yTop()) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup) {
+                            pinned.add(candidate);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
         final int remaining = maxLayers - pinned.size();
         final List<CandidateNode> result = new ArrayList<>(maxLayers);
         result.addAll(pinned);
@@ -611,6 +642,11 @@ public final class ChunkShell {
 
         result.sort(Comparator.comparingInt(CandidateNode::yTop).reversed());
         return result;
+    }
+
+    private static boolean isOpaqueSolidGroundCandidate(final CandidateNode node) {
+        return node.shape() == ShellShape.FULL_CUBE
+            && (node.flags() & (FLAG_FLUID | FLAG_TRANSLUCENT | FLAG_CUTOUT)) == 0;
     }
 
     /**
