@@ -526,6 +526,8 @@
   "confluxmap.config.map.25d_daylight_hour.tooltip": "「2.5D 昼夜跟随世界」关闭时，2.5D 地图固定使用的时刻。",
   "confluxmap.value.loaded_range.dim": "预测及空白区域变暗",
   "confluxmap.value.loaded_range.dashed": "白色内实外虚",
+  "confluxmap.config.map.edge_scroll": "鼠标贴边自动平移：%s",
+  "confluxmap.config.map.edge_scroll.tooltip": "在世界地图中将鼠标移至屏幕边缘且未悬停在按钮安全区内时，自动向对应方向持续平移地图。",
   "confluxmap.config.map.dimension_key": "切换维度按键：%s",
   "confluxmap.config.map.dimension_key.tooltip": "点击后按下按键，即可在世界地图中循环切换维度。按 Esc 解绑。",
   "confluxmap.config.map.dimension_key_reset": "恢复默认切换维度按键",

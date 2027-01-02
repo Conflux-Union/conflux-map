@@ -45,6 +45,7 @@ Every option below is available in the in-game settings screen (`Mod Menu → Co
 | Cycle Dimension Key | `confluxmap.config.map.dimension_key` | Click, then press a key to cycle dimensions while the world map is open. Press Esc to unbind. |
 | Reset Cycle Dimension Key | `confluxmap.config.map.dimension_key_reset` | — |
 | Dynamic Lighting | `confluxmap.config.map.dynamic_lighting` | — |
+| Edge Scrolling | `confluxmap.config.map.edge_scroll` | Automatically pan the fullscreen map when the cursor moves near a screen edge outside button safe zones. |
 | Real Map Coverage Style | `confluxmap.config.map.loaded_range_style` | — |
 | Highlight Real Map Coverage | `confluxmap.config.map.loaded_range_visible` | — |
 | Maximum Zoom | `confluxmap.config.map.max_zoom` | — |

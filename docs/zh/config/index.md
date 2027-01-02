@@ -45,6 +45,7 @@ title: 配置参考
 | 切换维度按键 | `confluxmap.config.map.dimension_key` | 点击后按下按键，即可在世界地图中循环切换维度。按 Esc 解绑。 |
 | 恢复默认切换维度按键 | `confluxmap.config.map.dimension_key_reset` | — |
 | 动态光照 | `confluxmap.config.map.dynamic_lighting` | — |
+| 鼠标贴边自动平移 | `confluxmap.config.map.edge_scroll` | 在世界地图中将鼠标移至屏幕边缘且未悬停在按钮安全区内时，自动向对应方向持续平移地图。 |
 | 覆盖范围显示方式 | `confluxmap.config.map.loaded_range_style` | — |
 | 真实地图范围高亮 | `confluxmap.config.map.loaded_range_visible` | — |
 | 最大缩放倍率 | `confluxmap.config.map.max_zoom` | — |

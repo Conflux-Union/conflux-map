@@ -527,4 +527,14 @@ final class ConfluxConfigTest {
             copy.predictionStructureVerifiedBorderColor
         );
     }
+
+    @Test
+    void fullscreenEdgeScrollDefaultsOnAndCopies() {
+        final ConfluxConfig config = new ConfluxConfig();
+        assertTrue(config.fullscreenEdgeScroll);
+        assertTrue(config.copy().fullscreenEdgeScroll);
+
+        config.fullscreenEdgeScroll = false;
+        assertFalse(config.copy().fullscreenEdgeScroll);
+    }
 }

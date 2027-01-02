@@ -394,8 +394,14 @@ final class ConfigRows {
                 y = addToggleRow(y, "confluxmap.config.minimap.show_layer_label", () -> config.showLayerIndicator, v -> config.showLayerIndicator = v);
                 break;
             case MAP:
+                y = addSectionRow(y, "confluxmap.screen.config.section.map_controls");
+                y = addToggleRow(
+                    y, "confluxmap.config.map.edge_scroll",
+                    () -> config.fullscreenEdgeScroll,
+                    v -> config.fullscreenEdgeScroll = v,
+                    true, null, "confluxmap.config.map.edge_scroll.tooltip"
+                );
                 if (screen.mapDimensionKeyConfigurable()) {
-                    y = addSectionRow(y, "confluxmap.screen.config.section.map_controls");
                     y = addKeybindRow(y, "confluxmap.config.map.dimension_key");
                     y = addActionRow(
                         y, "confluxmap.config.map.dimension_key_reset",

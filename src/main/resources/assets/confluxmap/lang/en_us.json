@@ -526,6 +526,8 @@
   "confluxmap.config.map.25d_daylight_hour.tooltip": "Time of day the 2.5D map keeps while 2.5D Daylight Follows World is off.",
   "confluxmap.value.loaded_range.dim": "Dim Prediction and Blank Areas",
   "confluxmap.value.loaded_range.dashed": "White Solid and Dashed Outline",
+  "confluxmap.config.map.edge_scroll": "Edge Scrolling: %s",
+  "confluxmap.config.map.edge_scroll.tooltip": "Automatically pan the fullscreen map when the cursor moves near a screen edge outside button safe zones.",
   "confluxmap.config.map.dimension_key": "Cycle Dimension Key: %s",
   "confluxmap.config.map.dimension_key.tooltip": "Click, then press a key to cycle dimensions while the world map is open. Press Esc to unbind.",
   "confluxmap.config.map.dimension_key_reset": "Reset Cycle Dimension Key",

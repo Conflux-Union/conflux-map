@@ -265,6 +265,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     /** Null when MaliLib owns the binding and closes this screen through the shared action handler. */
     private final KeyBinding openMapKey;
     private final MapKeyboard keyboard = new MapKeyboard();
+    private final MapEdgeScroll edgeScroll = new MapEdgeScroll();
+    private final List<MapEdgeScroll.ExclusionZoneProvider> edgeScrollExclusions = new ArrayList<>();
+    private final List<MapEdgeScroll.ExclusionRect> edgeScrollExclusionScratch = new ArrayList<>();
     final GameBridge gameBridge;
     private final MapWorldService mapWorlds;
     private final TileService tiles;
@@ -1560,6 +1563,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     @Override
     public void removed() {
         keyboard.reset();
+        edgeScroll.reset();
         final boolean childTransition = openingChildScreen;
         openingChildScreen = false;
         final boolean confirmingDelete = timeline != null && timeline.isConfirmingDelete();
@@ -1821,27 +1825,107 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             && !isPointerInteracting() && coordinateJump == null && !embeddedSplitPass;
     }
 
-    private void updateKeyboard(final MapFrameContext frame) {
+    private boolean updateKeyboard(final MapFrameContext frame) {
         if (!MinecraftClient.getInstance().isWindowFocused()) {
             keyboard.reset();
+            edgeScroll.reset();
             locationMenu.onFocusLost();
             mapPointerPress = false;
             regionSelectPress = false;
             regionSelectDragging = false;
-            return;
+            return false;
         }
         if (!canNavigateMap(frame.embeddedSplitPass())) {
             keyboard.clearMotion();
-            return;
+            edgeScroll.reset();
+            return false;
         }
         final MapKeyboard.Motion motion = keyboard.advance(System.nanoTime());
-        if (motion == null) return;
+        if (motion == null) return false;
         final MapProjection.WorldPoint panDelta = frame.projection()
             .screenPanToWorldDelta(motion.x(), motion.z());
         camera.setCenter(camera.centerX() + panDelta.x(), camera.centerZ() + panDelta.z());
         camera.setScale(config.clampFullscreenMapScale(
             camera.scale() * Math.pow(ZOOM_STEP, motion.zoomSteps())
         ));
+        return motion.x() != 0.0 || motion.z() != 0.0;
+    }
+
+    /** Registers a dynamic edge-UI exclusion provider (e.g. future edge-mounted starred waypoints). */
+    void addEdgeScrollExclusionProvider(final MapEdgeScroll.ExclusionZoneProvider provider) {
+        if (provider != null && !edgeScrollExclusions.contains(provider)) {
+            edgeScrollExclusions.add(provider);
+        }
+    }
+
+    void removeEdgeScrollExclusionProvider(final MapEdgeScroll.ExclusionZoneProvider provider) {
+        edgeScrollExclusions.remove(provider);
+    }
+
+    private void updateEdgeScroll(
+        final MapFrameContext frame,
+        final int mouseX,
+        final int mouseY,
+        final boolean keyboardPanned
+    ) {
+        if (!config.fullscreenEdgeScroll
+            || keyboardPanned
+            || !MinecraftClient.getInstance().isWindowFocused()
+            || !canNavigateMap(frame.embeddedSplitPass())) {
+            edgeScroll.reset();
+            return;
+        }
+        collectEdgeScrollExclusions(edgeScrollExclusionScratch);
+        final MapEdgeScroll.Motion motion = edgeScroll.advance(
+            mouseX, mouseY, frame.viewportWidth(), frame.viewportHeight(),
+            edgeScrollExclusionScratch, System.nanoTime()
+        );
+        if (motion == null) {
+            return;
+        }
+        final MapProjection.WorldPoint panDelta = frame.projection()
+            .screenPanToWorldDelta(motion.x(), motion.z());
+        camera.setCenter(camera.centerX() + panDelta.x(), camera.centerZ() + panDelta.z());
+    }
+
+    private void collectEdgeScrollExclusions(final List<MapEdgeScroll.ExclusionRect> out) {
+        out.clear();
+        if (!exportControls.selecting() && compassFrame != null) {
+            out.add(new MapEdgeScroll.ExclusionRect(
+                compassFrame.left(), compassFrame.top(), compassFrame.right(), compassFrame.bottom()
+            ));
+        }
+        if (timeline != null) {
+            out.add(new MapEdgeScroll.ExclusionRect(0, timeline.barTop(), width, height));
+        }
+        if (annotationToolbarBounds != null) {
+            out.add(new MapEdgeScroll.ExclusionRect(
+                annotationToolbarBounds.x(),
+                annotationToolbarBounds.y(),
+                annotationToolbarBounds.x() + annotationToolbarBounds.width(),
+                annotationToolbarBounds.y() + annotationToolbarBounds.height()
+            ));
+        }
+        if (annotationColorMenuBounds != null) {
+            out.add(new MapEdgeScroll.ExclusionRect(
+                annotationColorMenuBounds.x(),
+                annotationColorMenuBounds.y(),
+                annotationColorMenuBounds.x() + annotationColorMenuBounds.width(),
+                annotationColorMenuBounds.y() + annotationColorMenuBounds.height()
+            ));
+        }
+        for (final var child : children()) {
+            if (!(child instanceof ClickableWidget widget) || !Widgets.isVisible(widget)
+                || locationMenu.ownsTooltipWidget(widget)) {
+                continue;
+            }
+            final int wx = Widgets.x(widget);
+            final int wy = Widgets.y(widget);
+            out.add(new MapEdgeScroll.ExclusionRect(wx, wy, wx + widget.getWidth(), wy + widget.getHeight()));
+        }
+        for (final MapEdgeScroll.ExclusionZoneProvider provider : edgeScrollExclusions) {
+            provider.collectExclusions(out::add);
+        }
     }
 
     /**
@@ -2305,7 +2389,8 @@ public final class FullscreenMapScreen extends ConfluxScreen {
 
     @Override
     protected void renderContents(final GuiDraw draw, final int mouseX, final int mouseY, final float tickDelta) {
-        updateKeyboard(currentFrameContext());
+        final boolean keyboardPanned = updateKeyboard(currentFrameContext());
+        updateEdgeScroll(currentFrameContext(), mouseX, mouseY, keyboardPanned);
         renderContents(draw, mouseX, mouseY, tickDelta, currentFrameContext());
     }
 

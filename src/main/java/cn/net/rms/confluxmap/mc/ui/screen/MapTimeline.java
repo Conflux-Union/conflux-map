@@ -90,6 +90,10 @@ final class MapTimeline {
         return selected;
     }
 
+    int barTop() {
+        return top() - 4;
+    }
+
     private int top() {
         return screen.height - 30;
     }
