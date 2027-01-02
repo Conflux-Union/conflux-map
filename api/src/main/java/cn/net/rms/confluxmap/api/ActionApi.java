@@ -21,20 +21,21 @@ public interface ActionApi {
     /** Opens the waypoint list screen. */
     void openWaypointList();
 
-    /** Opens the edit screen of one existing waypoint. */
-    void openWaypointEditor(UUID waypointId);
+    /** Opens the edit screen of one existing waypoint; no-op when {@code waypointId} is {@code null}. */
+    void openWaypointEditor(@Nullable UUID waypointId);
 
     /**
      * Teleports to a stored waypoint through the mod's ground-teleport path, which
-     * honors the configured command template and any server-side restrictions.
+     * honors the configured command template and any server-side restrictions. Passing
+     * {@code null} completes with {@link TeleportResult#NO_WAYPOINT}.
      */
-    CompletableFuture<TeleportResult> requestTeleport(UUID waypointId);
+    CompletableFuture<TeleportResult> requestTeleport(@Nullable UUID waypointId);
 
     /** The configured layer override; reflects the config at call time. */
     LayerOverride layerOverride();
 
-    /** Sets the layer override and persists the config. */
-    void setLayerOverride(LayerOverride override);
+    /** Sets the layer override and persists the config; {@code null} maps to {@link LayerOverride#AUTO}. */
+    void setLayerOverride(@Nullable LayerOverride override);
 
     /** The layer the map is currently showing. */
     MapDataApi.ApiLayer activeLayer();

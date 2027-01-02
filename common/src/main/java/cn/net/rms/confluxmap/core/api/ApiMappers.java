@@ -21,12 +21,12 @@ final class ApiMappers {
             waypoint.y,
             waypoint.z,
             waypoint.colorArgb,
-            waypoint.group,
+            waypoint.group == null ? "" : waypoint.group,
             waypoint.visible,
             waypoint.crossDimensionVisible,
             fromCore(waypoint.type),
-            waypoint.iconItemId,
-            waypoint.markerLabel,
+            waypoint.iconItemId == null ? "" : waypoint.iconItemId,
+            waypoint.markerLabel == null ? "" : waypoint.markerLabel,
             waypoint.createdAtEpochMs
         );
     }
@@ -36,7 +36,7 @@ final class ApiMappers {
         for (final Waypoint waypoint : waypoints) {
             out.add(toApi(waypoint));
         }
-        return out;
+        return List.copyOf(out);
     }
 
     static List<String> setNames(final List<WaypointSet> sets) {
@@ -44,7 +44,7 @@ final class ApiMappers {
         for (final WaypointSet set : sets) {
             out.add(set.name());
         }
-        return out;
+        return List.copyOf(out);
     }
 
     static Waypoint.Type toCore(final WaypointType type) {

@@ -54,7 +54,7 @@ final class ApiSharedWaypoints implements SharedWaypointApi {
         for (final SharedWaypoint waypoint : waypoints) {
             out.add(toApi(waypoint));
         }
-        return out;
+        return List.copyOf(out);
     }
 
     static ApiSharedWaypoint toApi(final SharedWaypoint waypoint) {

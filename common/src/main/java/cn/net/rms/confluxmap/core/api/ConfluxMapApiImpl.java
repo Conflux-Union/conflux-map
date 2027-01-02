@@ -2,9 +2,12 @@ package cn.net.rms.confluxmap.core.api;
 
 import cn.net.rms.confluxmap.api.ActionApi;
 import cn.net.rms.confluxmap.api.ConfluxMapApi;
+import cn.net.rms.confluxmap.api.ConfluxMapApiBridge;
 import cn.net.rms.confluxmap.api.ConfluxMapEvents;
 import cn.net.rms.confluxmap.api.Event;
+import cn.net.rms.confluxmap.api.EventRegistration;
 import cn.net.rms.confluxmap.api.MapDataApi;
+import cn.net.rms.confluxmap.api.MarkerApi;
 import cn.net.rms.confluxmap.api.SharedWaypointApi;
 import cn.net.rms.confluxmap.api.WaypointApi;
 import cn.net.rms.confluxmap.bridge.GameBridge;
@@ -20,6 +23,7 @@ import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointService;
 import cn.net.rms.confluxmap.core.waypoint.WaypointStore;
 import java.util.List;
+import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
@@ -36,10 +40,11 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
     private final WaypointApi waypoints;
     private final SharedWaypointApi sharedWaypoints;
     private final MapDataApi mapData;
-    private final CustomMarkerService markers;
+    private final MarkerApi markers;
     private final ActionApi actions;
     private final EventBus events = new EventBus();
     private SessionGuard.Session lastSeen = SessionGuard.Session.NONE;
+    private Runnable uninstallHandle;
 
     public ConfluxMapApiImpl(
         final String version,
@@ -55,18 +60,23 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
         final Supplier<List<SharedWaypoint>> sharedWaypointList,
         final Supplier<SharedWaypointAvailability> sharedWaypointAvailability
     ) {
-        this.version = version;
+        this.version = Objects.requireNonNull(version, "version");
         this.waypointService = waypointService;
         this.waypoints = new ApiWaypoints(bridge, waypointService);
         this.sharedWaypoints = new ApiSharedWaypoints(sharedWaypointList, sharedWaypointAvailability);
         this.mapData = new ApiMapData(guard, mapWorlds, tiles, prediction, daylight);
-        this.markers = markers;
+        this.markers = new MarkerApiFacade(Objects.requireNonNull(markers, "markers"));
         this.actions = actions;
     }
 
     @Override
     public String version() {
         return version;
+    }
+
+    @Override
+    public int apiVersion() {
+        return ConfluxMapApi.API_VERSION;
     }
 
     @Override
@@ -90,7 +100,7 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
     }
 
     @Override
-    public CustomMarkerService markers() {
+    public MarkerApi markers() {
         return markers;
     }
 
@@ -99,12 +109,19 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
         return actions;
     }
 
-    public void install() {
-        ConfluxMapApi.install(this);
+    public synchronized void install() {
+        if (uninstallHandle != null) {
+            return;
+        }
+        uninstallHandle = ConfluxMapApiBridge.install(this);
     }
 
-    public void shutdown() {
-        ConfluxMapApi.uninstall();
+    public synchronized void shutdown() {
+        if (uninstallHandle != null) {
+            final Runnable handle = uninstallHandle;
+            uninstallHandle = null;
+            handle.run();
+        }
     }
 
     /** Session-tracker listener (main thread, last in the chain). */
@@ -120,7 +137,7 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
                 events.fireSessionEnded(before);
                 events.fireSessionStarted(session);
             } else if (!before.dimension().equals(session.dimension())) {
-                events.dimensionChanged().fire(eventOf(session));
+                events.dimensionChanged.fire(eventOf(session));
             }
         }
     }
@@ -129,27 +146,27 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
     public void onWaypointsChanged(final List<Waypoint> waypoints) {
         final WaypointStore store = waypointService.current();
         final String worldId = store == null ? "" : store.world().worldId();
-        events.waypointsChanged().fire(
+        events.waypointsChanged.fire(
             new ConfluxMapEvents.WaypointChangeEvent(worldId, ApiMappers.toApi(waypoints))
         );
     }
 
     /** Fullscreen map screen lifecycle hooks (render thread). */
     public void fireFullscreenMapOpened(final DimensionId dimension) {
-        events.fullscreenMapOpened().fire(
+        events.fullscreenMapOpened.fire(
             new ConfluxMapEvents.MapScreenEvent(dimension.toString())
         );
     }
 
     public void fireFullscreenMapClosed(final DimensionId dimension) {
-        events.fullscreenMapClosed().fire(
+        events.fullscreenMapClosed.fire(
             new ConfluxMapEvents.MapScreenEvent(dimension.toString())
         );
     }
 
     /** Shared-waypoint catalog change listener (main thread). */
     public void onSharedWaypointsChanged(final List<SharedWaypoint> waypoints) {
-        events.sharedWaypointsChanged().fire(
+        events.sharedWaypointsChanged.fire(
             new ConfluxMapEvents.SharedWaypointChange(ApiSharedWaypoints.toApi(waypoints))
         );
     }
@@ -162,10 +179,9 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
         final boolean openedFromHotkey,
         final boolean sharedWaypointsEnabled
     ) {
-        final ConfluxMapEvents.WaypointListOpening opening = new ConfluxMapEvents.WaypointListOpening(
-            openedFromHotkey, sharedWaypointsEnabled
-        );
-        events.waypointListOpening().fire(opening);
+        final ConfluxMapEvents.WaypointListOpening opening =
+            ConfluxMapApiBridge.newWaypointListOpening(openedFromHotkey, sharedWaypointsEnabled);
+        events.waypointListOpening.fire(opening);
         return opening;
     }
 
@@ -180,10 +196,11 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
         final DimensionId dimension,
         final boolean voidColumn
     ) {
-        final ConfluxMapEvents.TeleportLandingResolve resolve = new ConfluxMapEvents.TeleportLandingResolve(
-            blockX, blockZ, dimension.toString(), voidColumn
-        );
-        events.teleportLandingResolve().fire(resolve);
+        final ConfluxMapEvents.TeleportLandingResolve resolve =
+            ConfluxMapApiBridge.newTeleportLandingResolve(
+                blockX, blockZ, dimension.toString(), voidColumn
+            );
+        events.teleportLandingResolve.fire(resolve);
         return resolve.landingY();
     }
 
@@ -195,7 +212,7 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
         final DimensionId dimension,
         final boolean heightKnown
     ) {
-        events.locationActionPerformed().fire(
+        events.locationActionPerformed.fire(
             new ConfluxMapEvents.LocationActionEvent(action, blockX, blockZ, dimension.toString(), heightKnown)
         );
     }
@@ -226,17 +243,38 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
         );
     }
 
+    private static final class MarkerApiFacade implements MarkerApi {
+        private final CustomMarkerService delegate;
+
+        private MarkerApiFacade(final CustomMarkerService delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public EventRegistration registerProvider(
+            final String ownerId,
+            final CustomMarkerProvider provider
+        ) {
+            return delegate.registerProvider(ownerId, provider);
+        }
+
+        @Override
+        public List<ApiMarker> markers() {
+            return delegate.markers();
+        }
+    }
+
     private static final class EventBus implements ConfluxMapEvents {
-        private final Event<SessionEvent> sessionStarted = new Event<>();
-        private final Event<SessionEvent> sessionEnded = new Event<>();
-        private final Event<SessionEvent> dimensionChanged = new Event<>();
-        private final Event<MapScreenEvent> fullscreenMapOpened = new Event<>();
-        private final Event<MapScreenEvent> fullscreenMapClosed = new Event<>();
-        private final Event<WaypointChangeEvent> waypointsChanged = new Event<>();
-        private final Event<WaypointListOpening> waypointListOpening = new Event<>();
-        private final Event<SharedWaypointChange> sharedWaypointsChanged = new Event<>();
-        private final Event<LocationActionEvent> locationActionPerformed = new Event<>();
-        private final Event<TeleportLandingResolve> teleportLandingResolve = new Event<>();
+        final EventChannel<SessionEvent> sessionStarted = new EventChannel<>();
+        final EventChannel<SessionEvent> sessionEnded = new EventChannel<>();
+        final EventChannel<SessionEvent> dimensionChanged = new EventChannel<>();
+        final EventChannel<MapScreenEvent> fullscreenMapOpened = new EventChannel<>();
+        final EventChannel<MapScreenEvent> fullscreenMapClosed = new EventChannel<>();
+        final EventChannel<WaypointChangeEvent> waypointsChanged = new EventChannel<>();
+        final EventChannel<WaypointListOpening> waypointListOpening = new EventChannel<>();
+        final EventChannel<SharedWaypointChange> sharedWaypointsChanged = new EventChannel<>();
+        final EventChannel<LocationActionEvent> locationActionPerformed = new EventChannel<>();
+        final EventChannel<TeleportLandingResolve> teleportLandingResolve = new EventChannel<>();
 
         void fireSessionStarted(final SessionGuard.Session session) {
             sessionStarted.fire(eventOf(session));
