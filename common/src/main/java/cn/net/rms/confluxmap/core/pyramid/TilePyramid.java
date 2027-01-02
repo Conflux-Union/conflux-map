@@ -339,6 +339,58 @@ public final class TilePyramid<K extends TileCacheKey> {
     }
 
     /**
+     * Batched counterpart to {@link #requestTile} + {@link #demandUrgent} for one frame's visible
+     * viewport: grants {@code VIEWPORT} to {@code plainKeys} and {@code URGENT | VIEWPORT} to
+     * {@code urgentKeys} under one monitor acquisition, then hands the combined candidate set to
+     * {@link TileScheduler#requestBatch} so the admission policy dispatches center/urgent tiles
+     * ahead of row-major corner tiles.
+     */
+    public void requestTiles(final Collection<K> plainKeys, final Collection<K> urgentKeys) {
+        final boolean hasPlain = plainKeys != null && !plainKeys.isEmpty();
+        final boolean hasUrgent = urgentKeys != null && !urgentKeys.isEmpty();
+        if (!hasPlain && !hasUrgent) {
+            return;
+        }
+        final int capacity = (hasPlain ? plainKeys.size() : 0) + (hasUrgent ? urgentKeys.size() : 0);
+        final Set<TileNode<K>> requested = new LinkedHashSet<>(capacity);
+        synchronized (this) {
+            if (hasPlain) {
+                for (final K key : plainKeys) {
+                    slotDemands.merge(key, DemandRegistry.VIEWPORT, (have, given) -> have | given);
+                    final TileNode<K> node = ensureReworkNodeLocked(key, requested);
+                    node.demand = demandLevelLocked(node.key);
+                }
+            }
+            if (hasUrgent) {
+                for (final K key : urgentKeys) {
+                    slotDemands.merge(
+                        key, DemandRegistry.URGENT | DemandRegistry.VIEWPORT,
+                        (have, given) -> have | given
+                    );
+                    final TileNode<K> node = ensureReworkNodeLocked(key, requested);
+                    node.demand = demandLevelLocked(node.key);
+                }
+            }
+        }
+        dispatchWork(requested);
+    }
+
+    private TileNode<K> ensureReworkNodeLocked(final K key, final Collection<TileNode<K>> requested) {
+        TileNode<K> node = nodes.get(key);
+        if (node == null) {
+            node = new TileNode<>(key);
+            nodes.put(key, node);
+            requested.add(node);
+        }
+        if (node.work == TileNode.Work.IDLE) {
+            node.stale = true;
+            node.uploadQueued = false;
+            requested.add(node);
+        }
+        return node;
+    }
+
+    /**
      * Demand-refreshes {@code key} under the VIEWPORT tier and dispatches composition only when
      * the node actually needs work, without flipping {@code uploadQueued} or forcing {@code stale}
      * on a tile already waiting in the {@link UploadMailbox}.
@@ -707,11 +759,9 @@ public final class TilePyramid<K extends TileCacheKey> {
         return requested;
     }
 
-    /** Outside every monitor: hands each candidate to the scheduler, which owns admission. */
+    /** Outside every monitor: hands the full batch to the scheduler so admission ranks all candidates together. */
     private void dispatchWork(final Collection<TileNode<K>> candidates) {
-        for (final TileNode<K> node : candidates) {
-            scheduler.request(node);
-        }
+        scheduler.requestBatch(candidates);
     }
 
     /**

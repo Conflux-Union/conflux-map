@@ -1,9 +1,12 @@
 package cn.net.rms.confluxmap.core.pyramid;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
@@ -84,6 +87,55 @@ public final class TileScheduler<K extends TileCacheKey> {
         }
         pump();
         return true;
+    }
+
+    /**
+     * Batch counterpart to {@link #request(TileNode)}: probes {@code cheapFor} outside every
+     * monitor and queues every eligible node in {@code nodes} before running {@link #pump()} once,
+     * so the {@link AdmissionPolicy} ranks the entire visible viewport together (dispatching
+     * URGENT center tiles to idle workers first instead of whichever corner was iterated first).
+     */
+    public void requestBatch(final Collection<TileNode<K>> nodes) {
+        if (nodes == null || nodes.isEmpty()) {
+            return;
+        }
+        if (nodes.size() == 1) {
+            request(nodes.iterator().next());
+            return;
+        }
+        final TileSource<K> attached = source;
+        final List<TileNode<K>> candidates = new ArrayList<>(nodes.size());
+        synchronized (this) {
+            for (final TileNode<K> node : nodes) {
+                if (node == null || heldBackLocked(node) || (node.gpu && !node.stale)) {
+                    continue;
+                }
+                candidates.add(node);
+            }
+        }
+        if (candidates.isEmpty()) {
+            return;
+        }
+        final boolean[] cheapFlags = new boolean[candidates.size()];
+        if (attached != null) {
+            for (int i = 0; i < candidates.size(); i++) {
+                cheapFlags[i] = attached.cheapFor(candidates.get(i));
+            }
+        }
+        boolean queuedAny = false;
+        synchronized (this) {
+            for (int i = 0; i < candidates.size(); i++) {
+                final TileNode<K> node = candidates.get(i);
+                if (heldBackLocked(node) || (node.gpu && !node.stale)) {
+                    continue;
+                }
+                queueLocked(node, cheapFlags[i]);
+                queuedAny = true;
+            }
+        }
+        if (queuedAny) {
+            pump();
+        }
     }
 
     /**

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -436,6 +437,45 @@ class TileSchedulerTest {
             scheduler.abandonRunning();
             deadHold.countDown();
             assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
+        } finally {
+            executors.shutdown(5000);
+        }
+    }
+
+    @Test
+    void requestBatchDispatchesCenterTileBeforeRowMajorCornerTilesOnIdlePool() throws Exception {
+        final MapExecutors executors = new MapExecutors(1);
+        try {
+            final PredictedAdmission admission = new PredictedAdmission();
+            admission.setViewportRect(new ViewportRect(0, 0, 4, 0, 4));
+            final FakeTileSource source = new FakeTileSource(admission);
+            final TileScheduler<TileKey> scheduler =
+                new TileScheduler<>(executors, new UploadMailbox(key -> { }));
+            scheduler.attachSource(source);
+
+            final List<TileNode<TileKey>> rowMajor = new ArrayList<>();
+            for (int z = 0; z <= 4; z++) {
+                for (int x = 0; x <= 4; x++) {
+                    final TileKey k = key(0, x, z);
+                    source.serve(k);
+                    final TileNode<TileKey> node = new TileNode<>(k);
+                    node.demand = DemandRegistry.URGENT | DemandRegistry.VIEWPORT;
+                    rowMajor.add(node);
+                }
+            }
+            // Hold the center tile so we can assert it was admitted first before corners.
+            final TileKey center = key(0, 2, 2);
+            final CountDownLatch holdCenter = new CountDownLatch(1);
+            source.hold(center, holdCenter);
+
+            scheduler.requestBatch(rowMajor);
+            assertTrue(source.awaitAdmitted(1, 5000));
+            assertEquals(List.of(center), source.admittedOrder(),
+                "Batch admission must dispatch the viewport center first even when input is row-major");
+
+            holdCenter.countDown();
+            assertTrue(awaitTrue(scheduler::isQuiescent, 5000));
+            assertEquals(25, source.admittedCount());
         } finally {
             executors.shutdown(5000);
         }
