@@ -8,10 +8,14 @@ import cn.net.rms.confluxmap.api.ConfluxMapEvents;
 import cn.net.rms.confluxmap.api.ConfluxMapPlugin;
 import cn.net.rms.confluxmap.api.Event;
 import cn.net.rms.confluxmap.api.EventRegistration;
+import cn.net.rms.confluxmap.api.IconApi;
 import cn.net.rms.confluxmap.api.MapDataApi;
 import cn.net.rms.confluxmap.api.MarkerApi;
 import cn.net.rms.confluxmap.api.Nullable;
+import cn.net.rms.confluxmap.api.OverlayApi;
+import cn.net.rms.confluxmap.api.PositionApi;
 import cn.net.rms.confluxmap.api.SharedWaypointApi;
+import cn.net.rms.confluxmap.api.TerrainApi;
 import cn.net.rms.confluxmap.api.WaypointApi;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
@@ -20,6 +24,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.RecordComponent;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -45,10 +50,14 @@ final class PublicApiContractTest {
         ConfluxMapPlugin.class,
         Event.class,
         EventRegistration.class,
+        IconApi.class,
         MapDataApi.class,
         MarkerApi.class,
         Nullable.class,
+        OverlayApi.class,
+        PositionApi.class,
         SharedWaypointApi.class,
+        TerrainApi.class,
         WaypointApi.class
     );
 
@@ -163,6 +172,35 @@ final class PublicApiContractTest {
         assertFalse(componentOf(MarkerApi.ApiMarker.class, "dimensionId").isAnnotationPresent(Nullable.class));
         assertTrue(componentOf(MarkerApi.ApiMarker.class, "label").isAnnotationPresent(Nullable.class));
         assertTrue(componentOf(MarkerApi.ApiMarker.class, "iconItemId").isAnnotationPresent(Nullable.class));
+        assertTrue(componentOf(MarkerApi.ApiMarker.class, "iconKey").isAnnotationPresent(Nullable.class));
+
+        assertTrue(IconApi.class.getMethod("unregisterIcon", String.class, String.class)
+            .getParameters()[0].isAnnotationPresent(Nullable.class));
+        assertTrue(IconApi.class.getMethod("unregisterIcon", String.class, String.class)
+            .getParameters()[1].isAnnotationPresent(Nullable.class));
+        assertTrue(IconApi.class.getMethod("hasIcon", String.class, String.class)
+            .getParameters()[0].isAnnotationPresent(Nullable.class));
+        assertTrue(IconApi.class.getMethod("hasIcon", String.class, String.class)
+            .getParameters()[1].isAnnotationPresent(Nullable.class));
+
+        assertTrue(PositionApi.PositionSource.class.getMethod("publish", Collection.class)
+            .getParameters()[0].isAnnotationPresent(Nullable.class));
+        assertTrue(componentOf(PositionApi.ApiPosition.class, "label").isAnnotationPresent(Nullable.class));
+        assertTrue(componentOf(PositionApi.ApiPosition.class, "yawDegrees").isAnnotationPresent(Nullable.class));
+        assertTrue(componentOf(PositionApi.ApiPosition.class, "iconKey").isAnnotationPresent(Nullable.class));
+        assertTrue(componentOf(PositionApi.ApiPosition.class, "iconItemId").isAnnotationPresent(Nullable.class));
+
+        assertTrue(OverlayApi.OverlayLayer.class.getMethod("publish", Collection.class)
+            .getParameters()[0].isAnnotationPresent(Nullable.class));
+        assertTrue(componentOf(OverlayApi.ApiPolygon.class, "holes").isAnnotationPresent(Nullable.class));
+        assertTrue(componentOf(OverlayApi.ApiPolygon.class, "label").isAnnotationPresent(Nullable.class));
+
+        assertTrue(TerrainApi.class.getMethod("writeChunks", Collection.class)
+            .getParameters()[0].isAnnotationPresent(Nullable.class));
+        assertTrue(TerrainApi.class.getMethod("writeChunk", TerrainApi.ExternalTerrainChunk.class)
+            .getParameters()[0].isAnnotationPresent(Nullable.class));
+        assertTrue(componentOf(TerrainApi.ExternalTerrainChunk.class, "layer").isAnnotationPresent(Nullable.class));
+        assertTrue(componentOf(TerrainApi.ExternalTerrainChunk.class, "light").isAnnotationPresent(Nullable.class));
 
         assertTrue(
             WaypointApi.class.getMethod("get", UUID.class)
@@ -288,7 +326,7 @@ final class PublicApiContractTest {
 
     @Test
     void independentApiVersionIsPositiveAndDecoupled() {
-        assertTrue(ConfluxMapApi.API_VERSION >= 1);
+        assertEquals(2, ConfluxMapApi.API_VERSION);
     }
 
     private static RecordComponent componentOf(final Class<?> recordType, final String name) {

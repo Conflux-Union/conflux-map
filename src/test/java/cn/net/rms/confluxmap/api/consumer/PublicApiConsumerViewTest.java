@@ -4,9 +4,13 @@ import cn.net.rms.confluxmap.api.ActionApi;
 import cn.net.rms.confluxmap.api.ConfluxMapApi;
 import cn.net.rms.confluxmap.api.ConfluxMapEvents;
 import cn.net.rms.confluxmap.api.ConfluxMapPlugin;
+import cn.net.rms.confluxmap.api.IconApi;
 import cn.net.rms.confluxmap.api.MapDataApi;
 import cn.net.rms.confluxmap.api.MarkerApi;
+import cn.net.rms.confluxmap.api.OverlayApi;
+import cn.net.rms.confluxmap.api.PositionApi;
 import cn.net.rms.confluxmap.api.SharedWaypointApi;
+import cn.net.rms.confluxmap.api.TerrainApi;
 import cn.net.rms.confluxmap.api.WaypointApi;
 import java.util.ArrayList;
 import java.util.List;
@@ -87,6 +91,39 @@ class PublicApiConsumerViewTest {
         assertFalse(action.heightKnown());
     }
 
+    @Test
+    void mapLinkExtensionRecordsDefensivelyCopyAndPreserveBackwardsCompat() {
+        final MarkerApi.ApiMarker legacyMarker = new MarkerApi.ApiMarker(
+            "m1", "minecraft:overworld", 1, 64, 2, "Label", 0xFF112233,
+            "minecraft:apple", true, true, 0
+        );
+        assertEquals(null, legacyMarker.iconKey());
+
+        final List<OverlayApi.Point2D> ring = new ArrayList<>(List.of(
+            new OverlayApi.Point2D(0, 0),
+            new OverlayApi.Point2D(10, 0),
+            new OverlayApi.Point2D(10, 10)
+        ));
+        final OverlayApi.ApiPolygon polygon = new OverlayApi.ApiPolygon(
+            "p1", "minecraft:overworld", ring, null, 0x40FF0000, 0xFFFF0000, 2f, "Zone", true, true, 0
+        );
+        ring.clear();
+        assertEquals(3, polygon.outerRing().size());
+        assertTrue(polygon.holes().isEmpty());
+
+        final int[] colors = new int[TerrainApi.COLUMNS_PER_CHUNK];
+        final short[] heights = new short[TerrainApi.COLUMNS_PER_CHUNK];
+        colors[0] = 0xFF123456;
+        heights[0] = 70;
+        final TerrainApi.ExternalTerrainChunk chunk = new TerrainApi.ExternalTerrainChunk(
+            "minecraft:overworld", null, 0, 0, colors, heights, null
+        );
+        colors[0] = 0;
+        heights[0] = 0;
+        assertEquals(0xFF123456, chunk.colorArgb()[0]);
+        assertEquals(70, chunk.surfaceY()[0]);
+    }
+
     /** A plugin-side implementation of the facade, to keep the api types honest. */
     private static final class StubApi implements ConfluxMapApi {
         @Override
@@ -116,6 +153,26 @@ class PublicApiConsumerViewTest {
 
         @Override
         public MarkerApi markers() {
+            return null;
+        }
+
+        @Override
+        public IconApi icons() {
+            return null;
+        }
+
+        @Override
+        public PositionApi positions() {
+            return null;
+        }
+
+        @Override
+        public OverlayApi overlays() {
+            return null;
+        }
+
+        @Override
+        public TerrainApi terrain() {
             return null;
         }
 

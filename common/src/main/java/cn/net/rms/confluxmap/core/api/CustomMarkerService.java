@@ -34,6 +34,9 @@ public final class CustomMarkerService implements MarkerApi {
     private static final int SAMPLE_INTERVAL_TICKS = 10;
     private static final String ID_PREFIX = "custom:";
 
+    public record RenderMarker(WaypointRenderEntry entry, String ownerId, String iconKey) {
+    }
+
     private record Provider(String ownerId, CustomMarkerProvider provider) {
     }
 
@@ -170,8 +173,22 @@ public final class CustomMarkerService implements MarkerApi {
      * surface and dimension. Priority order is preserved (higher priority last, on top).
      */
     public List<WaypointRenderEntry> renderEntries(final DimensionId dimension, final boolean minimap) {
+        final List<RenderMarker> markers = renderMarkers(dimension, minimap);
+        final List<WaypointRenderEntry> out = new ArrayList<>(markers.size());
+        for (final RenderMarker marker : markers) {
+            out.add(marker.entry());
+        }
+        return out;
+    }
+
+    /**
+     * Render-thread marker entries preserving {@code ownerId} and optional {@code iconKey}
+     * so map surfaces can resolve registered {@link cn.net.rms.confluxmap.api.IconApi}
+     * textures before falling back to item icons or label initials.
+     */
+    public List<RenderMarker> renderMarkers(final DimensionId dimension, final boolean minimap) {
         final Snapshot snapshot = current;
-        final List<WaypointRenderEntry> out = new ArrayList<>();
+        final List<RenderMarker> out = new ArrayList<>();
         for (final OwnedMarker entry : snapshot.owned()) {
             final ApiMarker marker = entry.marker();
             if (minimap ? !marker.showOnMinimap() : !marker.showOnFullscreen()) {
@@ -180,7 +197,7 @@ public final class CustomMarkerService implements MarkerApi {
             if (!dimension.toString().equals(marker.dimensionId())) {
                 continue;
             }
-            out.add(new WaypointRenderEntry(
+            final WaypointRenderEntry renderEntry = new WaypointRenderEntry(
                 stableId(entry.ownerId(), marker),
                 marker.label() == null || marker.label().isBlank() ? "?" : marker.label(),
                 dimension,
@@ -193,7 +210,10 @@ public final class CustomMarkerService implements MarkerApi {
                 Waypoint.Type.NORMAL,
                 WaypointRenderEntry.Source.LOCAL,
                 false
-            ));
+            );
+            final String iconKey = marker.iconKey() == null || marker.iconKey().isBlank()
+                ? "" : marker.iconKey();
+            out.add(new RenderMarker(renderEntry, entry.ownerId(), iconKey));
         }
         return out;
     }

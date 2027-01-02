@@ -7,7 +7,11 @@ import cn.net.rms.confluxmap.compat.MinecraftAccess;
 import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.core.annotation.AnnotationService;
 import cn.net.rms.confluxmap.core.api.ConfluxMapApiImpl;
+import cn.net.rms.confluxmap.core.api.CustomIconService;
 import cn.net.rms.confluxmap.core.api.CustomMarkerService;
+import cn.net.rms.confluxmap.core.api.DynamicPositionService;
+import cn.net.rms.confluxmap.core.api.ExternalTerrainService;
+import cn.net.rms.confluxmap.core.api.PolygonOverlayService;
 import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.color.DaylightModel;
 import cn.net.rms.confluxmap.core.color.MapColorStyle;
@@ -62,6 +66,7 @@ import cn.net.rms.confluxmap.core.waypoint.list.ConfigWaypointPersonalPreference
 import cn.net.rms.confluxmap.core.waypoint.list.LocalWaypointListModel;
 import cn.net.rms.confluxmap.core.waypoint.list.SharedWaypointListModel;
 import cn.net.rms.confluxmap.mc.McGameBridge;
+import cn.net.rms.confluxmap.mc.api.CustomIconTextureManager;
 import cn.net.rms.confluxmap.mc.api.FabricActionApi;
 import cn.net.rms.confluxmap.mc.color.BiomeTintResolver;
 import cn.net.rms.confluxmap.mc.color.ColorReloadListener;
@@ -213,6 +218,11 @@ public final class ConfluxMapClient implements ClientModInitializer {
     private ClientGroundTeleportService groundTeleportService;
     private Keybinds keybinds;
     private CustomMarkerService customMarkerService;
+    private CustomIconService customIconService;
+    private CustomIconTextureManager customIconTextures;
+    private DynamicPositionService dynamicPositionService;
+    private PolygonOverlayService polygonOverlayService;
+    private ExternalTerrainService externalTerrainService;
     private ConfluxMapApiImpl api;
 
     public static ConfluxMapClient get() {
@@ -568,6 +578,13 @@ public final class ConfluxMapClient implements ClientModInitializer {
         clientMultiworldService.bindChunkCapture(chunkCapture);
         radarViewRange = new RadarViewRange();
         customMarkerService = new CustomMarkerService(ConfluxMapMod.LOGGER);
+        customIconService = new CustomIconService();
+        customIconTextures = new CustomIconTextureManager(customIconService);
+        dynamicPositionService = new DynamicPositionService();
+        polygonOverlayService = new PolygonOverlayService();
+        externalTerrainService = ConfluxMapApiImpl.createTerrainService(
+            sessionGuard, mapWorlds, regionCache, mutations, cacheRoot, ConfluxMapMod.LOGGER
+        );
         radarScanner = new EntityRadarScanner(
             client, config, radarViewRange, companionSession::entityRadarAllowed
         );
@@ -621,7 +638,8 @@ public final class ConfluxMapClient implements ClientModInitializer {
         minimapHudRenderer = new MinimapHudRenderer(
             client, config, gameBridge, tileService, tileTextureManager, radarScanner, entityIconManager,
             serverPlayerRadar, playerTrail, annotationService, layerSelector, waypointRenderCatalog,
-            portalService, radarViewRange, uiResourceTheme, customMarkerService, chunkCapture::setMinimapViewport,
+            portalService, radarViewRange, uiResourceTheme, customMarkerService, customIconTextures,
+            dynamicPositionService, polygonOverlayService, chunkCapture::setMinimapViewport,
             chunkCapture::liveTerrainPaused, companionSession::minimapAllowed
         );
         waypointItemHudRenderer = new WaypointItemHudRenderer(client, config, entityIconManager);
@@ -715,8 +733,10 @@ public final class ConfluxMapClient implements ClientModInitializer {
             new EntityIconReloadListener(entityIconManager)
         );
         ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(
-            new UiResourceReloadListener(uiResourceTheme, () -> gameBridge.runOnRenderThread(
-                cn.net.rms.confluxmap.mc.ui.screen.WaypointPhotoTexture::invalidateAll))
+            new UiResourceReloadListener(uiResourceTheme, () -> gameBridge.runOnRenderThread(() -> {
+                cn.net.rms.confluxmap.mc.ui.screen.WaypointPhotoTexture.invalidateAll();
+                customIconTextures.closeAll();
+            }))
         );
         ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(
             new PortalIconReloadListener()
@@ -751,6 +771,10 @@ public final class ConfluxMapClient implements ClientModInitializer {
             predictionTileService,
             daylightModel,
             customMarkerService,
+            customIconService,
+            dynamicPositionService,
+            polygonOverlayService,
+            externalTerrainService,
             new FabricActionApi(
                 client, gameBridge, config, configIo, keybinds, waypointService,
                 groundTeleportService, layerSelector, sessionGuard, companionSession
@@ -811,6 +835,7 @@ public final class ConfluxMapClient implements ClientModInitializer {
         //$$ Mesh.close();
         //#endif
         waypointMediaService.close();
+        customIconTextures.closeAll();
         api.shutdown();
         navigation.shutdown();
         executors.shutdown(5000L);
@@ -1112,6 +1137,18 @@ public final class ConfluxMapClient implements ClientModInitializer {
 
     public CustomMarkerService customMarkers() {
         return customMarkerService;
+    }
+
+    public CustomIconTextureManager customIconTextures() {
+        return customIconTextures;
+    }
+
+    public DynamicPositionService dynamicPositions() {
+        return dynamicPositionService;
+    }
+
+    public PolygonOverlayService polygonOverlays() {
+        return polygonOverlayService;
     }
 
     /** The public API facade; non-null once client services have started. */

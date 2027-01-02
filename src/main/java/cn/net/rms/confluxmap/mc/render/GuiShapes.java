@@ -996,6 +996,143 @@ public final class GuiShapes {
     public record ColoredRect(float x, float y, float width, float height, int argbColor) {
     }
 
+    /**
+     * Batched flat-colored GUI geometry submission (triangles and thick line segments)
+     * backed by one {@link Mesh} of {@code QUADS}. Enforces consistent front-facing
+     * screen-space winding so translucent fills never double-draw and never get culled
+     * on MC 1.21.5+ pipelines.
+     */
+    public static ColorBatch beginColorBatch(final MatrixStack matrices) {
+        return new ColorBatch(matrices);
+    }
+
+    public static final class ColorBatch implements AutoCloseable {
+        /**
+         * Caps one mesh submission to stay comfortably below MC 26.2+'s 1 MiB
+         * {@code StagedVertexBuffer} (16,384 POSITION_COLOR quads at 64 bytes/quad) when
+         * rendering into immediate off-screen FBOs such as the circular minimap.
+         */
+        private static final int MAX_QUADS_PER_FLUSH = 8_192;
+
+        private final Matrix4f model;
+        private Mesh mesh;
+        private int quadCount;
+        private boolean closed;
+
+        private ColorBatch(final MatrixStack matrices) {
+            this.model = matrices.peek().getModel();
+        }
+
+        private Mesh ensureMesh() {
+            if (mesh != null && quadCount >= MAX_QUADS_PER_FLUSH) {
+                flushCurrent();
+            }
+            if (mesh == null) {
+                //#if MC<12105
+                useColorShader();
+                RenderSystem.enableBlend();
+                RenderSystem.defaultBlendFunc();
+                //#endif
+                mesh = Mesh.beginGui(Mesh.Mode.QUADS, VertexFormats.POSITION_COLOR);
+                quadCount = 0;
+            }
+            return mesh;
+        }
+
+        private void flushCurrent() {
+            if (quadCount <= 0 || mesh == null) {
+                mesh = null;
+                quadCount = 0;
+                return;
+            }
+            final Mesh current = mesh;
+            mesh = null;
+            quadCount = 0;
+            //#if MC>=12105
+            //$$ current.drawGui(GUI_PIPELINE);
+            //#else
+            current.draw();
+            //#endif
+        }
+
+        /** Appends one filled triangle as a front-facing degenerate quad. */
+        public void triangle(
+            final float x0, final float y0,
+            float x1, float y1,
+            float x2, float y2,
+            final int argbColor
+        ) {
+            final int color = reveal(argbColor);
+            if ((color >>> 24) == 0) {
+                return;
+            }
+            final float cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+            if (Math.abs(cross) < 1e-4f) {
+                return;
+            }
+            if (cross > 0f) {
+                final float tx = x1;
+                final float ty = y1;
+                x1 = x2;
+                y1 = y2;
+                x2 = tx;
+                y2 = ty;
+            }
+            final Mesh target = ensureMesh();
+            appendColoredVertex(target, model, x0, y0, color);
+            appendColoredVertex(target, model, x1, y1, color);
+            appendColoredVertex(target, model, x2, y2, color);
+            appendColoredVertex(target, model, x2, y2, color);
+            quadCount++;
+        }
+
+        /** Appends one screen-space line segment of thickness {@code widthPx} as a front-facing quad. */
+        public void segment(
+            final float x0, final float y0,
+            final float x1, final float y1,
+            final float widthPx,
+            final int argbColor
+        ) {
+            final int color = reveal(argbColor);
+            if ((color >>> 24) == 0 || widthPx <= 0f) {
+                return;
+            }
+            final float dx = x1 - x0;
+            final float dy = y1 - y0;
+            final float len = (float) Math.hypot(dx, dy);
+            if (len < 1e-4f) {
+                return;
+            }
+            final float halfW = widthPx * 0.5f;
+            final float nx = -dy / len * halfW;
+            final float ny = dx / len * halfW;
+            final float ax = x0 + nx;
+            final float ay = y0 + ny;
+            final float bx = x1 + nx;
+            final float by = y1 + ny;
+            final float cx = x1 - nx;
+            final float cy = y1 - ny;
+            final float ex = x0 - nx;
+            final float ey = y0 - ny;
+            final Mesh target = ensureMesh();
+            // Winding check: (b - a) x (c - a) = (dx, dy) x (-2nx, -2ny) = -2*halfW*len < 0 (front-facing).
+            appendColoredVertex(target, model, ax, ay, color);
+            appendColoredVertex(target, model, bx, by, color);
+            appendColoredVertex(target, model, cx, cy, color);
+            appendColoredVertex(target, model, ex, ey, color);
+            quadCount++;
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            flushCurrent();
+        }
+    }
+
     /*
      * 1.20 renamed the core shader accessors and changed their return type (Shader ->
      * ShaderProgram), so these three cannot be expressed as extra mappings and fork here instead.

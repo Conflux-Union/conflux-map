@@ -6,27 +6,37 @@ import cn.net.rms.confluxmap.api.ConfluxMapApiBridge;
 import cn.net.rms.confluxmap.api.ConfluxMapEvents;
 import cn.net.rms.confluxmap.api.Event;
 import cn.net.rms.confluxmap.api.EventRegistration;
+import cn.net.rms.confluxmap.api.IconApi;
 import cn.net.rms.confluxmap.api.MapDataApi;
 import cn.net.rms.confluxmap.api.MarkerApi;
+import cn.net.rms.confluxmap.api.OverlayApi;
+import cn.net.rms.confluxmap.api.PositionApi;
 import cn.net.rms.confluxmap.api.SharedWaypointApi;
+import cn.net.rms.confluxmap.api.TerrainApi;
 import cn.net.rms.confluxmap.api.WaypointApi;
 import cn.net.rms.confluxmap.bridge.GameBridge;
+import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.color.DaylightModel;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.net.shared.SharedWaypointAvailability;
 import cn.net.rms.confluxmap.core.predict.PredictionTileService;
 import cn.net.rms.confluxmap.core.shared.SharedWaypoint;
 import cn.net.rms.confluxmap.core.store.MapWorldService;
+import cn.net.rms.confluxmap.core.store.WorldMutationBus;
 import cn.net.rms.confluxmap.core.task.SessionGuard;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointService;
 import cn.net.rms.confluxmap.core.waypoint.WaypointStore;
+import java.nio.file.Path;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
  * Assembles the public API over the live client services. Constructed (and
@@ -41,6 +51,11 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
     private final SharedWaypointApi sharedWaypoints;
     private final MapDataApi mapData;
     private final MarkerApi markers;
+    private final IconApi icons;
+    private final PositionApi positions;
+    private final OverlayApi overlays;
+    private final ExternalTerrainService terrainService;
+    private final TerrainApi terrain;
     private final ActionApi actions;
     private final EventBus events = new EventBus();
     private SessionGuard.Session lastSeen = SessionGuard.Session.NONE;
@@ -60,13 +75,56 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
         final Supplier<List<SharedWaypoint>> sharedWaypointList,
         final Supplier<SharedWaypointAvailability> sharedWaypointAvailability
     ) {
+        this(
+            version, bridge, waypointService, guard, mapWorlds, tiles, prediction, daylight,
+            markers, new CustomIconService(), new DynamicPositionService(), new PolygonOverlayService(),
+            new ExternalTerrainService(guard, mapWorlds, null, null, null, LogManager.getLogger()),
+            actions, sharedWaypointList, sharedWaypointAvailability
+        );
+    }
+
+    public ConfluxMapApiImpl(
+        final String version,
+        final GameBridge bridge,
+        final WaypointService waypointService,
+        final SessionGuard guard,
+        final MapWorldService mapWorlds,
+        final TileService tiles,
+        final PredictionTileService prediction,
+        final DaylightModel daylight,
+        final CustomMarkerService markers,
+        final CustomIconService icons,
+        final DynamicPositionService positions,
+        final PolygonOverlayService overlays,
+        final ExternalTerrainService terrainService,
+        final ActionApi actions,
+        final Supplier<List<SharedWaypoint>> sharedWaypointList,
+        final Supplier<SharedWaypointAvailability> sharedWaypointAvailability
+    ) {
         this.version = Objects.requireNonNull(version, "version");
         this.waypointService = waypointService;
         this.waypoints = new ApiWaypoints(bridge, waypointService);
         this.sharedWaypoints = new ApiSharedWaypoints(sharedWaypointList, sharedWaypointAvailability);
         this.mapData = new ApiMapData(guard, mapWorlds, tiles, prediction, daylight);
         this.markers = new MarkerApiFacade(Objects.requireNonNull(markers, "markers"));
+        this.icons = new IconApiFacade(Objects.requireNonNull(icons, "icons"));
+        this.positions = new PositionApiFacade(Objects.requireNonNull(positions, "positions"));
+        this.overlays = new OverlayApiFacade(Objects.requireNonNull(overlays, "overlays"));
+        this.terrainService = Objects.requireNonNull(terrainService, "terrainService");
+        this.terrain = new TerrainApiFacade(terrainService);
         this.actions = actions;
+    }
+
+    /** Convenience factory for wiring live disk-backed external terrain writes. */
+    public static ExternalTerrainService createTerrainService(
+        final SessionGuard guard,
+        final MapWorldService mapWorlds,
+        final RegionCacheService regionCaches,
+        final WorldMutationBus mutations,
+        final Path cacheRoot,
+        final Logger logger
+    ) {
+        return new ExternalTerrainService(guard, mapWorlds, regionCaches, mutations, cacheRoot, logger);
     }
 
     @Override
@@ -105,6 +163,26 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
     }
 
     @Override
+    public IconApi icons() {
+        return icons;
+    }
+
+    @Override
+    public PositionApi positions() {
+        return positions;
+    }
+
+    @Override
+    public OverlayApi overlays() {
+        return overlays;
+    }
+
+    @Override
+    public TerrainApi terrain() {
+        return terrain;
+    }
+
+    @Override
     public ActionApi actions() {
         return actions;
     }
@@ -122,6 +200,7 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
             uninstallHandle = null;
             handle.run();
         }
+        terrainService.shutdown();
     }
 
     /** Session-tracker listener (main thread, last in the chain). */
@@ -261,6 +340,86 @@ public final class ConfluxMapApiImpl implements ConfluxMapApi {
         @Override
         public List<ApiMarker> markers() {
             return delegate.markers();
+        }
+    }
+
+    private static final class IconApiFacade implements IconApi {
+        private final CustomIconService delegate;
+
+        private IconApiFacade(final CustomIconService delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public EventRegistration registerIcon(
+            final String ownerId,
+            final String iconKey,
+            final int width,
+            final int height,
+            final int[] argbPixels
+        ) {
+            return delegate.registerIcon(ownerId, iconKey, width, height, argbPixels);
+        }
+
+        @Override
+        public boolean unregisterIcon(final String ownerId, final String iconKey) {
+            return delegate.unregisterIcon(ownerId, iconKey);
+        }
+
+        @Override
+        public boolean hasIcon(final String ownerId, final String iconKey) {
+            return delegate.hasIcon(ownerId, iconKey);
+        }
+    }
+
+    private static final class PositionApiFacade implements PositionApi {
+        private final DynamicPositionService delegate;
+
+        private PositionApiFacade(final DynamicPositionService delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public PositionSource registerSource(final String ownerId) {
+            return delegate.registerSource(ownerId);
+        }
+
+        @Override
+        public List<ApiPosition> positions() {
+            return delegate.positions();
+        }
+    }
+
+    private static final class OverlayApiFacade implements OverlayApi {
+        private final PolygonOverlayService delegate;
+
+        private OverlayApiFacade(final PolygonOverlayService delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public OverlayLayer registerLayer(final String ownerId) {
+            return delegate.registerLayer(ownerId);
+        }
+
+        @Override
+        public List<ApiPolygon> polygons() {
+            return delegate.polygons();
+        }
+    }
+
+    private static final class TerrainApiFacade implements TerrainApi {
+        private final ExternalTerrainService delegate;
+
+        private TerrainApiFacade(final ExternalTerrainService delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public CompletableFuture<TerrainWriteResult> writeChunks(
+            final Collection<ExternalTerrainChunk> chunks
+        ) {
+            return delegate.writeChunks(chunks);
         }
     }
 

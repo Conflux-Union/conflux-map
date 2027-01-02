@@ -4,7 +4,7 @@ title: 公共 API
 
 # Conflux Map 客户端 API
 
-Conflux Map 为第三方模组提供客户端公共 API，涵盖路径点、共享路径点、地图数据查询、自定义地图标记、界面/传送动作与生命周期事件。在模组处于 0.x 阶段期间，API 仍为**实验性（experimental）** —— `cn.net.rms.confluxmap.api` 下的全部顶层公开类型均标注了 `@ApiStatus.Experimental`，在正式声明稳定之前，次版本间接口可能发生变更。
+Conflux Map 为第三方模组提供客户端公共 API，涵盖路径点、共享路径点、地图数据查询、自定义地图标记、自定义图片图标、推送式动态位置源、多边形区域叠层、外部地形按区块写入、界面/传送动作与生命周期事件。在模组处于 0.x 阶段期间，API 仍为**实验性（experimental）** —— `cn.net.rms.confluxmap.api` 下的全部顶层公开类型均标注了 `@ApiStatus.Experimental`，在正式声明稳定之前，次版本间接口可能发生变更。
 
 单个发布制品即可覆盖**所有受支持的 Minecraft 版本**（1.17.1 至 26.x 系列）。API 刻意不引入任何 Minecraft 类：坐标为普通 `double` / `int`，维度为资源 ID 字符串（如 `"minecraft:the_nether"`），图标为物品 ID 字符串（如 `"minecraft:red_banner"`）。无需任何重映射，同一份依赖可直接用于所有受支持版本。
 
@@ -162,6 +162,71 @@ try (EventRegistration ignored = api.markers().registerProvider("examplemod", ()
 | `dimensionId` | 非空 | 传入 `null` 在构造时抛出 `NullPointerException`；空白字符串在采样时被跳过。 |
 | `label` | `@Nullable` | 为 `null` 或空白时显示为 `"?"`（未设置 `iconItemId` 时同样回退为 `"?"`）。 |
 | `iconItemId` | `@Nullable` | 为 `null` 或空白时不绘制物品图标，回退为 `label` 的首字符（若 `label` 为 `null` 或空白则为 `"?"`）。 |
+| `iconKey` | `@Nullable` | 可选，引用同一 `ownerId` 下通过 `IconApi` 注册的图片图标键；存在时优先于 `iconItemId`，否则回退至 `iconItemId` / `label`。 |
+
+## 自定义图片图标与动态位置源
+
+按 `(ownerId, iconKey)` 注册原始 ARGB 像素图标（最大尺寸 `IconApi.MAX_ICON_SIZE` = 256×256），并可从任意线程主动推送移动中的位置（例如从网页地图同步的远程玩家），无需等待轮询周期：
+
+```java
+EventRegistration avatar = api.icons().registerIcon("maplink", "player:alex", 16, 16, argbPixels);
+
+try (PositionApi.PositionSource source = api.positions().registerSource("maplink")) {
+    source.publish(List.of(new PositionApi.ApiPosition(
+        "alex", "minecraft:overworld", 120.5, 64.0, -340.2,
+        "Alex", 90f, 0xFF3498DB, "player:alex", null, true, true, 0
+    )));
+}
+```
+
+- 同一 `(ownerId, id)` 在同一维度下的连续 `publish(...)` 更新会在小地图与全屏地图上做帧间线性插值（跨维度、超长间隔或大距离传送会自动瞬移吸附）。
+- 对同一 `(ownerId, iconKey)` 再次调用 `registerIcon` 会原地替换像素；关闭旧的 `EventRegistration` 不会误删新替换的图标。GPU 纹理在渲染线程按需上传，并在注销或客户端关闭时自动释放。
+- 静态 `ApiMarker` 与动态 `ApiPosition` 均可通过 `iconKey` 使用已注册的图片图标。`ApiPosition.yawDegrees()` 会被保存并做最短弧插值，目前保留供后续方向指示渲染使用。
+
+## 多边形区域叠层
+
+注册推送式多边形叠层以绘制领地边界或区域范围，支持任意数量内洞、半透明填充色与边框线，同时显示在小地图与全屏地图（2.5D 视图下自动贴地）：
+
+```java
+try (OverlayApi.OverlayLayer claims = api.overlays().registerLayer("maplink")) {
+    claims.publish(List.of(new OverlayApi.ApiPolygon(
+        "town-1", "minecraft:overworld",
+        List.of(
+            new OverlayApi.Point2D(0, 0), new OverlayApi.Point2D(64, 0),
+            new OverlayApi.Point2D(64, 64), new OverlayApi.Point2D(0, 64)
+        ),
+        List.of(List.of(
+            new OverlayApi.Point2D(16, 16), new OverlayApi.Point2D(48, 16),
+            new OverlayApi.Point2D(48, 48), new OverlayApi.Point2D(16, 48)
+        )),
+        0x403498DB, 0xFF3498DB, 2.0f, "Spawn Town", true, true, 0
+    )));
+}
+```
+
+- 带洞三角剖分、包围盒与内部标签锚点均在 `publish(...)` 时预计算，渲染阶段将可见多边形的填充与边框合并为单次 GPU 批处理提交，数百个复杂多边形依然流畅。
+- 每个 `ownerId` 同时仅允许存在一个活动叠层（重复注册抛出 `IllegalStateException`）。
+
+## 外部地形写入
+
+按 16×16 区块（索引 `z * 16 + x`，共 256 列）将外部地表颜色与高度以 `IMPORTED` 优先级写入当前世界的地图缓存：
+
+```java
+int[] colors = new int[TerrainApi.COLUMNS_PER_CHUNK];
+short[] heights = new short[TerrainApi.COLUMNS_PER_CHUNK];
+Arrays.fill(colors, 0xFF5D9B47);
+Arrays.fill(heights, (short) 64);
+
+api.terrain().writeChunk(new TerrainApi.ExternalTerrainChunk(
+    "minecraft:overworld", null, chunkX, chunkZ, colors, heights, null
+)).thenAccept(result -> {
+    // result.status() == APPLIED, result.acceptedChunks(), result.skippedChunks()
+});
+```
+
+- 本地采集或扫描的地形（`REAL_SCAN`、`REAL_CACHED`、`REAL_LIVE`）优先级始终高于 `IMPORTED`，永远不会被覆盖。
+- `layer` 为 `null` 时自动选择目标维度的默认地表层（`SURFACE`、`NETHER_CEILING` 或 `END`）；`light` 为 `null` 时默认全部列为 `15`。
+- 写入的区块复用模组标准 `IMPORTED` 着色管线，目标维度处于活动状态时立即刷新地图瓦片；对于持久化图层（`SURFACE`、`NETHER_CEILING`、`END`），写入结果会随当前世界的区域缓存持久化（亦支持写入同世界的非当前维度磁盘缓存）。
 
 ## 动作
 
@@ -224,13 +289,13 @@ api.events().teleportLandingResolve().register(resolve -> {
 
 - API 模块零依赖且不包含任何 Minecraft 导入，请直接使用普通 `compileOnly` 编译（无需 Loom 重映射）。
 - 运行时实现由 Conflux Map JAR 提供，切勿将 API 制品 jar-in-jar 打包进你的模组。
-- **独立 API 版本号**：API 维护独立的单调递增整数修订号 `ConfluxMapApi.API_VERSION`（当前为 `1`），运行时可通过 `api.apiVersion()` 读取。注意 `ConfluxMapApi.API_VERSION` 为编译期常量（反映你编译所针对的版本），而 `api.apiVersion()` 返回实际安装的 Conflux Map 运行时所实现的版本。它与模组版本号 `api.version()` 解耦，后者仍返回 Conflux Map 模组本身的版本字符串。
+- **独立 API 版本号**：API 维护独立的单调递增整数修订号 `ConfluxMapApi.API_VERSION`（当前为 `2`），运行时可通过 `api.apiVersion()` 读取。注意 `ConfluxMapApi.API_VERSION` 为编译期常量（反映你编译所针对的版本），而 `api.apiVersion()` 返回实际安装的 Conflux Map 运行时所实现的版本。它与模组版本号 `api.version()` 解耦，后者仍返回 Conflux Map 模组本身的版本字符串。
 - **元数据声明**：模组的 `fabric.mod.json` 在 `custom.confluxmap:api` 下以 JSON 字符串形式声明独立 API 版本号（通过 Fabric Loader 的 `CustomValue.getAsString()` 读取，而非 `getAsNumber()`）：
 
 ```json
 "custom": {
   "confluxmap:api": {
-    "version": "1",
+    "version": "2",
     "state": "experimental"
   }
 }
