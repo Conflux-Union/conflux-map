@@ -1071,6 +1071,59 @@ public final class PredictionTileService implements TilePlane {
     }
 
     /**
+     * Batched fullscreen-viewport demand refresh: submits both plain visible requests and urgent
+     * misses together so {@link TileScheduler} ranks the entire viewport center-out before
+     * dispatching the first idle worker (preventing top-left row-major tiles from starving the
+     * center of the screen).
+     */
+    public void requestViewportTiles(
+        final Collection<TileKey> plainKeys,
+        final Collection<TileKey> urgentKeys
+    ) {
+        final SessionGuard.Session session = sessionGuard.current();
+        final List<TileKey> filteredPlain = filterSessionKeys(plainKeys, session);
+        final List<TileKey> filteredUrgent = filterSessionKeys(urgentKeys, session);
+        if (filteredPlain.isEmpty() && filteredUrgent.isEmpty()) {
+            return;
+        }
+        final boolean timing = debugTimingEnabled();
+        final long now = timing ? System.nanoTime() : 0L;
+        synchronized (this) {
+            for (final TileKey key : filteredPlain) {
+                requestedTiles.add(key);
+                if (timing) {
+                    queuedAtNanos.putIfAbsent(key, now);
+                }
+            }
+            for (final TileKey key : filteredUrgent) {
+                requestedTiles.add(key);
+                if (timing) {
+                    queuedAtNanos.putIfAbsent(key, now);
+                }
+            }
+        }
+        pyramid.requestTiles(filteredPlain, filteredUrgent);
+    }
+
+    private static List<TileKey> filterSessionKeys(
+        final Collection<TileKey> keys,
+        final SessionGuard.Session session
+    ) {
+        if (keys == null || keys.isEmpty()) {
+            return List.of();
+        }
+        final List<TileKey> filtered = new ArrayList<>(keys.size());
+        for (final TileKey key : keys) {
+            if (key != null
+                && key.world().equals(session.world())
+                && key.dimension().equals(session.dimension())) {
+                filtered.add(key);
+            }
+        }
+        return filtered;
+    }
+
+    /**
      * The URGENT per-slot entry for a tile a map action is actively waiting on - a right-click
      * menu target whose surface height gates teleport - ahead of the viewport and background
      * order. Idempotent while queued or in flight, exactly like {@link #requestTile}; the

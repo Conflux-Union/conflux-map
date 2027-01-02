@@ -3360,21 +3360,37 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             realSlots, predictedSlots, drawTextures, predictionTiles::compositionCurrent
         );
         lastPlanForTest = plan;
-        // Every non-EXACT slot the plan drew from is published as demand. Predicted requests go out
-        // unconditionally; real requests keep the caller-side !resident filter: requestTile
-        // force-reworks an idle node without consulting uploadQueued, so an unfiltered
-        // resident-but-incomplete tile would be full-recomposed at frame rate while its backing
-        // regions arrive from disk. A miss is URGENT demand on the predicted plane; a real-plane
-        // miss keeps the plain request.
+        // Every non-EXACT slot the plan drew from is published as demand. Predicted requests and
+        // urgent misses are batched together so the scheduler ranks the entire viewport center-out
+        // before dispatching idle workers (avoiding row-major top-left tiles starving the center).
+        // Real requests keep the caller-side !resident filter: requestTile force-reworks an idle
+        // node without consulting uploadQueued, so an unfiltered resident-but-incomplete tile would
+        // be full-recomposed at frame rate while its backing regions arrive from disk.
+        List<TileKey> predictedRequests = null;
         for (final TileKey key : plan.requests()) {
-            if (PredictedTileKeys.isPredicted(key) || !drawTextures.resident(key)) {
+            if (PredictedTileKeys.isPredicted(key)) {
+                if (predictedRequests == null) {
+                    predictedRequests = new ArrayList<>();
+                }
+                predictedRequests.add(key);
+            } else if (!drawTextures.resident(key)) {
                 drawTextures.request(key);
             }
         }
+        List<TileKey> predictedMisses = null;
         for (final TileKey key : plan.misses()) {
             if (PredictedTileKeys.isPredicted(key)) {
-                predictionTiles.requestTileUrgently(key);
+                if (predictedMisses == null) {
+                    predictedMisses = new ArrayList<>();
+                }
+                predictedMisses.add(key);
             }
+        }
+        if (predictedRequests != null || predictedMisses != null) {
+            predictionTiles.requestViewportTiles(
+                predictedRequests == null ? List.of() : predictedRequests,
+                predictedMisses == null ? List.of() : predictedMisses
+            );
         }
 
         // The planner draws stale predicted pixels below the real layer and current ones above it;
