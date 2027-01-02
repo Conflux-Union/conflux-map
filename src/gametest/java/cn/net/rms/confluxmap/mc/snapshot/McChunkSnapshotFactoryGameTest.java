@@ -80,16 +80,15 @@ public final class McChunkSnapshotFactoryGameTest implements FabricGameTest {
     //#endif
     public void mangroveLeavesUseBiomeFoliageTint(final TestContext context) {
         //#if MC>=11900
-        //$$ final cn.net.rms.confluxmap.mc.color.BiomeTintResolver tints =
-        //$$     new cn.net.rms.confluxmap.mc.color.BiomeTintResolver(null);
         //$$ final BlockState leaves = Blocks.MANGROVE_LEAVES.getDefaultState();
-        //$$ if (tints.syncedTint(leaves) != cn.net.rms.confluxmap.core.predict.SyncedMaterialPalette.Tint.FOLIAGE) {
-        //$$     GameTestCompat.fail(context, "mangrove leaves must use the biome foliage tint, got "
-        //$$         + tints.syncedTint(leaves));
+        //$$ final cn.net.rms.confluxmap.core.predict.SyncedMaterialPalette.Tint tint =
+        //$$     cn.net.rms.confluxmap.mc.color.BiomeTintClassification.syncedTint(leaves);
+        //$$ if (tint != cn.net.rms.confluxmap.core.predict.SyncedMaterialPalette.Tint.FOLIAGE) {
+        //$$     GameTestCompat.fail(context, "mangrove leaves must use the biome foliage tint, got " + tint);
         //$$     return;
         //$$ }
-        //$$ if (tints.fixedSyncedTint(leaves) != 0xFFFFFFFF) {
-        //$$     GameTestCompat.fail(context, "mangrove leaves must not use a fixed foliage tint");
+        //$$ if (!cn.net.rms.confluxmap.mc.color.BiomeTintClassification.isFoliageTinted(Blocks.MANGROVE_LEAVES)) {
+        //$$     GameTestCompat.fail(context, "mangrove leaves must be classified as foliage-tinted");
         //$$     return;
         //$$ }
         //#endif
