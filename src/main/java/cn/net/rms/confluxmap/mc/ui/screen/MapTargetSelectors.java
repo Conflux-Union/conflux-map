@@ -48,6 +48,8 @@ final class MapTargetSelectors {
     private static final int TARGET_DROPDOWN_ROW_HEIGHT = 18;
     private static final int TARGET_DROPDOWN_MAX_ROWS = 8;
 
+    private static final Object MANAGE_SUB_WORLDS = new Object();
+
     private final FullscreenMapScreen screen;
     private TargetSelector openTargetSelector;
     private int targetDropdownScrollOffset;
@@ -260,12 +262,23 @@ final class MapTargetSelectors {
     }
 
     private List<?> targetOptions() {
-        return openTargetSelector == TargetSelector.WORLD
-            ? worldOptions()
-            : openTargetSelector == TargetSelector.DIMENSION ? dimensionOptions() : List.of();
+        if (openTargetSelector == TargetSelector.WORLD) {
+            final List<WorldIdentity> worlds = worldOptions();
+            if (!screen.clientMultiworld.canManageProfiles()) {
+                return worlds;
+            }
+            final List<Object> options = new ArrayList<>(worlds.size() + 1);
+            options.addAll(worlds);
+            options.add(MANAGE_SUB_WORLDS);
+            return options;
+        }
+        return openTargetSelector == TargetSelector.DIMENSION ? dimensionOptions() : List.of();
     }
 
     private String targetOptionLabel(final Object option) {
+        if (option == MANAGE_SUB_WORLDS) {
+            return Texts.translatable("confluxmap.screen.client_world.manage").getString();
+        }
         if (option instanceof WorldIdentity world) {
             return worldLabel(world);
         }
@@ -273,6 +286,9 @@ final class MapTargetSelectors {
     }
 
     private boolean isTargetOptionSelected(final Object option) {
+        if (option == MANAGE_SUB_WORLDS) {
+            return false;
+        }
         final SessionGuard.Session viewed = screen.viewSession();
         return option instanceof WorldIdentity world
             ? world.equals(viewed.world())
@@ -309,6 +325,11 @@ final class MapTargetSelectors {
     }
 
     private void selectTargetOption(final Object option) {
+        if (option == MANAGE_SUB_WORLDS) {
+            closeDropdown();
+            screen.openClientWorldManager();
+            return;
+        }
         if (isTargetOptionSelected(option)) {
             closeDropdown();
             return;

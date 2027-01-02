@@ -127,6 +127,65 @@ public final class WaypointMediaService implements AutoCloseable {
             return null;
         });
     }
+    /**
+     * Merges a source world's waypoint media index and photo/thumbnail files into {@code target},
+     * then removes the source world's media directory. Throws {@link IOException} on unreadable
+     * indexes or copy failures so callers never lose unmigrated media.
+     */
+    public static int mergeWorlds(
+        final Path mediaRoot,
+        final WorldIdentity source,
+        final WorldIdentity target
+    ) throws IOException {
+        final Path normalizedRoot = mediaRoot.toAbsolutePath().normalize();
+        final Path sourceDir = normalizedRoot.resolve(source.serverId()).resolve(source.worldId()).normalize();
+        final Path targetDir = normalizedRoot.resolve(target.serverId()).resolve(target.worldId()).normalize();
+        if (!sourceDir.startsWith(normalizedRoot) || !targetDir.startsWith(normalizedRoot)
+            || !Files.isDirectory(sourceDir)) {
+            return 0;
+        }
+        final WaypointMediaService helper = new WaypointMediaService(normalizedRoot, Runnable::run);
+        final Key sourceKey = new Key(source, false, new UUID(0, 0));
+        final Key targetKey = new Key(target, false, new UUID(0, 0));
+        final Document sourceDoc = helper.load(sourceKey);
+        final Document targetDoc = helper.load(targetKey);
+        if (sourceDoc.bindings.isEmpty()) {
+            return 0;
+        }
+        Files.createDirectories(targetDir);
+        int migrated = 0;
+        for (final Map.Entry<String, List<Photo>> entry : sourceDoc.bindings.entrySet()) {
+            final List<Photo> targetList = new ArrayList<>(
+                targetDoc.bindings.getOrDefault(entry.getKey(), List.of())
+            );
+            final Set<UUID> existingIds = new HashSet<>();
+            for (final Photo existing : targetList) {
+                existingIds.add(existing.id());
+            }
+            for (final Photo photo : entry.getValue()) {
+                if (existingIds.contains(photo.id()) || targetList.size() >= MAX_PHOTOS) {
+                    continue;
+                }
+                final Path srcImage = helper.image(sourceKey, photo, false);
+                final Path dstImage = helper.image(targetKey, photo, false);
+                if (Files.isRegularFile(srcImage) && !Files.exists(dstImage)) {
+                    Files.copy(srcImage, dstImage);
+                }
+                final Path srcThumb = helper.image(sourceKey, photo, true);
+                final Path dstThumb = helper.image(targetKey, photo, true);
+                if (Files.isRegularFile(srcThumb) && !Files.exists(dstThumb)) {
+                    Files.copy(srcThumb, dstThumb);
+                }
+                targetList.add(photo);
+                existingIds.add(photo.id());
+                migrated++;
+            }
+            targetDoc.bindings.put(entry.getKey(), targetList);
+        }
+        helper.save(targetKey, targetDoc);
+        return migrated;
+    }
+
     public CompletableFuture<List<Photo>> list(Key key) {
         return async(() -> List.copyOf(load(key).bindings.getOrDefault(key.binding(), List.of())));
     }

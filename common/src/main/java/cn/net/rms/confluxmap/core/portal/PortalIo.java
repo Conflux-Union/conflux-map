@@ -72,43 +72,61 @@ public final class PortalIo {
             return new LoadResult(new LinkedHashMap<>(), true);
         }
         try {
-            final String json = Files.readString(file, StandardCharsets.UTF_8);
-            final JsonElement parsed = new JsonParser().parse(json);
-            if (!parsed.isJsonObject()) {
-                throw new JsonParseException("portal file root must be an object");
-            }
-            final JsonObject root = parsed.getAsJsonObject();
-            if (futureSchema(root)) {
-                logger.warn("Portal file {} uses a future schema; portal markers are read-only", file);
-                return new LoadResult(new LinkedHashMap<>(), false);
-            }
-            final Map<DimensionId, List<PortalMarker>> result = new LinkedHashMap<>();
-            for (final Map.Entry<String, JsonElement> dimension : root.getAsJsonObject(
-                "dimensions"
-            ).entrySet()) {
-                final DimensionId dimensionId = DimensionId.parse(dimension.getKey());
-                final List<MarkerEntry> entries = GSON.fromJson(
-                    dimension.getValue(), MARKER_LIST_TYPE
-                );
-                if (entries == null) {
-                    continue;
-                }
-                for (final MarkerEntry entry : entries) {
-                    if (entry == null) {
-                        continue;
-                    }
-                    final PortalMarker marker = toMarker(dimensionId, entry);
-                    if (marker != null) {
-                        result.computeIfAbsent(dimensionId, ignored -> new ArrayList<>()).add(marker);
-                    }
-                }
-            }
-            return new LoadResult(result, true);
+            return parseState(file, logger);
         } catch (final IOException | RuntimeException e) {
             logger.warn("Portal file {} unreadable ({}), quarantining and starting empty", file, e.toString());
             AtomicFiles.quarantine(file, logger);
             return new LoadResult(new LinkedHashMap<>(), true);
         }
+    }
+
+    /** Strict read for merge/migration paths: never quarantines and throws on unreadable files. */
+    public static LoadResult loadStateStrict(final Path file, final Logger logger)
+        throws IOException {
+        if (!Files.exists(file)) {
+            return new LoadResult(new LinkedHashMap<>(), true);
+        }
+        try {
+            return parseState(file, logger);
+        } catch (final RuntimeException e) {
+            throw new IOException("Portal file is unreadable: " + file, e);
+        }
+    }
+
+    private static LoadResult parseState(final Path file, final Logger logger)
+        throws IOException {
+        final String json = Files.readString(file, StandardCharsets.UTF_8);
+        final JsonElement parsed = new JsonParser().parse(json);
+        if (!parsed.isJsonObject()) {
+            throw new JsonParseException("portal file root must be an object");
+        }
+        final JsonObject root = parsed.getAsJsonObject();
+        if (futureSchema(root)) {
+            logger.warn("Portal file {} uses a future schema; portal markers are read-only", file);
+            return new LoadResult(new LinkedHashMap<>(), false);
+        }
+        final Map<DimensionId, List<PortalMarker>> result = new LinkedHashMap<>();
+        for (final Map.Entry<String, JsonElement> dimension : root.getAsJsonObject(
+            "dimensions"
+        ).entrySet()) {
+            final DimensionId dimensionId = DimensionId.parse(dimension.getKey());
+            final List<MarkerEntry> entries = GSON.fromJson(
+                dimension.getValue(), MARKER_LIST_TYPE
+            );
+            if (entries == null) {
+                continue;
+            }
+            for (final MarkerEntry entry : entries) {
+                if (entry == null) {
+                    continue;
+                }
+                final PortalMarker marker = toMarker(dimensionId, entry);
+                if (marker != null) {
+                    result.computeIfAbsent(dimensionId, ignored -> new ArrayList<>()).add(marker);
+                }
+            }
+        }
+        return new LoadResult(result, true);
     }
 
     /** Returns true only after the snapshot was atomically written; failures are logged and reported false. */

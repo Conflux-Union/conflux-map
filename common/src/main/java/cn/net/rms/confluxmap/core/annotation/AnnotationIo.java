@@ -58,39 +58,57 @@ public final class AnnotationIo {
             return new AnnotationStore.State(List.of());
         }
         try {
-            final JsonElement parsed = new JsonParser().parse(Files.readString(file, StandardCharsets.UTF_8));
-            if (!parsed.isJsonObject()) {
-                throw new JsonParseException("annotation file root must be an object");
-            }
-            final JsonObject root = parsed.getAsJsonObject();
-            if (usesFutureSchema(root)) {
-                logger.warn("Annotation file {} uses a future schema; persistent annotations are read-only", file);
-                return new AnnotationStore.State(List.of(), false);
-            }
-            final FileShape shape = GSON.fromJson(root, FileShape.class);
-            if (shape == null || shape.annotations == null) {
-                throw new JsonParseException("empty annotation file");
-            }
-            if (shape.annotations.size() > MAX_ANNOTATIONS) {
-                throw new JsonParseException("too many annotations");
-            }
-            final List<Annotation> annotations = new ArrayList<>();
-            for (final Entry entry : shape.annotations) {
-                try {
-                    final Annotation annotation = toAnnotation(entry);
-                    if (annotation != null) {
-                        annotations.add(annotation);
-                    }
-                } catch (final IllegalArgumentException | NullPointerException e) {
-                    logger.warn("Dropping invalid annotation entry in {} ({})", file, e.toString());
-                }
-            }
-            return new AnnotationStore.State(annotations);
+            return parseState(file, logger);
         } catch (final IOException | RuntimeException e) {
             logger.warn("Annotation file {} unreadable ({}), quarantining and starting empty", file, e.toString());
             quarantine(file, logger);
             return new AnnotationStore.State(List.of());
         }
+    }
+
+    /** Strict read for merge/migration paths: never quarantines and throws on unreadable files. */
+    public static AnnotationStore.State loadStrict(final Path file, final Logger logger)
+        throws IOException {
+        if (!Files.exists(file)) {
+            return new AnnotationStore.State(List.of());
+        }
+        try {
+            return parseState(file, logger);
+        } catch (final RuntimeException e) {
+            throw new IOException("Annotation file is unreadable: " + file, e);
+        }
+    }
+
+    private static AnnotationStore.State parseState(final Path file, final Logger logger)
+        throws IOException {
+        final JsonElement parsed = new JsonParser().parse(Files.readString(file, StandardCharsets.UTF_8));
+        if (!parsed.isJsonObject()) {
+            throw new JsonParseException("annotation file root must be an object");
+        }
+        final JsonObject root = parsed.getAsJsonObject();
+        if (usesFutureSchema(root)) {
+            logger.warn("Annotation file {} uses a future schema; persistent annotations are read-only", file);
+            return new AnnotationStore.State(List.of(), false);
+        }
+        final FileShape shape = GSON.fromJson(root, FileShape.class);
+        if (shape == null || shape.annotations == null) {
+            throw new JsonParseException("empty annotation file");
+        }
+        if (shape.annotations.size() > MAX_ANNOTATIONS) {
+            throw new JsonParseException("too many annotations");
+        }
+        final List<Annotation> annotations = new ArrayList<>();
+        for (final Entry entry : shape.annotations) {
+            try {
+                final Annotation annotation = toAnnotation(entry);
+                if (annotation != null) {
+                    annotations.add(annotation);
+                }
+            } catch (final IllegalArgumentException | NullPointerException e) {
+                logger.warn("Dropping invalid annotation entry in {} ({})", file, e.toString());
+            }
+        }
+        return new AnnotationStore.State(annotations);
     }
 
     /** Returns true only after the snapshot was atomically written; failures are logged and reported false. */

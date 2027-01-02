@@ -50,6 +50,17 @@ public final class ClientWorldIdentityHandler {
         }
     }
 
+    public static void spawnPositionUpdated() {
+        final ClientMultiworldService current = service;
+        if (current != null) {
+            try {
+                current.onSpawnPositionUpdated();
+            } catch (final Throwable fault) {
+                ConfluxMapMod.LOGGER.error("world identity spawn position update failed", fault);
+            }
+        }
+    }
+
     /** Returns whether a pending world-detection query consumed this rendered chat message. */
     public static boolean chatMessage(final Text message) {
         final ClientMultiworldService current = service;

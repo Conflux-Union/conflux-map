@@ -2,12 +2,16 @@ package cn.net.rms.confluxmap.core.xaeroimport;
 
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -23,7 +27,6 @@ public final class XaeroWorldMapLayout {
     public static final String ROOT_CURRENT = "xaero/world-map";
 
     private static final Pattern LEGACY_MULTIWORLD = Pattern.compile("^mw(-?\\d+),(-?\\d+),(-?\\d+)$");
-    private static final String MULTIWORLD_DEFAULT = "mw$default";
     private static final String MULTIWORLD_PREFIX = "mw$";
     private static final String CUSTOM_MULTIWORLD_PREFIX = "cm$";
 
@@ -32,6 +35,20 @@ public final class XaeroWorldMapLayout {
 
     /** One dimension's data below a container. */
     public record DimensionFolder(DimensionId dimension, Path dir) {}
+
+    /**
+     * One non-empty surface layer inside a dimension folder. {@code layerId} is the on-disk
+     * folder name (or the dimension folder name for singleplayer data stored directly in it),
+     * and {@code displayName} is the best-effort label from Xaero's dimension config, falling
+     * back to {@code layerId}.
+     */
+    public record SurfaceLayer(
+        String layerId,
+        String displayName,
+        Path dir,
+        int regionCount,
+        long lastModifiedMillis
+    ) {}
 
     private XaeroWorldMapLayout() {
     }
@@ -108,40 +125,152 @@ public final class XaeroWorldMapLayout {
     }
 
     /**
-     * Picks the folder holding surface-layer region files for a dimension.
-     * Multiplayer data lives in a multiworld subfolder ({@code mw$default}
-     * preferred), while singleplayer data sits directly in the dimension
-     * folder. Returns null when no unambiguous layer folder exists.
+     * Lists every non-empty surface layer folder for a dimension. Both multiplayer
+     * multiworld layers ({@code mw$*}, {@code cm$*}, legacy {@code mwX,Y,Z}) and
+     * singleplayer data stored directly in the dimension folder are returned. Empty
+     * layer directories are ignored; surviving candidates are never collapsed to one.
      */
-    public static Path surfaceLayerFolder(final Path dimensionDir) {
-        Path best = null;
-        int candidates = 0;
+    public static List<SurfaceLayer> surfaceLayerFolders(final Path dimensionDir) {
+        final List<SurfaceLayer> layers = new ArrayList<>();
+        if (!Files.isDirectory(dimensionDir)) {
+            return layers;
+        }
+        final Map<String, String> displayNames = dimensionDisplayNames(dimensionDir);
+        final List<Path> candidates = new ArrayList<>();
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(dimensionDir)) {
             for (final Path entry : entries) {
-                if (!Files.isDirectory(entry)) {
-                    continue;
-                }
-                final String name = entry.getFileName().toString();
-                if (name.equals(MULTIWORLD_DEFAULT)) {
-                    return entry;
-                }
-                if (name.startsWith(MULTIWORLD_PREFIX)
-                    || name.startsWith(CUSTOM_MULTIWORLD_PREFIX)
-                    || LEGACY_MULTIWORLD.matcher(name).matches()) {
-                    candidates++;
-                    best = entry;
+                if (Files.isDirectory(entry) && isLayerFolderName(entry.getFileName().toString())) {
+                    candidates.add(entry);
                 }
             }
         } catch (final IOException e) {
-            return null;
+            // Unreadable dimension folder: fall through to a direct-region check only.
         }
-        if (candidates == 1) {
-            return best;
+        candidates.sort(Comparator.comparing(path -> path.getFileName().toString()));
+        for (final Path candidate : candidates) {
+            final String layerId = candidate.getFileName().toString();
+            try {
+                final List<XaeroRegionFile> regions = surfaceRegions(candidate);
+                if (!regions.isEmpty()) {
+                    layers.add(layer(
+                        layerId, displayNames.getOrDefault(layerId, layerId),
+                        candidate, regions
+                    ));
+                }
+            } catch (final IOException e) {
+                // Unreadable layer: skip it, other layers may still be importable.
+            }
         }
-        if (candidates > 1) {
-            return null;
+        try {
+            final List<XaeroRegionFile> direct = surfaceRegions(dimensionDir);
+            if (!direct.isEmpty()) {
+                final Path fileName = dimensionDir.getFileName();
+                final String rawName = fileName == null ? "surface" : fileName.toString();
+                final String layerId = "null".equals(rawName) ? "surface" : rawName;
+                final String displayName = displayNames.getOrDefault(
+                    rawName, displayNames.getOrDefault(layerId, layerId)
+                );
+                final SurfaceLayer directLayer = layer(
+                    layerId, displayName, dimensionDir, direct
+                );
+                if (layers.stream().noneMatch(layer -> layer.dir().equals(directLayer.dir()))) {
+                    layers.add(directLayer);
+                }
+            }
+        } catch (final IOException e) {
+            // No direct-region data; keep whatever layer folders were found.
         }
-        return hasRegionFiles(dimensionDir) ? dimensionDir : null;
+        layers.sort(Comparator
+            .comparing(SurfaceLayer::layerId)
+            .thenComparing(layer -> layer.dir().toString()));
+        return layers;
+    }
+
+    private static boolean isLayerFolderName(final String name) {
+        return name.startsWith(MULTIWORLD_PREFIX)
+            || name.startsWith(CUSTOM_MULTIWORLD_PREFIX)
+            || LEGACY_MULTIWORLD.matcher(name).matches();
+    }
+
+    private static SurfaceLayer layer(
+        final String layerId,
+        final String displayName,
+        final Path dir,
+        final List<XaeroRegionFile> regions
+    ) {
+        long lastModified = 0L;
+        for (final XaeroRegionFile region : regions) {
+            try {
+                lastModified = Math.max(
+                    lastModified, Files.getLastModifiedTime(region.path()).toMillis()
+                );
+            } catch (final IOException e) {
+                // A missing timestamp is metadata only; keep the layer importable.
+            }
+        }
+        return new SurfaceLayer(layerId, displayName, dir, regions.size(), lastModified);
+    }
+
+    /**
+     * Reads best-effort layer display names from Xaero's sibling {@code dimension_config.txt}.
+     * Accepts Xaero's {@code multiworldName:<layerId>:<name>} lines as well as simple
+     * {@code layerId=name} / {@code layerId: name} lines; unknown or malformed content simply
+     * yields no override.
+     */
+    private static Map<String, String> dimensionDisplayNames(final Path dimensionDir) {
+        final Path config = dimensionDir.resolve("dimension_config.txt");
+        if (!Files.isRegularFile(config)) {
+            return Map.of();
+        }
+        final Map<String, String> names = new LinkedHashMap<>();
+        try {
+            for (final String raw : Files.readAllLines(config, StandardCharsets.UTF_8)) {
+                final String line = raw.trim();
+                if (line.isEmpty() || line.startsWith("#")) {
+                    continue;
+                }
+                if (line.startsWith("multiworldName:")) {
+                    final String rest = line.substring("multiworldName:".length());
+                    final int separator = rest.indexOf(':');
+                    if (separator > 0 && separator < rest.length() - 1) {
+                        final String key = stripQuotes(rest.substring(0, separator).trim());
+                        final String value = stripQuotes(rest.substring(separator + 1).trim());
+                        if (!key.isEmpty() && !value.isEmpty()) {
+                            names.put(key, value);
+                        }
+                    }
+                    continue;
+                }
+                int separator = -1;
+                for (int i = 0; i < line.length(); i++) {
+                    final char c = line.charAt(i);
+                    if (c == '=' || c == ':' || c == '\t') {
+                        separator = i;
+                        break;
+                    }
+                }
+                if (separator <= 0 || separator == line.length() - 1) {
+                    continue;
+                }
+                final String key = stripQuotes(line.substring(0, separator).trim());
+                final String value = stripQuotes(line.substring(separator + 1).trim());
+                if (!key.isEmpty() && !value.isEmpty()) {
+                    names.put(key, value);
+                }
+            }
+        } catch (final IOException | SecurityException e) {
+            return Map.of();
+        }
+        return names;
+    }
+
+    private static String stripQuotes(final String value) {
+        if (value.length() >= 2
+            && ((value.startsWith("\"") && value.endsWith("\""))
+                || (value.startsWith("'") && value.endsWith("'")))) {
+            return value.substring(1, value.length() - 1);
+        }
+        return value;
     }
 
     /** Region files directly inside a layer folder, in name order. */
@@ -159,19 +288,6 @@ public final class XaeroWorldMapLayout {
         }
         regions.sort((a, b) -> a.path().getFileName().compareTo(b.path().getFileName()));
         return regions;
-    }
-
-    private static boolean hasRegionFiles(final Path dir) {
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
-            for (final Path entry : entries) {
-                if (Files.isRegularFile(entry) && XaeroRegionFile.parse(entry) != null) {
-                    return true;
-                }
-            }
-        } catch (final IOException e) {
-            return false;
-        }
-        return false;
     }
 
     /**

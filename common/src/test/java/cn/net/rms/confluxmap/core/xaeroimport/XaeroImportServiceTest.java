@@ -11,6 +11,7 @@ import cn.net.rms.confluxmap.core.cache.RegionCacheService;
 import cn.net.rms.confluxmap.core.cache.RegionFileCodec;
 import cn.net.rms.confluxmap.core.cache.RegionFileWriter;
 import cn.net.rms.confluxmap.core.model.ChunkSnapshot;
+import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.model.MapLayer;
 import cn.net.rms.confluxmap.core.model.SampleSource;
 import cn.net.rms.confluxmap.core.model.SurfaceKind;
@@ -27,6 +28,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -113,6 +115,78 @@ class XaeroImportServiceTest {
             assertEquals(2, result.dimensions().get(0).regionCount());
 
             assertNull(service.scan(tempDir, "other.example.org:25565", false));
+        } finally {
+            executors.shutdown(1000L);
+        }
+    }
+
+    @Test
+    void scanListsEveryLayerAcrossMatchingContainersForSubworldServers() throws Exception {
+        final Path current = tempDir.resolve("xaero/world-map/Multiplayer_play.example.org");
+        final Path overworld = current.resolve("null");
+        final Path defaultLayer = overworld.resolve("mw$default");
+        final Path lobbyLayer = overworld.resolve("mw0,1,0");
+        final Path resourceLayer = overworld.resolve("mw$5");
+        final Path emptyLayer = overworld.resolve("mw$empty");
+        Files.createDirectories(defaultLayer);
+        Files.createDirectories(lobbyLayer);
+        Files.createDirectories(resourceLayer);
+        Files.createDirectories(emptyLayer);
+        writeXaeroRegion(defaultLayer, 0, 0, 0, 0, 64);
+        writeXaeroRegion(lobbyLayer, 0, 0, 0, 0, 65);
+        writeXaeroRegion(lobbyLayer, 1, 0, 0, 0, 66);
+        writeXaeroRegion(resourceLayer, 0, 0, 0, 0, 67);
+        Files.writeString(overworld.resolve("dimension_config.txt"), "mw$5=Resource\n");
+
+        final Path legacyNether = tempDir.resolve("XaeroWorldMap/Multiplayer_play.example.org/DIM-1");
+        final Path netherLayer = legacyNether.resolve("mw$default");
+        Files.createDirectories(netherLayer);
+        writeXaeroRegion(netherLayer, 0, 0, 0, 0, 70);
+
+        final MapExecutors executors = new MapExecutors();
+        try {
+            final MapWorldService mapWorlds = new MapWorldService();
+            final WorldMutationBus mutations = new WorldMutationBus();
+            final RegionCacheService cache = new RegionCacheService(
+                tempDir, mapWorlds, executors, mutations, new ViewportPinRegistry(), LOGGER
+            );
+            final XaeroImportService service = new XaeroImportService(
+                mapWorlds, cache, mutations, tempDir, BAKER, LOGGER
+            );
+
+            final XaeroImportService.ScanResult result =
+                service.scan(tempDir, "play.example.org:25565", false);
+            assertNotNull(result);
+            assertEquals(2, result.containers().size());
+            final List<XaeroImportService.DimensionPlan> overworldPlans = result.dimensions().stream()
+                .filter(plan -> plan.dimension().equals(DimensionId.OVERWORLD))
+                .toList();
+            assertEquals(3, overworldPlans.size());
+            final Map<String, XaeroImportService.DimensionPlan> byLayer = overworldPlans.stream()
+                .collect(java.util.stream.Collectors.toMap(
+                    XaeroImportService.DimensionPlan::layerId, plan -> plan
+                ));
+            assertEquals(1, byLayer.get("mw$default").regionCount());
+            assertEquals(2, byLayer.get("mw0,1,0").regionCount());
+            assertEquals("Resource", byLayer.get("mw$5").layerDisplayName());
+            assertTrue(overworldPlans.stream().allMatch(
+                plan -> plan.container().equals("Multiplayer_play.example.org")
+            ));
+            assertEquals(1, result.dimensions().stream()
+                .filter(plan -> plan.dimension().equals(DimensionId.NETHER))
+                .count());
+
+            // Deleting the stale combined map leaves the remaining layers discoverable.
+            Files.delete(defaultLayer.resolve("0_0.zip"));
+            final XaeroImportService.ScanResult rescanned =
+                service.scan(tempDir, "play.example.org:25565", false);
+            assertNotNull(rescanned);
+            assertTrue(rescanned.dimensions().stream()
+                .filter(plan -> plan.dimension().equals(DimensionId.OVERWORLD))
+                .noneMatch(plan -> plan.layerId().equals("mw$default")));
+            assertEquals(2, rescanned.dimensions().stream()
+                .filter(plan -> plan.dimension().equals(DimensionId.OVERWORLD))
+                .count());
         } finally {
             executors.shutdown(1000L);
         }

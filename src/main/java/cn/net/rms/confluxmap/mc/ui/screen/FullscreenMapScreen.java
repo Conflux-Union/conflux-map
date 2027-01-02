@@ -1342,7 +1342,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                     "confluxmap.map.client_world",
                     clientMultiworld.currentProfile().map(ClientWorldProfile::displayName).orElse("?")
                 ),
-                ignored -> openChildScreen(new ClientWorldSelectScreen(this, openMapKey, false))
+                ignored -> openClientWorldManager()
             ));
             trackExpansionButton(clientWorldButton);
             annotationTooltips.put(clientWorldButton, "confluxmap.map.client_world");
@@ -1499,6 +1499,11 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         // vanishing mid-flight at the fade's first frame.
         retireExpandedGroupButtons();
         requestClose(null, this::releaseMapView);
+    }
+
+    /** Opens the sub-world manager from the top selector or the sidebar action button. */
+    void openClientWorldManager() {
+        openChildScreen(new ClientWorldSelectScreen(this, openMapKey, false));
     }
 
     /** Opens a child screen that will return to this map without tearing down archived browser state. */

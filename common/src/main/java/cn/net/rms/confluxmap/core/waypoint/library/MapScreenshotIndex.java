@@ -138,6 +138,104 @@ public final class MapScreenshotIndex {
         return done;
     }
 
+    /** Rewrites all screenshots recorded under {@code source} onto {@code target} in memory and on disk. */
+    public CompletableFuture<Void> mergeWorldAsync(final WorldIdentity source, final WorldIdentity target) {
+        if (source.equals(target)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        final CompletableFuture<Void> done = new CompletableFuture<>();
+        try {
+            io.execute(() -> {
+                try {
+                    if (!writable) {
+                        done.completeExceptionally(new IOException("Screenshot index is read-only: " + index));
+                        return;
+                    }
+                    final List<Shot> next = new ArrayList<>(all.size());
+                    boolean moved = false;
+                    for (final Shot shot : all) {
+                        if (matchesWorld(shot, source.serverId(), source.worldId())) {
+                            final Location old = shot.location();
+                            final Scope scope = new Scope(
+                                target.serverId(), target.worldId(), old.scope().dimension()
+                            );
+                            next.add(new Shot(
+                                new Location(scope, old.x(), old.y(), old.z()),
+                                shot.file(), shot.capturedAt(), shot.rotation()
+                            ));
+                            moved = true;
+                        } else {
+                            next.add(shot);
+                        }
+                    }
+                    if (moved) {
+                        write(next);
+                    }
+                    done.complete(null);
+                } catch (final IOException | RuntimeException error) {
+                    logger.warn("Could not merge screenshot locations from {} to {}", source, target, error);
+                    done.completeExceptionally(error);
+                }
+            });
+        } catch (final RuntimeException error) {
+            done.completeExceptionally(error);
+        }
+        return done;
+    }
+
+    /** File-only fallback used when no live {@link MapScreenshotIndex} instance is attached. */
+    public static int mergeWorldFiles(
+        final Path indexFile,
+        final WorldIdentity source,
+        final WorldIdentity target
+    ) throws IOException {
+        if (source.equals(target) || !Files.isRegularFile(indexFile)) {
+            return 0;
+        }
+        final Document doc;
+        try {
+            doc = GSON.fromJson(Files.readString(indexFile), Document.class);
+            if (doc == null || doc.version != 1 || doc.shots == null) {
+                throw new IOException("Unsupported screenshot index: " + indexFile);
+            }
+        } catch (final RuntimeException e) {
+            throw new IOException("Invalid screenshot index: " + indexFile, e);
+        }
+        final List<Shot> next = new ArrayList<>(doc.shots.size());
+        int moved = 0;
+        for (final Shot shot : doc.shots) {
+            if (shot != null && matchesWorld(shot, source.serverId(), source.worldId())) {
+                final Location old = shot.location();
+                final Scope scope = new Scope(target.serverId(), target.worldId(), old.scope().dimension());
+                next.add(new Shot(
+                    new Location(scope, old.x(), old.y(), old.z()),
+                    shot.file(), shot.capturedAt(), shot.rotation()
+                ));
+                moved++;
+            } else if (shot != null) {
+                next.add(shot);
+            }
+        }
+        if (moved > 0) {
+            final Path parent = indexFile.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            final Path temp = Files.createTempFile(parent, "map-screenshots-", ".tmp");
+            try {
+                Files.writeString(temp, GSON.toJson(new Document(1, next)));
+                try {
+                    Files.move(temp, indexFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (final AtomicMoveNotSupportedException e) {
+                    Files.move(temp, indexFile, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        }
+        return moved;
+    }
+
     private static boolean matchesWorld(Shot shot, String server, String world) {
         final Scope scope = shot.location().scope();
         return server.equals(scope.server()) && world.equals(scope.world());

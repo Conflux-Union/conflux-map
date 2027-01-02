@@ -40,25 +40,19 @@ public final class ClientWorldProfileResolver {
         if (profiles.isEmpty()) {
             return ClientWorldResolution.resolved(create(serverId, "world", observation));
         }
-        if (observation.seedHash().isEmpty() && observation.signals().isEmpty()) {
+        if (!observation.hasSignature() && observation.signals().isEmpty()) {
             return ClientWorldResolution.collecting();
         }
 
-        if (observation.seedHash().isPresent()) {
-            final long seedHash = observation.seedHash().getAsLong();
-            final List<ClientWorldProfile> seedMatches = profiles.stream()
-                .filter(profile -> profile.matchesSeed(seedHash))
-                .toList();
-            if (seedMatches.size() == 1) {
-                return resolvedAndLearn(seedMatches.get(0), observation);
+        if (observation.hasSignature()) {
+            final List<ClientWorldProfile> matches = matchingProfiles(profiles, observation);
+            if (matches.size() == 1) {
+                return resolvedAndLearn(matches.get(0), observation);
             }
-            if (seedMatches.isEmpty()) {
-                if (profiles.stream().anyMatch(ClientWorldProfile::recognitionDisabled)) {
-                    return ClientWorldResolution.ambiguous();
-                }
+            if (matches.isEmpty()) {
                 return ClientWorldResolution.resolved(create(serverId, nextStorageId(), observation));
             }
-            return uniqueSupporting(seedMatches, observation);
+            return ClientWorldResolution.ambiguous();
         }
 
         return uniqueSupporting(profiles, observation);
@@ -77,19 +71,35 @@ public final class ClientWorldProfileResolver {
         final OptionalLong previousSeedHash,
         final ClientWorldObservation observation
     ) {
-        if (observation.seedHash().isEmpty()) {
+        return resolveAfterProxyWorldJoin(serverId, previousSeedHash, Optional.empty(), observation);
+    }
+
+    public ClientWorldResolution resolveAfterProxyWorldJoin(
+        final String serverId,
+        final OptionalLong previousSeedHash,
+        final Optional<SpawnPos> previousSpawnPos,
+        final ClientWorldObservation observation
+    ) {
+        if (!observation.hasSignature()) {
             return ClientWorldResolution.ambiguous();
         }
-        if (previousSeedHash.isPresent()
+        if (observation.seedHash().isPresent() && previousSeedHash.isPresent()
             && previousSeedHash.getAsLong() == observation.seedHash().getAsLong()) {
+            if (observation.spawnPos().isEmpty()
+                || (previousSpawnPos.isPresent() && previousSpawnPos.equals(observation.spawnPos()))) {
+                return ClientWorldResolution.ambiguous();
+            }
+        }
+        if (observation.seedHash().isEmpty()
+            && observation.spawnPos().isPresent()
+            && previousSpawnPos.isPresent()
+            && previousSpawnPos.equals(observation.spawnPos())) {
             return ClientWorldResolution.ambiguous();
         }
-        final long seedHash = observation.seedHash().getAsLong();
-        final long matchingProfiles = registry.mutableProfiles(serverId).stream()
-            .filter(profile -> profile.matchesSeed(seedHash))
-            .limit(2)
-            .count();
-        if (matchingProfiles > 1) {
+        final List<ClientWorldProfile> matches = matchingProfiles(
+            registry.mutableProfiles(serverId), observation
+        );
+        if (matches.size() > 1) {
             return ClientWorldResolution.ambiguous();
         }
         return resolve(serverId, observation);
@@ -181,6 +191,22 @@ public final class ClientWorldProfileResolver {
         return selected;
     }
 
+    /**
+     * Passively learns newly arrived signals/spawn onto an already-locked profile without
+     * unbinding sibling profiles that may share partial observations.
+     */
+    public ClientWorldResolution learn(
+        final String serverId,
+        final String profileId,
+        final ClientWorldObservation observation
+    ) {
+        final ClientWorldProfile profile = requireProfile(registry.mutableProfiles(serverId), profileId);
+        if (profile.bind(observation)) {
+            onChange.run();
+        }
+        return ClientWorldResolution.resolved(profile);
+    }
+
     public ClientWorldResolution select(
         final String serverId,
         final String profileId,
@@ -188,7 +214,7 @@ public final class ClientWorldProfileResolver {
     ) {
         final List<ClientWorldProfile> profiles = registry.mutableProfiles(serverId);
         final ClientWorldProfile profile = requireProfile(profiles, profileId);
-        if (observation.seedHash().isPresent()) {
+        if (observation.hasSignature()) {
             for (final ClientWorldProfile other : profiles) {
                 if (other != profile) {
                     other.unbind(observation);
@@ -205,7 +231,7 @@ public final class ClientWorldProfileResolver {
         final String displayName,
         final ClientWorldObservation observation
     ) {
-        if (observation.seedHash().isPresent()) {
+        if (observation.hasSignature()) {
             for (final ClientWorldProfile profile : registry.mutableProfiles(serverId)) {
                 profile.unbind(observation);
             }
@@ -244,6 +270,43 @@ public final class ClientWorldProfileResolver {
         onChange.run();
     }
 
+    /** Profiles whose stored signature for the observation's dimension matches it. */
+    public List<ClientWorldProfile> dimensionMatches(
+        final String serverId,
+        final ClientWorldObservation observation
+    ) {
+        if (!observation.hasSignature()) {
+            return List.of();
+        }
+        return registry.mutableProfiles(serverId).stream()
+            .filter(profile -> profile.matchDimension(observation)
+                == ClientWorldProfile.DimensionSignatureMatch.MATCH)
+            .toList();
+    }
+
+    /** Records a dimension signature on one profile without changing its active selection. */
+    public boolean learnDimension(
+        final String serverId,
+        final String profileId,
+        final ClientWorldObservation observation
+    ) {
+        final ClientWorldProfile profile = requireProfile(serverId, profileId);
+        final boolean changed = profile.learnDimension(observation);
+        if (changed) {
+            onChange.run();
+        }
+        return changed;
+    }
+
+    /** Removes one profile record without touching its stored map or waypoint data. */
+    public boolean delete(final String serverId, final String profileId) {
+        final boolean removed = registry.removeProfile(serverId, profileId);
+        if (removed) {
+            onChange.run();
+        }
+        return removed;
+    }
+
     private ClientWorldResolution uniqueSupporting(
         final List<ClientWorldProfile> candidates,
         final ClientWorldObservation observation
@@ -266,13 +329,33 @@ public final class ClientWorldProfileResolver {
             : ClientWorldResolution.ambiguous();
     }
 
+    private List<ClientWorldProfile> matchingProfiles(
+        final List<ClientWorldProfile> profiles,
+        final ClientWorldObservation observation
+    ) {
+        final List<ClientWorldProfile> signed = profiles.stream()
+            .filter(profile -> profile.matchDimension(observation)
+                == ClientWorldProfile.DimensionSignatureMatch.MATCH)
+            .toList();
+        if (!signed.isEmpty()) {
+            return signed;
+        }
+        if (observation.seedHash().isEmpty()) {
+            return List.of();
+        }
+        final long seedHash = observation.seedHash().getAsLong();
+        return profiles.stream()
+            .filter(profile -> !profile.hasDimensionSignatures())
+            .filter(profile -> profile.matchesLegacySeed(seedHash))
+            .toList();
+    }
+
     private ClientWorldResolution resolvedAndLearn(
         final ClientWorldProfile profile,
         final ClientWorldObservation observation
     ) {
-        final int before = profile.bindingCount();
-        profile.bind(observation);
-        if (profile.bindingCount() != before) {
+        final boolean changed = profile.bind(observation);
+        if (changed) {
             onChange.run();
         }
         return ClientWorldResolution.resolved(profile);
