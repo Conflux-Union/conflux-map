@@ -30,6 +30,8 @@ public final class ObliqueTileRasterizer {
     public static final int SHADOW_PIXELS = SHADOW_SIZE * SHADOW_SIZE;
     /** Maximum vertical skirt depth for K=1 cliffs, shared with shadow apron picking. */
     public static final int MAX_K1_SKIRT_DEPTH = 32;
+    /** Bit flag packed into {@link #resolveCoarseShellBottom} result indicating ground continuity. */
+    private static final long COARSE_SHELL_GROUNDED_BIT = 1L << 32;
     private static final double REL_HIT_THRESHOLD = 16384.0;
 
     private static final float TOP_SHADE = 1.00f;
@@ -942,6 +944,7 @@ public final class ObliqueTileRasterizer {
 
         final boolean uIsX = yaw == CardinalYaw.NORTH || yaw == CardinalYaw.SOUTH;
         final boolean rzNegated = yaw == CardinalYaw.SOUTH || yaw == CardinalYaw.WEST;
+        final int varyingStep = rzNegated ? -1 : 1;
         final int rowCount = (rzEnd - rzStart) / step + 1;
         final int[] prevColTopY = scratch.ensureCoarsePrevTopY(rowCount);
         final boolean[] colPainted = scratch.coarsePainted;
@@ -970,6 +973,13 @@ public final class ObliqueTileRasterizer {
             int horizonPy = BASE_SIZE;
             boolean prevValid = false;
             int prevTopY = Integer.MIN_VALUE;
+            // Tracks whether the immediately preceding row connected continuously down to the
+            // foreground horizon (no open cavity underneath), plus that grounded surface's top Y.
+            boolean prevGrounded = false;
+            int prevGroundTopY = Integer.MIN_VALUE;
+            // Top screen row of the preceding non-grounded surface (e.g. a K=1 island border or
+            // floating shell edge), preventing subsequent K=1 rows from extruding down to BASE_SIZE.
+            int prevUngroundedSurfacePy = BASE_SIZE;
             int cachedCx = Integer.MIN_VALUE;
             int cachedCz = Integer.MIN_VALUE;
             ChunkShell cachedShell = null;
@@ -989,14 +999,18 @@ public final class ObliqueTileRasterizer {
                     prevColTopY[rowIdx] = Integer.MIN_VALUE;
                     prevValid = false;
                     prevTopY = Integer.MIN_VALUE;
+                    prevGrounded = false;
+                    prevGroundTopY = Integer.MIN_VALUE;
+                    prevUngroundedSurfacePy = BASE_SIZE;
                     continue;
                 }
 
                 final int leftTopY = prevColTopY[rowIdx];
 
-                // Zero-IO resident ChunkShell check: never triggers Frame 2 lazy loading, but when
-                // a multi-layer or floating shell is already in memory, use its exact vertical
-                // bounds so elevated platforms/bridges never extrude into solid pillars down to ground.
+                // Zero-IO resident ChunkShell check: never triggers Frame 2 lazy loading, but whenever
+                // a shell is already in memory, use its exact vertical bounds for both single-layer
+                // and multi-layer columns so overhangs, domes, and sky platforms never extrude across
+                // the open cavity or void beneath them.
                 final int cx = wx >> 4;
                 final int cz = wz >> 4;
                 if (cx != cachedCx || cz != cachedCz) {
@@ -1010,75 +1024,108 @@ public final class ObliqueTileRasterizer {
                     final int end = cachedShell.columnEnd(colIdx);
                     if (start < end) {
                         final int topNodeTop = cachedShell.nodeYTop(start);
-                        final int topNodeBot = cachedShell.nodeYBottom(start);
-                        final boolean multiOrFloating = (end - start > 1)
-                            || (prevValid && topNodeBot > prevTopY + 1 && topNodeTop - prevTopY > 2);
-                        if (multiOrFloating) {
-                            final int groundIdx = end - 1;
-                            final int chunkWater = cachedShell.chunkWaterArgb();
-                            for (int i = start; i < end; i++) {
-                                final int nTop = cachedShell.nodeYTop(i);
-                                final int nBot = cachedShell.nodeYBottom(i);
-                                final byte flags = cachedShell.nodeFlags(i);
-                                final boolean isFluid = (flags & ChunkShell.FLAG_FLUID) != 0;
-                                final double layerTopY = isFluid ? (nTop + 14.0 / 16.0) : (nTop + 1.0);
-                                final double vTop0 = (rzi - layerTopY) * vScaleD;
-                                final double vTop1 = (rzi + step - layerTopY) * vScaleD;
-                                final double vBot1 = (rzi + step - nBot) * vScaleD;
-                                final int pyTop = (int) Math.floor((vTop0 - originV) * invUpp);
-                                final int pyFrontStart = (int) Math.floor((vTop1 - originV) * invUpp);
-                                final int pyBot = (int) Math.floor((vBot1 - originV) * invUpp);
-                                if (pyTop >= horizonPy) {
-                                    continue;
-                                }
-                                final int drawStart = Math.max(0, pyTop);
-                                final int drawEnd;
-                                if (i == groundIdx && prevValid && nBot <= prevTopY + 1) {
-                                    drawEnd = horizonPy;
-                                } else {
-                                    drawEnd = Math.min(horizonPy, Math.max(drawStart + 1, pyBot));
-                                }
-                                if (drawStart >= drawEnd) {
-                                    continue;
-                                }
-                                int topColor;
-                                int sideColor;
-                                if (isFluid) {
-                                    final int wArgb = chunkWater != 0 ? chunkWater : cachedShell.nodeTopArgb(i);
-                                    final int floorArgb = (i + 1 < end)
-                                        ? cachedShell.nodeTopArgb(i + 1) : col.floorArgb();
-                                    final int depth = (i + 1 < end)
-                                        ? Math.max(1, Math.min(32, nTop - cachedShell.nodeYTop(i + 1)))
-                                        : Math.max(1, Math.min(32, col.fluidDepth()));
-                                    topColor = shadeWaterOverFloor(floorArgb, wArgb, depth);
-                                    sideColor = Argb.scale(topColor, 0.84f);
-                                } else {
-                                    // Hillshade follows the column's top surface at the height K=1
-                                    // would report for it, so resident shells shade like K=1 columns.
-                                    final float slopeMul = (i == start)
-                                        ? coarseSlopeMultiplier(nTop, prevTopY, leftTopY, step, prevValid)
-                                        : 1.0f;
-                                    topColor = Argb.scale(cachedShell.nodeTopArgb(i), slopeMul);
-                                    sideColor = cachedShell.nodeSideArgb(i);
-                                }
-                                final int topEnd = Math.max(drawStart, Math.min(drawEnd, pyFrontStart));
-                                final int effTopEnd = (topEnd == drawStart && (!prevValid || nTop <= prevTopY))
-                                    ? Math.min(drawEnd, drawStart + 1)
-                                    : topEnd;
-                                paintCoarseSpan(
-                                    out, colPainted, hits, px, drawStart, effTopEnd, drawEnd,
-                                    topColor, sideColor, isFluid, cachedShell.nodeBlockLight(i),
-                                    layerTopY, rzi + step, originV, upp, invVScaleD, uCenter, yaw
-                                );
+                        final int chunkWater = cachedShell.chunkWaterArgb();
+                        boolean rowGrounded = false;
+                        int rowGroundTopY = Integer.MIN_VALUE;
+                        int rowTopSurfacePy = BASE_SIZE;
+                        int runTopY = topNodeTop;
+                        for (int i = start; i < end; i++) {
+                            final int nTop = cachedShell.nodeYTop(i);
+                            final int nBot = cachedShell.nodeYBottom(i);
+                            if (i > start && nTop < cachedShell.nodeYBottom(i - 1) - 1) {
+                                runTopY = nTop;
                             }
+                            final byte flags = cachedShell.nodeFlags(i);
+                            final boolean isFluid = (flags & ChunkShell.FLAG_FLUID) != 0;
+                            final double layerTopY = isFluid ? (nTop + 14.0 / 16.0) : (nTop + 1.0);
+                            final double vTop0 = (rzi - layerTopY) * vScaleD;
+                            final double vTop1 = (rzi + step - layerTopY) * vScaleD;
+                            final int pyTop = (int) Math.floor((vTop0 - originV) * invUpp);
+                            final int pyFrontStart = (int) Math.floor((vTop1 - originV) * invUpp);
+                            if (pyTop >= horizonPy) {
+                                if (!rowGrounded) {
+                                    rowGrounded = true;
+                                    rowGroundTopY = runTopY;
+                                }
+                                break; // remaining nodes have strictly lower yTop -> also occluded
+                            }
+
+                            final boolean contiguousBelow = !isFluid
+                                && i + 1 < end
+                                && cachedShell.nodeYTop(i + 1) == nBot - 1;
+                            final boolean layerGrounded;
+                            final int effectiveBot;
+                            if (contiguousBelow) {
+                                layerGrounded = false;
+                                effectiveBot = nBot;
+                            } else {
+                                final long support = resolveCoarseShellBottom(
+                                    view, cachedShell, cx, cz, fixedCoord, varyingCoord,
+                                    varyingStep, step, uIsX, nBot, prevGrounded, prevGroundTopY
+                                );
+                                layerGrounded = (support & COARSE_SHELL_GROUNDED_BIT) != 0L;
+                                effectiveBot = (int) support;
+                            }
+
+                            final double vBot1 = (rzi + step - effectiveBot) * vScaleD;
+                            final int pyBot = (int) Math.floor((vBot1 - originV) * invUpp);
+                            final int drawStart = Math.max(0, pyTop);
+                            final int drawEnd = layerGrounded
+                                ? horizonPy
+                                : Math.min(horizonPy, Math.max(drawStart + 1, pyBot));
+                            if (drawStart >= drawEnd) {
+                                continue;
+                            }
+                            if (drawStart < rowTopSurfacePy) {
+                                rowTopSurfacePy = drawStart;
+                            }
+                            if (!rowGrounded && (layerGrounded || pyBot >= horizonPy)) {
+                                rowGrounded = true;
+                                rowGroundTopY = runTopY;
+                            }
+
+                            int topColor;
+                            int sideColor;
+                            if (isFluid) {
+                                final int wArgb = chunkWater != 0 ? chunkWater : cachedShell.nodeTopArgb(i);
+                                final int floorArgb = (i + 1 < end)
+                                    ? cachedShell.nodeTopArgb(i + 1) : col.floorArgb();
+                                final int depth = (i + 1 < end)
+                                    ? Math.max(1, Math.min(32, nTop - cachedShell.nodeYTop(i + 1)))
+                                    : Math.max(1, Math.min(32, col.fluidDepth()));
+                                topColor = shadeWaterOverFloor(floorArgb, wArgb, depth);
+                                sideColor = Argb.scale(topColor, 0.84f);
+                            } else {
+                                // Hillshade follows the column's top surface at the height K=1
+                                // would report for it, so resident shells shade like K=1 columns.
+                                final float slopeMul = (i == start)
+                                    ? coarseSlopeMultiplier(nTop, prevTopY, leftTopY, step, prevValid)
+                                    : 1.0f;
+                                topColor = Argb.scale(cachedShell.nodeTopArgb(i), slopeMul);
+                                sideColor = cachedShell.nodeSideArgb(i);
+                            }
+                            final int topEnd = Math.max(drawStart, Math.min(drawEnd, pyFrontStart));
+                            final int effTopEnd = (topEnd == drawStart && (!prevValid || nTop <= prevTopY))
+                                ? Math.min(drawEnd, drawStart + 1)
+                                : topEnd;
+                            paintCoarseSpan(
+                                out, colPainted, hits, px, drawStart, effTopEnd, drawEnd,
+                                topColor, sideColor, isFluid, cachedShell.nodeBlockLight(i),
+                                layerTopY, rzi + step, originV, upp, invVScaleD, uCenter, yaw
+                            );
                             while (horizonPy > 0 && colPainted[horizonPy - 1]) {
                                 horizonPy--;
                             }
-                            prevColTopY[rowIdx] = topNodeTop;
-                            prevTopY = topNodeTop;
-                            prevValid = true;
-                            continue;
                         }
+                        prevColTopY[rowIdx] = topNodeTop;
+                        prevTopY = topNodeTop;
+                        prevValid = true;
+                        prevGrounded = rowGrounded;
+                        prevGroundTopY = rowGrounded ? rowGroundTopY : Integer.MIN_VALUE;
+                        prevUngroundedSurfacePy = rowGrounded
+                            ? BASE_SIZE
+                            : Math.min(prevUngroundedSurfacePy, rowTopSurfacePy);
+                        continue;
                     }
                 }
 
@@ -1093,19 +1140,30 @@ public final class ObliqueTileRasterizer {
                     // Completely occluded behind closer foreground terrain
                     prevValid = true;
                     prevTopY = topY;
+                    prevGrounded = true;
+                    prevGroundTopY = topY;
+                    prevUngroundedSurfacePy = BASE_SIZE;
                     continue;
                 }
 
                 final int drawStart = Math.max(0, pyTop);
                 final int drawEnd;
-                if (prevValid) {
+                final boolean rowGrounded;
+                if (prevGrounded) {
                     // Watertight cliff down to the foreground column's horizon (0 void gaps)
                     drawEnd = horizonPy;
+                    rowGrounded = true;
+                } else if (prevValid && drawStart < prevUngroundedSurfacePy) {
+                    // Behind a non-grounded border/shell rim: bridge tightly down to the rim's
+                    // top row without leaking a vertical curtain down to the tile's bottom edge.
+                    drawEnd = Math.min(horizonPy, prevUngroundedSurfacePy);
+                    rowGrounded = drawEnd >= horizonPy;
                 } else {
-                    // Clean bounded skirt at unloaded/void border
+                    // Clean bounded skirt at unloaded/void border or newly exposed lower terrace
                     final double vSkirt = (rzi + step - (topY - Math.max(6, step * 2))) * vScaleD;
                     final int pySkirt = (int) Math.floor((vSkirt - originV) * invUpp);
                     drawEnd = Math.min(horizonPy, Math.max(drawStart + 1, pySkirt));
+                    rowGrounded = pySkirt >= horizonPy;
                 }
 
                 if (drawStart < drawEnd) {
@@ -1140,9 +1198,108 @@ public final class ObliqueTileRasterizer {
                 }
                 prevValid = true;
                 prevTopY = topY;
+                prevGrounded = rowGrounded;
+                prevGroundTopY = rowGrounded ? topY : Integer.MIN_VALUE;
+                prevUngroundedSurfacePy = rowGrounded
+                    ? BASE_SIZE
+                    : Math.min(prevUngroundedSurfacePy, drawStart);
             }
         }
         return new BaseTileResult(key, out, hits, 0);
+    }
+
+    private static long packCoarseShellSupport(final boolean grounded, final int effectiveBot) {
+        return (grounded ? COARSE_SHELL_GROUNDED_BIT : 0L) | (effectiveBot & 0xFFFFFFFFL);
+    }
+
+    /**
+     * Resolves whether a resident {@link ChunkShell} layer's bottom {@code nBot} connects
+     * continuously across any skipped {@code step - 1} coarse blocks back to the previous row's
+     * grounded surface, returning a packed {@code (grounded, effectiveBot)} pair.
+     *
+     * <p>At LOD 2 ({@code step == 1}) no blocks are skipped, so grounding is an O(1) check against
+     * {@code prevGroundTopY}. At LOD 3–6 ({@code step > 1}), walking the skipped blocks keeps steep
+     * solid slopes and curved floating roofs watertight while stopping single-layer arches, domes,
+     * and sky platforms from extruding across the open space beneath them.
+     */
+    private static long resolveCoarseShellBottom(
+        final ObliqueColumnSource view,
+        final ChunkShell currentShell,
+        final int currentCx,
+        final int currentCz,
+        final int fixedCoord,
+        final int varyingCoord,
+        final int varyingStep,
+        final int step,
+        final boolean uIsX,
+        final int nBot,
+        final boolean prevGrounded,
+        final int prevGroundTopY
+    ) {
+        if (prevGrounded && nBot <= prevGroundTopY + 1) {
+            return packCoarseShellSupport(true, nBot);
+        }
+        if (step <= 1) {
+            return packCoarseShellSupport(false, nBot);
+        }
+
+        int chainBot = nBot;
+        int midCx = currentCx;
+        int midCz = currentCz;
+        ChunkShell midShell = currentShell;
+        boolean chainConnected = true;
+
+        for (int k = 1; k < step; k++) {
+            final int midVarying = varyingCoord + k * varyingStep;
+            final int midWx = uIsX ? fixedCoord : midVarying;
+            final int midWz = uIsX ? midVarying : fixedCoord;
+            final int cx = midWx >> 4;
+            final int cz = midWz >> 4;
+            if (cx != midCx || cz != midCz) {
+                midCx = cx;
+                midCz = cz;
+                midShell = view.getShell(cx, cz);
+            }
+            if (midShell == null || midShell.isEmpty()) {
+                final CompositeColumnView.K1Column midCol = view.sampleK1(midWx, midWz);
+                if (!midCol.valid() || midCol.voidColumn() || midCol.surfaceY() < chainBot - 1) {
+                    chainConnected = false;
+                    break;
+                }
+                if (prevGrounded) {
+                    return packCoarseShellSupport(true, Math.min(chainBot, prevGroundTopY));
+                }
+                chainBot = Math.min(chainBot, midCol.surfaceY());
+                continue;
+            }
+
+            final int midColIdx = ((midWz & 15) << 4) | (midWx & 15);
+            final int mStart = midShell.columnStart(midColIdx);
+            final int mEnd = midShell.columnEnd(midColIdx);
+            boolean matched = false;
+            int nextBot = chainBot;
+            for (int m = mStart; m < mEnd; m++) {
+                final int mTop = midShell.nodeYTop(m);
+                final int mBot = midShell.nodeYBottom(m);
+                if (mTop < nextBot - 1) {
+                    break; // strictly descending by yTop
+                }
+                if (mBot <= nextBot + 1) {
+                    matched = true;
+                    if (mBot < nextBot) {
+                        nextBot = mBot;
+                    }
+                }
+            }
+            if (!matched) {
+                chainConnected = false;
+                break;
+            }
+            chainBot = nextBot;
+        }
+
+        final boolean grounded = prevGrounded && chainConnected && chainBot <= prevGroundTopY + 1;
+        return packCoarseShellSupport(grounded, chainBot);
     }
 
     private static int fixedCoordForU(final CardinalYaw yaw, final double uCenter) {
