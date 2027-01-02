@@ -450,9 +450,11 @@ final class PaperCompanion implements Listener {
         if (webMap != null) {
             return true;
         }
+        PaperWebMapBackend backend = null;
         try {
-            webMapBackend = new PaperWebMapBackend(plugin, this);
-            webMap = WebMapServer.startShared(config.webMap, webMapBackend, configIo.directory());
+            backend = new PaperWebMapBackend(plugin, this);
+            webMap = WebMapServer.startShared(config.webMap, backend, configIo.directory());
+            webMapBackend = backend;
             plugin.getSLF4JLogger().info(
                 "Web map listening on {}:{}",
                 config.webMap.bindAddress, config.webMap.port
@@ -460,6 +462,9 @@ final class PaperCompanion implements Listener {
             return true;
         } catch (final IOException e) {
             webMapBackend = null;
+            if (backend != null) {
+                backend.features().close();
+            }
             plugin.getSLF4JLogger().error("Web map failed to start", e);
             return false;
         }
