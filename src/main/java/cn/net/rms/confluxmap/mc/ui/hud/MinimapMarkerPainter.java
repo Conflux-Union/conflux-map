@@ -3,6 +3,7 @@ package cn.net.rms.confluxmap.mc.ui.hud;
 import cn.net.rms.confluxmap.bridge.GameBridge;
 import cn.net.rms.confluxmap.bridge.PlayerView;
 import cn.net.rms.confluxmap.core.api.CustomMarkerService;
+import cn.net.rms.confluxmap.core.api.DynamicPositionService;
 import cn.net.rms.confluxmap.core.config.ConfluxConfig;
 import cn.net.rms.confluxmap.core.model.DimensionId;
 import cn.net.rms.confluxmap.core.portal.PortalIcon;
@@ -12,9 +13,11 @@ import cn.net.rms.confluxmap.core.trail.PlayerTrail;
 import cn.net.rms.confluxmap.core.trail.PlayerTrailProjection;
 import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.core.util.Clamp;
+import cn.net.rms.confluxmap.core.waypoint.Waypoint;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderCatalog;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderEntry;
 import cn.net.rms.confluxmap.core.waypoint.WaypointVerticalRelation;
+import cn.net.rms.confluxmap.mc.api.CustomIconTextureManager;
 import cn.net.rms.confluxmap.mc.render.GuiShapes;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
 import cn.net.rms.confluxmap.mc.ui.PortalMarkerRenderer;
@@ -51,6 +54,8 @@ final class MinimapMarkerPainter {
     private final WaypointRenderCatalog waypointRenderCatalog;
     private final PortalService portals;
     private final CustomMarkerService customMarkers;
+    private final CustomIconTextureManager customIconTextures;
+    private final DynamicPositionService dynamicPositions;
 
     MinimapMarkerPainter(
         final MinecraftClient client,
@@ -60,7 +65,9 @@ final class MinimapMarkerPainter {
         final PlayerTrail playerTrail,
         final WaypointRenderCatalog waypointRenderCatalog,
         final PortalService portals,
-        final CustomMarkerService customMarkers
+        final CustomMarkerService customMarkers,
+        final CustomIconTextureManager customIconTextures,
+        final DynamicPositionService dynamicPositions
     ) {
         this.client = client;
         this.config = config;
@@ -70,6 +77,8 @@ final class MinimapMarkerPainter {
         this.waypointRenderCatalog = waypointRenderCatalog;
         this.portals = portals;
         this.customMarkers = customMarkers;
+        this.customIconTextures = customIconTextures;
+        this.dynamicPositions = dynamicPositions;
     }
 
     void drawCameraMarker(
@@ -374,10 +383,13 @@ final class MinimapMarkerPainter {
         final float blocksPerPixel,
         final float alpha
     ) {
-        final List<WaypointRenderEntry> entries = customMarkers.renderEntries(
-            gameBridge.session().dimension(), true
+        customIconTextures.pruneIfNeeded();
+        final DimensionId dimension = gameBridge.session().dimension();
+        final List<CustomMarkerService.RenderMarker> entries = customMarkers.renderMarkers(dimension, true);
+        final List<DynamicPositionService.RenderPosition> positions = dynamicPositions.renderPositions(
+            dimension, true, System.currentTimeMillis()
         );
-        if (entries.isEmpty()) {
+        if (entries.isEmpty() && positions.isEmpty()) {
             return;
         }
         final float pxPerBlock = 1f / blocksPerPixel;
@@ -385,22 +397,62 @@ final class MinimapMarkerPainter {
         final float cos = (float) Math.cos(rad);
         final float sin = (float) Math.sin(rad);
         final float markerHalfSize = waypointMarkerHalfSize();
+        final float iconSize = markerHalfSize * 2f;
         final float limit = size / 2f - markerHalfSize - 4f;
+        final boolean circleFrame = config.minimapShape == ConfluxConfig.Shape.CIRCLE;
 
-        for (final WaypointRenderEntry marker : entries) {
+        for (final CustomMarkerService.RenderMarker renderMarker : entries) {
+            final WaypointRenderEntry marker = renderMarker.entry();
             final float rawX = (float) ((marker.x() - player.x()) * pxPerBlock);
             final float rawY = (float) ((marker.z() - player.z()) * pxPerBlock);
             final float screenOffX = rawX * cos - rawY * sin;
             final float screenOffY = rawX * sin + rawY * cos;
-            if (Math.hypot(screenOffX, screenOffY) > limit) {
+            final boolean inFrame = circleFrame
+                ? Math.hypot(screenOffX, screenOffY) <= limit
+                : Math.abs(screenOffX) <= limit && Math.abs(screenOffY) <= limit;
+            if (!inFrame) {
                 continue;
             }
-            WaypointMarkerRenderer.draw(
-                draw, client.textRenderer, marker,
-                centerX + screenOffX, centerY + screenOffY,
-                markerHalfSize, alpha, false,
-                WaypointVerticalRelation.between(marker.y(), player.y())
-            );
+            final float sx = centerX + screenOffX;
+            final float sy = centerY + screenOffY;
+            if (!customIconTextures.drawIcon(
+                draw, renderMarker.ownerId(), renderMarker.iconKey(), sx, sy, iconSize, alpha
+            )) {
+                WaypointMarkerRenderer.draw(
+                    draw, client.textRenderer, marker, sx, sy,
+                    markerHalfSize, alpha, false,
+                    WaypointVerticalRelation.between(marker.y(), player.y())
+                );
+            }
+        }
+
+        for (final DynamicPositionService.RenderPosition pos : positions) {
+            final float rawX = (float) ((pos.x() - player.x()) * pxPerBlock);
+            final float rawY = (float) ((pos.z() - player.z()) * pxPerBlock);
+            final float screenOffX = rawX * cos - rawY * sin;
+            final float screenOffY = rawX * sin + rawY * cos;
+            final boolean inFrame = circleFrame
+                ? Math.hypot(screenOffX, screenOffY) <= limit
+                : Math.abs(screenOffX) <= limit && Math.abs(screenOffY) <= limit;
+            if (!inFrame) {
+                continue;
+            }
+            final float sx = centerX + screenOffX;
+            final float sy = centerY + screenOffY;
+            if (!customIconTextures.drawIcon(
+                draw, pos.ownerId(), pos.iconKey(), sx, sy, iconSize, alpha
+            )) {
+                final WaypointRenderEntry fallback = new WaypointRenderEntry(
+                    pos.stableId(), pos.label(), pos.dimension(),
+                    pos.x(), pos.y(), pos.z(), pos.colorArgb(), pos.iconItemId(), "",
+                    Waypoint.Type.NORMAL, WaypointRenderEntry.Source.LOCAL, false
+                );
+                WaypointMarkerRenderer.draw(
+                    draw, client.textRenderer, fallback, sx, sy,
+                    markerHalfSize, alpha, false,
+                    WaypointVerticalRelation.between(pos.y(), player.y())
+                );
+            }
         }
     }
 

@@ -41,9 +41,11 @@ public interface MarkerApi {
 
     /**
      * One marker on the map surfaces. Rendered with the mod's waypoint marker visuals:
-     * a plate in {@code colorArgb}, the item icon of {@code iconItemId} when set (else
-     * the first character of {@code label}, or {@code "?"} when {@code label} is null or
-     * blank), drawn on top of waypoints.
+     * when {@code iconKey} resolves to an image registered via {@link IconApi} under the
+     * same {@code ownerId}, that image is drawn; otherwise a plate in {@code colorArgb}
+     * with the item icon of {@code iconItemId} when set (else the first character of
+     * {@code label}, or {@code "?"} when {@code label} is null or blank), drawn on top
+     * of waypoints.
      *
      * @param id          stable non-null identifier of the marker within its provider;
      *                    blank ids are skipped during sampling
@@ -55,6 +57,8 @@ public interface MarkerApi {
      *                    {@code null} or blank falls back to the first character of
      *                    {@code label} (or {@code "?"})
      * @param priority    markers with higher priority draw above lower ones
+     * @param iconKey     optional key registered via {@link IconApi} under the same
+     *                    {@code ownerId}; takes precedence over {@code iconItemId} when present
      */
     record ApiMarker(
         String id,
@@ -67,11 +71,32 @@ public interface MarkerApi {
         @Nullable String iconItemId,
         boolean showOnMinimap,
         boolean showOnFullscreen,
-        int priority
+        int priority,
+        @Nullable String iconKey
     ) {
         public ApiMarker {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(dimensionId, "dimensionId");
+        }
+
+        /** Backwards-compatible constructor for markers without a custom image icon key. */
+        public ApiMarker(
+            final String id,
+            final String dimensionId,
+            final double x,
+            final double y,
+            final double z,
+            @Nullable final String label,
+            final int colorArgb,
+            @Nullable final String iconItemId,
+            final boolean showOnMinimap,
+            final boolean showOnFullscreen,
+            final int priority
+        ) {
+            this(
+                id, dimensionId, x, y, z, label, colorArgb, iconItemId,
+                showOnMinimap, showOnFullscreen, priority, null
+            );
         }
     }
 }

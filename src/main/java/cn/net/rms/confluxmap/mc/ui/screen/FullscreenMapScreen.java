@@ -11,6 +11,8 @@ import cn.net.rms.confluxmap.compat.Texts;
 import cn.net.rms.confluxmap.compat.Widgets;
 import cn.net.rms.confluxmap.core.api.ConfluxMapApiImpl;
 import cn.net.rms.confluxmap.core.api.CustomMarkerService;
+import cn.net.rms.confluxmap.core.api.DynamicPositionService;
+import cn.net.rms.confluxmap.core.api.PolygonOverlayService;
 import cn.net.rms.confluxmap.core.annotation.AnnotationService;
 import cn.net.rms.confluxmap.core.annotation.AnnotationStore;
 import cn.net.rms.confluxmap.core.annotation.AnnotationTool;
@@ -74,6 +76,7 @@ import cn.net.rms.confluxmap.mc.net.ChunkLoadStateClient;
 import cn.net.rms.confluxmap.mc.net.CompanionSession;
 import cn.net.rms.confluxmap.mc.net.shared.SharedWaypointClient;
 import cn.net.rms.confluxmap.mc.oblique.CpuObliqueBackend;
+import cn.net.rms.confluxmap.mc.api.CustomIconTextureManager;
 import cn.net.rms.confluxmap.mc.predict.StructureMarkerService;
 import cn.net.rms.confluxmap.mc.radar.EntityIconManager;
 import cn.net.rms.confluxmap.mc.radar.EntityRadarScanner;
@@ -91,6 +94,7 @@ import cn.net.rms.confluxmap.mc.ui.UiTextureRegion;
 import cn.net.rms.confluxmap.mc.ui.DisplayModeIconCatalog;
 import cn.net.rms.confluxmap.mc.ui.PlayerMarkerRenderer;
 import cn.net.rms.confluxmap.mc.ui.PlayerTrailRenderer;
+import cn.net.rms.confluxmap.mc.ui.PolygonOverlayRenderer;
 import cn.net.rms.confluxmap.mc.ui.anim.UiMotion;
 import cn.net.rms.confluxmap.mc.ui.WaypointMarkerRenderer;
 import cn.net.rms.confluxmap.mc.ui.world.WaypointHighlightState;
@@ -286,6 +290,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     final PredictionTileService predictionTiles;
     final FullscreenMapViewState viewState;
     private final CustomMarkerService customMarkers;
+    private final CustomIconTextureManager customIconTextures;
+    private final DynamicPositionService dynamicPositions;
+    private final PolygonOverlayService polygonOverlays;
     /** Guards the public API's map-opened event against the resize re-init of {@link #init()}. */
     private boolean openAnnounced;
     final LayerSelector layerSelector;
@@ -438,6 +445,9 @@ public final class FullscreenMapScreen extends ConfluxScreen {
         this.mapBrowser = app.fullscreenMapBrowseService();
         this.uiTheme = app.uiResourceTheme();
         this.customMarkers = app.customMarkers();
+        this.customIconTextures = app.customIconTextures();
+        this.dynamicPositions = app.dynamicPositions();
+        this.polygonOverlays = app.polygonOverlays();
         this.mapBrowser.clear();
         this.archivedWaypointRenderCatalog = new WaypointRenderCatalog(
             mapBrowser.waypoints(), List::of, config
@@ -2380,6 +2390,15 @@ public final class FullscreenMapScreen extends ConfluxScreen {
             timingOverlay.drawCells(draw, frame);
         }
         drawChunkGrid(matrices, mouseX, mouseY, frame);
+        PolygonOverlayRenderer.drawFullscreen(
+            draw,
+            this.textRenderer,
+            polygonOverlays.renderPolygons(frame.viewSession().dimension(), false),
+            frame.projection(),
+            frame.groundSampler(),
+            frame.scale() <= NAME_LABEL_MAX_SCALE,
+            this::mapOverlayIntersectsUi
+        );
         drawPlayerTrail(matrices, frame);
         annotations.drawAnnotations(draw, mouseX, mouseY, frame);
         drawStructures(draw, mouseX, mouseY, frame);
@@ -4208,15 +4227,20 @@ public final class FullscreenMapScreen extends ConfluxScreen {
      * markers are informational, not navigation targets.
      */
     private void drawCustomMarkers(final GuiDraw draw, final MapFrameContext frame) {
-        final List<WaypointRenderEntry> entries = customMarkers.renderEntries(
-            frame.viewSession().dimension(), false
+        customIconTextures.pruneIfNeeded();
+        final DimensionId dimension = frame.viewSession().dimension();
+        final List<CustomMarkerService.RenderMarker> entries = customMarkers.renderMarkers(dimension, false);
+        final List<DynamicPositionService.RenderPosition> positions = dynamicPositions.renderPositions(
+            dimension, false, System.currentTimeMillis()
         );
-        if (entries.isEmpty()) {
+        if (entries.isEmpty() && positions.isEmpty()) {
             return;
         }
         final float markerHalfSize = config.waypointMapIconSize * 0.5f;
+        final float iconSize = markerHalfSize * 2f;
         final MapProjection proj = frame.projection();
-        for (final WaypointRenderEntry marker : entries) {
+        for (final CustomMarkerService.RenderMarker renderMarker : entries) {
+            final WaypointRenderEntry marker = renderMarker.entry();
             final MapProjection.ScreenPoint sp = proj.project(marker.x(), marker.y(), marker.z());
             final float screenX = sp.x();
             final float screenY = sp.y();
@@ -4228,13 +4252,55 @@ public final class FullscreenMapScreen extends ConfluxScreen {
                 screenX - markerHalfSize - 1f, screenY - markerHalfSize - 1f,
                 screenX + markerHalfSize + 1f, screenY + markerHalfSize + 1f
             )) {
-                WaypointMarkerRenderer.draw(
-                    draw, this.textRenderer, marker, screenX, screenY,
-                    markerHalfSize, 1f, false, WaypointVerticalRelation.NONE
-                );
+                if (!customIconTextures.drawIcon(
+                    draw, renderMarker.ownerId(), renderMarker.iconKey(), screenX, screenY, iconSize, 1f
+                )) {
+                    WaypointMarkerRenderer.draw(
+                        draw, this.textRenderer, marker, screenX, screenY,
+                        markerHalfSize, 1f, false, WaypointVerticalRelation.NONE
+                    );
+                }
             }
             if (frame.scale() <= NAME_LABEL_MAX_SCALE) {
                 final String label = marker.name();
+                final float labelX = screenX + markerHalfSize + 2;
+                final float labelY = screenY - 4;
+                final float labelRight = labelX + this.textRenderer.getWidth(label);
+                final float labelBottom = labelY + this.textRenderer.fontHeight;
+                if (!mapOverlayIntersectsUi(labelX, labelY, labelRight, labelBottom)) {
+                    draw.drawTextWithShadow(this.textRenderer, label, labelX, labelY, TEXT_COLOR);
+                }
+            }
+        }
+
+        for (final DynamicPositionService.RenderPosition pos : positions) {
+            final MapProjection.ScreenPoint sp = proj.project(pos.x(), pos.y(), pos.z());
+            final float screenX = sp.x();
+            final float screenY = sp.y();
+            if (screenX < -markerHalfSize || screenX > frame.viewportWidth() + markerHalfSize
+                || screenY < -markerHalfSize || screenY > frame.viewportHeight() + markerHalfSize) {
+                continue;
+            }
+            if (!mapOverlayIntersectsUi(
+                screenX - markerHalfSize - 1f, screenY - markerHalfSize - 1f,
+                screenX + markerHalfSize + 1f, screenY + markerHalfSize + 1f
+            )) {
+                if (!customIconTextures.drawIcon(
+                    draw, pos.ownerId(), pos.iconKey(), screenX, screenY, iconSize, 1f
+                )) {
+                    final WaypointRenderEntry fallback = new WaypointRenderEntry(
+                        pos.stableId(), pos.label(), pos.dimension(),
+                        pos.x(), pos.y(), pos.z(), pos.colorArgb(), pos.iconItemId(), "",
+                        Waypoint.Type.NORMAL, WaypointRenderEntry.Source.LOCAL, false
+                    );
+                    WaypointMarkerRenderer.draw(
+                        draw, this.textRenderer, fallback, screenX, screenY,
+                        markerHalfSize, 1f, false, WaypointVerticalRelation.NONE
+                    );
+                }
+            }
+            if (frame.scale() <= NAME_LABEL_MAX_SCALE) {
+                final String label = pos.label();
                 final float labelX = screenX + markerHalfSize + 2;
                 final float labelY = screenY - 4;
                 final float labelRight = labelX + this.textRenderer.getWidth(label);

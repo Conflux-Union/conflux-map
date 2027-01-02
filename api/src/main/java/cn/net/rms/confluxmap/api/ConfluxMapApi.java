@@ -32,7 +32,7 @@ public interface ConfluxMapApi {
      * ({@link #version()}) and mirrored in {@code fabric.mod.json} under
      * {@code custom.confluxmap:api.version}.
      */
-    int API_VERSION = 1;
+    int API_VERSION = 2;
 
     /** The mod version providing this API, identical to the mod's own version string. */
     String version();
@@ -60,6 +60,18 @@ public interface ConfluxMapApi {
 
     /** Registration of third-party map markers. */
     MarkerApi markers();
+
+    /** Registration of custom RGBA image icons usable by markers and dynamic positions. */
+    IconApi icons();
+
+    /** Push-based dynamic position sources with frame-to-frame interpolation. */
+    PositionApi positions();
+
+    /** Push-based polygon area overlays supporting holes and 2.5D terrain draping. */
+    OverlayApi overlays();
+
+    /** External chunk-level terrain writes merged at {@code IMPORTED} priority. */
+    TerrainApi terrain();
 
     /** Screen, layer, and teleport actions. */
     ActionApi actions();

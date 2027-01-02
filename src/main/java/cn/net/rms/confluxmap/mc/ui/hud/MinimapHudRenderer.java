@@ -13,12 +13,15 @@ import cn.net.rms.confluxmap.core.config.MinimapPlacement;
 import cn.net.rms.confluxmap.core.tile.TileService;
 import cn.net.rms.confluxmap.core.trail.PlayerTrail;
 import cn.net.rms.confluxmap.core.api.CustomMarkerService;
+import cn.net.rms.confluxmap.core.api.DynamicPositionService;
+import cn.net.rms.confluxmap.core.api.PolygonOverlayService;
 import cn.net.rms.confluxmap.core.portal.PortalService;
 import cn.net.rms.confluxmap.core.radar.RadarViewRange;
 import cn.net.rms.confluxmap.core.radar.ServerPlayerRadarState;
 import cn.net.rms.confluxmap.core.util.Argb;
 import cn.net.rms.confluxmap.core.util.ChunkViewport;
 import cn.net.rms.confluxmap.core.waypoint.WaypointRenderCatalog;
+import cn.net.rms.confluxmap.mc.api.CustomIconTextureManager;
 import cn.net.rms.confluxmap.mc.radar.EntityIconManager;
 import cn.net.rms.confluxmap.mc.radar.EntityRadarScanner;
 import cn.net.rms.confluxmap.mc.render.OffscreenCanvas;
@@ -28,6 +31,7 @@ import cn.net.rms.confluxmap.mc.render.TextureBinds;
 import cn.net.rms.confluxmap.mc.render.TileTextureManager;
 import cn.net.rms.confluxmap.mc.ui.AnnotationRenderer;
 import cn.net.rms.confluxmap.mc.ui.GuiDraw;
+import cn.net.rms.confluxmap.mc.ui.PolygonOverlayRenderer;
 import cn.net.rms.confluxmap.mc.ui.UiResourceTheme;
 import cn.net.rms.confluxmap.mc.ui.anim.TransitionClock;
 import cn.net.rms.confluxmap.mc.ui.anim.UiMotion;
@@ -77,6 +81,7 @@ public final class MinimapHudRenderer {
     private final ConfluxConfig config;
     private final GameBridge gameBridge;
     private final AnnotationService annotations;
+    private final PolygonOverlayService polygonOverlays;
     private final OffscreenCanvas canvas = new OffscreenCanvas();
     private final UiResourceTheme uiTheme;
     private final BooleanSupplier serverPolicyAllowsMinimap;
@@ -105,6 +110,9 @@ public final class MinimapHudRenderer {
         final RadarViewRange radarViewRange,
         final UiResourceTheme uiTheme,
         final CustomMarkerService customMarkers,
+        final CustomIconTextureManager customIconTextures,
+        final DynamicPositionService dynamicPositions,
+        final PolygonOverlayService polygonOverlays,
         final Consumer<ChunkViewport> captureViewportPublisher,
         final BooleanSupplier liveTerrainPaused,
         final BooleanSupplier serverPolicyAllowsMinimap
@@ -113,6 +121,7 @@ public final class MinimapHudRenderer {
         this.config = config;
         this.gameBridge = gameBridge;
         this.annotations = annotations;
+        this.polygonOverlays = polygonOverlays;
         this.uiTheme = uiTheme;
         this.serverPolicyAllowsMinimap = serverPolicyAllowsMinimap;
         this.tilePainter = new MinimapTilePainter(
@@ -120,7 +129,7 @@ public final class MinimapHudRenderer {
         );
         this.markerPainter = new MinimapMarkerPainter(
             client, config, gameBridge, uiTheme, playerTrail,
-            waypointRenderCatalog, portals, customMarkers
+            waypointRenderCatalog, portals, customMarkers, customIconTextures, dynamicPositions
         );
         this.radarPainter = new MinimapRadarPainter(
             client, config, gameBridge, radarScanner, iconManager,
@@ -289,6 +298,13 @@ public final class MinimapHudRenderer {
                 contentSize / 2f, contentSize / 2f, contentSize, mapAngle, minimapBlocksPerPixel,
                 1f
             );
+            PolygonOverlayRenderer.drawMinimap(
+                fbo,
+                polygonOverlays.renderPolygons(gameBridge.session().dimension(), true),
+                player,
+                contentSize / 2f, contentSize / 2f, contentSize, mapAngle, minimapBlocksPerPixel,
+                1f
+            );
             if (!visibleAnnotations.isEmpty()) {
                 AnnotationRenderer.drawGeometry(
                     fbo,
@@ -346,6 +362,13 @@ public final class MinimapHudRenderer {
             markerPainter.drawPortalChunkHighlights(matrices, player, contentSize, minimapBlocksPerPixel, fadeAlpha);
             matrices.pop();
             markerPainter.drawPlayerTrail(matrices, player, centerX, centerY, contentSize, mapAngle, minimapBlocksPerPixel, fadeAlpha);
+            PolygonOverlayRenderer.drawMinimap(
+                matrices,
+                polygonOverlays.renderPolygons(gameBridge.session().dimension(), true),
+                player,
+                centerX, centerY, contentSize, mapAngle, minimapBlocksPerPixel,
+                fadeAlpha
+            );
             if (!visibleAnnotations.isEmpty()) {
                 final AnnotationProjection annotationProjection = annotationProjection(
                     player, centerX, centerY, contentSize, mapAngle, minimapBlocksPerPixel

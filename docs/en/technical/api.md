@@ -1,7 +1,9 @@
 # Conflux Map client API
 
 Conflux Map ships a client-side API for third-party mods: waypoints, shared waypoints,
-map-data queries, custom map markers, screen/teleport actions, and lifecycle events. The
+map-data queries, custom map markers, custom RGBA icons, push-based dynamic positions,
+polygon area overlays, external terrain chunk writes, screen/teleport actions, and
+lifecycle events. The
 API is **experimental** while the mod is on 0.x — every top-level public type in
 `cn.net.rms.confluxmap.api` carries `@ApiStatus.Experimental`, and interfaces may change
 between minor versions until the API is declared stable.
@@ -209,6 +211,90 @@ position leaves the minimap frame are culled rather than clamped to the edge.
 | `dimensionId` | Non-null | `null` throws `NullPointerException` at construction; blank strings are skipped during sampling. |
 | `label` | `@Nullable` | `null` or blank renders as `"?"` (and supplies `"?"` when no `iconItemId` is set). |
 | `iconItemId` | `@Nullable` | `null` or blank draws no item icon and falls back to the first character of `label` (or `"?"` if `label` is `null` or blank). |
+| `iconKey` | `@Nullable` | Optional key registered via `IconApi` under the same `ownerId`; takes precedence over `iconItemId` when present, else falls back to `iconItemId` / `label`. |
+
+## Custom image icons and dynamic position sources
+
+Register raw ARGB icon images (up to `IconApi.MAX_ICON_SIZE` = 256×256) under
+`(ownerId, iconKey)` and push moving positions (such as remote players synced from a
+web map) from any thread without waiting for polling ticks:
+
+```java
+EventRegistration avatar = api.icons().registerIcon("maplink", "player:alex", 16, 16, argbPixels);
+
+try (PositionApi.PositionSource source = api.positions().registerSource("maplink")) {
+    source.publish(List.of(new PositionApi.ApiPosition(
+        "alex", "minecraft:overworld", 120.5, 64.0, -340.2,
+        "Alex", 90f, 0xFF3498DB, "player:alex", null, true, true, 0
+    )));
+}
+```
+
+- Consecutive `publish(...)` calls for the same `(ownerId, id)` within the same
+  dimension are linearly interpolated between frames on both the minimap and the
+  fullscreen map (large teleport jumps or long gaps snap cleanly).
+- Calling `registerIcon` again with the same `(ownerId, iconKey)` replaces the pixels in
+  place; closing an older `EventRegistration` will not remove a newer replacement. GPU
+  textures upload lazily on the render thread and release automatically on unregistration
+  or client shutdown.
+- Both static `ApiMarker` entries and dynamic `ApiPosition` entries can reference
+  registered icons via `iconKey`. `ApiPosition.yawDegrees()` is stored and shortest-arc
+  interpolated, and is currently reserved for future directional rendering.
+
+## Polygon area overlays
+
+Register a push-based polygon overlay layer to render claim boundaries or region zones
+with arbitrary interior holes, translucent fills, and borders on both the minimap and
+the fullscreen map (draped onto terrain in 2.5D view):
+
+```java
+try (OverlayApi.OverlayLayer claims = api.overlays().registerLayer("maplink")) {
+    claims.publish(List.of(new OverlayApi.ApiPolygon(
+        "town-1", "minecraft:overworld",
+        List.of(
+            new OverlayApi.Point2D(0, 0), new OverlayApi.Point2D(64, 0),
+            new OverlayApi.Point2D(64, 64), new OverlayApi.Point2D(0, 64)
+        ),
+        List.of(List.of(
+            new OverlayApi.Point2D(16, 16), new OverlayApi.Point2D(48, 16),
+            new OverlayApi.Point2D(48, 48), new OverlayApi.Point2D(16, 48)
+        )),
+        0x403498DB, 0xFF3498DB, 2.0f, "Spawn Town", true, true, 0
+    )));
+}
+```
+
+- Triangulation (with hole bridging), bounding boxes, and interior label anchors are
+  precomputed when `publish(...)` runs; visible fills and borders submit in one batched
+  GPU pass so hundreds of complex polygons stay smooth.
+- Only one active layer per `ownerId` is allowed (`IllegalStateException` on duplicate).
+
+## External terrain writes
+
+Write external surface colors and heights per 16×16 chunk (`z * 16 + x`, 256 columns)
+into the current world's map cache at `IMPORTED` priority:
+
+```java
+int[] colors = new int[TerrainApi.COLUMNS_PER_CHUNK];
+short[] heights = new short[TerrainApi.COLUMNS_PER_CHUNK];
+Arrays.fill(colors, 0xFF5D9B47);
+Arrays.fill(heights, (short) 64);
+
+api.terrain().writeChunk(new TerrainApi.ExternalTerrainChunk(
+    "minecraft:overworld", null, chunkX, chunkZ, colors, heights, null
+)).thenAccept(result -> {
+    // result.status() == APPLIED, result.acceptedChunks(), result.skippedChunks()
+});
+```
+
+- Locally captured or scanned terrain (`REAL_SCAN`, `REAL_CACHED`, `REAL_LIVE`) always
+  outranks `IMPORTED` and is never overwritten.
+- Passing `null` for `layer` selects the dimension's default surface layer (`SURFACE`,
+  `NETHER_CEILING`, or `END`). Passing `null` for `light` defaults every column to `15`.
+- Accepted chunks reuse the mod's standard `IMPORTED` shading pipeline, invalidate map
+  tiles immediately when the target dimension is active, and persist in the world's
+  region cache for persistent layers (`SURFACE`, `NETHER_CEILING`, `END`, including
+  non-active dimensions of the same world).
 
 ## Actions
 
@@ -295,7 +381,7 @@ mutable by design; everything else is an immutable snapshot.
 - The runtime implementation comes from the Conflux Map jar; never jar-in-jar the API
   artifact into your own mod.
 - **Independent API version**: the API carries its own monotonic revision integer,
-  `ConfluxMapApi.API_VERSION` (currently `1`), readable at runtime via
+  `ConfluxMapApi.API_VERSION` (currently `2`), readable at runtime via
   `api.apiVersion()`. Note that `ConfluxMapApi.API_VERSION` is a compile-time constant
   reflecting the version you compiled against, whereas `api.apiVersion()` returns the
   revision implemented by the installed Conflux Map mod at runtime. It is decoupled from
@@ -307,7 +393,7 @@ mutable by design; everything else is an immutable snapshot.
 ```json
 "custom": {
   "confluxmap:api": {
-    "version": "1",
+    "version": "2",
     "state": "experimental"
   }
 }
