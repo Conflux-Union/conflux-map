@@ -276,6 +276,8 @@ public final class ConfluxConfig {
     public int playerTrailDurationSeconds = DEFAULT_PLAYER_TRAIL_DURATION_SECONDS;
     /** Player trail dot diameter in screen pixels. */
     public int playerTrailDotSize = DEFAULT_PLAYER_TRAIL_DOT_SIZE;
+    /** Fullscreen map only: pan automatically when the cursor approaches screen edges outside UI safe zones. */
+    public boolean fullscreenEdgeScroll = true;
     /** Fullscreen map only: subtle chunk-border grid with a highlight on the hovered chunk. */
     public boolean fullmapChunkGrid = true;
     /** Fullscreen map only: chunk-grid line opacity in percent; 25 reproduces the old 0x40 alpha. */
@@ -553,6 +555,7 @@ public final class ConfluxConfig {
         c.playerTrailEnabled = playerTrailEnabled;
         c.playerTrailDurationSeconds = playerTrailDurationSeconds;
         c.playerTrailDotSize = playerTrailDotSize;
+        c.fullscreenEdgeScroll = fullscreenEdgeScroll;
         c.fullmapChunkGrid = fullmapChunkGrid;
         c.fullmapChunkGridOpacity = fullmapChunkGridOpacity;
         c.annotationsOnHud = annotationsOnHud;
