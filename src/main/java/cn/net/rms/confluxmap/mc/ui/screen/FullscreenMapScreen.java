@@ -1700,6 +1700,7 @@ public final class FullscreenMapScreen extends ConfluxScreen {
     @Override
     public void removed() {
         keyboard.reset();
+        toolGroupHover.reset();
         final boolean childTransition = openingChildScreen;
         openingChildScreen = false;
         final boolean confirmingDelete = timeline != null && timeline.isConfirmingDelete();

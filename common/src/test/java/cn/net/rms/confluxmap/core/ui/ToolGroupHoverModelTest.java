@@ -224,10 +224,20 @@ final class ToolGroupHoverModelTest {
     }
 
     @Test
-    void ownedFocusStillAllowsHoveringAnotherPrimary() {
+    void ownedFocusBlocksHoveringAnotherPrimary() {
         final ToolGroupHoverModel model = new ToolGroupHoverModel();
         update(model, 0L, 111, 36, 1, false);
-        assertEquals(Decision.open(2), update(model, 10L, 111, 61, 1, true));
+        assertEquals(Decision.NONE, update(model, 10L, 111, 61, 1, true));
+        assertEquals(Decision.open(2), update(model, 20L, 111, 61, 1, false));
+    }
+
+    @Test
+    void negativeTimestampsStillHonorCloseGrace() {
+        final ToolGroupHoverModel model = new ToolGroupHoverModel();
+        update(model, -1000L, 111, 36, 1, false);
+        assertEquals(Decision.NONE, update(model, -900L, 400, 300, 1, false));
+        assertEquals(Decision.NONE, update(model, -701L, 400, 300, 1, false));
+        assertEquals(Decision.close(1), update(model, -700L, 400, 300, 1, false));
     }
 
     @Test

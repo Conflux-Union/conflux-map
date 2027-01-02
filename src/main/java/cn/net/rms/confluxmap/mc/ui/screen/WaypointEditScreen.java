@@ -130,12 +130,12 @@ public final class WaypointEditScreen extends ConfluxScreen {
     private final TravelNode travelSeed;
     private final WorldIdentity travelOwner;
     private final TravelNetwork travelSnapshot;
-    private final String initialWaypointX;
-    private final String initialWaypointY;
-    private final String initialWaypointZ;
-    private final String initialTravelX;
-    private final String initialTravelY;
-    private final String initialTravelZ;
+    private String initialWaypointX;
+    private String initialWaypointY;
+    private String initialWaypointZ;
+    private String initialTravelX;
+    private String initialTravelY;
+    private String initialTravelZ;
     private CreateTab createTab = CreateTab.WAYPOINT;
     private TravelNode.Kind travelKind;
     private DimensionId travelDimension;
@@ -819,11 +819,23 @@ public final class WaypointEditScreen extends ConfluxScreen {
             travelDraftX = MarkerCreateDraft.coordinateToTravel(draftX, initialWaypointX, travelDraftX);
             travelDraftY = MarkerCreateDraft.coordinateToTravel(draftY, initialWaypointY, travelDraftY);
             travelDraftZ = MarkerCreateDraft.coordinateToTravel(draftZ, initialWaypointZ, travelDraftZ);
+            initialWaypointX = draftX == null ? "" : draftX.strip();
+            initialWaypointY = draftY == null ? "" : draftY.strip();
+            initialWaypointZ = draftZ == null ? "" : draftZ.strip();
+            initialTravelX = travelDraftX;
+            initialTravelY = travelDraftY;
+            initialTravelZ = travelDraftZ;
         } else if (createTab == CreateTab.TRAVEL_NODE && next == CreateTab.WAYPOINT) {
             draftName = MarkerCreateDraft.nameToWaypoint(travelDraftName, draftName, travelAutoName);
             draftX = MarkerCreateDraft.coordinateToWaypoint(travelDraftX, initialTravelX, draftX);
             draftY = MarkerCreateDraft.coordinateToWaypoint(travelDraftY, initialTravelY, draftY);
             draftZ = MarkerCreateDraft.coordinateToWaypoint(travelDraftZ, initialTravelZ, draftZ);
+            initialTravelX = travelDraftX == null ? "" : travelDraftX.strip();
+            initialTravelY = travelDraftY == null ? "" : travelDraftY.strip();
+            initialTravelZ = travelDraftZ == null ? "" : travelDraftZ.strip();
+            initialWaypointX = draftX;
+            initialWaypointY = draftY;
+            initialWaypointZ = draftZ;
         }
         createTab = next;
         errorKey = null;
@@ -1012,9 +1024,9 @@ public final class WaypointEditScreen extends ConfluxScreen {
             travelErrorKey = "confluxmap.travel.changed";
         } else if (Widgets.text(travelNameField).isBlank()) {
             travelErrorKey = "confluxmap.screen.waypoint.error.name_required";
-        } else if (MapCoordinateJumpScreen.parseCoordinate(Widgets.text(travelXField)) == null
-            || MapCoordinateJumpScreen.parseCoordinate(Widgets.text(travelYField)) == null
-            || MapCoordinateJumpScreen.parseCoordinate(Widgets.text(travelZField)) == null) {
+        } else if (MarkerCreateDraft.parseCoordinate(Widgets.text(travelXField)) == null
+            || MarkerCreateDraft.parseCoordinate(Widgets.text(travelYField)) == null
+            || MarkerCreateDraft.parseCoordinate(Widgets.text(travelZField)) == null) {
             travelErrorKey = "confluxmap.screen.waypoint.error.invalid_coordinates";
         } else {
             travelErrorKey = null;
@@ -1037,9 +1049,9 @@ public final class WaypointEditScreen extends ConfluxScreen {
             validateTravelForm();
             return;
         }
-        final Integer parsedX = MapCoordinateJumpScreen.parseCoordinate(Widgets.text(travelXField));
-        final Integer parsedY = MapCoordinateJumpScreen.parseCoordinate(Widgets.text(travelYField));
-        final Integer parsedZ = MapCoordinateJumpScreen.parseCoordinate(Widgets.text(travelZField));
+        final Integer parsedX = MarkerCreateDraft.parseCoordinate(Widgets.text(travelXField));
+        final Integer parsedY = MarkerCreateDraft.parseCoordinate(Widgets.text(travelYField));
+        final Integer parsedZ = MarkerCreateDraft.parseCoordinate(Widgets.text(travelZField));
         if (parsedX == null || parsedY == null || parsedZ == null) {
             validateTravelForm();
             return;

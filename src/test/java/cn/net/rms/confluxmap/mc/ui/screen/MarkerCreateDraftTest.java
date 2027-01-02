@@ -28,11 +28,14 @@ final class MarkerCreateDraftTest {
     }
 
     @Test
-    void waypointCoordinateOnlyCarriesWhenChangedFromPrefilledTarget() {
+    void waypointCoordinateOnlyCarriesWhenChangedFromLastSyncedValue() {
         assertEquals("-40", MarkerCreateDraft.coordinateToTravel("-40", "12", "70"));
         assertEquals("70", MarkerCreateDraft.coordinateToTravel("12", "12", "70"));
         assertEquals("70", MarkerCreateDraft.coordinateToTravel("", "12", "70"));
         assertEquals("64", MarkerCreateDraft.coordinateToTravel(" 64 ", "12", "70"));
+        assertEquals("12", MarkerCreateDraft.coordinateToTravel("12.7", "10", "70"));
+        assertEquals("-13", MarkerCreateDraft.coordinateToTravel("-12.2", "10", "70"));
+        assertEquals("70", MarkerCreateDraft.coordinateToTravel("oops", "10", "70"));
     }
 
     @Test
@@ -43,5 +46,14 @@ final class MarkerCreateDraftTest {
         assertEquals("12.5", MarkerCreateDraft.coordinateToWaypoint("", "64", "12.5"));
         assertEquals("12.5", MarkerCreateDraft.coordinateToWaypoint("NaN", "64", "12.5"));
         assertEquals("12.5", MarkerCreateDraft.coordinateToWaypoint("Infinity", "64", "12.5"));
+    }
+
+    @Test
+    void parseCoordinateAcceptsWorldBorderIntegersOnly() {
+        assertEquals(0, MarkerCreateDraft.parseCoordinate("0"));
+        assertEquals(-42, MarkerCreateDraft.parseCoordinate(" -42 "));
+        assertEquals(null, MarkerCreateDraft.parseCoordinate("12.5"));
+        assertEquals(null, MarkerCreateDraft.parseCoordinate("30000001"));
+        assertEquals(null, MarkerCreateDraft.parseCoordinate(""));
     }
 }

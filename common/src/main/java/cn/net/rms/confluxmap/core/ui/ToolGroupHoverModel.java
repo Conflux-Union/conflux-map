@@ -97,8 +97,9 @@ public final class ToolGroupHoverModel {
     private final long closeGraceMillis;
     private final int hoverPadding;
     private final int bridgePadding;
-    /** Deadline at which the currently open group should close; -1 while none is pending. */
-    private long closeDeadlineMillis = -1L;
+    /** Deadline at which the currently open group should close when {@link #closePending} is set. */
+    private long closeDeadlineMillis;
+    private boolean closePending;
     /** True once CLOSE was reported, so a caller that has not applied it yet is not spammed. */
     private boolean closeSignaled;
     /** Group the user explicitly closed, ignored by hover until the pointer leaves it. */
@@ -129,13 +130,13 @@ public final class ToolGroupHoverModel {
             return;
         }
         suppressedGroup = groupId;
-        closeDeadlineMillis = -1L;
+        closePending = false;
         closeSignaled = false;
     }
 
     /** Drops all transient state (feature disabled, screen closing, or embedded map pass). */
     public void reset() {
-        closeDeadlineMillis = -1L;
+        closePending = false;
         closeSignaled = false;
         suppressedGroup = -1;
         lastOpenGroup = -1;
@@ -180,15 +181,17 @@ public final class ToolGroupHoverModel {
         }
         if (openGroupId != lastOpenGroup) {
             lastOpenGroup = openGroupId;
-            closeDeadlineMillis = -1L;
+            closePending = false;
             closeSignaled = false;
         }
         final boolean insideExpanded = openGroupId >= 0
             && inExpandedArea(mouseX, mouseY, openGroupId, primaryRects, expandedRects);
 
         // Hovering a different primary group opens it or switches to it immediately, even
-        // before any leave-grace timer on the current group would fire.
-        if (hoveredPrimary >= 0
+        // before any leave-grace timer on the current group would fire — unless an inline
+        // input or owned sub-popup currently holds focus.
+        if (!ownedFocus
+            && hoveredPrimary >= 0
             && hoveredPrimary != suppressedGroup
             && hoveredPrimary != openGroupId) {
             // The sub-button column sits right beside the primary column. While the cursor
@@ -198,21 +201,21 @@ public final class ToolGroupHoverModel {
             final boolean onlyGrazingPadding = insideExpanded
                 && hoveredExactPrimary != hoveredPrimary;
             if (!onlyGrazingPadding) {
-                closeDeadlineMillis = -1L;
+                closePending = false;
                 closeSignaled = false;
                 return Decision.open(hoveredPrimary);
             }
         }
 
         if (openGroupId < 0) {
-            closeDeadlineMillis = -1L;
+            closePending = false;
             closeSignaled = false;
             return Decision.NONE;
         }
 
         final boolean pointerInside = hoveredPrimary == openGroupId || insideExpanded;
         if (pointerInside || ownedFocus) {
-            closeDeadlineMillis = -1L;
+            closePending = false;
             closeSignaled = false;
             return Decision.NONE;
         }
@@ -220,15 +223,16 @@ public final class ToolGroupHoverModel {
         if (closeSignaled) {
             return Decision.NONE;
         }
-        if (closeDeadlineMillis < 0L) {
+        if (!closePending) {
             closeDeadlineMillis = nowMillis + closeGraceMillis;
+            closePending = true;
             return Decision.NONE;
         }
-        if (nowMillis < closeDeadlineMillis) {
+        if (nowMillis - closeDeadlineMillis < 0L) {
             return Decision.NONE;
         }
         closeSignaled = true;
-        closeDeadlineMillis = -1L;
+        closePending = false;
         return Decision.close(openGroupId);
     }
 
